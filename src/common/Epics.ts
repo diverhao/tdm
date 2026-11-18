@@ -236,48 +236,14 @@ export function verifyChannelName(name: string): boolean {
     return EPICS_CHANNEL_NAME_REGEX.test(name);
 }
 
-export const checkChannelNameType = (name: string, defaultType: ChannelType) => {
 
-    if (name.startsWith("ca://")) {
-        if (verifyChannelName(name.replace("ca://", ""))) {
-            return ChannelType.CA;
-        } else {
-            return ChannelType.Error;
-        }
-    } else if (name.startsWith("pva://")) {
-        if (verifyChannelName(name.replace("pva://", ""))) {
-            return ChannelType.PVA;
-        } else {
-            return ChannelType.Error;
-        }
-    } else if (name.startsWith("loc://")) {
-        if (verifyChannelName(name.replace("loc://", ""))) {
-            return ChannelType.Local;
-        } else {
-            return ChannelType.Error;
-        }
-    } else if (name.startsWith("glb://")) {
-        if (verifyChannelName(name.replace("glb://", ""))) {
-            return ChannelType.Global;
-        } else {
-            return ChannelType.Error;
-        }
-    } else {
-        if (verifyChannelName(name)) {
-            return defaultType;
-        } else {
-            return ChannelType.Error;
-        }
-    }
-}
-
-export enum ChannelType {
+export enum ChannelProtocol {
     CA,
     PVA,
-    Local,
-    Global,
-    Error,
-}
+    LOC,
+    GLB
+};
+
 
 export type type_pva_value_pv_request = "value" | "" | "value.index" | "index";
 
@@ -310,8 +276,172 @@ export type type_IaValue = string | number | string[] | number[];
 // ------------- local channel ---------------------------
 
 export type type_LocalChannel_data = {
-    value: number | string | number[] | string[] ;
+    value: number | string | number[] | string[];
     type?: "number" | "string" | "number[]" | "string[]" | "enum";
     // for enum, if "strings" is empty or not long enough, we will use "0", "1" ... as enum names
     strings?: string[];
 } & Record<string, any>;
+
+
+
+/**
+ * Parse an internal-channel expression into its protocol (`ChannelProtocol.LOC`
+ * for `loc://`, `ChannelProtocol.GLB` for `glb://`), canonical name, enum choices,
+ * and initial value. An omitted initial value defaults to `0`; an enum value
+ * may be either a choice index or a choice string.
+ *
+ * The channel-name portion follows the same character rules as a CA/PVA
+ * channel name. A local channel expression does not contain a display-window
+ * suffix; its window ID is obtained from `g_widgets1` when needed.
+ *
+ * @returns `undefined` when the channel name, expression, initial value, or
+ * enum definition is invalid.
+ */
+export const parseIaChannelName = (channelNameExpr: string): {
+    channelProtocol: ChannelProtocol,
+    channelName: string,
+    enumChoices: string[],
+    value: type_IaValue,
+} | undefined => {
+    const expression = channelNameExpr.trim();
+    const protocolMatch = expression.match(/^(loc:\/\/|glb:\/\/)/);
+    if (protocolMatch === null) {
+        return undefined;
+    }
+
+    const protocol = protocolMatch[1];
+    const channelProtocol = protocol === "loc://" ? ChannelProtocol.LOC : ChannelProtocol.GLB;
+    const expressionWithoutProtocol = expression.slice(protocol.length);
+    let equalsIndex = -1;
+    let insideString = false;
+    let previousCharacterWasEscape = false;
+    for (let index = 0; index < expressionWithoutProtocol.length; index++) {
+        const character = expressionWithoutProtocol[index];
+        if (insideString) {
+            if (previousCharacterWasEscape) {
+                previousCharacterWasEscape = false;
+            } else if (character === "\\") {
+                previousCharacterWasEscape = true;
+            } else if (character === `"`) {
+                insideString = false;
+            }
+        } else if (character === `"`) {
+            insideString = true;
+        } else if (character === "=") {
+            equalsIndex = index;
+            break;
+        }
+    }
+    const nameAndEnumExpr = (
+        equalsIndex === -1
+            ? expressionWithoutProtocol
+            : expressionWithoutProtocol.slice(0, equalsIndex)
+    ).trim();
+    const initialValueExpr = equalsIndex === -1
+        ? undefined
+        : expressionWithoutProtocol.slice(equalsIndex + 1).trim();
+    if (nameAndEnumExpr === "" || initialValueExpr === "") {
+        return undefined;
+    }
+
+    let channelNameBody = nameAndEnumExpr;
+    let enumChoicesExpr: string | undefined;
+
+    // An enum declaration is a trailing colon followed by a JSON string
+    // array. Work backwards so colons and brackets remain legal in the
+    // channel name itself.
+    for (let colonIndex = nameAndEnumExpr.lastIndexOf(":"); colonIndex >= 0;
+        colonIndex = nameAndEnumExpr.lastIndexOf(":", colonIndex - 1)) {
+        const possibleEnumChoicesExpr = nameAndEnumExpr.slice(colonIndex + 1).trim();
+        if (!possibleEnumChoicesExpr.startsWith("[") || !possibleEnumChoicesExpr.endsWith("]")) {
+            continue;
+        }
+
+        const possibleEnumBody = possibleEnumChoicesExpr.slice(1, -1).trim();
+        if (possibleEnumBody !== "" && !possibleEnumBody.startsWith(`"`)) {
+            continue;
+        }
+
+        try {
+            if (Array.isArray(JSON.parse(possibleEnumChoicesExpr))) {
+                channelNameBody = nameAndEnumExpr.slice(0, colonIndex).trim();
+                enumChoicesExpr = possibleEnumChoicesExpr;
+                break;
+            }
+        } catch {
+            // A malformed enum expression will subsequently fail the
+            // regular channel-name validation.
+        }
+    }
+
+    if (channelNameBody === "") {
+        return undefined;
+    }
+
+    if (!verifyChannelName(channelNameBody)) {
+        return undefined;
+    }
+
+    const channelName = `${protocol}${channelNameBody}`;
+
+    try {
+        if (enumChoicesExpr !== undefined) {
+            const enumChoices: unknown = JSON.parse(enumChoicesExpr);
+            if (!Array.isArray(enumChoices)
+                || enumChoices.length === 0
+                || !enumChoices.every((choice) => typeof choice === "string")) {
+                return undefined;
+            }
+
+            if (initialValueExpr === undefined) {
+                return { channelProtocol, channelName, enumChoices, value: 0 };
+            }
+
+            const initialValue: unknown = JSON.parse(initialValueExpr);
+            if (typeof initialValue === "number") {
+                if (!Number.isInteger(initialValue)
+                    || initialValue < 0
+                    || initialValue >= enumChoices.length) {
+                    return undefined;
+                }
+                return { channelProtocol, channelName, enumChoices, value: initialValue };
+            }
+
+            if (typeof initialValue === "string") {
+                const choiceIndex = enumChoices.indexOf(initialValue);
+                if (choiceIndex === -1) {
+                    return undefined;
+                }
+                return { channelProtocol, channelName, enumChoices, value: choiceIndex };
+            }
+
+            return undefined;
+        }
+
+        if (initialValueExpr === undefined) {
+            return { channelProtocol, channelName, enumChoices: [], value: 0 };
+        }
+
+        const initialValue: unknown = JSON.parse(initialValueExpr);
+        if (typeof initialValue === "number" || typeof initialValue === "string") {
+            return { channelProtocol, channelName, enumChoices: [], value: initialValue };
+        }
+
+        if (Array.isArray(initialValue)) {
+            const isNumberArray = initialValue.every((value) => typeof value === "number");
+            const isStringArray = initialValue.every((value) => typeof value === "string");
+            if (isNumberArray || isStringArray) {
+                return {
+                    channelProtocol,
+                    channelName,
+                    enumChoices: [],
+                    value: initialValue as number[] | string[],
+                };
+            }
+        }
+    } catch {
+        return undefined;
+    }
+
+    return undefined;
+}

@@ -1,10 +1,18 @@
-import { type_IaValue, verifyChannelName } from "../../common/Epics";
+import { parseIaChannelName, type_IaValue, verifyChannelName } from "../../common/Epics";
 import { EpicsDate } from "../../common/EpicsTime";
 import { Log } from "../../common/Log";
 import { g_widgets1 } from "../global/GlobalVariables";
 
 
 /**
+ * Internal Access (IA) channel class.
+ * 
+ * There are 2 derived classes, Local channel (class LocChannel) and Global channel (GlbChannel)
+ * 
+ * the data type can change any time, e.g. a string type IA value can be changed to a number type
+ * 
+ * An IA channel always exists, if it does not exist on server side yet, the server should start it
+ * 
  * An internal channel can carry the following types of data
  *  - number,        loc://ABC, loc://ABC = 3.2
  *  - string,        loc://ABC = "AAA"
@@ -30,237 +38,60 @@ import { g_widgets1 } from "../global/GlobalVariables";
  * glb://ABC  = [1,2,3]
  * glb://ABC:["OFF", "ON"]
  * glb://ABC:["OFF", "ON"] = 1
+ * 
+ * 
  */
-export class IaChannel {
+export abstract class IaChannel {
     private readonly _channelName: string = "";
     private _value: type_IaValue = 0;
     private _enumChoices: string[] = []; // enum type
     private _timeStamp: EpicsDate = EpicsDate.fromEpicsTimeMs(0);
+    private _widgetKeys: Set<string> = new Set();
 
-    constructor(channelNameExpr: string) {
-        const parsedChannelNameExpr = this.parseChannelNameExpr(channelNameExpr);
-        if (parsedChannelNameExpr === undefined) {
-            throw new Error(`Invalid internal channel expression: ${channelNameExpr}`);
-        }
-
-        this._channelName = parsedChannelNameExpr.channelName;
-        this._enumChoices = parsedChannelNameExpr.enumChoices;
-        this._value = parsedChannelNameExpr.value;
-    }
-
-    /**
-     * Parse an internal-channel expression into its canonical name, enum choices,
-     * and initial value. An omitted initial value defaults to `0`; an enum value
-     * may be either a choice index or a choice string.
-     *
-     * The channel-name portion follows the same character rules as a CA/PVA
-     * channel name. A local channel expression does not contain a display-window
-     * suffix; its window ID is obtained from `g_widgets1` when needed.
-     *
-     * @returns `undefined` when the channel name, expression, initial value, or
-     * enum definition is invalid.
-     */
-    parseChannelNameExpr = (channelNameExpr: string): {
-        channelName: string,
-        enumChoices: string[],
-        value: type_IaValue,
-    } | undefined => {
-        const expression = channelNameExpr.trim();
-        const protocolMatch = expression.match(/^(loc:\/\/|glb:\/\/)/);
-        if (protocolMatch === null) {
-            return undefined;
-        }
-
-        const protocol = protocolMatch[1];
-        const expressionWithoutProtocol = expression.slice(protocol.length);
-        let equalsIndex = -1;
-        let insideString = false;
-        let previousCharacterWasEscape = false;
-        for (let index = 0; index < expressionWithoutProtocol.length; index++) {
-            const character = expressionWithoutProtocol[index];
-            if (insideString) {
-                if (previousCharacterWasEscape) {
-                    previousCharacterWasEscape = false;
-                } else if (character === "\\") {
-                    previousCharacterWasEscape = true;
-                } else if (character === `"`) {
-                    insideString = false;
-                }
-            } else if (character === `"`) {
-                insideString = true;
-            } else if (character === "=") {
-                equalsIndex = index;
-                break;
-            }
-        }
-        const nameAndEnumExpr = (
-            equalsIndex === -1
-                ? expressionWithoutProtocol
-                : expressionWithoutProtocol.slice(0, equalsIndex)
-        ).trim();
-        const initialValueExpr = equalsIndex === -1
-            ? undefined
-            : expressionWithoutProtocol.slice(equalsIndex + 1).trim();
-        if (nameAndEnumExpr === "" || initialValueExpr === "") {
-            return undefined;
-        }
-
-        let channelNameBody = nameAndEnumExpr;
-        let enumChoicesExpr: string | undefined;
-
-        // An enum declaration is a trailing colon followed by a JSON string
-        // array. Work backwards so colons and brackets remain legal in the
-        // channel name itself.
-        for (let colonIndex = nameAndEnumExpr.lastIndexOf(":"); colonIndex >= 0;
-            colonIndex = nameAndEnumExpr.lastIndexOf(":", colonIndex - 1)) {
-            const possibleEnumChoicesExpr = nameAndEnumExpr.slice(colonIndex + 1).trim();
-            if (!possibleEnumChoicesExpr.startsWith("[") || !possibleEnumChoicesExpr.endsWith("]")) {
-                continue;
-            }
-
-            const possibleEnumBody = possibleEnumChoicesExpr.slice(1, -1).trim();
-            if (possibleEnumBody !== "" && !possibleEnumBody.startsWith(`"`)) {
-                continue;
-            }
-
-            try {
-                if (Array.isArray(JSON.parse(possibleEnumChoicesExpr))) {
-                    channelNameBody = nameAndEnumExpr.slice(0, colonIndex).trim();
-                    enumChoicesExpr = possibleEnumChoicesExpr;
-                    break;
-                }
-            } catch {
-                // A malformed enum expression will subsequently fail the
-                // regular channel-name validation.
-            }
-        }
-
-        if (channelNameBody === "") {
-            return undefined;
-        }
-
-        if (!verifyChannelName(channelNameBody)) {
-            return undefined;
-        }
-
-        const channelName = `${protocol}${channelNameBody}`;
-
-        try {
-            if (enumChoicesExpr !== undefined) {
-                const enumChoices: unknown = JSON.parse(enumChoicesExpr);
-                if (!Array.isArray(enumChoices)
-                    || enumChoices.length === 0
-                    || !enumChoices.every((choice) => typeof choice === "string")) {
-                    return undefined;
-                }
-
-                if (initialValueExpr === undefined) {
-                    return { channelName, enumChoices, value: 0 };
-                }
-
-                const initialValue: unknown = JSON.parse(initialValueExpr);
-                if (typeof initialValue === "number") {
-                    if (!Number.isInteger(initialValue)
-                        || initialValue < 0
-                        || initialValue >= enumChoices.length) {
-                        return undefined;
-                    }
-                    return { channelName, enumChoices, value: initialValue };
-                }
-
-                if (typeof initialValue === "string") {
-                    const choiceIndex = enumChoices.indexOf(initialValue);
-                    if (choiceIndex === -1) {
-                        return undefined;
-                    }
-                    return { channelName, enumChoices, value: choiceIndex };
-                }
-
-                return undefined;
-            }
-
-            if (initialValueExpr === undefined) {
-                return { channelName, enumChoices: [], value: 0 };
-            }
-
-            const initialValue: unknown = JSON.parse(initialValueExpr);
-            if (typeof initialValue === "number" || typeof initialValue === "string") {
-                return { channelName, enumChoices: [], value: initialValue };
-            }
-
-            if (Array.isArray(initialValue)) {
-                const isNumberArray = initialValue.every((value) => typeof value === "number");
-                const isStringArray = initialValue.every((value) => typeof value === "string");
-                if (isNumberArray || isStringArray) {
-                    return {
-                        channelName,
-                        enumChoices: [],
-                        value: initialValue as number[] | string[],
-                    };
-                }
-            }
-        } catch {
-            return undefined;
-        }
-
-        return undefined;
+    constructor(channelInfo: {
+        channelName: string;
+        enumChoices: string[];
+        value: type_IaValue;
+    },
+        widgetKey: string
+    ) {
+        this._channelName = channelInfo.channelName;
+        this._enumChoices = channelInfo.enumChoices;
+        this._value = channelInfo.value;
+        this._widgetKeys.add(widgetKey);
     }
 
     // --------------------- GET and PUT ---------------------------------
-    getMeta = async (): Promise<void> => {
 
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const ipcManager = displayWindowClient.getIpcManager();
+    abstract getMeta(): void;
+    abstract get(ioTimeout: number): void;
+    abstract put(valueStr: string): void;
 
-        ipcManager.sendFromRendererProcess("ia-get-meta",
-            {
-                channelName: this.getChannelName(),
-            }
-        );
-    };
-
-    get = async (
-        ioTimeout: number,
-    ): Promise<void> => {
-
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const ipcManager = displayWindowClient.getIpcManager();
-
-        ipcManager.sendFromRendererProcess("ia-get",
-            {
-                channelName: this.getChannelName(),
-                ioTimeout: ioTimeout,
-            }
-        )
-    };
-
-    handleGetResult = (secondsSinceEpoch: number, nanoSeconds: number, enumChoices: string[], value: type_IaValue) => {0
+    /**
+     * Cache a GET (or monitor) result from the main process and mark every widget
+     * that uses this channel for re-rendering.
+     *
+     * Widgets are only added to the force-update set; this method does not flush.
+     * The display is redrawn on the next `g_flushWidgets()` call.
+     *
+     * Also used as {@link handleMonitorResult}.
+     *
+     * @param secondsSinceEpoch whole seconds since the EPICS epoch (1990-01-01 00:00:00 UTC)
+     * @param nanoSeconds nanoseconds past `secondsSinceEpoch`
+     * @param enumChoices enum choice strings; empty if the channel is not an enum
+     * @param value the channel's new value
+     */
+    handleGetResult = (secondsSinceEpoch: number, nanoSeconds: number, enumChoices: string[], value: type_IaValue) => {
         this.setTimeStamp(EpicsDate.fromEpicsTimeMs(secondsSinceEpoch * 1000 + nanoSeconds / 1000000));
         this.setValue(value);
         this.setEnumChoices(enumChoices);
+        for (const widgetKey of this.getWidgetKeys()) {
+            g_widgets1.addToForceUpdateWidgets(widgetKey);
+        }
     }
 
-    put = async (iaValueStr: string): Promise<void> => {
-        try {
-            const value = this.parseInput(iaValueStr);
+    handleMonitorResult = this.handleGetResult;
 
-            let channelName = this.getChannelName();
-
-            g_widgets1
-                .getRoot()
-                .getDisplayWindowClient()
-                .getIpcManager()
-                .sendFromRendererProcess("ia-put",
-                    {
-                        channelName: channelName,
-                        value: value,
-                    }
-
-                )
-        } catch (e) {
-            Log.error(e);
-        }
-    };
 
     /**
      * Parse input using the cached value's type; non-empty enum choices identify
@@ -271,7 +102,7 @@ export class IaChannel {
      *
      * @throws When the input cannot be represented by the channel's current type.
      */
-    private parseInput = (iaValueStr: string): type_IaValue => {
+    parseInput = (iaValueStr: string): type_IaValue => {
         const enumChoices = this.getEnumChoices();
         if (enumChoices.length > 0) {
             const input = iaValueStr.trim();
@@ -364,10 +195,6 @@ export class IaChannel {
 
     // ------------------------ getter and setters -----------------------
 
-    isLocal = () => {
-        return this.getChannelName().startsWith("loc://");
-    }
-
     getDisplayWindowId = (): string => {
         return g_widgets1.getRoot().getDisplayWindowClient().getWindowId()
     }
@@ -399,5 +226,23 @@ export class IaChannel {
     getChannelName = () => {
         return this._channelName;
     }
+
+    // -------------------- widgets ----------------
+
+    addWidgetKey = (widgetKey: string) => {
+        this.getWidgetKeys().add(widgetKey);
+    };
+
+    removeWidgetKey = (widgetKey: string) => {
+        this.getWidgetKeys().delete(widgetKey);
+    };
+
+    emptyWidgetKeys = () => {
+        this._widgetKeys.clear();
+    };
+
+    getWidgetKeys = (): Set<string> => {
+        return this._widgetKeys;
+    };
 
 }

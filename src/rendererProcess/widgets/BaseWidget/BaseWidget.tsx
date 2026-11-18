@@ -13,19 +13,9 @@ import { rendererWindowStatus } from "../../global/Widgets";
 import { BaseWidgetRules, type_rules_tdl } from "../BaseWidget/BaseWidgetRules";
 import { Log } from "../../../common/Log";
 import { evaluate } from "mathjs";
-import { type_macros_tdl, verifyWidgetTdl } from "../../../common/types/type_widget_tdl";
+import { type_base_widget_tdl, type_macros_tdl, verifyWidgetTdl } from "../../../common/types/type_widget_tdl";
 import { Macros } from "../../../common/Macros";
 
-export type type_BaseWidget_tdl = {
-    type: string;
-    widgetKey: string;
-    key: string;
-    style: Record<string, any>;
-    text: Record<string, any>;
-    channelNames: string[];
-    groupNames: string[];
-    rules: type_rules_tdl;
-};
 
 /**
  * Border styles that correspond to `enum ChannelSeverity`
@@ -118,7 +108,7 @@ export enum AlarmSelectedBackgroundStyle {
  *
  * (4) Update `ContextMenu.ts` and `ContextMenuDesktop.ts`, add the new widget's contextmenu entry
  *
- * (5) Modify `Widgets.ts`, update variable `type_widgetType`, functions `initWidgetTdl()` and `createWidget()`. For
+ * (5) Modify `Widgets.ts`, update variable `type_widgetTypeName`, functions `initWidgetTdl()` and `createWidget()`. For
  * a regular widget, there are 9 places to update.
  */
 export abstract class BaseWidget {
@@ -219,7 +209,7 @@ export abstract class BaseWidget {
     private _numSelectedWidgetsOnMouseDown = 0;
 
 
-    constructor(widgetTdl: type_BaseWidget_tdl) {
+    constructor(widgetTdl: type_base_widget_tdl) {
         // throw if verification does not pass
         verifyWidgetTdl(widgetTdl);
         this._type = widgetTdl.type;

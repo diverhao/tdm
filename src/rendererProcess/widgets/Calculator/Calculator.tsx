@@ -724,7 +724,7 @@ export class Calculator extends BaseWidget {
 
     // -------------------------- tdl -------------------------------
 
-    static generateDefaultTdl = (): Record<string, any> => {
+    static generateDefaultTdl = (): type_Calculator_tdl => {
         const defaultTdl: type_Calculator_tdl = structuredClone(defaultCalculatorTdl);
         defaultTdl["widgetKey"] = GlobalMethods.generateWidgetKey(defaultTdl["type"]);
         return defaultTdl;

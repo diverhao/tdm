@@ -78,7 +78,7 @@ export type type_widget = Canvas | MouseSelectionRegion | GroupSelection2 | Base
 /**
  * Widget type names union. Must be updated upon adding a new type.
  */
-export type type_widgetType =
+export type type_widgetTypeName =
     | "Canvas"
     | "MouseSelectionRegion"
     | "GroupSelection2"
@@ -283,7 +283,7 @@ export class Widgets {
 
     /**
      * Create default JSON object for a widget
-     * @param {type_widgetType} widgetType
+     * @param {type_widgetTypeName} widgetType
      * @param {number} x widget coordinate x, default 0
      * @param {number} y widget coordinate y, default 0
      * @param {number} width widget width, default 0
@@ -292,7 +292,7 @@ export class Widgets {
      * @throws {Error<string>} when there is no such a widget type name
      * @todo Return a more precise type
      */
-    initWidgetTdl = (widgetType: type_widgetType, x: number = 0, y: number = 0, width: number = 0, height: number = 0): Record<string, any> => {
+    initWidgetTdl = (widgetType: type_widgetTypeName, x: number = 0, y: number = 0, width: number = 0, height: number = 0): Record<string, any> => {
         let tdl: Record<string, any> = {};
         switch (widgetType) {
             case "MouseSelectionRegion":
@@ -1221,9 +1221,9 @@ export class Widgets {
      * (3) change mouse cursor style to "crosshair"
      *
      * (4) add mouse-down event listener
-     * @param {type_widgetType} widgetType Type of a widget, a string
+     * @param {type_widgetTypeName} widgetType Type of a widget, a string
      */
-    createWidgetFromMouse = (widgetType: type_widgetType) => {
+    createWidgetFromMouse = (widgetType: type_widgetTypeName) => {
         // (1)
         this.deselectAllWidgets(true);
         // (2)
@@ -1257,7 +1257,7 @@ export class Widgets {
      *
      * (5) listen to Escape key down event, when this key is pressed, cancel the widget creation <br>
      */
-    private _handleMouseDownOnCreatingWidget = (event: MouseEvent, widgetType: type_widgetType) => {
+    private _handleMouseDownOnCreatingWidget = (event: MouseEvent, widgetType: type_widgetTypeName) => {
         // cancel if any other mouse button down, undo the above createWidgetFromMouse() function
         if (event.button !== 0) {
             this.setRendererWindowStatus(rendererWindowStatus.editing);
@@ -1399,7 +1399,7 @@ export class Widgets {
 
     _tmp_polylineWidget: undefined | Polyline;
 
-    private _handleMouseClickOnCreatingPolylineWidget = (event: MouseEvent, widgetType: type_widgetType) => {
+    private _handleMouseClickOnCreatingPolylineWidget = (event: MouseEvent, widgetType: type_widgetTypeName) => {
         // handled by this._handleMouseDownOnCreatingWidget()
         if (widgetType !== "Polyline") {
             return;

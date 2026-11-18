@@ -65,8 +65,9 @@ export class CaChannel {
      *
      * @param channelName Fully expanded CA channel name.
      */
-    constructor(channelName: string) {
+    constructor(channelName: string, widgetKey: string) {
         this._channelName = channelName;
+        this._widgetKeys.add(widgetKey);
     }
 
 

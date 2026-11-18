@@ -1,10 +1,11 @@
-import { BaseWidget, type_BaseWidget_tdl } from "../../widgets/BaseWidget/BaseWidget";
+import { BaseWidget } from "../../widgets/BaseWidget/BaseWidget";
 import * as React from "react";
 import { v4 as uuidv4 } from "uuid";
 import { type_rule_tdl } from "./BaseWidgetRule";
 import { BaseWidgetRule } from "./BaseWidgetRule";
 import { ElementButton } from "../../helperWidgets/SharedElements/MacrosTable";
 import { getBasePath } from "../../global/GlobalVariables";
+import { type_base_widget_tdl } from "../../../common/types/type_widget_tdl";
 
 export type type_rules_tdl = type_rule_tdl[];
 
@@ -19,7 +20,7 @@ export class BaseWidgetRules {
 
 	constructor(
 		baseWidget: BaseWidget,
-		widgetTdl: type_BaseWidget_tdl,
+		widgetTdl: type_base_widget_tdl,
 		RuleClass: new (index: number, rules: BaseWidgetRules) => BaseWidgetRule
 	) {
 		this._mainWidget = baseWidget;

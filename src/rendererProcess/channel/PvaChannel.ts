@@ -133,8 +133,9 @@ export class PvaChannel {
      *
      * @param channelName Fully expanded CA channel name.
      */
-    constructor(channelName: string) {
+    constructor(channelName: string, widgetKey: string) {
         this._channelName = channelName;
+        this._widgetKeys.add(widgetKey);
 
         // pv request string
         const channelNameArray = channelName.replace("pva://", "").split("/");
@@ -682,18 +683,9 @@ export class PvaChannel {
         }
     }
 
-
-    /**
-     * Ask the main process to subscribe to DBR_TIME updates for this channel.
-     *
-     * Monitor updates arrive asynchronously through the shared channel-data IPC
-     * path and are merged into the local DBR cache by its handler.
-     */
     monitor = () => {
-        const windowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-        g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("tca-monitor",
+        g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("pva-monitor",
             {
-                displayWindowId: windowId,
                 channelName: this.getChannelName()
             }
         );

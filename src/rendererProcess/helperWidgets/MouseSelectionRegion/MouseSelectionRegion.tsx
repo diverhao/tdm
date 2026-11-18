@@ -5,6 +5,7 @@ import { TextUpdate } from "../../widgets/TextUpdate/TextUpdate";
 import { GroupSelection2 } from "../GroupSelection/GroupSelection2";
 import { BaseWidget } from "../../widgets/BaseWidget/BaseWidget";
 import { rendererWindowStatus } from "../../global/Widgets";
+import { type_MouseSelectionRegion_tdl } from "../../../common/types/type_widget_tdl";
 
 export class MouseSelectionRegion {
 	// level-1 properties in tdl
@@ -107,7 +108,7 @@ export class MouseSelectionRegion {
 	};
 
 	// ------------------------ tdl -------------------------------
-	private static _defaultTdl = {
+	private static _defaultTdl: type_MouseSelectionRegion_tdl = {
 		type: "MouseSelectionRegion",
 		widgetKey: "MouseSelectionRegion",
 		key: "MouseSelectionRegion",
@@ -127,7 +128,7 @@ export class MouseSelectionRegion {
 		},
 	};
 
-	static generateDefaultTdl = () => {
+	static generateDefaultTdl = (): type_MouseSelectionRegion_tdl => {
 		return structuredClone(MouseSelectionRegion._defaultTdl);
 	};
 

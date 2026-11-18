@@ -355,6 +355,7 @@ export class IpcManagerOnMainProcess {
         this.ipcMain.on("tca-put", this.handleTcaPut);
         this.ipcMain.on("pva-put", this.handlePvaPut);
         this.ipcMain.on("tca-monitor", this.handleTcaMonitor);
+        this.ipcMain.on("pva-monitor", this.handleTcaMonitor);
         this.ipcMain.on("tca-destroy", this.handleTcaDestroy);
         this.ipcMain.on("request-archive-data", this.handleRequestArchiveData);
 

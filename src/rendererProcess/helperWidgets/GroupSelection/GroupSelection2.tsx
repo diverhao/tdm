@@ -8,6 +8,7 @@ import { type_widget } from "../../global/Widgets";
 import { Group } from "../../widgets/Group/Group";
 import { Log } from "../../../common/Log";
 import { Canvas } from "../Canvas/Canvas";
+import { type_GroupSelection2_tdl } from "../../../common/types/type_widget_tdl";
 
 /**
  * Rerpesents the selected widgets. These widgets are grouped inside this virtual widget. <br>
@@ -812,7 +813,7 @@ export class GroupSelection2 {
         return this._widgets;
     };
 
-    getWidget = (widgetKey: string): type_widget | undefined => {
+    getWidget = (widgetKey: string): BaseWidget | undefined => {
         return this._widgets.get(widgetKey);
     };
 
@@ -824,7 +825,7 @@ export class GroupSelection2 {
     };
 
     // --------------------- tdl -------------------
-    private static _defaultTdl: Record<string, any> = {
+    private static _defaultTdl: type_GroupSelection2_tdl = {
         type: "GroupSelection2",
         widgetKey: "GroupSelection2",
         key: "GroupSelection2",
@@ -840,7 +841,7 @@ export class GroupSelection2 {
     };
 
     // do not produce a new key
-    static generateDefaultTdl = (): Record<string, any> => {
+    static generateDefaultTdl = (): type_GroupSelection2_tdl => {
         return structuredClone(this._defaultTdl);
     };
 

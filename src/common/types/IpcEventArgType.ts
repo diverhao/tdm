@@ -505,7 +505,12 @@ const IpcDispWinToMainProcSchema = {
     }),
     "ia-get": ipcObject({
         channelName: ipcString(), // un-norm channel name
-        ioTimeout: ipcNumber(),
+    }),
+    "local-channel-get": ipcObject({
+        channelName: ipcString(), // un-norm channel name
+    }),
+    "global-channel-get": ipcObject({
+        channelName: ipcString(), // un-norm channel name
     }),
     "pva-get": ipcObject({
         channelName: ipcString(),
@@ -517,12 +522,26 @@ const IpcDispWinToMainProcSchema = {
     "ia-get-meta": ipcObject({
         channelName: ipcString(),
     }),
+    "local-channel-get-meta": ipcObject({
+        channelName: ipcString(),
+    }),
+    "global-channel-get-meta": ipcObject({
+        channelName: ipcString(),
+    }),
     "pva-get-meta": ipcObject({
         channelName: ipcString(),
     }),
     "ia-put": ipcObject({
         channelName: ipcString(),
         value: ipcUnknown<type_IaValue>("local-channel value"),
+    }),
+    "local-channel-put": ipcObject({
+        channelName: ipcString(),
+        value: ipcUnknown<type_IaValue>("local-channel value"),
+    }),
+    "global-channel-put": ipcObject({
+        channelName: ipcString(),
+        value: ipcUnknown<type_IaValue>("global-channel value"),
     }),
     "tca-put": ipcObject({
         channelName: ipcString(),
@@ -534,6 +553,9 @@ const IpcDispWinToMainProcSchema = {
         valuePvRequest: ipcUnknown<type_pva_value_pv_request>("pva input type data"),
     }),
     "tca-monitor": ipcObject({
+        channelName: ipcString(),
+    }),
+    "pva-monitor": ipcObject({
         channelName: ipcString(),
     }),
     "tca-destroy": ipcObject({
