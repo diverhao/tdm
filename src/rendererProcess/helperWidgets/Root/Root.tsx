@@ -11,6 +11,9 @@ import { type_tdl } from "../../../common/GlobalVariables";
 import { Log } from "../../../common/Log";
 import { ActionButton } from "../../widgets/ActionButton/ActionButton";
 import { Macros } from "../../../common/Macros";
+import { ChannelsManager } from "../../channel/ChannelsManager";
+import { WidgetsManager } from "../../widgets/WidgetsManager";
+import { WindowState } from "../../windows/DisplayWindow/WindowState";
 
 /**
  * Update the widgets.
@@ -32,6 +35,10 @@ export class Root {
      */
     private _setWidgets: any = undefined;
     private _displayWindowClient: DisplayWindowClient;
+
+    private readonly _channelsManager: ChannelsManager;
+    private readonly _widgetsManager: WidgetsManager;
+    private readonly _windowState: WindowState;
 
     /**
      * The inital mode of this display window: editing or operating.
@@ -74,6 +81,10 @@ export class Root {
         this._useExternalMacros = useExternalMacros;
         g_setWidgets1(new Widgets(tdl, this));
         g_flushWidgets = this._flushWidgets;
+
+        this._channelsManager = new ChannelsManager(this);
+        this._widgetsManager = new WidgetsManager(this);
+        this._windowState = new WindowState(this);
 
         // this.startToListen();
     }
@@ -203,5 +214,32 @@ export class Root {
 
     getInitialMode = () => {
         return this._initialMode;
+    };
+
+    /**
+     * Get the manager of all channels in this display window.
+     *
+     * There is one per window, created with this Root and never replaced.
+     */
+    getChannelsManager = (): ChannelsManager => {
+        return this._channelsManager;
+    };
+
+    /**
+     * Get the manager of all widgets in this display window.
+     *
+     * There is one per window, created with this Root and never replaced.
+     */
+    getWidgetsManager = (): WidgetsManager => {
+        return this._widgetsManager;
+    };
+
+    /**
+     * Get the state of this display window.
+     *
+     * There is one per window, created with this Root and never replaced.
+     */
+    getWindowState = (): WindowState => {
+        return this._windowState;
     };
 }

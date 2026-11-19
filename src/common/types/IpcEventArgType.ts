@@ -503,6 +503,12 @@ const IpcDispWinToMainProcSchema = {
         channelName: ipcString(),
         ioTimeout: ipcNumber(),
     }),
+    // channelName is the bare name (e.g. "ABC"). No window ID here:
+    // sendFromRendererProcess() adds it to every message's envelope.
+    "ca-get": ipcObject({
+        channelName: ipcString(),
+        ioTimeout: ipcNumber(), // seconds
+    }),
     "ia-get": ipcObject({
         channelName: ipcString(), // un-norm channel name
     }),
@@ -517,6 +523,11 @@ const IpcDispWinToMainProcSchema = {
         ioTimeout: ipcNumber(),
     }),
     "tca-get-meta": ipcObject({
+        channelName: ipcString(),
+    }),
+    // channelName is the bare name (e.g. "ABC"). No window ID here:
+    // sendFromRendererProcess() adds it to every message's envelope.
+    "ca-get-meta": ipcObject({
         channelName: ipcString(),
     }),
     "ia-get-meta": ipcObject({
@@ -547,6 +558,12 @@ const IpcDispWinToMainProcSchema = {
         channelName: ipcString(),
         dbrData: ipcUnknown<type_dbrData | type_LocalChannel_data>("DBR or local-channel data"),
     }),
+    // channelName is the bare name (e.g. "ABC"). No window ID here:
+    // sendFromRendererProcess() adds it to every message's envelope.
+    "ca-put": ipcObject({
+        channelName: ipcString(),
+        dbrData: ipcUnknown<type_dbrData>("DBR data"), // only `value` is sent
+    }),
     "pva-put": ipcObject({
         channelName: ipcString(),
         value: ipcUnknown<type_pva_value>("pva input type data"),
@@ -560,6 +577,22 @@ const IpcDispWinToMainProcSchema = {
     }),
     "tca-destroy": ipcObject({
         displayWindowId: ipcString(),
+        channelName: ipcString(),
+    }),
+    // Sent when a channel's last widget releases it. channelName is the bare
+    // name (e.g. "ABC"); the event name says which kind of channel it is.
+    // No window ID here: sendFromRendererProcess() adds it to every message's
+    // envelope, and the main process reads it as eventMeta.windowId.
+    "destroy-ca-channel": ipcObject({
+        channelName: ipcString(),
+    }),
+    "destroy-pva-channel": ipcObject({
+        channelName: ipcString(),
+    }),
+    "destroy-local-channel": ipcObject({
+        channelName: ipcString(),
+    }),
+    "destroy-global-channel": ipcObject({
         channelName: ipcString(),
     }),
     "show-context-menu": ipcObject({

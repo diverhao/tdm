@@ -1,7 +1,9 @@
 import { parseIaChannelName, type_IaValue, verifyChannelName } from "../../common/Epics";
 import { EpicsDate } from "../../common/EpicsTime";
+import type { type_iaChannelInfo } from "../../common/GlobalVariables";
 import { Log } from "../../common/Log";
-import { g_widgets1 } from "../global/GlobalVariables";
+import { ChannelState, g_widgets1 } from "../global/GlobalVariables";
+import type { ChannelsManager } from "./ChannelsManager";
 import { IaChannel } from "./IaChannel";
 
 
@@ -14,12 +16,8 @@ import { IaChannel } from "./IaChannel";
  */
 export class GlbChannel extends IaChannel {
 
-    constructor(channelInfo: {
-        channelName: string;
-        enumChoices: string[];
-        value: type_IaValue;
-    }, widgetKey: string) {
-        super(channelInfo, widgetKey);
+    constructor(channelInfo: type_iaChannelInfo, widgetKey: string, channelsManager: ChannelsManager) {
+        super(channelInfo, widgetKey, channelsManager);
     }
 
     // --------------------- GET, PUT, MONITOR ---------------------------------
@@ -81,5 +79,21 @@ export class GlbChannel extends IaChannel {
             )
     };
 
+    // ------------- lifecycle ----------------
+
+    destroy = (widgetKey: string) => {
+        // unbind the widget
+        this.getWidgetKeys().delete(widgetKey);
+
+        // Fully release the channel after its final widget unbound.
+        if (this.getWidgetKeys().size === 0) {
+            this.setState(ChannelState.NOT_CONNECTED);
+            g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("destroy-global-channel",
+                {
+                    channelName: this.getChannelName()
+                }
+            );
+        }
+    };
 
 }

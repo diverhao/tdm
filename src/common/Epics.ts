@@ -1,3 +1,5 @@
+import type { type_iaChannelInfo } from "./GlobalVariables";
+
 
 /**
  * The types and enums below are defined in the epics-tca library. We define them locally
@@ -286,9 +288,13 @@ export type type_LocalChannel_data = {
 
 /**
  * Parse an internal-channel expression into its protocol (`ChannelProtocol.LOC`
- * for `loc://`, `ChannelProtocol.GLB` for `glb://`), canonical name, enum choices,
+ * for `loc://`, `ChannelProtocol.GLB` for `glb://`), bare name, enum choices,
  * and initial value. An omitted initial value defaults to `0`; an enum value
  * may be either a choice index or a choice string.
+ *
+ * The returned `channelName` has no `loc://` or `glb://` prefix; that is carried
+ * by `channelProtocol`. E.g. `loc://ABC:["OFF", "ON"] = 1` gives
+ * `{ channelProtocol: ChannelProtocol.LOC, channelName: "ABC", enumChoices: ["OFF", "ON"], value: 1 }`.
  *
  * The channel-name portion follows the same character rules as a CA/PVA
  * channel name. A local channel expression does not contain a display-window
@@ -297,12 +303,7 @@ export type type_LocalChannel_data = {
  * @returns `undefined` when the channel name, expression, initial value, or
  * enum definition is invalid.
  */
-export const parseIaChannelName = (channelNameExpr: string): {
-    channelProtocol: ChannelProtocol,
-    channelName: string,
-    enumChoices: string[],
-    value: type_IaValue,
-} | undefined => {
+export const parseIaChannelName = (channelNameExpr: string): type_iaChannelInfo | undefined => {
     const expression = channelNameExpr.trim();
     const protocolMatch = expression.match(/^(loc:\/\/|glb:\/\/)/);
     if (protocolMatch === null) {
@@ -382,7 +383,8 @@ export const parseIaChannelName = (channelNameExpr: string): {
         return undefined;
     }
 
-    const channelName = `${protocol}${channelNameBody}`;
+    // bare name: the protocol is returned separately in channelProtocol
+    const channelName = channelNameBody;
 
     try {
         if (enumChoicesExpr !== undefined) {

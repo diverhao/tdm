@@ -1,5 +1,5 @@
 import { DisplayWindowClient } from "./DisplayWindowClient";
-import { g_widgets1 } from "../../../rendererProcess/global/GlobalVariables";
+import { ChannelState, g_widgets1 } from "../../../rendererProcess/global/GlobalVariables";
 import { rendererWindowStatus, type_widget } from "../../../rendererProcess/global/Widgets";
 import { g_flushWidgets } from "../../../rendererProcess/helperWidgets/Root/Root";
 import { DataViewer } from "../../../rendererProcess/widgets/DataViewer/DataViewer";
@@ -29,7 +29,6 @@ import { SeqGraph } from "../../../rendererProcess/widgets/SeqGraph/SeqGraph";
 import { Image } from "../../../rendererProcess/widgets/Image/Image";
 import { IpcDispWinToMainProc, IpcMainProcToDispWin, isIpcDispWinToMainProcEventName, isIpcMainProcToDispWinEventName, isIpcMainWinToMainProcEventName, verifyIpcMainProcToDispWinEvent } from "../../../common/types/IpcEventArgType";
 import { Table } from "../../widgets/Table/Table";
-import { ChannelState } from "../../channel/CaChannel";
 
 
 /**
@@ -726,7 +725,7 @@ export class IpcManagerOnDisplayWindow {
     handleChannelDisconnected = (data: IpcMainProcToDispWin["channel-disconnected"]) => {
         const { channelName } = data;
         // todo: find CaChannel
-        caChannel.setChannelState(ChannelState.NOT_CONNECTED);
+        caChannel.setState(ChannelState.NOT_CONNECTED);
     }
 
     /**

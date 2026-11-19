@@ -6,7 +6,7 @@ import {
     CA_ALARM_STATUS,
     CA_ALARM_SEVRITY,
 } from "../../common/Epics";
-import { g_widgets1 } from "../global/GlobalVariables";
+import { ChannelState, g_widgets1 } from "../global/GlobalVariables";
 import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
 import { rendererWindowStatus } from "../global/Widgets";
 import * as GlobalMethods from "../../common/GlobalMethods";
@@ -14,13 +14,8 @@ import { Log } from "../../common/Log";
 import { EpicsDate } from "../../common/EpicsTime";
 import { type_dbr_value } from "epics-tca";
 import { g_flushWidgets } from "../helperWidgets/Root/Root";
+import type { ChannelsManager } from "./ChannelsManager";
 
-// severity cannot be used to determine if the channel is connected or not
-// CA_ALARM_SEVRITY.UDF may mean the channel is never processed
-export enum ChannelState {
-    NOT_CONNECTED,
-    CONNECTED
-}
 
 /**
  * Represents a CA channel on renderer window. <br>
@@ -35,7 +30,7 @@ export enum ChannelState {
  */
 export class CaChannel {
     private readonly _channelName: string = "";
-    private _channelState: ChannelState = ChannelState.NOT_CONNECTED;
+    private _state: ChannelState = ChannelState.NOT_CONNECTED;
 
     // meta data
     private _valueCount: number = 0;
@@ -44,6 +39,8 @@ export class CaChannel {
     private _accessRight: Channel_ACCESS_RIGHTS = Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
 
     private _widgetKeys: Set<string> = new Set();
+    // the ChannelsManager that created this channel and keeps it in its channels
+    private _channelsManager: ChannelsManager;
 
     // Common fields in a DBR data
     // there are many other fields depending on the value's type
@@ -65,9 +62,10 @@ export class CaChannel {
      *
      * @param channelName Fully expanded CA channel name.
      */
-    constructor(channelName: string, widgetKey: string) {
+    constructor(channelName: string, widgetKey: string, channelsManager: ChannelsManager) {
         this._channelName = channelName;
         this._widgetKeys.add(widgetKey);
+        this._channelsManager = channelsManager;
     }
 
 
@@ -93,7 +91,7 @@ export class CaChannel {
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
         const ipcManager = displayWindowClient.getIpcManager();
 
-        ipcManager.sendFromRendererProcess("tca-get",
+        ipcManager.sendFromRendererProcess("ca-get",
             {
                 channelName: this.getChannelName(),
                 ioTimeout: ioTimeout,
@@ -130,7 +128,7 @@ export class CaChannel {
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
         const ipcManager = displayWindowClient.getIpcManager();
 
-        ipcManager.sendFromRendererProcess("tca-get-meta",
+        ipcManager.sendFromRendererProcess("ca-get-meta",
             {
                 channelName: this.getChannelName(),
             }
@@ -144,7 +142,7 @@ export class CaChannel {
         this.setValueType(dataType);
         this.setAccessRight(accessRight);
 
-        this.setChannelState(ChannelState.CONNECTED);
+        this.setState(ChannelState.CONNECTED);
         const widgetKeys = this.getWidgetKeys();
         for (let key of widgetKeys) {
             g_widgets1.addToForceUpdateWidgets(key);
@@ -198,7 +196,7 @@ export class CaChannel {
                 .getRoot()
                 .getDisplayWindowClient()
                 .getIpcManager()
-                .sendFromRendererProcess("tca-put",
+                .sendFromRendererProcess("ca-put",
                     {
                         channelName: channelName,
                         dbrData: { value: value },
@@ -214,7 +212,7 @@ export class CaChannel {
     private parseInput = (dbrValueStr: string): type_dbr_value => {
 
         // Reject writes until the channel has completed its initial connection.
-        if (this.getChannelState() !== ChannelState.CONNECTED) {
+        if (this.getState() !== ChannelState.CONNECTED) {
             throw new Error("Failed to parse input value");
         }
 
@@ -334,14 +332,14 @@ export class CaChannel {
      * Monitor updates arrive asynchronously through the shared channel-data IPC
      * path and are merged into the local DBR cache by its handler.
      */
-    monitor = () => {
-        const windowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-        g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("tca-monitor",
-            {
-                channelName: this.getChannelName(),
-            }
-        );
-    };
+    // monitor = () => {
+    //     const windowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
+    //     g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("tca-monitor",
+    //         {
+    //             channelName: this.getChannelName(),
+    //         }
+    //     );
+    // };
 
     // --------------------- lifecycle ---------------------
 
@@ -350,54 +348,22 @@ export class CaChannel {
      *
      * The method removes the reverse channel reference from the affected widgets
      * and updates this channel's widget-key set. When no widgets remain, it marks
-     * the channel disconnected, removes it from the renderer registry, rejects
+     * the channel disconnected, removes it from the ChannelsManager's channels, rejects
      * outstanding renderer I/O, and asks the main process to release the channel
      * for this display window.
      *
      * @param widgetKey Widget to detach, or `undefined` to detach every widget and
      * fully release the renderer-side channel.
      */
-    destroy = (widgetKey: string | undefined) => {
-        // Collect the widgets whose reverse channel references must be removed.
-        let widgetKeys: string[] = [];
-        if (widgetKey === undefined) {
-            widgetKeys = [...this.getWidgetKeys()];
-        } else {
-            widgetKeys = [widgetKey];
-        }
-        for (let widgetKey of widgetKeys) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey);
-                if (widget instanceof BaseWidget) {
-                    const channelNames = widget.getChannelNames();
-                    let index = channelNames.indexOf(this.getChannelName());
-                    if (index > -1) {
-                        channelNames.splice(index, 1);
-                    }
-                }
-            } catch (e) {
-                Log.error(e);
-                // Continue cleaning up the remaining widgets.
-            }
-        }
-        // Update renderer-side ownership.
-        if (widgetKey === undefined) {
-            this.getWidgetKeys().clear();
-        } else {
-            this.getWidgetKeys().delete(widgetKey);
-        }
+    destroy = (widgetKey: string) => {
+        // unbind the widget 
+        this.getWidgetKeys().delete(widgetKey);
 
+        // Fully release the channel after its final widget unbound.
         if (this.getWidgetKeys().size === 0) {
-            // Fully release the channel after its final widget detaches.
-            this.setChannelState(ChannelState.NOT_CONNECTED);
-
-            delete g_widgets1.getTcaChannels()[this.getChannelName()];
-
-            g_widgets1.getReadWriteIos().rejectChannelIos(this);
-            const windowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("tca-destroy",
+            this.setState(ChannelState.NOT_CONNECTED);
+            g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("destroy-ca-channel",
                 {
-                    displayWindowId: windowId,
                     channelName: this.getChannelName()
                 }
             );
@@ -721,6 +687,13 @@ export class CaChannel {
     };
 
     /**
+     * Get the ChannelsManager that created this channel and keeps it in its channels.
+     */
+    getChannelsManager = (): ChannelsManager => {
+        return this._channelsManager;
+    };
+
+    /**
      * Return the channel's accumulated DBR data.
      *
      * The returned object is the live cache rather than a defensive copy.
@@ -735,8 +708,8 @@ export class CaChannel {
         return this._channelName;
     };
 
-    getChannelState = (): ChannelState => {
-        return this._channelState;
+    getState = (): ChannelState => {
+        return this._state;
     };
 
     getValueCount = (): number => {
@@ -752,13 +725,13 @@ export class CaChannel {
     };
 
     isConnected = () => {
-        return this.getChannelState() === ChannelState.CONNECTED;
+        return this.getState() === ChannelState.CONNECTED;
     }
 
     // ----------------------- setters and mutators ------------------------
 
-    setChannelState = (newChannelState: ChannelState): void => {
-        this._channelState = newChannelState;
+    setState = (newState: ChannelState): void => {
+        this._state = newState;
     };
 
     setValueCount = (newValueCount: number): void => {

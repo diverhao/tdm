@@ -69,9 +69,12 @@ import { EpicsDate } from "../../common/EpicsTime";
 import { defaultCanvasTdl, type_base_widget_tdl, type_widget_tdl, type_widget_type_name, widgetMinHeight, widgetMinWidth } from "../../common/types/type_widget_tdl";
 import { type_widgetTypeName } from "../global/Widgets";
 import { type_widget, WidgetCreator } from "./WidgetCreator";
+import { ChannelsManager } from "../channel/ChannelsManager";
 
 
 export class WidgetsManager {
+
+    private readonly _root: Root;
 
     // structural widgets: bottom up Canvas, GroupSelection2, and MouseSelectionRegion
     // the base widgets are between Canvas and GroupSelection2
@@ -85,7 +88,9 @@ export class WidgetsManager {
     // keys of the widgets waiting to be redrawn on the next flush; see "redraw marks" below
     private _widgetsToRedraw: Set<string> = new Set();
 
-    constructor() { }
+    constructor(root: Root) { 
+        this._root = root;
+    }
 
     createWidget = (widgetTdl: type_widget_tdl, flush: boolean): type_widget => {
 
@@ -114,58 +119,55 @@ export class WidgetsManager {
     }
 
     /**
-     * Remove a widget from this display window via the widget key. If the widget key does not match
-     * any widget key in the display window, do nothing <br>
-     * (1) deselect all widgets, so that this widget is migrated from GroupSelection2 to g_widgets <br>
-     * (2) let this widget to be flushed <br>
-     * (3) remove TcaChannels associated with this widget <br>
-     * (4) delete the entry in this._widgets <br>
-     * (5) delete the entry in GroupSelection2, the widget might in there too <br>
-     * (6) update sidebar <br>
-     * @param {string} widgetKey The widgetKey that will be removed
-     * @param {boolean} deselectAllWidgets If we want to deselect all widgets during this process. Set to false when we remove MouseSelectionRegion
-     * @param {boolean} doFlush If we want to flush the widgets
-     * @returns {void}
+     * Remove a base widget from this display, whether it is selected or not.
+     * 
+     * This only happens when the display is in editing mode.
+     *
+     * Does nothing if `widgetKey` is not a base widget: Canvas and GroupSelection2
+     * are never removed, and MouseSelectionRegion has its own
+     * {@link removeMouseSelectionRegion}.
+     *
+     * (1) widget-specific cleanup: a Group releases its child widgets
+     * (2) if the widget is selected, take it out of the selection; the other
+     *     selected widgets stay selected
+     * (3) release its channels
+     * (4) remove it from the base widgets
+     * (5) update the sidebar, then flush if asked
+     *
+     * @param widgetKey the widget's key
+     * @param flush whether to flush right away
      */
     removeBaseWidget = (widgetKey: string, flush: boolean): void => {
-        if (!this.hasWidget(widgetKey)) {
-            return;
-        }
-
-        // (0) special case: Group widget
-        if (widgetKey.includes("Group_")) {
-            try {
-                const widget = this.getWidget(widgetKey, true);
-                if (widget instanceof Group) {
-                    widget.removeThisWidget();
-                }
-            } catch (e) {
-                Log.error(e);
-            }
-        }
-
-        // (0.5) remove all intervals and timeouts
-
-        // (1)
-        this.deselectAllWidgets(false);
-        // (2)
-        this.markForRedraw(widgetKey);
-        // (3)
-        // disconnect channels
         const widget = this.getWidget(widgetKey, true);
-        if (widget instanceof BaseWidget) {
-            const tcaChannelNames = widget.getChannelNames();
-            for (const tcaChannelName of tcaChannelNames) {
-                this.removeTcaChannel(tcaChannelName, widgetKey);
-            }
+        if (!(widget instanceof BaseWidget)) {
+            return;   // not a base widget: Canvas, GroupSelection2, MouseSelectionRegion, or unknown
         }
-        // (4)
+        // (1) widget-specific cleanup: a Group releases its child widgets
+        if (widget instanceof Group) {
+            widget.removeThisWidget();
+        }
+        // (2) if selected, take it out of the selection; only the selection box changes
+        const groupSelection2 = this.getGroupSelection2Widget();
+        if (groupSelection2.getWidgets().delete(widgetKey)) {
+            this.markForRedraw(groupSelection2.getWidgetKey());
+        }
+        // (3) release its channels; skip any channel that is not open
+        const channelNames = widget.getChannelNames();
+        for (const channelName of channelNames) {
+            const channelsManager: ChannelsManager = this._root.getChannelsManager();
+            // notify the main process, and remove the widget key from this channel
+            channelsManager.destroyChannel(channelName, widgetKey);
+            // base widget removes this channel name from its channel names
+            widget.removeChannelName(channelName);
+        }
+
+        // (4) remove it
         this._baseWidgets.delete(widgetKey);
-        // (5)
-        const groupSelection2Widget = this.getGroupSelection2Widget();
-        groupSelection2Widget.getWidgets().delete(widgetKey);
-        // (6)
-        g_widgets1.updateSidebar(flush);
+        // (5) update the sidebar, then flush if asked
+        g_widgets1.updateSidebar(false);
+        if (flush && g_flushWidgets !== undefined) {
+            g_flushWidgets();
+        }
     };
 
     /**
@@ -215,31 +217,7 @@ export class WidgetsManager {
         g_widgets1.updateSidebar(false);
         this.markForRedraw("GroupSelection2");
         // (3) flush now if asked
-        if (flush) {
-            g_flushWidgets();
-        }
-    };
-
-    /**
-     * Remove all widgets, including Canvas, GroupSelection2 and MouseSelectionRegion. Basically empty the Widget._widgets map. Used when we load/reload the tdl file. <br>
-     * (1) deselect all widgets, and flush <br>
-     * (2) add everyone, including Canvas, GroupSelection2, and others, to forceUpdateWidgets() <br>
-     * (3) clear this._widgets <br>
-     * (4) flush <br>
-     */
-    removeAllWidgetsHard = (doFlush: boolean) => {
-        // (1)
-        this.deselectAllWidgets(true);
-        // (2)
-        const widgetKeys = this.getWidgets().keys();
-        for (let widgetKey of widgetKeys) {
-            // do not add
-            // this.addToForceUpdateWidgets(widgetKey);
-        }
-        // (3)
-        this.getWidgets().clear();
-        // (4)
-        if (doFlush) {
+        if (flush && g_flushWidgets !== undefined) {
             g_flushWidgets();
         }
     };

@@ -1,7 +1,9 @@
-import { parseIaChannelName, type_IaValue, verifyChannelName } from "../../common/Epics";
+import { CA_ALARM_SEVRITY, CA_ALARM_STATUS, Channel_ACCESS_RIGHTS, parseIaChannelName, type_IaValue, verifyChannelName } from "../../common/Epics";
 import { EpicsDate } from "../../common/EpicsTime";
+import type { type_iaChannelInfo } from "../../common/GlobalVariables";
 import { Log } from "../../common/Log";
-import { g_widgets1 } from "../global/GlobalVariables";
+import { ChannelState, g_widgets1 } from "../global/GlobalVariables";
+import { ChannelsManager } from "./ChannelsManager";
 
 
 /**
@@ -47,18 +49,18 @@ export abstract class IaChannel {
     private _enumChoices: string[] = []; // enum type
     private _timeStamp: EpicsDate = EpicsDate.fromEpicsTimeMs(0);
     private _widgetKeys: Set<string> = new Set();
+    private _state: ChannelState = ChannelState.NOT_CONNECTED;
+    private _channelsManager: ChannelsManager;
 
-    constructor(channelInfo: {
-        channelName: string;
-        enumChoices: string[];
-        value: type_IaValue;
-    },
-        widgetKey: string
+    constructor(channelInfo: type_iaChannelInfo,
+        widgetKey: string,
+        channelsManager: ChannelsManager,
     ) {
         this._channelName = channelInfo.channelName;
         this._enumChoices = channelInfo.enumChoices;
         this._value = channelInfo.value;
         this._widgetKeys.add(widgetKey);
+        this._channelsManager = channelsManager;
     }
 
     // --------------------- GET and PUT ---------------------------------
@@ -66,6 +68,7 @@ export abstract class IaChannel {
     abstract getMeta(): void;
     abstract get(ioTimeout: number): void;
     abstract put(valueStr: string): void;
+    abstract destroy(widgetKey: string): void;
 
     /**
      * Cache a GET (or monitor) result from the main process and mark every widget
@@ -85,6 +88,8 @@ export abstract class IaChannel {
         this.setTimeStamp(EpicsDate.fromEpicsTimeMs(secondsSinceEpoch * 1000 + nanoSeconds / 1000000));
         this.setValue(value);
         this.setEnumChoices(enumChoices);
+        // the main process has answered, so the channel is live
+        this.setState(ChannelState.CONNECTED);
         for (const widgetKey of this.getWidgetKeys()) {
             g_widgets1.addToForceUpdateWidgets(widgetKey);
         }
@@ -227,6 +232,141 @@ export abstract class IaChannel {
         return this._channelName;
     }
 
+    // ------------- CA/PVA-compatible getters ----------------
+    // CaChannel and PvaChannel have these getters too, so a widget can call
+    // them on any channel. An IA channel has no alarm, units, limits or server,
+    // so those return "none" values that make the widget fall back to its own
+    // settings. Editing-mode behavior matches CaChannel.
+
+    /**
+     * The value to show in a widget.
+     *
+     * - Editing mode, or no reply from the main process yet: the channel name.
+     * - Enum channel and `raw` is `false`: the choice string, e.g. `"ON"`.
+     *   If the index has no choice, the index itself.
+     * - Otherwise: the stored value.
+     *
+     * @param raw `true` to get an enum's index instead of its choice string
+     */
+    getValueForDisplay = (raw: boolean = false): type_IaValue => {
+        if (!this.isConnected()) {
+            return this.getChannelName();
+        }
+        const value = this.getValue();
+        if (raw === false && this.isEnumType() && typeof value === "number") {
+            const choice = this.getEnumChoices()[value];
+            if (choice !== undefined) {
+                return choice;
+            }
+        }
+        return value;
+    };
+
+    /** Always `NO_ALARM`: an IA channel has no alarm. */
+    getSeverity = (): CA_ALARM_SEVRITY => {
+        return CA_ALARM_SEVRITY.NO_ALARM;
+    };
+
+    /** Always `"NO_ALARM"`. */
+    getSeverityStr = (): string => {
+        return CA_ALARM_SEVRITY[this.getSeverity()];
+    };
+
+    /** Always `NO_ALARM`: an IA channel has no alarm. */
+    getStatus = (): CA_ALARM_STATUS => {
+        return CA_ALARM_STATUS.NO_ALARM;
+    };
+
+    /** Always `"NO_ALARM"`. */
+    getStatusStr = (): string => {
+        return CA_ALARM_STATUS[this.getStatus()];
+    };
+
+    /** Always `""`: an IA channel has no units. */
+    getUnit = (): string => {
+        return "";
+    };
+
+    /** Always `undefined`: the widget uses its own precision. */
+    getPrecision = (): number | undefined => {
+        return undefined;
+    };
+
+    // The 8 limit getters: always `undefined`, so the widget uses its own range.
+
+    getUpperDisplayLimit = (): number | undefined => {
+        return undefined;
+    };
+
+    getLowerDisplayLimit = (): number | undefined => {
+        return undefined;
+    };
+
+    getUpperWarningLimit = (): number | undefined => {
+        return undefined;
+    };
+
+    getLowerWarningLimit = (): number | undefined => {
+        return undefined;
+    };
+
+    getUpperCtrlLimit = (): number | undefined => {
+        return undefined;
+    };
+
+    getLowerCtrlLimit = (): number | undefined => {
+        return undefined;
+    };
+
+    getUpperAlarmLimit = (): number | undefined => {
+        return undefined;
+    };
+
+    getLowerAlarmLimit = (): number | undefined => {
+        return undefined;
+    };
+
+    /**
+     * Whether a widget may write this channel.
+     *
+     * - Editing mode: `NOT_AVAILABLE`
+     * - The profile's "Disable PUT" is on: `READ_ONLY`
+     * - Otherwise: `READ_WRITE`
+     *
+     * Same rules as CaChannel; an IA channel itself never restricts writing.
+     */
+    getAccessRight = (): Channel_ACCESS_RIGHTS => {
+        if (g_widgets1.isEditing()) {
+            return Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
+        }
+        if (g_widgets1.getRoot().getDisplayWindowClient().allowPut() === false) {
+            return Channel_ACCESS_RIGHTS.READ_ONLY;
+        }
+        return Channel_ACCESS_RIGHTS.READ_WRITE;
+    };
+
+    getAccessRightStr = (): string => {
+        return Channel_ACCESS_RIGHTS[this.getAccessRight()];
+    };
+
+    /** Always `""`: an IA channel has no server. */
+    getServerAddr = (): string => {
+        return "";
+    };
+
+    /** Whether the channel has enum choices. */
+    isEnumType = (): boolean => {
+        return this.getEnumChoices().length > 0;
+    };
+
+    /** Number of enum choices; `0` in editing mode, like CaChannel. */
+    getNumerOfStringsUsed = (): number => {
+        if (g_widgets1.isEditing()) {
+            return 0;
+        }
+        return this.getEnumChoices().length;
+    };
+
     // -------------------- widgets ----------------
 
     addWidgetKey = (widgetKey: string) => {
@@ -244,5 +384,26 @@ export abstract class IaChannel {
     getWidgetKeys = (): Set<string> => {
         return this._widgetKeys;
     };
+
+    getState = () => {
+        return this._state;
+    }
+
+    setState = (newState: ChannelState) => {
+        this._state = newState;
+    }
+
+    /**
+     * Whether the channel's state is `ChannelState.CONNECTED`.
+     *
+     * Same as CaChannel's and PvaChannel's `isConnected()`.
+     */
+    isConnected = (): boolean => {
+        return this.getState() === ChannelState.CONNECTED;
+    }
+
+    getChannelsManager = () => {
+        return this._channelsManager;
+    }
 
 }

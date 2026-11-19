@@ -10,20 +10,15 @@ import {
     PVA_ALARM_SEVRITY,
     PVA_ALARM_STATUS,
 } from "../../common/Epics";
-import { g_widgets1 } from "../global/GlobalVariables";
+import { ChannelState, g_widgets1 } from "../global/GlobalVariables";
 import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
 import { rendererWindowStatus } from "../global/Widgets";
 import * as GlobalMethods from "../../common/GlobalMethods";
 import { Log } from "../../common/Log";
 import { EpicsDate } from "../../common/EpicsTime";
 import { g_flushWidgets } from "../helperWidgets/Root/Root";
+import type { ChannelsManager } from "./ChannelsManager";
 
-// severity cannot be used to determine if the channel is connected or not
-// CA_ALARM_SEVRITY.UDF may mean the channel is never processed
-export enum ChannelState {
-    NOT_CONNECTED,
-    CONNECTED
-}
 
 export enum NtType {
     NTScalar,
@@ -102,13 +97,15 @@ export enum NtType {
  */
 export class PvaChannel {
     private readonly _channelName: string = "";
-    private _channelState: ChannelState = ChannelState.NOT_CONNECTED;
+    private _state: ChannelState = ChannelState.NOT_CONNECTED;
 
     // they are not in pva
     private _serverAddr: string = "";
     private _accessRight: Channel_ACCESS_RIGHTS = Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
 
     private _widgetKeys: Set<string> = new Set();
+    // the ChannelsManager that created this channel and keeps it in its channels
+    private _channelsManager: ChannelsManager;
 
     // pv access
     private _pvaType: any = {}; // full pva type
@@ -127,15 +124,14 @@ export class PvaChannel {
     /**
      * Create a renderer-side representation of a Channel Access channel.
      *
-     * The name is assumed to have already been expanded and validated. Accepted
-     * forms include `ABC:DEF`, `ABC:DEF.RVAL`, and the corresponding `ca://`
-     * forms.
+     * the name must be in normalized form, such as pva://ABC
      *
      * @param channelName Fully expanded CA channel name.
      */
-    constructor(channelName: string, widgetKey: string) {
+    constructor(channelName: string, widgetKey: string, channelsManager: ChannelsManager) {
         this._channelName = channelName;
         this._widgetKeys.add(widgetKey);
+        this._channelsManager = channelsManager;
 
         // pv request string
         const channelNameArray = channelName.replace("pva://", "").split("/");
@@ -250,7 +246,7 @@ export class PvaChannel {
         this.setValuePvRequest(valuePvRequest);
 
 
-        this.setChannelState(ChannelState.CONNECTED);
+        this.setState(ChannelState.CONNECTED);
         const widgetKeys = this.getWidgetKeys();
         for (let key of widgetKeys) {
             g_widgets1.addToForceUpdateWidgets(key);
@@ -315,7 +311,7 @@ export class PvaChannel {
     private parseInput = (pvaValueStr: string): type_pva_value => {
 
         // Reject writes until the channel has completed its initial connection.
-        if (this.getChannelState() !== ChannelState.CONNECTED) {
+        if (this.getState() !== ChannelState.CONNECTED) {
             throw new Error("Failed to parse input value");
         }
 
@@ -683,13 +679,13 @@ export class PvaChannel {
         }
     }
 
-    monitor = () => {
-        g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("pva-monitor",
-            {
-                channelName: this.getChannelName()
-            }
-        );
-    };
+    // monitor = () => {
+    //     g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("pva-monitor",
+    //         {
+    //             channelName: this.getChannelName()
+    //         }
+    //     );
+    // };
 
     // ----------------- pva type and data ------------------
 
@@ -789,60 +785,27 @@ export class PvaChannel {
      *
      * The method removes the reverse channel reference from the affected widgets
      * and updates this channel's widget-key set. When no widgets remain, it marks
-     * the channel disconnected, removes it from the renderer registry, rejects
+     * the channel disconnected, removes it from the ChannelsManager's channels, rejects
      * outstanding renderer I/O, and asks the main process to release the channel
      * for this display window.
      *
      * @param widgetKey Widget to detach, or `undefined` to detach every widget and
      * fully release the renderer-side channel.
      */
-    destroy = (widgetKey: string | undefined) => {
-        // Collect the widgets whose reverse channel references must be removed.
-        let widgetKeys: string[] = [];
-        if (widgetKey === undefined) {
-            widgetKeys = [...this.getWidgetKeys()];
-        } else {
-            widgetKeys = [widgetKey];
-        }
-        for (let widgetKey of widgetKeys) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey);
-                if (widget instanceof BaseWidget) {
-                    const channelNames = widget.getChannelNames();
-                    let index = channelNames.indexOf(this.getChannelName());
-                    if (index > -1) {
-                        channelNames.splice(index, 1);
-                    }
-                }
-            } catch (e) {
-                Log.error(e);
-                // Continue cleaning up the remaining widgets.
-            }
-        }
-        // Update renderer-side ownership.
-        if (widgetKey === undefined) {
-            this.getWidgetKeys().clear();
-        } else {
-            this.getWidgetKeys().delete(widgetKey);
-        }
+    destroy = (widgetKey: string) => {
+        // unbind the widget 
+        this.getWidgetKeys().delete(widgetKey);
 
+        // Fully release the channel after its final widget unbound.
         if (this.getWidgetKeys().size === 0) {
-            // Fully release the channel after its final widget detaches.
-            this.setChannelState(ChannelState.NOT_CONNECTED);
-
-            delete g_widgets1.getTcaChannels()[this.getChannelName()];
-
-            // g_widgets1.getReadWriteIos().rejectChannelIos(this);
-            const windowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("tca-destroy",
+            this.setState(ChannelState.NOT_CONNECTED);
+            g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("destroy-pva-channel",
                 {
-                    displayWindowId: windowId,
                     channelName: this.getChannelName()
                 }
             );
         }
     };
-
     // ----------------------- getters ------------------------
 
     // Display metadata is initialized from DBR_GR data and subsequently updated by
@@ -1168,6 +1131,110 @@ export class PvaChannel {
         }
     };
 
+    // ------------- valueAlarm severities and hysteresis ----------------
+    // From the normative-type `valueAlarm` structure. An IOC's PVA server
+    // (QSRV) leaves these fields at 0; only other PVA servers fill them.
+
+    /**
+     * Severity raised when the value goes below the lower alarm limit
+     * (`valueAlarm.lowAlarmSeverity`).
+     *
+     * @returns the severity; `NO_ALARM` while editing or when the field is missing
+     */
+    getLowerAlarmSeverity = (): PVA_ALARM_SEVRITY => {
+        return this.getLimitSeverity("valueAlarm.lowAlarmSeverity");
+    };
+
+    /**
+     * Severity raised when the value goes above the upper alarm limit
+     * (`valueAlarm.highAlarmSeverity`).
+     *
+     * @returns the severity; `NO_ALARM` while editing or when the field is missing
+     */
+    getUpperAlarmSeverity = (): PVA_ALARM_SEVRITY => {
+        return this.getLimitSeverity("valueAlarm.highAlarmSeverity");
+    };
+
+    /**
+     * Severity raised when the value goes below the lower warning limit
+     * (`valueAlarm.lowWarningSeverity`).
+     *
+     * @returns the severity; `NO_ALARM` while editing or when the field is missing
+     */
+    getLowerWarningSeverity = (): PVA_ALARM_SEVRITY => {
+        return this.getLimitSeverity("valueAlarm.lowWarningSeverity");
+    };
+
+    /**
+     * Severity raised when the value goes above the upper warning limit
+     * (`valueAlarm.highWarningSeverity`).
+     *
+     * @returns the severity; `NO_ALARM` while editing or when the field is missing
+     */
+    getUpperWarningSeverity = (): PVA_ALARM_SEVRITY => {
+        return this.getLimitSeverity("valueAlarm.highWarningSeverity");
+    };
+
+    /**
+     * Read one of the four `valueAlarm` severity fields.
+     *
+     * - Editing mode, or the field is missing: `NO_ALARM`
+     * - 0 to 3: the matching severity
+     * - Any other number: `UNDEFINED`, as in {@link getSeverity}
+     *
+     * @param fieldPath e.g. `valueAlarm.lowAlarmSeverity`
+     */
+    private getLimitSeverity = (fieldPath: string): PVA_ALARM_SEVRITY => {
+        if (g_widgets1.isEditing()) {
+            return PVA_ALARM_SEVRITY.NO_ALARM;
+        }
+        const severityNum = this.getPvaFieldData(fieldPath);
+        if (typeof severityNum !== "number") {
+            return PVA_ALARM_SEVRITY.NO_ALARM;
+        }
+        if (Number.isInteger(severityNum) && severityNum >= 0 && severityNum <= 3) {
+            return severityNum as PVA_ALARM_SEVRITY;
+        }
+        return PVA_ALARM_SEVRITY.UNDEFINED;
+    };
+
+    /**
+     * Alarm dead band (`valueAlarm.hysteresis`): once a limit alarm is raised,
+     * it clears only after the value moves back past the limit by more than this.
+     *
+     * @returns the hysteresis; `0` while editing or when the field is missing
+     */
+    getHysteresis = (): number => {
+        if (g_widgets1.isEditing()) {
+            return 0;
+        }
+        const hysteresis = this.getPvaFieldData("valueAlarm.hysteresis");
+        if (typeof hysteresis === "number") {
+            return hysteresis;
+        } else {
+            return 0;
+        }
+    };
+
+    /**
+     * The timestamp's user tag (`timeStamp.userTag`): an integer the server
+     * can attach to each update. An IOC fills it from the record's time-stamp
+     * tag (UTAG).
+     *
+     * @returns the tag; `0` while editing or when the field is missing
+     */
+    getTimeStampUserTag = (): number => {
+        if (g_widgets1.isEditing()) {
+            return 0;
+        }
+        const userTag = this.getPvaFieldData("timeStamp.userTag");
+        if (typeof userTag === "number") {
+            return userTag;
+        } else {
+            return 0;
+        }
+    };
+
     /**
      * Return the cached Channel Access timestamp as an {@link EpicsDate}.
      *
@@ -1252,12 +1319,19 @@ export class PvaChannel {
         return this._widgetKeys;
     };
 
+    /**
+     * Get the ChannelsManager that created this channel and keeps it in its channels.
+     */
+    getChannelsManager = (): ChannelsManager => {
+        return this._channelsManager;
+    };
+
     getChannelName = (): string => {
         return this._channelName;
     };
 
-    getChannelState = (): ChannelState => {
-        return this._channelState;
+    getState = (): ChannelState => {
+        return this._state;
     };
 
     getNtType = (): NtType => {
@@ -1272,13 +1346,13 @@ export class PvaChannel {
 
 
     isConnected = () => {
-        return this.getChannelState() === ChannelState.CONNECTED;
+        return this.getState() === ChannelState.CONNECTED;
     }
 
     // ----------------------- setters and mutators ------------------------
 
-    setChannelState = (newChannelState: ChannelState): void => {
-        this._channelState = newChannelState;
+    setState = (newState: ChannelState): void => {
+        this._state = newState;
     };
 
     setNtType = (newNtType: NtType): void => {

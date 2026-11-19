@@ -190,3 +190,11 @@ export const mainWindowBackgroundStyle = {
     backgroundRepeat: "no-repeat",
     animation: "tdm-startup-background-drift 2s ease-in-out infinite alternate",
 }
+
+
+// severity cannot be used to determine if the channel is connected or not
+// CA_ALARM_SEVRITY.UDF may mean the channel is never processed
+export enum ChannelState {
+    NOT_CONNECTED,
+    CONNECTED
+}
