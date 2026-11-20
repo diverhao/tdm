@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--Saved on 2026-04-22 00:07:11 by 1h7-->
+<display version="2.0.0">
+  <!--String 'Name'-->
+  <name></name>
+  <!--Class 'Class'-->
+  <class>DEFAULT</class>
+  <!--Macros 'Macros'-->
+  <macros>
+  </macros>
+  <!--Integer 'X Position'-->
+  <x>0</x>
+  <!--Integer 'Y Position'-->
+  <y>0</y>
+  <!--Integer 'Width'-->
+  <width>800</width>
+  <!--Integer 'Height'-->
+  <height>600</height>
+  <!--Color 'Background Color'-->
+  <background_color>
+    <color name="Background" red="255" green="255" blue="255">
+    </color>
+  </background_color>
+  <!--Actions 'Actions'-->
+  <actions>
+  </actions>
+  <!--Rules 'Rules'-->
+  <rules>
+  </rules>
+  <!--Scripts 'Scripts'-->
+  <scripts>
+  </scripts>
+  <!--Boolean 'Grid Visible'-->
+  <grid_visible>true</grid_visible>
+  <!--Color 'Grid Color'-->
+  <grid_color>
+    <color name="Grid" red="128" green="128" blue="128">
+    </color>
+  </grid_color>
+  <!--Integer 'Horizontal Grid Step Size'-->
+  <grid_step_x>10</grid_step_x>
+  <!--Integer 'Vertical Grid Step Size'-->
+  <grid_step_y>10</grid_step_y>
+  <!--MONITOR 'LED'-->
+  <widget type="led" version="2.0.0">
+    <!--String 'Name'-->
+    <name></name>
+    <!--Class 'Class'-->
+    <class>DEFAULT</class>
+    <!--PVName 'PV Name'-->
+    <pv_name></pv_name>
+    <!--Integer 'Bit'-->
+    <bit>-1</bit>
+    <!--Integer 'X Position'-->
+    <x>0</x>
+    <!--Integer 'Y Position'-->
+    <y>0</y>
+    <!--Integer 'Width'-->
+    <width>20</width>
+    <!--Integer 'Height'-->
+    <height>20</height>
+    <!--Boolean 'Visible'-->
+    <visible>true</visible>
+    <!--String ''Off' Label'-->
+    <off_label></off_label>
+    <!--Color ''Off' Color'-->
+    <off_color>
+      <color name="Off" red="60" green="100" blue="60">
+      </color>
+    </off_color>
+    <!--String ''On' Label'-->
+    <on_label></on_label>
+    <!--Color ''On' Color'-->
+    <on_color>
+      <color name="On" red="0" green="255" blue="0">
+      </color>
+    </on_color>
+    <!--Font 'Font'-->
+    <font>
+      <font name="Default" family="Liberation Sans" style="REGULAR" size="14.0">
+      </font>
+    </font>
+    <!--Color 'Foreground Color'-->
+    <foreground_color>
+      <color name="Text" red="0" green="0" blue="0">
+      </color>
+    </foreground_color>
+    <!--Color 'Line Color'-->
+    <line_color>
+      <color red="50" green="50" blue="50" alpha="178">
+      </color>
+    </line_color>
+    <!--Boolean 'Square'-->
+    <square>false</square>
+    <!--Boolean 'Labels from PV'-->
+    <labels_from_pv>false</labels_from_pv>
+    <!--Actions 'Actions'-->
+    <actions>
+    </actions>
+    <!--Rules 'Rules'-->
+    <rules>
+    </rules>
+    <!--Scripts 'Scripts'-->
+    <scripts>
+    </scripts>
+    <!--String 'Tool tip'-->
+    <tooltip>$(pv_name)
+$(pv_value)</tooltip>
+    <!--Boolean 'Alarm Border'-->
+    <border_alarm_sensitive>true</border_alarm_sensitive>
+  </widget>
+</display>

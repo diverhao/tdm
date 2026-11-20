@@ -1,5 +1,4 @@
 import { parseIaChannelName, verifyChannelName } from "../../common/Epics";
-import { g_widgets1 } from "../global/GlobalVariables";
 import { Canvas } from "../helperWidgets/Canvas/Canvas";
 import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
 import { CaChannel } from "./CaChannel";
@@ -9,6 +8,8 @@ import { GlbChannel } from "./GlbChannel";
 import { PvaChannel } from "./PvaChannel";
 import { ChannelProtocol } from "../../common/Epics";
 import { Root } from "../helperWidgets/Root/Root";
+import { ChannelPropertyGetters } from "./ChannelPropertyGetters";
+import { ChannelCreator } from "./ChannelCreator";
 
 /**
  * Part of g_widgets1
@@ -28,168 +29,438 @@ export class ChannelsManager {
     private _channels: Map<string, CaChannel | PvaChannel | LocChannel | GlbChannel> = new Map();
 
 
-
     private readonly _root: Root;
+    private readonly _channelPropertyGetters: ChannelPropertyGetters;
+    private readonly _channelCreator: ChannelCreator;
 
     constructor(root: Root) {
         this._root = root;
+        this._channelPropertyGetters = new ChannelPropertyGetters(this);
+        this._channelCreator = new ChannelCreator(this);
     }
 
+    // ---------- wrapper channel creation and destruction ------------
+
     /**
-     * Get or create the channel object for a channel name written in a widget.
-     * 
-     * A channel can only be created via a widget.
+     * Get or create a channel for a widget and register the widget as a user.
      *
-     * 1. Apply the Canvas macros to `channelName` and trim it.
-     * 2. Find the protocol with {@link getProtocol}.
-     * 3. Hand off to {@link createCaChannel}, {@link createPvaChannel},
-     *    {@link createLocChannel} or {@link createGlbChannel}. Each one validates
-     *    the name, then returns the existing channel if there is one, or creates a new channel with `widgetKey` attached.
-     *
-     * This only creates the channel object in this renderer. Nothing is sent to
-     * the main process and no connection is made until the channel's `getMeta()`,
-     * `get()` or `monitor()` is called.
-     *
-     * @param channelName channel name as written in the widget, before macro
-     * expansion, e.g. `ABC`, `pva://ABC`, `loc://${SYS}:ABC = 3`
-     * @param widgetKey key of the widget that uses this channel
-     * @returns the channel, or `undefined` if the name is invalid or the Canvas
-     * widget is not found
+     * @see ChannelCreator.createChannel
      */
-    createChannel = (channelName: string, widgetKey: string): CaChannel | PvaChannel | IaChannel | undefined => {
-        // apply macros
-        const canvas = g_widgets1.getWidget("Canvas");
-        if (!(canvas instanceof Canvas)) {
-            return undefined;
-        }
-        const macros = canvas.getAllMacros();
-        channelName = macros.apply(channelName).trimStart().trimEnd(); // macros applied
-
-        // determine protocol
-        const protocol = this.getProtocol(channelName)
-
-
-        // create different channel objects
-        if (protocol === ChannelProtocol.CA) {
-            return this.createCaChannel(channelName, widgetKey);
-        } else if (protocol === ChannelProtocol.PVA) {
-            return this.createPvaChannel(channelName, widgetKey);
-        } else if (protocol === ChannelProtocol.LOC) {
-            return this.createLocChannel(channelName, widgetKey);
-        } else if (protocol === ChannelProtocol.GLB) {
-            return this.createGlbChannel(channelName, widgetKey);
-        } else {
-            return undefined;
-        }
+    createChannel = (channelName: string, widgetKey: string) => {
+        return this.getChannelCreator().createChannel(channelName, widgetKey);
     };
 
-    createCaChannel = (channelName: string, widgetKey: string) => {
-        // verify if channel name is legitimate
-        channelName = channelName.replaceAll("ca://", "");
-        if (verifyChannelName(channelName)) {
-            // if there is already such a channel, add this widgetKey
-            let channel = this.getChannel("ca://" + channelName);
-            if (channel !== undefined) {
-                channel.addWidgetKey(widgetKey)
-                return channel;
-            }
-            channel = new CaChannel(channelName, widgetKey, this)
-            this.getChannels().set(channelName, channel);
-            return channel;
-        } else {
-            return undefined;
-        }
-    }
-
-    createPvaChannel = (channelName: string, widgetKey: string) => {
-        // verify if channel name is legitimate
-        channelName = channelName.replaceAll("pva://", "");
-        if (verifyChannelName(channelName)) {
-            // if there is already such a channel
-            let channel = this.getChannel("pva://" + channelName);
-            if (channel !== undefined) {
-                channel.addWidgetKey(widgetKey)
-                return channel;
-            }
-            channel = new PvaChannel(channelName, widgetKey, this)
-            this.getChannels().set(channelName, channel);
-            return channel;
-        } else {
-            return undefined;
-        }
-    }
-
-    createLocChannel = (channelName: string, widgetKey: string) => {
-        // parse and verify channel name
-        const channelInfo = parseIaChannelName(channelName);
-        if (channelInfo === undefined || channelInfo.channelProtocol !== ChannelProtocol.LOC) {
-            return undefined;
-        }
-        // normalized name, e.g. loc://ABC (see getChannels)
-        const normalizedChannelName = "loc://" + channelInfo.channelName;
-        // if there is already such a channel
-        let channel = this.getChannel(normalizedChannelName);
-        if (channel !== undefined) {
-            channel.addWidgetKey(widgetKey)
-            return channel;
-        }
-        channel = new LocChannel(channelInfo, widgetKey, this);
-        this.getChannels().set(normalizedChannelName, channel);
-        return channel;
-    }
-
-    createGlbChannel = (channelName: string, widgetKey: string) => {
-        // parse and verify channel name
-        const channelInfo = parseIaChannelName(channelName);
-        if (channelInfo === undefined || channelInfo.channelProtocol !== ChannelProtocol.GLB) {
-            return undefined;
-        }
-        // normalized name, e.g. glb://ABC (see getChannels)
-        const normalizedChannelName = "glb://" + channelInfo.channelName;
-        // if there is already such a channel
-        let channel = this.getChannel(normalizedChannelName);
-        if (channel !== undefined) {
-            channel.addWidgetKey(widgetKey)
-            return channel;
-        }
-        channel = new GlbChannel(channelInfo, widgetKey, this);
-        this.getChannels().set(normalizedChannelName, channel);
-        return channel;
-
-    }
-
-
     /**
-     * Release a widget's use of a channel.
+     * Release a widget's use of a channel and remove it when no users remain.
      *
-     * (1) Tell the channel that this widget no longer uses it
-     *     (`channel.destroy(widgetKey)`). If it was the channel's last widget,
-     *     the channel disconnects and asks the main process to release it.
-     * (2) Remove the channel from this manager's channels.
-     *
-     * A channel that does not exist is skipped quietly.
-     *
-     * Creating and destroying a channel must always be started by a widget.
-     *
-     * @param channelName normalized channel name (see {@link getChannels}),
-     * e.g. `ca://ABC` or `loc://ABC`. It is used as-is; there is no name check.
-     * @param widgetKey key of the widget that no longer uses the channel
+     * @see ChannelCreator.destroyChannel
      */
     destroyChannel = (channelName: string, widgetKey: string) => {
-        let channel = this.getChannel(channelName);
-
-        if (channel !== undefined) {
-            // unbind the widget and notify the main process to destroy the channel if no widget is bound to this channel
-            channel.destroy(widgetKey);
-            if (channel.getWidgetKeys().size === 0) {
-                this.getChannels().delete(channelName);
-            }
-        }
+        return this.getChannelCreator().destroyChannel(channelName, widgetKey);
     };
 
+    // ---------- wrapper channel property getters ------------
 
+    /**
+     * Return the channel's access rights, or `undefined` if the channel is missing.
+     *
+     * @see ChannelPropertyGetters.getAccessRight
+     */
+    getAccessRight = (channelName: string) => {
+        return this.getChannelPropertyGetters().getAccessRight(channelName);
+    };
+
+    /**
+     * Return the display value, using enum indices instead of labels when `raw` is true.
+     *
+     * @see ChannelPropertyGetters.getValueForDisplay
+     */
+    getValueForDisplay = (channelName: string, raw: boolean = false) => {
+        return this.getChannelPropertyGetters().getValueForDisplay(channelName, raw);
+    };
+
+    /**
+     * Return the channel's alarm severity, or `undefined` if the channel is missing.
+     *
+     * @see ChannelPropertyGetters.getSeverity
+     */
+    getSeverity = (channelName: string) => {
+        return this.getChannelPropertyGetters().getSeverity(channelName);
+    };
+
+    /**
+     * Return the channel's alarm severity label.
+     *
+     * @see ChannelPropertyGetters.getSeverityStr
+     */
+    getSeverityStr = (channelName: string) => {
+        return this.getChannelPropertyGetters().getSeverityStr(channelName);
+    };
+
+    /**
+     * Return the channel's alarm status.
+     *
+     * @see ChannelPropertyGetters.getStatus
+     */
+    getStatus = (channelName: string) => {
+        return this.getChannelPropertyGetters().getStatus(channelName);
+    };
+
+    /**
+     * Return the channel's alarm status label.
+     *
+     * @see ChannelPropertyGetters.getStatusStr
+     */
+    getStatusStr = (channelName: string) => {
+        return this.getChannelPropertyGetters().getStatusStr(channelName);
+    };
+
+    /**
+     * Return the channel's engineering units.
+     *
+     * @see ChannelPropertyGetters.getUnit
+     */
+    getUnit = (channelName: string) => {
+        return this.getChannelPropertyGetters().getUnit(channelName);
+    };
+
+    /**
+     * Return the channel's access-right label.
+     *
+     * @see ChannelPropertyGetters.getAccessRightStr
+     */
+    getAccessRightStr = (channelName: string) => {
+        return this.getChannelPropertyGetters().getAccessRightStr(channelName);
+    };
+
+    /**
+     * Return the channel's upper display limit.
+     *
+     * @see ChannelPropertyGetters.getUpperDisplayLimit
+     */
+    getUpperDisplayLimit = (channelName: string) => {
+        return this.getChannelPropertyGetters().getUpperDisplayLimit(channelName);
+    };
+
+    /**
+     * Return the channel's lower display limit.
+     *
+     * @see ChannelPropertyGetters.getLowerDisplayLimit
+     */
+    getLowerDisplayLimit = (channelName: string) => {
+        return this.getChannelPropertyGetters().getLowerDisplayLimit(channelName);
+    };
+
+    /**
+     * Return the channel's upper warning threshold.
+     *
+     * @see ChannelPropertyGetters.getUpperWarningLimit
+     */
+    getUpperWarningLimit = (channelName: string) => {
+        return this.getChannelPropertyGetters().getUpperWarningLimit(channelName);
+    };
+
+    /**
+     * Return the channel's lower warning threshold.
+     *
+     * @see ChannelPropertyGetters.getLowerWarningLimit
+     */
+    getLowerWarningLimit = (channelName: string) => {
+        return this.getChannelPropertyGetters().getLowerWarningLimit(channelName);
+    };
+
+    /**
+     * Return the channel's upper control limit.
+     *
+     * @see ChannelPropertyGetters.getUpperCtrlLimit
+     */
+    getUpperCtrlLimit = (channelName: string) => {
+        return this.getChannelPropertyGetters().getUpperCtrlLimit(channelName);
+    };
+
+    /**
+     * Return the channel's lower control limit.
+     *
+     * @see ChannelPropertyGetters.getLowerCtrlLimit
+     */
+    getLowerCtrlLimit = (channelName: string) => {
+        return this.getChannelPropertyGetters().getLowerCtrlLimit(channelName);
+    };
+
+    /**
+     * Return the channel's upper alarm threshold.
+     *
+     * @see ChannelPropertyGetters.getUpperAlarmLimit
+     */
+    getUpperAlarmLimit = (channelName: string) => {
+        return this.getChannelPropertyGetters().getUpperAlarmLimit(channelName);
+    };
+
+    /**
+     * Return the channel's lower alarm threshold.
+     *
+     * @see ChannelPropertyGetters.getLowerAlarmLimit
+     */
+    getLowerAlarmLimit = (channelName: string) => {
+        return this.getChannelPropertyGetters().getLowerAlarmLimit(channelName);
+    };
+
+    /**
+     * Return the channel's timestamp as an EpicsDate.
+     *
+     * @see ChannelPropertyGetters.getTimeStamp
+     */
+    getTimeStamp = (channelName: string) => {
+        return this.getChannelPropertyGetters().getTimeStamp(channelName);
+    };
+
+    /**
+     * Return the channel's numeric display precision.
+     *
+     * @see ChannelPropertyGetters.getPrecision
+     */
+    getPrecision = (channelName: string) => {
+        return this.getChannelPropertyGetters().getPrecision(channelName);
+    };
+
+    /**
+     * Return the channel's enum choice labels.
+     *
+     * @see ChannelPropertyGetters.getEnumChoices
+     */
+    getEnumChoices = (channelName: string) => {
+        return this.getChannelPropertyGetters().getEnumChoices(channelName);
+    };
+
+    /**
+     * Return the number of enum labels reported by the channel.
+     *
+     * @see ChannelPropertyGetters.getNumerOfStringsUsed
+     */
+    getNumerOfStringsUsed = (channelName: string) => {
+        return this.getChannelPropertyGetters().getNumerOfStringsUsed(channelName);
+    };
+
+    /**
+     * Return the channel's live set of associated widget keys.
+     *
+     * @see ChannelPropertyGetters.getWidgetKeys
+     */
+    getWidgetKeys = (channelName: string) => {
+        return this.getChannelPropertyGetters().getWidgetKeys(channelName);
+    };
+
+    /**
+     * Return the name stored by the resolved channel.
+     *
+     * @see ChannelPropertyGetters.getChannelName
+     */
+    getChannelName = (channelName: string) => {
+        return this.getChannelPropertyGetters().getChannelName(channelName);
+    };
+
+    /**
+     * Return the channel's connection state.
+     *
+     * @see ChannelPropertyGetters.getState
+     */
+    getState = (channelName: string) => {
+        return this.getChannelPropertyGetters().getState(channelName);
+    };
+
+    /**
+     * Return the channel's server address.
+     *
+     * @see ChannelPropertyGetters.getServerAddr
+     */
+    getServerAddr = (channelName: string) => {
+        return this.getChannelPropertyGetters().getServerAddr(channelName);
+    };
+
+    /**
+     * Report whether the channel is connected, or return `undefined` if it is missing.
+     *
+     * @see ChannelPropertyGetters.isConnected
+     */
+    isConnected = (channelName: string) => {
+        return this.getChannelPropertyGetters().isConnected(channelName);
+    };
+
+    /**
+     * Return the live DBR data cache for a CA channel.
+     *
+     * @see ChannelPropertyGetters.getDbrData
+     */
+    getDbrData = (channelName: string) => {
+        return this.getChannelPropertyGetters().getDbrData(channelName);
+    };
+
+    /**
+     * Return the native value element count for a CA channel.
+     *
+     * @see ChannelPropertyGetters.getValueCount
+     */
+    getValueCount = (channelName: string) => {
+        return this.getChannelPropertyGetters().getValueCount(channelName);
+    };
+
+    /**
+     * Return the native DBR value type for a CA channel.
+     *
+     * @see ChannelPropertyGetters.getValueType
+     */
+    getValueType = (channelName: string) => {
+        return this.getChannelPropertyGetters().getValueType(channelName);
+    };
+
+    /**
+     * Return the cached type description for a PVA channel.
+     *
+     * @see ChannelPropertyGetters.getPvaType
+     */
+    getPvaType = (channelName: string) => {
+        return this.getChannelPropertyGetters().getPvaType(channelName);
+    };
+
+    /**
+     * Return the cached data for a PVA channel.
+     *
+     * @see ChannelPropertyGetters.getPvaData
+     */
+    getPvaData = (channelName: string) => {
+        return this.getChannelPropertyGetters().getPvaData(channelName);
+    };
+
+    /**
+     * Return the field path requested by a PVA channel.
+     *
+     * @see ChannelPropertyGetters.getPvRequest
+     */
+    getPvRequest = (channelName: string) => {
+        return this.getChannelPropertyGetters().getPvRequest(channelName);
+    };
+
+    /**
+     * Return the value field path relative to a PVA channel's PV request.
+     *
+     * @see ChannelPropertyGetters.getValuePvRequest
+     */
+    getValuePvRequest = (channelName: string) => {
+        return this.getChannelPropertyGetters().getValuePvRequest(channelName);
+    };
+
+    /**
+     * Return a PVA field's type at a path relative to the channel's PV request.
+     *
+     * @see ChannelPropertyGetters.getPvaFieldType
+     */
+    getPvaFieldType = (channelName: string, subPvRequest: string = "") => {
+        return this.getChannelPropertyGetters().getPvaFieldType(channelName, subPvRequest);
+    };
+
+    /**
+     * Return a PVA field's data at a path relative to the channel's PV request.
+     *
+     * @see ChannelPropertyGetters.getPvaFieldData
+     */
+    getPvaFieldData = (channelName: string, subPvRequest: string = "") => {
+        return this.getChannelPropertyGetters().getPvaFieldData(channelName, subPvRequest);
+    };
+
+    /**
+     * Return the normative type reported by a PVA channel.
+     *
+     * @see ChannelPropertyGetters.getNtType
+     */
+    getNtType = (channelName: string) => {
+        return this.getChannelPropertyGetters().getNtType(channelName);
+    };
+
+    /**
+     * Return the severity configured for a PVA channel's lower alarm limit.
+     *
+     * @see ChannelPropertyGetters.getLowerAlarmSeverity
+     */
+    getLowerAlarmSeverity = (channelName: string) => {
+        return this.getChannelPropertyGetters().getLowerAlarmSeverity(channelName);
+    };
+
+    /**
+     * Return the severity configured for a PVA channel's upper alarm limit.
+     *
+     * @see ChannelPropertyGetters.getUpperAlarmSeverity
+     */
+    getUpperAlarmSeverity = (channelName: string) => {
+        return this.getChannelPropertyGetters().getUpperAlarmSeverity(channelName);
+    };
+
+    /**
+     * Return the severity configured for a PVA channel's lower warning limit.
+     *
+     * @see ChannelPropertyGetters.getLowerWarningSeverity
+     */
+    getLowerWarningSeverity = (channelName: string) => {
+        return this.getChannelPropertyGetters().getLowerWarningSeverity(channelName);
+    };
+
+    /**
+     * Return the severity configured for a PVA channel's upper warning limit.
+     *
+     * @see ChannelPropertyGetters.getUpperWarningSeverity
+     */
+    getUpperWarningSeverity = (channelName: string) => {
+        return this.getChannelPropertyGetters().getUpperWarningSeverity(channelName);
+    };
+
+    /**
+     * Return the value-alarm hysteresis for a PVA channel.
+     *
+     * @see ChannelPropertyGetters.getHysteresis
+     */
+    getHysteresis = (channelName: string) => {
+        return this.getChannelPropertyGetters().getHysteresis(channelName);
+    };
+
+    /**
+     * Return the timestamp user tag for a PVA channel.
+     *
+     * @see ChannelPropertyGetters.getTimeStampUserTag
+     */
+    getTimeStampUserTag = (channelName: string) => {
+        return this.getChannelPropertyGetters().getTimeStampUserTag(channelName);
+    };
+
+    /**
+     * Return the display window ID associated with a local or global channel.
+     *
+     * @see ChannelPropertyGetters.getDisplayWindowId
+     */
+    getDisplayWindowId = (channelName: string) => {
+        return this.getChannelPropertyGetters().getDisplayWindowId(channelName);
+    };
+
+    /**
+     * Return the underlying value of a local or global channel without display formatting.
+     *
+     * @see ChannelPropertyGetters.getValue
+     */
+    getValue = (channelName: string) => {
+        return this.getChannelPropertyGetters().getValue(channelName);
+    };
 
     // ------------- getters ----------------
+
+    getRoot = (): Root => {
+        return this._root;
+    };
+
+    getChannelCreator = (): ChannelCreator => {
+        return this._channelCreator;
+    };
+
+    getChannelPropertyGetters = (): ChannelPropertyGetters => {
+        return this._channelPropertyGetters;
+    };
 
     /**
      * Determine a channel's protocol from its name prefix.
@@ -222,7 +493,7 @@ export class ChannelsManager {
         } else if (channelName.startsWith("loc://")) {
             return ChannelProtocol.LOC;
         } else {
-            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+            const displayWindowClient = this.getRoot().getDisplayWindowClient();
             const defaultProtocol = displayWindowClient.getProfileEntry("EPICS Custom Environment", "Default Protocol");
             if (defaultProtocol === "CA") {
                 return ChannelProtocol.CA;
@@ -268,414 +539,6 @@ export class ChannelsManager {
      */
     getChannel = (channelName: string): CaChannel | PvaChannel | LocChannel | GlbChannel | undefined => {
         return this.getChannels().get(channelName);
-    }
-
-    getAccessRight = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getAccessRight();
-    }
-
-    // Cached channel properties use normalized names, just like getChannel.
-    // Missing channels return undefined; all other values come from the channel.
-
-    /** Pass raw=true to display an enum's numeric index instead of its label. */
-    getValueForDisplay = (channelName: string, raw: boolean = false) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getValueForDisplay(raw);
-    }
-
-    getSeverity = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getSeverity();
-    }
-
-    getSeverityStr = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getSeverityStr();
-    }
-
-    getStatus = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getStatus();
-    }
-
-    getStatusStr = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getStatusStr();
-    }
-
-    getUnit = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getUnit();
-    }
-
-    getAccessRightStr = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getAccessRightStr();
-    }
-
-    getUpperDisplayLimit = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getUpperDisplayLimit();
-    }
-
-    getLowerDisplayLimit = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getLowerDisplayLimit();
-    }
-
-    getUpperWarningLimit = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getUpperWarningLimit();
-    }
-
-    getLowerWarningLimit = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getLowerWarningLimit();
-    }
-
-    getUpperCtrlLimit = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getUpperCtrlLimit();
-    }
-
-    getLowerCtrlLimit = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getLowerCtrlLimit();
-    }
-
-    getUpperAlarmLimit = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getUpperAlarmLimit();
-    }
-
-    getLowerAlarmLimit = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getLowerAlarmLimit();
-    }
-
-    getTimeStamp = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getTimeStamp();
-    }
-
-    getPrecision = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getPrecision();
-    }
-
-    getEnumChoices = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getEnumChoices();
-    }
-
-    getNumerOfStringsUsed = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getNumerOfStringsUsed();
-    }
-
-    getWidgetKeys = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getWidgetKeys();
-    }
-
-    getChannelsManager = (channelName: string): ChannelsManager | undefined => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getChannelsManager();
-    }
-
-    getChannelName = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getChannelName();
-    }
-
-    getState = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getState();
-    }
-
-    getServerAddr = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getServerAddr();
-    }
-
-    isConnected = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.isConnected();
-    }
-
-    // CA-only cached properties. Other channel types return undefined.
-
-    getDbrData = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof CaChannel)) {
-            return undefined;
-        }
-
-        return channel.getDbrData();
-    }
-
-    getValueCount = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof CaChannel)) {
-            return undefined;
-        }
-
-        return channel.getValueCount();
-    }
-
-    getValueType = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof CaChannel)) {
-            return undefined;
-        }
-
-        return channel.getValueType();
-    }
-
-    // PVA-only cached properties. Other channel types return undefined.
-    // subPvRequest is relative to the channel's existing PV request.
-
-    getPvaType = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getPvaType();
-    }
-
-    getPvaData = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getPvaData();
-    }
-
-    getPvRequest = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getPvRequest();
-    }
-
-    getValuePvRequest = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getValuePvRequest();
-    }
-
-    getPvaFieldType = (channelName: string, subPvRequest: string = "") => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getPvaFieldType(subPvRequest);
-    }
-
-    getPvaFieldData = (channelName: string, subPvRequest: string = "") => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getPvaFieldData(subPvRequest);
-    }
-
-    getNtType = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getNtType();
-    }
-
-    getLowerAlarmSeverity = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getLowerAlarmSeverity();
-    }
-
-    getUpperAlarmSeverity = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getUpperAlarmSeverity();
-    }
-
-    getLowerWarningSeverity = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getLowerWarningSeverity();
-    }
-
-    getUpperWarningSeverity = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getUpperWarningSeverity();
-    }
-
-    getHysteresis = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getHysteresis();
-    }
-
-    getTimeStampUserTag = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getTimeStampUserTag();
-    }
-
-    // LOC/GLB-only cached properties, inherited from IaChannel.
-    // CA and PVA channels return undefined.
-
-    getDisplayWindowId = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof IaChannel)) {
-            return undefined;
-        }
-
-        return channel.getDisplayWindowId();
-    }
-
-    getValue = (channelName: string) => {
-        const channel = this.getChannel(channelName);
-        if (!(channel instanceof IaChannel)) {
-            return undefined;
-        }
-
-        return channel.getValue();
     }
 
 }

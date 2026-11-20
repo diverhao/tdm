@@ -1,0 +1,157 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--Saved on 2026-04-22 00:07:11 by 1h7-->
+<display version="2.0.0">
+  <!--String 'Name'-->
+  <name></name>
+  <!--Class 'Class'-->
+  <class>DEFAULT</class>
+  <!--Macros 'Macros'-->
+  <macros>
+  </macros>
+  <!--Integer 'X Position'-->
+  <x>0</x>
+  <!--Integer 'Y Position'-->
+  <y>0</y>
+  <!--Integer 'Width'-->
+  <width>800</width>
+  <!--Integer 'Height'-->
+  <height>600</height>
+  <!--Color 'Background Color'-->
+  <background_color>
+    <color name="Background" red="255" green="255" blue="255">
+    </color>
+  </background_color>
+  <!--Actions 'Actions'-->
+  <actions>
+  </actions>
+  <!--Rules 'Rules'-->
+  <rules>
+  </rules>
+  <!--Scripts 'Scripts'-->
+  <scripts>
+  </scripts>
+  <!--Boolean 'Grid Visible'-->
+  <grid_visible>true</grid_visible>
+  <!--Color 'Grid Color'-->
+  <grid_color>
+    <color name="Grid" red="128" green="128" blue="128">
+    </color>
+  </grid_color>
+  <!--Integer 'Horizontal Grid Step Size'-->
+  <grid_step_x>10</grid_step_x>
+  <!--Integer 'Vertical Grid Step Size'-->
+  <grid_step_y>10</grid_step_y>
+  <!--CONTROL 'Knob'-->
+  <widget type="knob" version="2.0.0">
+    <!--String 'Name'-->
+    <name></name>
+    <!--Class 'Class'-->
+    <class>DEFAULT</class>
+    <!--PVName 'PV Name'-->
+    <pv_name></pv_name>
+    <!--PVName 'Readback PV Name'-->
+    <readback_pv_name></readback_pv_name>
+    <!--Integer 'X Position'-->
+    <x>0</x>
+    <!--Integer 'Y Position'-->
+    <y>0</y>
+    <!--Integer 'Width'-->
+    <width>220</width>
+    <!--Integer 'Height'-->
+    <height>220</height>
+    <!--Boolean 'Visible'-->
+    <visible>true</visible>
+    <!--Color 'Background Color'-->
+    <background_color>
+      <color red="255" green="254" blue="253">
+      </color>
+    </background_color>
+    <!--Color 'Color'-->
+    <color>
+      <color red="66" green="71" blue="79">
+      </color>
+    </color>
+    <!--Integer 'Precision'-->
+    <precision>-1</precision>
+    <!--Boolean 'Extrema Visible'-->
+    <extrema_visible>false</extrema_visible>
+    <!--Double 'Level HiHi'-->
+    <level_hihi>90.0</level_hihi>
+    <!--Double 'Level High'-->
+    <level_high>80.0</level_high>
+    <!--Double 'Level Low'-->
+    <level_low>20.0</level_low>
+    <!--Double 'Level LoLo'-->
+    <level_lolo>10.0</level_lolo>
+    <!--Boolean 'Show HiHi'-->
+    <show_hihi>true</show_hihi>
+    <!--Boolean 'Show High'-->
+    <show_high>true</show_high>
+    <!--Boolean 'Show OK'-->
+    <show_ok>true</show_ok>
+    <!--Boolean 'Show Low'-->
+    <show_low>true</show_low>
+    <!--Boolean 'Show LoLo'-->
+    <show_lolo>true</show_lolo>
+    <!--Color 'Tag Color'-->
+    <tag_color>
+      <color red="204" green="102" blue="80">
+      </color>
+    </tag_color>
+    <!--Boolean 'Tag Visible'-->
+    <tag_visible>false</tag_visible>
+    <!--Boolean 'Target Visible'-->
+    <target_visible>true</target_visible>
+    <!--Color 'Text Color'-->
+    <text_color>
+      <color red="255" green="255" blue="255">
+      </color>
+    </text_color>
+    <!--Color 'Thumb Color'-->
+    <thumb_color>
+      <color red="46" green="50" blue="55">
+      </color>
+    </thumb_color>
+    <!--Boolean 'Transparent'-->
+    <transparent>true</transparent>
+    <!--String 'Unit'-->
+    <unit></unit>
+    <!--Color 'Value Color'-->
+    <value_color>
+      <color red="0" green="22" blue="0" alpha="153">
+      </color>
+    </value_color>
+    <!--Actions 'Actions'-->
+    <actions>
+    </actions>
+    <!--Rules 'Rules'-->
+    <rules>
+    </rules>
+    <!--Scripts 'Scripts'-->
+    <scripts>
+    </scripts>
+    <!--String 'Tool tip'-->
+    <tooltip>$(pv_name)
+$(pv_value)</tooltip>
+    <!--Boolean 'Alarm Border'-->
+    <border_alarm_sensitive>true</border_alarm_sensitive>
+    <!--Boolean 'Drag Disabled'-->
+    <drag_disabled>false</drag_disabled>
+    <!--Boolean 'Enabled'-->
+    <enabled>true</enabled>
+    <!--Boolean 'Limits from PV'-->
+    <limits_from_pv>true</limits_from_pv>
+    <!--Double 'Minimum'-->
+    <minimum>0.0</minimum>
+    <!--Double 'Maximum'-->
+    <maximum>100.0</maximum>
+    <!--Boolean 'Synced Knob'-->
+    <synced_knob>false</synced_knob>
+    <!--Boolean 'Unit from PV'-->
+    <unit_from_pv>true</unit_from_pv>
+    <!--Boolean 'Write On Release'-->
+    <write_on_release>true</write_on_release>
+    <!--Boolean 'Zero Detent Enabled'-->
+    <zero_detent_enabled>false</zero_detent_enabled>
+  </widget>
+</display>

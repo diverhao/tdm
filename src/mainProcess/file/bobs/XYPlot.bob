@@ -1,0 +1,193 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--Saved on 2026-04-22 00:07:11 by 1h7-->
+<display version="2.0.0">
+  <!--String 'Name'-->
+  <name></name>
+  <!--Class 'Class'-->
+  <class>DEFAULT</class>
+  <!--Macros 'Macros'-->
+  <macros>
+  </macros>
+  <!--Integer 'X Position'-->
+  <x>0</x>
+  <!--Integer 'Y Position'-->
+  <y>0</y>
+  <!--Integer 'Width'-->
+  <width>800</width>
+  <!--Integer 'Height'-->
+  <height>600</height>
+  <!--Color 'Background Color'-->
+  <background_color>
+    <color name="Background" red="255" green="255" blue="255">
+    </color>
+  </background_color>
+  <!--Actions 'Actions'-->
+  <actions>
+  </actions>
+  <!--Rules 'Rules'-->
+  <rules>
+  </rules>
+  <!--Scripts 'Scripts'-->
+  <scripts>
+  </scripts>
+  <!--Boolean 'Grid Visible'-->
+  <grid_visible>true</grid_visible>
+  <!--Color 'Grid Color'-->
+  <grid_color>
+    <color name="Grid" red="128" green="128" blue="128">
+    </color>
+  </grid_color>
+  <!--Integer 'Horizontal Grid Step Size'-->
+  <grid_step_x>10</grid_step_x>
+  <!--Integer 'Vertical Grid Step Size'-->
+  <grid_step_y>10</grid_step_y>
+  <!--PLOT 'X/Y Plot'-->
+  <widget type="xyplot" version="3.0.0">
+    <!--String 'Name'-->
+    <name></name>
+    <!--Class 'Class'-->
+    <class>DEFAULT</class>
+    <!--Integer 'X Position'-->
+    <x>0</x>
+    <!--Integer 'Y Position'-->
+    <y>0</y>
+    <!--Integer 'Width'-->
+    <width>400</width>
+    <!--Integer 'Height'-->
+    <height>300</height>
+    <!--Boolean 'Visible'-->
+    <visible>true</visible>
+    <!--Color 'Foreground Color'-->
+    <foreground_color>
+      <color name="Text" red="0" green="0" blue="0">
+      </color>
+    </foreground_color>
+    <!--Color 'Background Color'-->
+    <background_color>
+      <color name="Background" red="255" green="255" blue="255">
+      </color>
+    </background_color>
+    <!--String 'Title'-->
+    <title></title>
+    <!--Font 'Title Font'-->
+    <title_font>
+      <font name="Header 2" family="Liberation Sans" style="BOLD" size="18.0">
+      </font>
+    </title_font>
+    <!--Boolean 'Show Toolbar'-->
+    <show_toolbar>false</show_toolbar>
+    <!--Boolean 'Show Legend'-->
+    <show_legend>true</show_legend>
+    <!--Actions 'Actions'-->
+    <actions>
+    </actions>
+    <!--Rules 'Rules'-->
+    <rules>
+    </rules>
+    <!--Scripts 'Scripts'-->
+    <scripts>
+    </scripts>
+    <!--String 'Tool tip'-->
+    <tooltip>$(traces[0].y_pv)</tooltip>
+    <!--Axis 'X Axis'-->
+    <x_axis>
+      <!--String 'Title'-->
+      <title>X</title>
+      <!--Boolean 'Auto-scale'-->
+      <autoscale>false</autoscale>
+      <!--Boolean 'Log. scale'-->
+      <log_scale>false</log_scale>
+      <!--Double 'Minimum'-->
+      <minimum>0.0</minimum>
+      <!--Double 'Maximum'-->
+      <maximum>100.0</maximum>
+      <!--Boolean 'Show Grid'-->
+      <show_grid>false</show_grid>
+      <!--Font 'Title Font'-->
+      <title_font>
+        <font name="Default Bold" family="Liberation Sans" style="BOLD" size="14.0">
+        </font>
+      </title_font>
+      <!--Font 'Scale Font'-->
+      <scale_font>
+        <font name="Default" family="Liberation Sans" style="REGULAR" size="14.0">
+        </font>
+      </scale_font>
+      <!--Boolean 'Visible'-->
+      <visible>true</visible>
+    </x_axis>
+    <!--Array 'Y Axes'-->
+    <y_axes>
+      <!--YAxis 'Y Axis'-->
+      <y_axis>
+        <!--String 'Title'-->
+        <title>Y</title>
+        <!--Boolean 'Auto-scale'-->
+        <autoscale>false</autoscale>
+        <!--Boolean 'Log. scale'-->
+        <log_scale>false</log_scale>
+        <!--Double 'Minimum'-->
+        <minimum>0.0</minimum>
+        <!--Double 'Maximum'-->
+        <maximum>100.0</maximum>
+        <!--Boolean 'Show Grid'-->
+        <show_grid>false</show_grid>
+        <!--Font 'Title Font'-->
+        <title_font>
+          <font name="Default Bold" family="Liberation Sans" style="BOLD" size="14.0">
+          </font>
+        </title_font>
+        <!--Font 'Scale Font'-->
+        <scale_font>
+          <font name="Default" family="Liberation Sans" style="REGULAR" size="14.0">
+          </font>
+        </scale_font>
+        <!--Boolean 'On Right'-->
+        <on_right>false</on_right>
+        <!--Boolean 'Visible'-->
+        <visible>true</visible>
+        <!--Color 'Color'-->
+        <color>
+          <color name="Text" red="0" green="0" blue="0">
+          </color>
+        </color>
+      </y_axis>
+    </y_axes>
+    <!--Array 'Traces'-->
+    <traces>
+      <!--Trace 'Trace'-->
+      <trace>
+        <!--String 'Name'-->
+        <name>$(traces[0].y_pv)</name>
+        <!--PVName 'X PV'-->
+        <x_pv></x_pv>
+        <!--PVName 'Y PV'-->
+        <y_pv></y_pv>
+        <!--PVName 'Error PV'-->
+        <err_pv></err_pv>
+        <!--Integer 'Y Axis'-->
+        <axis>0</axis>
+        <!--Enum 'Trace Type', 0=NONE, 1=LINE, 2=STEP, 3=ERRORBAR, 4=LINE_ERRORBAR, 5=BARS-->
+        <trace_type>1</trace_type>
+        <!--Color 'Color'-->
+        <color>
+          <color red="0" green="0" blue="255">
+          </color>
+        </color>
+        <!--Integer 'Line Width'-->
+        <line_width>1</line_width>
+        <!--Enum 'Line Style', 0=SOLID, 1=DASH, 2=DOT, 3=DASHDOT, 4=DASHDOTDOT-->
+        <line_style>0</line_style>
+        <!--Enum 'Point Type', 0=NONE, 1=SQUARES, 2=CIRCLES, 3=DIAMONDS, 4=XMARKS, 5=TRIANGLES-->
+        <point_type>0</point_type>
+        <!--Integer 'Point Size'-->
+        <point_size>10</point_size>
+        <!--Boolean 'Visible'-->
+        <visible>true</visible>
+      </trace>
+    </traces>
+    <!--Array 'Markers'-->
+    <marker>
+    </marker>
+  </widget>
+</display>

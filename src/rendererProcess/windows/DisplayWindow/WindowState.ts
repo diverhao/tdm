@@ -28,13 +28,23 @@ export class WindowState {
         this._root = root;
     }
 
+    isEditing = () => {
+        return this.getState() === rendererWindowState.editing;
+    }
+
     getState = () => {
         return this._state;
+    }
+
+    getStateStr = (): string => {
+        return rendererWindowState[this._state];
     }
 
     setState = (newState: rendererWindowState) => {
         this._state = newState;
     }
-
+    getRoot = () => {
+        return this._root;
+    }
 
 }

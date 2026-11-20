@@ -1,0 +1,15 @@
+{
+    "files.associations": {
+        "*.tdl": "json",
+        "array": "cpp",
+        "complex": "cpp",
+        "memory": "cpp",
+        "istream": "cpp",
+        "locale": "cpp",
+        "variant": "cpp",
+        "bitset": "cpp",
+        "optional": "cpp",
+        "stdexcept": "cpp",
+        "string": "cpp"
+    }
+}

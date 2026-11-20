@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--Saved on 2026-04-22 00:07:11 by 1h7-->
+<display version="2.0.0">
+  <!--String 'Name'-->
+  <name></name>
+  <!--Class 'Class'-->
+  <class>DEFAULT</class>
+  <!--Macros 'Macros'-->
+  <macros>
+  </macros>
+  <!--Integer 'X Position'-->
+  <x>0</x>
+  <!--Integer 'Y Position'-->
+  <y>0</y>
+  <!--Integer 'Width'-->
+  <width>800</width>
+  <!--Integer 'Height'-->
+  <height>600</height>
+  <!--Color 'Background Color'-->
+  <background_color>
+    <color name="Background" red="255" green="255" blue="255">
+    </color>
+  </background_color>
+  <!--Actions 'Actions'-->
+  <actions>
+  </actions>
+  <!--Rules 'Rules'-->
+  <rules>
+  </rules>
+  <!--Scripts 'Scripts'-->
+  <scripts>
+  </scripts>
+  <!--Boolean 'Grid Visible'-->
+  <grid_visible>true</grid_visible>
+  <!--Color 'Grid Color'-->
+  <grid_color>
+    <color name="Grid" red="128" green="128" blue="128">
+    </color>
+  </grid_color>
+  <!--Integer 'Horizontal Grid Step Size'-->
+  <grid_step_x>10</grid_step_x>
+  <!--Integer 'Vertical Grid Step Size'-->
+  <grid_step_y>10</grid_step_y>
+  <!--MONITOR 'Text Update'-->
+  <widget type="textupdate" version="2.0.0">
+    <!--String 'Name'-->
+    <name></name>
+    <!--Class 'Class'-->
+    <class>DEFAULT</class>
+    <!--PVName 'PV Name'-->
+    <pv_name></pv_name>
+    <!--Integer 'X Position'-->
+    <x>0</x>
+    <!--Integer 'Y Position'-->
+    <y>0</y>
+    <!--Integer 'Width'-->
+    <width>100</width>
+    <!--Integer 'Height'-->
+    <height>20</height>
+    <!--Boolean 'Visible'-->
+    <visible>true</visible>
+    <!--Font 'Font'-->
+    <font>
+      <font name="Default" family="Liberation Sans" style="REGULAR" size="14.0">
+      </font>
+    </font>
+    <!--Color 'Foreground Color'-->
+    <foreground_color>
+      <color name="Text" red="0" green="0" blue="0">
+      </color>
+    </foreground_color>
+    <!--Color 'Background Color'-->
+    <background_color>
+      <color name="Read_Background" red="240" green="240" blue="240">
+      </color>
+    </background_color>
+    <!--Boolean 'Transparent'-->
+    <transparent>false</transparent>
+    <!--Enum 'Format', 0=DEFAULT, 1=DECIMAL, 2=EXPONENTIAL, 3=ENGINEERING, 4=HEX, 5=COMPACT, 6=STRING, 7=SEXAGESIMAL, 8=SEXAGESIMAL_HMS, 9=SEXAGESIMAL_DMS, 10=BINARY-->
+    <format>0</format>
+    <!--Integer 'Precision'-->
+    <precision>-1</precision>
+    <!--Boolean 'Show Units'-->
+    <show_units>true</show_units>
+    <!--Enum 'Horizontal Alignment', 0=LEFT, 1=CENTER, 2=RIGHT-->
+    <horizontal_alignment>0</horizontal_alignment>
+    <!--Enum 'Vertical Alignment', 0=TOP, 1=MIDDLE, 2=BOTTOM-->
+    <vertical_alignment>0</vertical_alignment>
+    <!--Boolean 'Wrap Words'-->
+    <wrap_words>true</wrap_words>
+    <!--Enum 'Rotation', 0=NONE, 1=NINETY, 2=ONEEIGHTY, 3=MINUS_NINETY-->
+    <rotation_step>0</rotation_step>
+    <!--Actions 'Actions'-->
+    <actions>
+    </actions>
+    <!--Rules 'Rules'-->
+    <rules>
+    </rules>
+    <!--Scripts 'Scripts'-->
+    <scripts>
+    </scripts>
+    <!--String 'Tool tip'-->
+    <tooltip>$(pv_name)
+$(pv_value)</tooltip>
+    <!--Boolean 'Alarm Border'-->
+    <border_alarm_sensitive>true</border_alarm_sensitive>
+    <!--Boolean 'Interactive'-->
+    <interactive>false</interactive>
+    <!--Integer 'Border Width'-->
+    <border_width>0</border_width>
+    <!--Color 'Border Color'-->
+    <border_color>
+      <color name="Text" red="0" green="0" blue="0">
+      </color>
+    </border_color>
+  </widget>
+</display>

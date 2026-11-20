@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--Saved on 2026-04-22 00:07:12 by 1h7-->
+<display version="2.0.0">
+  <!--String 'Name'-->
+  <name></name>
+  <!--Class 'Class'-->
+  <class>DEFAULT</class>
+  <!--Macros 'Macros'-->
+  <macros>
+  </macros>
+  <!--Integer 'X Position'-->
+  <x>0</x>
+  <!--Integer 'Y Position'-->
+  <y>0</y>
+  <!--Integer 'Width'-->
+  <width>800</width>
+  <!--Integer 'Height'-->
+  <height>600</height>
+  <!--Color 'Background Color'-->
+  <background_color>
+    <color name="Background" red="255" green="255" blue="255">
+    </color>
+  </background_color>
+  <!--Actions 'Actions'-->
+  <actions>
+  </actions>
+  <!--Rules 'Rules'-->
+  <rules>
+  </rules>
+  <!--Scripts 'Scripts'-->
+  <scripts>
+  </scripts>
+  <!--Boolean 'Grid Visible'-->
+  <grid_visible>true</grid_visible>
+  <!--Color 'Grid Color'-->
+  <grid_color>
+    <color name="Grid" red="128" green="128" blue="128">
+    </color>
+  </grid_color>
+  <!--Integer 'Horizontal Grid Step Size'-->
+  <grid_step_x>10</grid_step_x>
+  <!--Integer 'Vertical Grid Step Size'-->
+  <grid_step_y>10</grid_step_y>
+  <!--MISC 'DigitalClock'-->
+  <widget type="digital_clock" version="2.0.0">
+    <!--String 'Name'-->
+    <name></name>
+    <!--Class 'Class'-->
+    <class>DEFAULT</class>
+    <!--Enum 'LCD Design', 0=AMBER, 1=BEIGE, 2=BLACK, 3=BLACK_RED, 4=BLACK_YELLOW, 5=BLUE, 6=BLUE2, 7=BLUE_BLACK, 8=BLUE_BLUE, 9=BLUE_DARKBLUE, 10=BLUE_GRAY, 11=BLUE_LIGHTBLUE, 12=BLUE_LIGHTBLUE2, 13=DARKAMBER, 14=DARKBLUE, 15=DARKGREEN, 16=DARKPURPLE, 17=GRAY, 18=GRAY_PURPLE, 19=GREEN, 20=GREEN_BLACK, 21=GREEN_DARKGREEN, 22=LIGHTBLUE, 23=LIGHTGREEN, 24=LIGHTGREEN_BLACK, 25=ORANGE, 26=PURPLE, 27=RED, 28=RED_DARKRED, 29=SECTIONS, 30=STANDARD, 31=STANDARD_GREEN, 32=WHITE, 33=YELLOW, 34=YELLOW_BLACK, 35=YOCTOPUCE-->
+    <lcd_design>29</lcd_design>
+    <!--Enum 'LCD Font', 0=DIGITAL, 1=DIGITAL_BOLD, 2=ELEKTRA, 3=LCD, 4=STANDARD-->
+    <lcd_font>1</lcd_font>
+    <!--Integer 'X Position'-->
+    <x>0</x>
+    <!--Integer 'Y Position'-->
+    <y>0</y>
+    <!--Integer 'Width'-->
+    <width>170</width>
+    <!--Integer 'Height'-->
+    <height>90</height>
+    <!--Boolean 'Visible'-->
+    <visible>true</visible>
+    <!--Boolean 'Date Visible'-->
+    <date_visible>false</date_visible>
+    <!--Boolean 'Second Visible'-->
+    <second_visible>true</second_visible>
+    <!--String 'Title'-->
+    <title></title>
+    <!--Boolean 'Title Visible'-->
+    <title_visible>false</title_visible>
+    <!--Actions 'Actions'-->
+    <actions>
+    </actions>
+    <!--Rules 'Rules'-->
+    <rules>
+    </rules>
+    <!--Scripts 'Scripts'-->
+    <scripts>
+    </scripts>
+    <!--String 'Tool tip'-->
+    <tooltip></tooltip>
+    <!--String 'Locale'-->
+    <locale>en-US</locale>
+    <!--Boolean 'Shadows Enabled'-->
+    <shadows_enabled>true</shadows_enabled>
+    <!--Boolean 'LCD Crystal Enabled'-->
+    <lcd_crystal_enabled>false</lcd_crystal_enabled>
+  </widget>
+</display>

@@ -1,0 +1,41 @@
+4 0 1
+beginScreenProperties
+major 4
+minor 0
+release 1
+x 789
+y 450
+w 500
+h 600
+font "helvetica-medium-r-12.0"
+ctlFont "helvetica-medium-r-12.0"
+btnFont "helvetica-bold-r-14.0"
+fgColor index 112
+bgColor index 3
+textColor index 112
+ctlFgColor1 index 25
+ctlFgColor2 index 30
+ctlBgColor1 index 6
+ctlBgColor2 index 4
+topShadowColor index 1
+botShadowColor index 111
+endScreenProperties
+
+# (Text Update)
+object TextupdateClass
+beginObjectProperties
+major 10
+minor 0
+release 0
+x 15
+y 7
+w 60
+h 19
+controlPv "val0"
+fgColor index 25
+fgAlarm
+bgColor index 6
+fill
+font "helvetica-medium-r-12.0"
+endObjectProperties
+

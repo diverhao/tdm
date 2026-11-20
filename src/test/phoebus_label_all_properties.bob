@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Label widget defaults resolved from Phoebus source:
+  - LabelWidget.java
+  - VisibleWidget.java
+  - Widget.java
+  - BorderSupport.java
+  - NamedWidgetColors.java
+  - NamedWidgetFonts.java
+  - messages.properties
+-->
+<display version="2.0.0">
+  <name>Label All Properties</name>
+  <width>100</width>
+  <height>20</height>
+  <widget type="label" version="2.0.0">
+    <name></name>
+    <class>DEFAULT</class>
+    <macros>
+    </macros>
+    <text>Label text</text>
+    <x>0</x>
+    <y>0</y>
+    <width>100</width>
+    <height>20</height>
+    <visible>true</visible>
+    <font>
+      <font name="Default" family="Liberation Sans" style="REGULAR" size="14.0">
+      </font>
+    </font>
+    <foreground_color>
+      <color name="Text" red="0" green="0" blue="0">
+      </color>
+    </foreground_color>
+    <background_color>
+      <color name="Background" red="255" green="255" blue="255">
+      </color>
+    </background_color>
+    <transparent>true</transparent>
+    <horizontal_alignment>0</horizontal_alignment>
+    <vertical_alignment>0</vertical_alignment>
+    <rotation_step>0</rotation_step>
+    <auto_size>false</auto_size>
+    <wrap_words>true</wrap_words>
+    <actions>
+    </actions>
+    <rules>
+    </rules>
+    <scripts>
+    </scripts>
+    <tooltip></tooltip>
+    <border_width>0</border_width>
+    <border_color>
+      <color name="Text" red="0" green="0" blue="0">
+      </color>
+    </border_color>
+  </widget>
+</display>

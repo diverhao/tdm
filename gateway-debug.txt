@@ -1,0 +1,1463 @@
+
+Below is a failed search of one channel Power1
+
+```
+ [INFO]:   Creating channel RTBT_Diag:BCM25I:Power1
+ [DEBUG]:  --------------- step 1 RTBT_Diag:BCM25I:Power1
+ [DEBUG]:  --------------- step 2 RTBT_Diag:BCM25I:Power1
+
+-- Package begins --
+2025-05-21T19:18:42.246Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.246Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.246Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.246Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.246Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.246Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.246Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.246Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.246Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.246Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.351Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.351Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.352Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.352Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.352Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.353Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.353Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.353Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.354Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.354Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.556Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.556Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.557Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.558Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.558Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.558Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.558Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.559Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.559Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.559Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.965Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.965Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.966Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.967Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.967Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.968Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.968Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.968Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.968Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:42.968Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:43.793Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:43.793Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:43.794Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:43.794Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:43.795Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:43.795Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:43.795Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:43.795Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:43.795Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:43.796Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:45.444Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:45.448Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:45.448Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:45.448Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:45.448Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:45.448Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:45.449Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:45.449Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:45.449Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:45.449Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:48.784Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:48.784Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:48.784Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:48.785Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:48.785Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:48.785Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:48.785Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:48.785Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:48.785Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:48.785Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+ [DEBUG]:  checking CA repeater true 20
+
+-- Package begins --
+2025-05-21T19:18:55.387Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:55.387Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:55.387Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:55.388Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:55.388Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:55.389Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:55.389Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:55.389Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:55.390Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:18:55.390Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:08.621Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:08.621Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:08.622Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:08.622Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:08.623Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:08.623Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:08.623Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:08.623Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:08.623Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:08.624Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+ [DEBUG]:  checking CA repeater true 20
+
+ [DEBUG]:  checking CA repeater true 20
+ [DEBUG]:  checking CA repeater true 20
+
+-- Package begins --
+2025-05-21T19:19:35.118Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:35.118Z
+Sending UDP : { port: 5064, address: '160.91.228.17' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:35.119Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:35.119Z
+Sending UDP : { port: 5064, address: '10.159.223.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:35.120Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:35.120Z
+Sending UDP : { port: 5064, address: '192.168.204.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:35.120Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:35.120Z
+Sending UDP : { port: 5064, address: '192.168.23.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:35.121Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_VERSION',
+  PayloadSize: '0000',
+  Priority: '0000',
+  Version: '000d',
+  Reserved1: '00000000',
+  Reserved2: '00000000'
+}
+-- Package ends --
+
+
+-- Package begins --
+2025-05-21T19:19:35.121Z
+Sending UDP : { port: 5064, address: '169.254.255.255' }
+{
+  Command: 'CA_PROTO_SEARCH',
+  PayloadSize: '0018',
+  Reply: '0005',
+  Version: '000d',
+  SearchID: '0000017e'
+}
+Payload:
+525442545f446961673a42434d3235493a506f7765723100
+-- Package ends --
+
+```

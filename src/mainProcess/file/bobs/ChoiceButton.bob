@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--Saved on 2026-04-22 00:07:11 by 1h7-->
+<display version="2.0.0">
+  <!--String 'Name'-->
+  <name></name>
+  <!--Class 'Class'-->
+  <class>DEFAULT</class>
+  <!--Macros 'Macros'-->
+  <macros>
+  </macros>
+  <!--Integer 'X Position'-->
+  <x>0</x>
+  <!--Integer 'Y Position'-->
+  <y>0</y>
+  <!--Integer 'Width'-->
+  <width>800</width>
+  <!--Integer 'Height'-->
+  <height>600</height>
+  <!--Color 'Background Color'-->
+  <background_color>
+    <color name="Background" red="255" green="255" blue="255">
+    </color>
+  </background_color>
+  <!--Actions 'Actions'-->
+  <actions>
+  </actions>
+  <!--Rules 'Rules'-->
+  <rules>
+  </rules>
+  <!--Scripts 'Scripts'-->
+  <scripts>
+  </scripts>
+  <!--Boolean 'Grid Visible'-->
+  <grid_visible>true</grid_visible>
+  <!--Color 'Grid Color'-->
+  <grid_color>
+    <color name="Grid" red="128" green="128" blue="128">
+    </color>
+  </grid_color>
+  <!--Integer 'Horizontal Grid Step Size'-->
+  <grid_step_x>10</grid_step_x>
+  <!--Integer 'Vertical Grid Step Size'-->
+  <grid_step_y>10</grid_step_y>
+  <!--CONTROL 'Choice Button'-->
+  <widget type="choice" version="2.0.0">
+    <!--String 'Name'-->
+    <name></name>
+    <!--Class 'Class'-->
+    <class>DEFAULT</class>
+    <!--PVName 'PV Name'-->
+    <pv_name></pv_name>
+    <!--Integer 'X Position'-->
+    <x>0</x>
+    <!--Integer 'Y Position'-->
+    <y>0</y>
+    <!--Integer 'Width'-->
+    <width>100</width>
+    <!--Integer 'Height'-->
+    <height>43</height>
+    <!--Boolean 'Visible'-->
+    <visible>true</visible>
+    <!--Font 'Font'-->
+    <font>
+      <font name="Default" family="Liberation Sans" style="REGULAR" size="14.0">
+      </font>
+    </font>
+    <!--Color 'Foreground Color'-->
+    <foreground_color>
+      <color name="Text" red="0" green="0" blue="0">
+      </color>
+    </foreground_color>
+    <!--Color 'Background Color'-->
+    <background_color>
+      <color name="Button_Background" red="210" green="210" blue="210">
+      </color>
+    </background_color>
+    <!--Color 'Selected Color'-->
+    <selected_color>
+      <color red="200" green="200" blue="200">
+      </color>
+    </selected_color>
+    <!--Boolean 'Horizontal'-->
+    <horizontal>true</horizontal>
+    <!--Actions 'Actions'-->
+    <actions>
+    </actions>
+    <!--Rules 'Rules'-->
+    <rules>
+    </rules>
+    <!--Scripts 'Scripts'-->
+    <scripts>
+    </scripts>
+    <!--String 'Tool tip'-->
+    <tooltip>$(pv_name)
+$(pv_value)</tooltip>
+    <!--Boolean 'Alarm Border'-->
+    <border_alarm_sensitive>true</border_alarm_sensitive>
+    <!--Array 'Items'-->
+    <items>
+      <!--String 'Item'-->
+      <item>Item 1</item>
+      <!--String 'Item'-->
+      <item>Item 2</item>
+    </items>
+    <!--Boolean 'Items from PV'-->
+    <items_from_pv>true</items_from_pv>
+    <!--Boolean 'Enabled'-->
+    <enabled>true</enabled>
+    <!--Boolean 'Confirmation Dialog'-->
+    <show_confirm_dialog>false</show_confirm_dialog>
+    <!--String 'Confirmation Message'-->
+    <confirm_message>Are your sure you want to do this?</confirm_message>
+    <!--String 'Password'-->
+    <password></password>
+  </widget>
+</display>

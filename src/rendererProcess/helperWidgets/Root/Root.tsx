@@ -14,6 +14,8 @@ import { Macros } from "../../../common/Macros";
 import { ChannelsManager } from "../../channel/ChannelsManager";
 import { WidgetsManager } from "../../widgets/WidgetsManager";
 import { WindowState } from "../../windows/DisplayWindow/WindowState";
+import { WindowModeController } from "../../windows/DisplayWindow/WindowModeController";
+import { WindowAttachedScript } from "../../windows/DisplayWindow/WindowAttachedScript";
 
 /**
  * Update the widgets.
@@ -39,6 +41,8 @@ export class Root {
     private readonly _channelsManager: ChannelsManager;
     private readonly _widgetsManager: WidgetsManager;
     private readonly _windowState: WindowState;
+    private readonly _windowModeController: WindowModeController;
+    private readonly _windowAttachedScript: WindowAttachedScript;
 
     /**
      * The inital mode of this display window: editing or operating.
@@ -85,6 +89,8 @@ export class Root {
         this._channelsManager = new ChannelsManager(this);
         this._widgetsManager = new WidgetsManager(this);
         this._windowState = new WindowState(this);
+        this._windowModeController = new WindowModeController(this);
+        this._windowAttachedScript = new WindowAttachedScript(this);
 
         // this.startToListen();
     }
@@ -241,5 +247,13 @@ export class Root {
      */
     getWindowState = (): WindowState => {
         return this._windowState;
+    };
+
+    getWindowModeController = (): WindowModeController => {
+        return this._windowModeController;
+    };
+
+    getWindowAttachedScript = (): WindowAttachedScript => {
+        return this._windowAttachedScript;
     };
 }

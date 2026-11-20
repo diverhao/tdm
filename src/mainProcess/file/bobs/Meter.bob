@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--Saved on 2026-04-22 00:07:11 by 1h7-->
+<display version="2.0.0">
+  <!--String 'Name'-->
+  <name></name>
+  <!--Class 'Class'-->
+  <class>DEFAULT</class>
+  <!--Macros 'Macros'-->
+  <macros>
+  </macros>
+  <!--Integer 'X Position'-->
+  <x>0</x>
+  <!--Integer 'Y Position'-->
+  <y>0</y>
+  <!--Integer 'Width'-->
+  <width>800</width>
+  <!--Integer 'Height'-->
+  <height>600</height>
+  <!--Color 'Background Color'-->
+  <background_color>
+    <color name="Background" red="255" green="255" blue="255">
+    </color>
+  </background_color>
+  <!--Actions 'Actions'-->
+  <actions>
+  </actions>
+  <!--Rules 'Rules'-->
+  <rules>
+  </rules>
+  <!--Scripts 'Scripts'-->
+  <scripts>
+  </scripts>
+  <!--Boolean 'Grid Visible'-->
+  <grid_visible>true</grid_visible>
+  <!--Color 'Grid Color'-->
+  <grid_color>
+    <color name="Grid" red="128" green="128" blue="128">
+    </color>
+  </grid_color>
+  <!--Integer 'Horizontal Grid Step Size'-->
+  <grid_step_x>10</grid_step_x>
+  <!--Integer 'Vertical Grid Step Size'-->
+  <grid_step_y>10</grid_step_y>
+  <!--MONITOR 'Meter'-->
+  <widget type="meter" version="3.0.0">
+    <!--String 'Name'-->
+    <name></name>
+    <!--Class 'Class'-->
+    <class>DEFAULT</class>
+    <!--PVName 'PV Name'-->
+    <pv_name></pv_name>
+    <!--Integer 'X Position'-->
+    <x>0</x>
+    <!--Integer 'Y Position'-->
+    <y>0</y>
+    <!--Integer 'Width'-->
+    <width>240</width>
+    <!--Integer 'Height'-->
+    <height>120</height>
+    <!--Boolean 'Visible'-->
+    <visible>true</visible>
+    <!--Color 'Foreground Color'-->
+    <foreground_color>
+      <color name="Text" red="0" green="0" blue="0">
+      </color>
+    </foreground_color>
+    <!--Color 'Background Color'-->
+    <background_color>
+      <color name="Background" red="255" green="255" blue="255">
+      </color>
+    </background_color>
+    <!--Font 'Font'-->
+    <font>
+      <font name="Default" family="Liberation Sans" style="REGULAR" size="14.0">
+      </font>
+    </font>
+    <!--Enum 'Format', 0=DEFAULT, 1=DECIMAL, 2=EXPONENTIAL, 3=ENGINEERING, 4=HEX, 5=COMPACT, 6=STRING, 7=SEXAGESIMAL, 8=SEXAGESIMAL_HMS, 9=SEXAGESIMAL_DMS, 10=BINARY-->
+    <format>0</format>
+    <!--Integer 'Precision'-->
+    <precision>-1</precision>
+    <!--Boolean 'Show Value'-->
+    <show_value>true</show_value>
+    <!--Boolean 'Show Units'-->
+    <show_units>true</show_units>
+    <!--Boolean 'Show Limits'-->
+    <show_limits>true</show_limits>
+    <!--Actions 'Actions'-->
+    <actions>
+    </actions>
+    <!--Rules 'Rules'-->
+    <rules>
+    </rules>
+    <!--Scripts 'Scripts'-->
+    <scripts>
+    </scripts>
+    <!--String 'Tool tip'-->
+    <tooltip>$(pv_name)
+$(pv_value)</tooltip>
+    <!--Boolean 'Alarm Border'-->
+    <border_alarm_sensitive>true</border_alarm_sensitive>
+    <!--Boolean 'Limits from PV'-->
+    <limits_from_pv>true</limits_from_pv>
+    <!--Double 'Minimum'-->
+    <minimum>0.0</minimum>
+    <!--Double 'Maximum'-->
+    <maximum>100.0</maximum>
+    <!--Color 'Needle Color'-->
+    <needle_color>
+      <color red="255" green="5" blue="7">
+      </color>
+    </needle_color>
+    <!--Color 'Knob Color'-->
+    <knob_color>
+      <color red="177" green="166" blue="155">
+      </color>
+    </knob_color>
+  </widget>
+</display>

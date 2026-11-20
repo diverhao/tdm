@@ -123,6 +123,10 @@ export class GroupSelection2 {
         this.getWidgets().delete(widgetKey);
     };
 
+    getWidgetKeys = () => {
+        return [...this.getWidgets().keys()];
+    }
+
     // move the widget, the widgets inside of it are moved together
     // (1) update style
     // (2) add this widget to  forceUpdate
