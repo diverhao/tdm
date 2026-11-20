@@ -16,6 +16,7 @@ import { WidgetsManager } from "../../widgets/WidgetsManager";
 import { WindowState } from "../../windows/DisplayWindow/WindowState";
 import { WindowModeController } from "../../windows/DisplayWindow/WindowModeController";
 import { WindowAttachedScript } from "../../windows/DisplayWindow/WindowAttachedScript";
+import { PeekComponents } from "../PeekComponents/PeekComponents";
 
 /**
  * Update the widgets.
@@ -43,6 +44,7 @@ export class Root {
     private readonly _windowState: WindowState;
     private readonly _windowModeController: WindowModeController;
     private readonly _windowAttachedScript: WindowAttachedScript;
+    private readonly _peekComponents: PeekComponents;
 
     /**
      * The inital mode of this display window: editing or operating.
@@ -91,6 +93,7 @@ export class Root {
         this._windowState = new WindowState(this);
         this._windowModeController = new WindowModeController(this);
         this._windowAttachedScript = new WindowAttachedScript(this);
+        this._peekComponents = new PeekComponents(this);
 
         // this.startToListen();
     }
@@ -255,5 +258,14 @@ export class Root {
 
     getWindowAttachedScript = (): WindowAttachedScript => {
         return this._windowAttachedScript;
+    };
+
+    /**
+     * Get the helper that shows and removes the channel-name peek pop-up.
+     *
+     * There is one per window, created with this Root and never replaced.
+     */
+    getPeekComponents = (): PeekComponents => {
+        return this._peekComponents;
     };
 }

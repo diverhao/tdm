@@ -6,6 +6,8 @@ import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
 import { type_base_widget_tdl, type_base_widget_type_name, type_Canvas_tdl, type_GroupSelection2_tdl, type_MouseSelectionRegion_tdl } from "../../common/types/type_widget_tdl";
 import { type_widget, WidgetCreator } from "./WidgetCreator";
 import { WidgetEditor } from "./WidgetEditor";
+import { WidgetsSidebar } from "./WidgetsSidebar";
+import { UtilityWindows } from "./UtilityWindows";
 
 
 /**
@@ -14,13 +16,17 @@ import { WidgetEditor } from "./WidgetEditor";
  * Canvas, GroupSelection2, and the optional mouse selection region have dedicated
  * slots. Base widgets are looked up in the base-widget map and, when requested,
  * in GroupSelection2. Creation and removal are delegated to {@link WidgetCreator};
- * selection and editing operations are handled by {@link WidgetEditor}.
+ * selection and editing operations are handled by {@link WidgetEditor}; the
+ * sidebar is tracked by {@link WidgetsSidebar}; utility windows are opened by
+ * {@link UtilityWindows}.
  */
 export class WidgetsManager {
 
     private readonly _root: Root;
     private readonly _widgetCreator: WidgetCreator;
     private readonly _widgetEditor: WidgetEditor;
+    private readonly _widgetsSidebar: WidgetsSidebar;
+    private readonly _utilityWindows: UtilityWindows;
 
     // structural widgets: bottom up Canvas, GroupSelection2, and MouseSelectionRegion
     // the base widgets are between Canvas and GroupSelection2
@@ -37,8 +43,8 @@ export class WidgetsManager {
     /**
      * Create a widget manager with default structural widgets and empty registries.
      *
-     * Creates the associated widget factory and editor. The mouse selection region
-     * remains absent until a selection drag creates it.
+     * Creates the associated widget factory, editor, sidebar helper and utility-window
+     * opener. The mouse selection region remains absent until a selection drag creates it.
      *
      * @param root Display root used to access window state and channel management.
      */
@@ -46,6 +52,8 @@ export class WidgetsManager {
         this._root = root;
         this._widgetCreator = new WidgetCreator(this);
         this._widgetEditor = new WidgetEditor(this);
+        this._widgetsSidebar = new WidgetsSidebar(this);
+        this._utilityWindows = new UtilityWindows(this);
     }
 
     /**
@@ -73,6 +81,24 @@ export class WidgetsManager {
      */
     getWidgetEditor = (): WidgetEditor => {
         return this._widgetEditor;
+    };
+
+    /**
+     * Return the helper that tracks and updates the sidebar.
+     *
+     * @returns The shared sidebar helper for this manager.
+     */
+    getWidgetsSidebar = (): WidgetsSidebar => {
+        return this._widgetsSidebar;
+    };
+
+    /**
+     * Return the helper that opens utility windows (Probe, PV Table, etc.).
+     *
+     * @returns The shared utility-window opener for this manager.
+     */
+    getUtilityWindows = (): UtilityWindows => {
+        return this._utilityWindows;
     };
 
     // --------------------- widget creation and removal --------------------

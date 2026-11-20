@@ -649,4 +649,244 @@ export class WidgetCreator {
         }
     };
 
+
+
+    // re-load this._tdlFileName for this display window
+    // (1) destroy all channels, all its promises are rejected
+    //     the listeners are all located in DisplayWindowClient, which is not affect by re-loading tdl file
+    //     there is no setInterval()
+    // (2) obtain meta data before removing all widgets
+    // (3) remove all widgets hard, including Canvas and GroupSelection2, no flush to avoid white flash
+    // (4) asks main process to read (not re-read per see) the tdl file, and send it
+    //     mode, editable, external macros are all preserved
+    reloadTdlFile = () => {
+        // (1)
+        this.destroyAllTcaChannels();
+        // (2)
+        const windowId = this.getRoot().getDisplayWindowClient().getWindowId();
+        const tdlFileName = this.getTdlFileName();
+        const rendererWindowStatus = g_widgets1.isEditing() ? "editing" : "operating";
+        const editable = this.getEditable();
+        const externalMacros = structuredClone(this.getRoot().getExternalMacros().getArr());
+        const externalReplaceMacros = this.getRoot().getUseExternalMacros();
+        // (3)
+        // this.removeAllWidgetsHard(false);
+        // (4)
+        this.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("reload-tdl-file", {
+            displayWindowId: windowId,
+            tdlFileName: tdlFileName,
+            mode: rendererWindowStatus,
+            editable: editable,
+            externalMacros: externalMacros,
+            replaceMacros: externalReplaceMacros,
+        });
+    };
+
+    getTdlFileName = () => {
+        return this.getRoot().getDisplayWindowClient().getTdlFileName();
+    };
+
+    // editable is stored in Root
+    getEditable = () => {
+        return this.getRoot().getEditable();
+    };
+
+    // external and internal macros are stored in Canvas
+    // getExternalMacros = () => {
+    // 	const canvas = this.getWidget2("Canvas") as Canvas;
+    // 	return canvas.getExternalMacros();
+    // };
+
+    // whether to override the internal macros is stored in Canvas
+    // getExternalReplaceMacros = () => {
+    // 	const canvas = this.getWidget2("Canvas") as Canvas;
+    // 	return canvas.getExternalReplaceMacros();
+    // };
+
+    duplicateDisplay = () => {
+        const ipcManager = this.getRoot().getDisplayWindowClient().getIpcManager();
+
+        ipcManager.sendFromRendererProcess("duplicate-display",
+            {
+                options:
+                {
+                    tdl: this.getRoot().getDisplayWindowClient().getDisplayWindowFile().generateTdl() as type_tdl,
+                    mode: this.isEditing() ? "editing" : "operating",
+                    externalMacros: this.getRoot().getExternalMacros().getArr(),
+                    windowId: this.getRoot().getDisplayWindowClient().getWindowId(),
+                }
+            });
+        // }
+    };
+
+    // ------------- group/copy/paste/cut/duplicate/remove selected widgets -----------
+
+    // todo: under what condition we can group widgets
+    groupSelectedWidgets = () => {
+        const newGroupName = `group-${uuidv4()}`;
+        const groupSelection2 = this.getWidget2("GroupSelection2") as GroupSelection2;
+        for (let widget of [...groupSelection2.getWidgets().values()]) {
+            if (widget instanceof BaseWidget) {
+                widget.addToGroup(newGroupName);
+            }
+        }
+        // no need to flush
+    };
+
+    // todo: under what condition we can ungroup widgets
+    ungroupSelectedWidgets = () => {
+        const groupSelection2 = this.getWidget2("GroupSelection2") as GroupSelection2;
+        for (let widget of [...groupSelection2.getWidgets().values()]) {
+            if (widget instanceof BaseWidget) {
+                widget.removeFromGroup();
+            }
+        }
+        // no need to flush
+    };
+
+    copySelectedWidgets = async () => {
+        const result: Record<string, any>[] = [];
+        for (let widgetKey of this.getSelectedWidgetKeys()) {
+            const widget = this.getWidget2(widgetKey);
+            if (widget instanceof BaseWidget) {
+                const widgetTdl = widget.getTdlCopy(true);
+                result.push(widgetTdl);
+            }
+        }
+        try {
+            await navigator.clipboard.writeText(JSON.stringify(result, null, 4));
+        } catch (e) {
+            Log.error(e);
+        }
+
+    };
+
+    // (1) copy selected widgets
+    // (2) remove selected widgets and flush with GroupSelection2
+    cutSelectedWidgets = async (doFlush: boolean) => {
+        // (1)
+        await this.copySelectedWidgets();
+        // (2)
+        this.addToForceUpdateWidgets("GroupSelection2");
+        this.removeSelectedWidgets(true);
+    };
+
+    removeSelectedWidgets = (doFlush: boolean) => {
+        const selectedWidgetKeys = this.getSelectedWidgetKeys();
+        for (let widgetKey of selectedWidgetKeys) {
+            this.removeWidget(widgetKey, true, false);
+        }
+
+        g_widgets1.updateSidebar(false);
+
+        if (doFlush) {
+            g_flushWidgets();
+        }
+    };
+
+    // copy and paste, paste to (x+10, y+10)
+    duplicateSelectedWidgets = async (doFlush: boolean) => {
+        await this.copySelectedWidgets();
+        await this.pasteSelectedWidgets(false);
+    };
+
+
+    /**
+     * paste the clipboard stuff, follwing this order:
+     *  - if the clipboard contains widget tdls, then create the widgets
+     *  - if the clipboard contains image or pdf data uri, create a Media widget, embed the uri
+     *  - otherwise, do nothing
+     * 
+     */
+    // (1) deselect all widgets
+    // (2) read from clipboard
+    // (3) calculate the selected widget's boundaries, it is an array of widgetTdls
+    // (4) change key
+    // (5) update each widget's coordinate according to the mouse position
+    // (6) strip off the group
+    // (7) create the widget without flush
+    // (8) select the new widget, simple select
+    // (9) calculate sidebar, flush widgets, together with GroupSelection2
+    pasteSelectedWidgets = async (byMouse: boolean) => {
+        // (1)
+        this.deselectAllWidgets(false);
+
+        // (2)
+        try {
+            const resultRaw = await navigator.clipboard.readText();
+            const result = JSON.parse(resultRaw);
+            // (3)
+            let xmin = 10000;
+            let ymin = 10000;
+            for (let widgetTdl of result) {
+                xmin = Math.min(xmin, widgetTdl.style.left);
+                ymin = Math.min(ymin, widgetTdl.style.top);
+            }
+            for (let widgetTdl of result) {
+                // (4)
+                const newWidgetKey = GlobalMethods.generateWidgetKey(widgetTdl.type);
+                widgetTdl.key = newWidgetKey;
+                widgetTdl.widgetKey = newWidgetKey;
+                // (5)
+                if (byMouse) {
+                    widgetTdl.style.left = widgetTdl.style.left - xmin + this.getContextMenuCursorPosition()[0];
+                    widgetTdl.style.top = widgetTdl.style.top - ymin + this.getContextMenuCursorPosition()[1];
+                } else {
+                    widgetTdl.style.top = widgetTdl.style.top + 10;
+                    widgetTdl.style.left = widgetTdl.style.left + 10;
+                }
+                // (6)
+                widgetTdl["groupNames"] = [];
+                // (7)
+                const widget = this.createWidget(widgetTdl, false);
+                // (8)
+                if (widget instanceof BaseWidget) {
+                    widget.createSidebar();
+                    widget.simpleSelect(false);
+                }
+            }
+            // (9)
+            this.addToForceUpdateWidgets("GroupSelection2");
+            // (10)
+            g_widgets1.updateSidebar(false);
+            g_flushWidgets();
+        } catch (e) {
+            Log.error(e);
+            try {
+                const imageTypes = ["image/png", "image/jpg"];
+                const clipboardItems = await navigator.clipboard.read();
+
+                for (const clipboardItem of clipboardItems) {
+                    for (const type of clipboardItem.types) {
+                        const widgetTdl = this.initWidgetTdl("Media", 0, 0, 100, 100);
+
+                        const blob = await clipboardItem.getType(type);
+                        const dataType = blob.type;
+                        if (imageTypes.includes(dataType)) {
+                            const base64Prefix = `data:${dataType};base64,`;
+                            widgetTdl["text"]["fileName"] = `${base64Prefix}${GlobalMethods.arrayBufferToBase64(await blob.arrayBuffer())}`;
+                            const widget = this.createWidget(widgetTdl, true);
+                            if (widget instanceof BaseWidget) {
+                                widget.createSidebar();
+                            }
+                        }
+                    }
+                }
+            } catch (e) {
+                Log.error(e);
+            }
+        }
+    };
+
+    copyDisplayContents = async () => {
+        const result = this.getRoot().getDisplayWindowClient().getDisplayWindowFile().generateTdl();
+        try {
+            await navigator.clipboard.writeText(JSON.stringify(result, null, 4));
+        } catch (e) {
+            Log.error(e);
+        }
+
+    };
+
+
 }

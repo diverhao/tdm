@@ -36,6 +36,8 @@ export class ContextMenu {
     private _templates: Record<string, MenuItem[]> = {};
     _widgetKeys: string[] = [];
 
+    private _contextMenuCursorPosition: [number, number] = [0, 0];
+
     constructor(displayWindowClient: DisplayWindowClient) {
         this._displayWindowClient = displayWindowClient;
 
@@ -54,6 +56,15 @@ export class ContextMenu {
     getDisplayWindowClient = () => {
         return this._displayWindowClient;
     };
+
+    setContextMenuCursorPosition = (x: number, y: number) => {
+        this._contextMenuCursorPosition[0] = x;
+        this._contextMenuCursorPosition[1] = y;
+    }
+
+    getContextMenuCursorPosition = () => {
+        return this._contextMenuCursorPosition;
+    }
 
     _getMenuTheme = () => {
         const inDarkMode = isDarkMode();

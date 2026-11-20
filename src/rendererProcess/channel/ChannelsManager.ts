@@ -536,6 +536,73 @@ export class ChannelsManager {
     getChannel = (channelName: string): CaChannel | PvaChannel | LocChannel | GlbChannel | undefined => {
         return this.getChannels().get(channelName);
     }
+    // --------------------------
 
+
+    copyWidgetChannelNames = async (widgetKeys: string[]) => {
+        if (widgetKeys.length !== 1) {
+            Log.error("Only one widgetKey allowed");
+            return;
+        }
+        const widget = this.getWidget2(widgetKeys[0]);
+        if (widget instanceof BaseWidget) {
+            const channelNames = widget.getChannelNames();
+            try {
+                await navigator.clipboard.writeText(JSON.stringify(channelNames, null, 4));
+            } catch (e) {
+                Log.error(e);
+            }
+        }
+    };
+
+    copyWidgetChannelValues = async (widgetKeys: string[]) => {
+        if (widgetKeys.length !== 1) {
+            Log.error("Only one widgetKey allowed");
+            return;
+        }
+        const widget = this.getWidget2(widgetKeys[0]);
+        if (widget instanceof BaseWidget) {
+            const channelNames = widget.getChannelNames();
+            const result: Record<string, type_dbrData | type_LocalChannel_data | { value: undefined }> = {};
+            for (let channelName of channelNames) {
+                try {
+                    const tcaChannel = this.getTcaChannel(channelName);
+                    result[channelName] = tcaChannel.getDbrData();
+                } catch (e) {
+                    result[channelName] = { value: undefined };
+                }
+            }
+            try {
+                await navigator.clipboard.writeText(JSON.stringify(result, null, 4));
+            } catch (e) {
+                Log.error(e);
+            }
+        }
+    };
+
+    copyAllChannelValues = async () => {
+        const result: Record<string, type_dbrData | type_LocalChannel_data> = {};
+        for (let channelName of Object.keys(this.getTcaChannels())) {
+            try {
+                const tcaChannel = this.getTcaChannel(channelName);
+                result[channelName] = tcaChannel.getDbrData();
+            } catch (e) {
+                result[channelName] = { value: undefined };
+            }
+        }
+        try {
+            await navigator.clipboard.writeText(JSON.stringify(result, null, 4));
+        } catch (e) {
+            Log.error(e);
+        }
+    };
+
+    copyAllChannelNames = async () => {
+        try {
+            await navigator.clipboard.writeText(JSON.stringify(Object.keys(this.getTcaChannels()), null, 4));
+        } catch (e) {
+            Log.error(e);
+        }
+    };
 }
 
