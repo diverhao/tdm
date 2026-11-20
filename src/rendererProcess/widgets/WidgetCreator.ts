@@ -68,6 +68,7 @@ import { ErrorBox } from "../widgets/ErrorBox/ErrorBox";
 import { EpicsDate } from "../../common/EpicsTime";
 import { defaultCanvasTdl, type_base_widget_tdl, type_widget_tdl, type_widget_type_name, widgetMinHeight, widgetMinWidth } from "../../common/types/type_widget_tdl";
 import { type_widgetTypeName } from "../global/Widgets";
+import type { WidgetsManager } from "./WidgetsManager";
 
 
 
@@ -77,9 +78,33 @@ import { type_widgetTypeName } from "../global/Widgets";
  */
 export type type_widget = Canvas | MouseSelectionRegion | GroupSelection2 | BaseWidget;
 
+/**
+ * Create widget definitions and manage widget construction and removal.
+ *
+ * Uses the associated {@link WidgetsManager} for storage and redraw marks.
+ * Construction clones the input TDL and substitutes fallback widgets for supported
+ * failure cases. Removal releases selection membership and channel references.
+ */
 export class WidgetCreator {
-    private constructor() { }
+    private readonly _widgetsManager: WidgetsManager;
 
+    /**
+     * Create a widget factory backed by the supplied display registry.
+     *
+     * @param widgetsManager Manager used for widget storage, selection, and redraws.
+     */
+    constructor(widgetsManager: WidgetsManager) {
+        this._widgetsManager = widgetsManager;
+    }
+
+    /**
+     * Return the manager used for widget storage and lifecycle operations.
+     *
+     * @returns The manager supplied to the constructor.
+     */
+    getWidgetsManager = (): WidgetsManager => {
+        return this._widgetsManager;
+    };
 
     // --------------------- create/remove/get widget(s) --------------------
 
@@ -95,7 +120,7 @@ export class WidgetCreator {
      * - `MouseSelectionRegion`: only `left` and `top`
      * - `Canvas` and `GroupSelection2`: none; their defaults are kept
      *
-     * @param widgetType widget type name, e.g. `"TextUpdate"`
+     * @param widgetTypeName widget type name, e.g. `"TextUpdate"`
      * @param x left position, in pixels
      * @param y top position, in pixels
      * @param width width, in pixels
@@ -105,7 +130,7 @@ export class WidgetCreator {
      * that are in {@link type_widget_type_name}: `Talhk`, `ProfilesViewer`,
      * `LogViewer`, `TdlViewer`, `TextEditor`, `CaSnooper`, `Casw`, `FileConverter`.
      */
-    static createWidgetDefaultTdl = (widgetTypeName: type_widget_type_name, x: number, y: number, width: number, height: number): type_widget_tdl => {
+    createWidgetDefaultTdl = (widgetTypeName: type_widget_type_name, x: number, y: number, width: number, height: number): type_widget_tdl => {
         switch (widgetTypeName) {
             case "MouseSelectionRegion": {
                 const tdl = MouseSelectionRegion.generateDefaultTdl();
@@ -114,102 +139,110 @@ export class WidgetCreator {
                 return tdl;
             }
             case "TextUpdate":
-                return WidgetCreator.placeTdl(TextUpdate.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(TextUpdate.generateDefaultTdl(), x, y, width, height);
             case "Terminal":
-                return WidgetCreator.placeTdl(Terminal.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Terminal.generateDefaultTdl(), x, y, width, height);
             case "Calculator":
-                return WidgetCreator.placeTdl(Calculator.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Calculator.generateDefaultTdl(), x, y, width, height);
             case "TextEntry":
-                return WidgetCreator.placeTdl(TextEntry.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(TextEntry.generateDefaultTdl(), x, y, width, height);
             case "ScaledSlider":
-                return WidgetCreator.placeTdl(ScaledSlider.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(ScaledSlider.generateDefaultTdl(), x, y, width, height);
             case "Spinner":
-                return WidgetCreator.placeTdl(Spinner.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Spinner.generateDefaultTdl(), x, y, width, height);
             case "ThumbWheel":
-                return WidgetCreator.placeTdl(ThumbWheel.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(ThumbWheel.generateDefaultTdl(), x, y, width, height);
             case "ChoiceButton":
-                return WidgetCreator.placeTdl(ChoiceButton.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(ChoiceButton.generateDefaultTdl(), x, y, width, height);
             case "CheckBox":
-                return WidgetCreator.placeTdl(CheckBox.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(CheckBox.generateDefaultTdl(), x, y, width, height);
             case "SlideButton":
-                return WidgetCreator.placeTdl(SlideButton.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(SlideButton.generateDefaultTdl(), x, y, width, height);
             case "BooleanButton":
-                return WidgetCreator.placeTdl(BooleanButton.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(BooleanButton.generateDefaultTdl(), x, y, width, height);
             case "RadioButton":
-                return WidgetCreator.placeTdl(RadioButton.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(RadioButton.generateDefaultTdl(), x, y, width, height);
             case "ComboBox":
-                return WidgetCreator.placeTdl(ComboBox.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(ComboBox.generateDefaultTdl(), x, y, width, height);
             case "BinaryImage":
-                return WidgetCreator.placeTdl(BinaryImage.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(BinaryImage.generateDefaultTdl(), x, y, width, height);
             case "Image":
-                return WidgetCreator.placeTdl(Image.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Image.generateDefaultTdl(), x, y, width, height);
             case "Repeater":
-                return WidgetCreator.placeTdl(Repeater.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Repeater.generateDefaultTdl(), x, y, width, height);
             case "Table":
-                return WidgetCreator.placeTdl(Table.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Table.generateDefaultTdl(), x, y, width, height);
             case "Polyline":
-                return WidgetCreator.placeTdl(Polyline.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Polyline.generateDefaultTdl(), x, y, width, height);
             case "Arc":
-                return WidgetCreator.placeTdl(Arc.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Arc.generateDefaultTdl(), x, y, width, height);
             case "Rectangle":
-                return WidgetCreator.placeTdl(Rectangle.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Rectangle.generateDefaultTdl(), x, y, width, height);
             case "Media":
-                return WidgetCreator.placeTdl(Media.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Media.generateDefaultTdl(), x, y, width, height);
             case "Symbol":
-                return WidgetCreator.placeTdl(Symbol.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Symbol.generateDefaultTdl(), x, y, width, height);
             case "TextSymbol":
-                return WidgetCreator.placeTdl(TextSymbol.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(TextSymbol.generateDefaultTdl(), x, y, width, height);
             case "LED":
-                return WidgetCreator.placeTdl(LED.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(LED.generateDefaultTdl(), x, y, width, height);
             case "LEDMultiState":
-                return WidgetCreator.placeTdl(LEDMultiState.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(LEDMultiState.generateDefaultTdl(), x, y, width, height);
             case "ByteMonitor":
-                return WidgetCreator.placeTdl(ByteMonitor.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(ByteMonitor.generateDefaultTdl(), x, y, width, height);
             case "Meter":
-                return WidgetCreator.placeTdl(Meter.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Meter.generateDefaultTdl(), x, y, width, height);
             case "Tank":
-                return WidgetCreator.placeTdl(Tank.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Tank.generateDefaultTdl(), x, y, width, height);
             case "PvMonitor":
-                return WidgetCreator.placeTdl(PvMonitor.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(PvMonitor.generateDefaultTdl(), x, y, width, height);
             case "FileBrowser":
-                return WidgetCreator.placeTdl(FileBrowser.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(FileBrowser.generateDefaultTdl(), x, y, width, height);
             case "Thermometer":
-                return WidgetCreator.placeTdl(Thermometer.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Thermometer.generateDefaultTdl(), x, y, width, height);
             case "Label":
-                return WidgetCreator.placeTdl(Label.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Label.generateDefaultTdl(), x, y, width, height);
             case "EmbeddedDisplay":
-                return WidgetCreator.placeTdl(EmbeddedDisplay.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(EmbeddedDisplay.generateDefaultTdl(), x, y, width, height);
             case "Group":
-                return WidgetCreator.placeTdl(Group.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Group.generateDefaultTdl(), x, y, width, height);
             case "ActionButton":
-                return WidgetCreator.placeTdl(ActionButton.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(ActionButton.generateDefaultTdl(), x, y, width, height);
             case "Probe":
-                return WidgetCreator.placeTdl(Probe.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(Probe.generateDefaultTdl(), x, y, width, height);
             case "DataViewer":
-                return WidgetCreator.placeTdl(DataViewer.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(DataViewer.generateDefaultTdl(), x, y, width, height);
             case "XYPlot":
-                return WidgetCreator.placeTdl(XYPlot.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(XYPlot.generateDefaultTdl(), x, y, width, height);
             case "ChannelGraph":
-                return WidgetCreator.placeTdl(ChannelGraph.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(ChannelGraph.generateDefaultTdl(), x, y, width, height);
             case "SeqGraph":
-                return WidgetCreator.placeTdl(SeqGraph.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(SeqGraph.generateDefaultTdl(), x, y, width, height);
             case "PvTable":
-                return WidgetCreator.placeTdl(PvTable.generateDefaultTdl(), x, y, width, height);
+                return this.placeTdl(PvTable.generateDefaultTdl(), x, y, width, height);
             case "Canvas":
                 return Canvas.generateDefaultTdl();
             case "GroupSelection2":
                 return GroupSelection2.generateDefaultTdl();
             default:
-                throw new Error(`Wrong widget type: ${widgetTypeName} in WidgetsManager.createWidgetDefaultTdl()`);
+                throw new Error(`Wrong widget type: ${widgetTypeName} in WidgetCreator.createWidgetDefaultTdl()`);
         }
     };
 
     /**
-     * Write position and size into a base widget's TDL.
+     * Set a base widget TDL's position and size in place.
      *
-     * @returns the same TDL object, changed in place
+     * Writes the supplied coordinates and dimensions directly to the style object
+     * without cloning, validation, or minimum-size enforcement.
+     *
+     * @param tdl Mutable base-widget definition to position.
+     * @param x Left position in pixels.
+     * @param y Top position in pixels.
+     * @param width Width in pixels.
+     * @param height Height in pixels.
+     * @returns The same TDL object with its style updated.
      */
-    private static placeTdl = (tdl: type_base_widget_tdl, x: number, y: number, width: number, height: number): type_base_widget_tdl => {
+    private placeTdl = (tdl: type_base_widget_tdl, x: number, y: number, width: number, height: number): type_base_widget_tdl => {
         tdl.style.left = x;
         tdl.style.top = y;
         tdl.style.width = width;
@@ -218,26 +251,20 @@ export class WidgetCreator {
     };
 
     /**
-     * Create a widget object from its TDL.
+     * Construct a widget from a cloned TDL without registering or redrawing it.
      *
-     * This only builds the object. It does not add the widget to the widgets
-     * list or redraw anything; the caller does that.
+     * The input is cloned before construction so widget constructors do not mutate
+     * the caller's definition. Constructor failures and unsupported widget types
+     * are logged. Selection-widget failures are rethrown; other failures produce a
+     * default Canvas when the widget key contains `Canvas`, or an ErrorBox retaining
+     * the cloned definition in `originalTdl` otherwise.
      *
-     * The TDL is copied first, so the caller's object is never changed.
-     *
-     * If building fails (unknown widget type, or the widget's constructor
-     * throws), the error is logged and a stand-in is returned, so that one
-     * broken widget does not stop the whole display from loading:
-     * - Canvas: a default Canvas, with the error in `inputTdlVerifyResult`
-     * - any other widget: an ErrorBox that keeps the original TDL in `originalTdl`
-     *
-     * @param widgetTdl the widget's TDL
-     * @returns the widget object, or a stand-in as described above
-     * @throws when a selection widget (`MouseSelectionRegion` or `GroupSelection2`)
-     * fails. These are built by our own code, not read from a file, so a failure
-     * is a bug and is not hidden behind a stand-in.
+     * @param widgetTdl Widget definition to clone and instantiate.
+     * @returns The constructed widget, or a fallback Canvas or ErrorBox.
+     * @throws If cloning fails, a selection-widget constructor fails, or construction
+     * of the fallback widget fails.
      */
-    static createWidgetObj = (widgetTdl: type_widget_tdl): type_widget => {
+    private _createWidgetObj = (widgetTdl: type_widget_tdl): type_widget => {
         // make a copy, do not use original
         widgetTdl = structuredClone(widgetTdl);
         let widgetKey: string = widgetTdl.widgetKey;
@@ -402,7 +429,7 @@ export class WidgetCreator {
                     return new FileConverter(widgetTdl);
                 }
                 default: {
-                    const errorMsg = `Wrong widget type: ${widgetTdl.type} in Widgets.createWidget()`;
+                    const errorMsg = `Wrong widget type: ${widgetTdl.type} in WidgetCreator.createWidgetObj()`;
                     throw new Error(errorMsg);
                 }
             }
@@ -424,6 +451,113 @@ export class WidgetCreator {
             return new ErrorBox(errorBoxTdl);
         }
 
+    };
+
+    /**
+     * Construct a widget from its TDL and register it with the widgets manager.
+     *
+     * Uses {@link _createWidgetObj} to clone the input and handle construction
+     * failures. Canvas and selection widgets replace their dedicated slots; base
+     * widgets are stored under their widget key. The registered widget is marked
+     * for redraw, then pending updates are flushed if requested and available.
+     *
+     * @param widgetTdl Definition used to construct the widget.
+     * @param flush Whether to flush pending widget updates immediately.
+     * @returns The registered widget, including any construction fallback.
+     * @throws If construction fails without a fallback or produces an unsupported
+     * widget object.
+     */
+    createWidget = (widgetTdl: type_widget_tdl, flush: boolean): type_widget => {
+        const widgetsManager = this.getWidgetsManager();
+        const widget = this._createWidgetObj(widgetTdl);
+
+        if (widget instanceof Canvas) {
+            widgetsManager.setCanvasWidget(widget);
+        } else if (widget instanceof MouseSelectionRegion) {
+            widgetsManager.setMouseSelectionRegionWidget(widget);
+        } else if (widget instanceof GroupSelection2) {
+            widgetsManager.setGroupSelection2Widget(widget);
+        } else if (widget instanceof BaseWidget) {
+            widgetsManager.getBaseWidgets().set(widget.getWidgetKey(), widget);
+        } else {
+            // should never be here
+            const unexpected: never = widget;
+            throw new Error(`Unknown widget object: ${unexpected}`);
+        }
+
+        widgetsManager.markForRedraw(widget.getWidgetKey());
+        if (flush && g_flushWidgets !== undefined) {
+            g_flushWidgets();
+        }
+
+        return widget;
+    };
+
+    /**
+     * Remove a base widget and release its selection and channel references.
+     *
+     * Looks up both selected and unselected widgets. Missing keys and structural
+     * widgets are ignored. A Group first runs its own removal cleanup. The widget
+     * is then removed from GroupSelection2, its channel references are released,
+     * and its base-map entry is deleted. The sidebar is updated before an optional
+     * flush; removing a selected widget also marks the selection box for redraw.
+     *
+     * The caller is responsible for deciding whether removal is allowed in the
+     * current display mode; this method does not check editing mode.
+     *
+     * @param widgetKey Key of the base widget to remove.
+     * @param flush Whether to flush immediately when the flush function is available.
+     */
+    removeBaseWidget = (widgetKey: string, flush: boolean): void => {
+        const widgetsManager = this.getWidgetsManager();
+        const widget = widgetsManager.getWidget(widgetKey, true);
+        if (!(widget instanceof BaseWidget)) {
+            return;   // not a base widget: Canvas, GroupSelection2, MouseSelectionRegion, or unknown
+        }
+        // (1) widget-specific cleanup: a Group releases its child widgets
+        if (widget instanceof Group) {
+            widget.removeThisWidget();
+        }
+        // (2) if selected, take it out of the selection; only the selection box changes
+        const groupSelection2 = widgetsManager.getGroupSelection2Widget();
+        if (groupSelection2.getWidgets().delete(widgetKey)) {
+            widgetsManager.markForRedraw(groupSelection2.getWidgetKey());
+        }
+        // (3) release its channels; skip any channel that is not open
+        const channelNames = widget.getChannelNames();
+        const channelsManager = widgetsManager.getRoot().getChannelsManager();
+        for (const channelName of channelNames) {
+            // notify the main process, and remove the widget key from this channel
+            channelsManager.getChannelCreator().destroyChannel(channelName, widgetKey);
+        }
+
+        // (4) remove it
+        widgetsManager.getBaseWidgets().delete(widgetKey);
+        // (5) update the sidebar, then flush if asked
+        g_widgets1.updateSidebar(false);
+        if (flush && g_flushWidgets !== undefined) {
+            g_flushWidgets();
+        }
+    };
+
+    /**
+     * Clear the drag-selection region and flush its removal when possible.
+     *
+     * Does nothing when no region exists. Otherwise, clears the dedicated slot,
+     * marks `MouseSelectionRegion` for redraw, and flushes if available. Selected
+     * base widgets and their channels are unaffected. The caller is responsible for
+     * removing the region's mouse listeners before releasing it.
+     */
+    removeMouseSelectionRegion = (): void => {
+        const widgetsManager = this.getWidgetsManager();
+        if (widgetsManager.getMouseSelectionRegionWidget() === undefined) {
+            return;
+        }
+        widgetsManager.setMouseSelectionRegionWidget(undefined);
+        widgetsManager.markForRedraw("MouseSelectionRegion");
+        if (g_flushWidgets !== undefined) {
+            g_flushWidgets();
+        }
     };
 
 }

@@ -69,12 +69,23 @@ import { EpicsDate } from "../../common/EpicsTime";
 import { defaultCanvasTdl, type_base_widget_tdl, type_widget_tdl, type_widget_type_name, widgetMinHeight, widgetMinWidth } from "../../common/types/type_widget_tdl";
 import { type_widgetTypeName } from "../global/Widgets";
 import { type_widget, WidgetCreator } from "./WidgetCreator";
+import { WidgetEditor } from "./WidgetEditor";
 import { ChannelsManager } from "../channel/ChannelsManager";
 
 
+/**
+ * Own the widget registry and pending redraw marks for one display window.
+ *
+ * Canvas, GroupSelection2, and the optional mouse selection region have dedicated
+ * slots. Base widgets are looked up in the base-widget map and, when requested,
+ * in GroupSelection2. Creation and removal are delegated to {@link WidgetCreator};
+ * selection and editing operations are handled by {@link WidgetEditor}.
+ */
 export class WidgetsManager {
 
     private readonly _root: Root;
+    private readonly _widgetCreator: WidgetCreator;
+    private readonly _widgetEditor: WidgetEditor;
 
     // structural widgets: bottom up Canvas, GroupSelection2, and MouseSelectionRegion
     // the base widgets are between Canvas and GroupSelection2
@@ -88,138 +99,94 @@ export class WidgetsManager {
     // keys of the widgets waiting to be redrawn on the next flush; see "redraw marks" below
     private _widgetsToRedraw: Set<string> = new Set();
 
-    constructor(root: Root) { 
+    /**
+     * Create a widget manager with default structural widgets and empty registries.
+     *
+     * Creates the associated widget factory and editor. The mouse selection region
+     * remains absent until a selection drag creates it.
+     *
+     * @param root Display root used to access window state and channel management.
+     */
+    constructor(root: Root) {
         this._root = root;
-    }
-
-    createWidget = (widgetTdl: type_widget_tdl, flush: boolean): type_widget => {
-
-        const widget = WidgetCreator.createWidgetObj(widgetTdl);
-
-        if (widget instanceof Canvas) {
-            this._canvasWidget = widget;
-        } else if (widget instanceof MouseSelectionRegion) {
-            this._mouseSelectionRegionWidget = widget;
-        } else if (widget instanceof GroupSelection2) {
-            this._groupSelection2Widget = widget;
-        } else if (widget instanceof BaseWidget) {
-            this._baseWidgets.set(widget.getWidgetKey(), widget);
-        } else {
-            // should never be here
-            const unexpected: never = widget;
-            throw new Error(`Unknown widget object: ${unexpected}`);
-        }
-
-        this.markForRedraw(widget.getWidgetKey());
-        if (flush && g_flushWidgets !== undefined) {
-            g_flushWidgets();
-        }
-
-        return widget;
+        this._widgetCreator = new WidgetCreator(this);
+        this._widgetEditor = new WidgetEditor(this);
     }
 
     /**
-     * Remove a base widget from this display, whether it is selected or not.
-     * 
-     * This only happens when the display is in editing mode.
+     * Return the display root associated with this manager.
      *
-     * Does nothing if `widgetKey` is not a base widget: Canvas and GroupSelection2
-     * are never removed, and MouseSelectionRegion has its own
-     * {@link removeMouseSelectionRegion}.
+     * @returns The root supplied to the constructor.
+     */
+    getRoot = (): Root => {
+        return this._root;
+    };
+
+    /**
+     * Return the helper responsible for creating and removing widgets.
      *
-     * (1) widget-specific cleanup: a Group releases its child widgets
-     * (2) if the widget is selected, take it out of the selection; the other
-     *     selected widgets stay selected
-     * (3) release its channels
-     * (4) remove it from the base widgets
-     * (5) update the sidebar, then flush if asked
+     * @returns The shared widget factory for this manager.
+     */
+    getWidgetCreator = (): WidgetCreator => {
+        return this._widgetCreator;
+    };
+
+    /**
+     * Return the helper responsible for selection and widget editing.
      *
-     * @param widgetKey the widget's key
-     * @param flush whether to flush right away
+     * @returns The shared widget editor for this manager.
+     */
+    getWidgetEditor = (): WidgetEditor => {
+        return this._widgetEditor;
+    };
+
+    // --------------------- widget creation and removal --------------------
+
+    /**
+     * Generate default widget TDL with the requested position and size where supported.
+     *
+     * @see WidgetCreator.createWidgetDefaultTdl
+     */
+    createWidgetDefaultTdl = (widgetTypeName: type_widget_type_name, x: number, y: number, width: number, height: number): type_widget_tdl => {
+        return this.getWidgetCreator().createWidgetDefaultTdl(widgetTypeName, x, y, width, height);
+    };
+
+    /**
+     * Build and register a widget, then flush if requested.
+     *
+     * @see WidgetCreator.createWidget
+     */
+    createWidget = (widgetTdl: type_widget_tdl, flush: boolean): type_widget => {
+        return this.getWidgetCreator().createWidget(widgetTdl, flush);
+    };
+
+    /**
+     * Remove a base widget, release its channels, and optionally flush.
+     *
+     * @see WidgetCreator.removeBaseWidget
      */
     removeBaseWidget = (widgetKey: string, flush: boolean): void => {
-        const widget = this.getWidget(widgetKey, true);
-        if (!(widget instanceof BaseWidget)) {
-            return;   // not a base widget: Canvas, GroupSelection2, MouseSelectionRegion, or unknown
-        }
-        // (1) widget-specific cleanup: a Group releases its child widgets
-        if (widget instanceof Group) {
-            widget.removeThisWidget();
-        }
-        // (2) if selected, take it out of the selection; only the selection box changes
-        const groupSelection2 = this.getGroupSelection2Widget();
-        if (groupSelection2.getWidgets().delete(widgetKey)) {
-            this.markForRedraw(groupSelection2.getWidgetKey());
-        }
-        // (3) release its channels; skip any channel that is not open
-        const channelNames = widget.getChannelNames();
-        for (const channelName of channelNames) {
-            const channelsManager: ChannelsManager = this._root.getChannelsManager();
-            // notify the main process, and remove the widget key from this channel
-            channelsManager.destroyChannel(channelName, widgetKey);
-            // base widget removes this channel name from its channel names
-            widget.removeChannelName(channelName);
-        }
-
-        // (4) remove it
-        this._baseWidgets.delete(widgetKey);
-        // (5) update the sidebar, then flush if asked
-        g_widgets1.updateSidebar(false);
-        if (flush && g_flushWidgets !== undefined) {
-            g_flushWidgets();
-        }
+        this.getWidgetCreator().removeBaseWidget(widgetKey, flush);
     };
 
     /**
-     * Remove the mouse selection region (the dashed box shown while dragging to
-     * select widgets) and flush, so the box disappears from the display.
+     * Remove the drag-selection region and flush its removal.
      *
-     * Called by MouseSelectionRegion itself on mouse-up, after it has removed
-     * its window listeners.
-     *
-     * It does not go through {@link removeBaseWidget}: the selection region is
-     * not in the base widgets map, has no channels, and removing it must not
-     * deselect the widgets that the drag has just selected.
+     * @see WidgetCreator.removeMouseSelectionRegion
      */
-    removeMouseSelectionRegion = () => {
-        if (this._mouseSelectionRegionWidget === undefined) {
-            return;
-        }
-        this._mouseSelectionRegionWidget = undefined;
-        this.markForRedraw("MouseSelectionRegion");
-        if (g_flushWidgets !== undefined) {
-            g_flushWidgets();
-        }
+    removeMouseSelectionRegion = (): void => {
+        this.getWidgetCreator().removeMouseSelectionRegion();
     };
 
+    // --------------------- widget editing --------------------
+
     /**
-     * Deselect every selected widget.
+     * Deselect all widgets, update the sidebar, and optionally flush.
      *
-     * Selected base widgets are held by GroupSelection2. Each one loses its
-     * selection outline and is moved back to the base widgets. Then the sidebar
-     * is updated and GroupSelection2 is marked for redraw, so that the selection
-     * box disappears.
-     *
-     * The change only shows up on the next flush, unless `flush` is `true`.
-     *
-     * @param flush whether to flush right away
+     * @see WidgetEditor.deselectAllWidgets
      */
     deselectAllWidgets = (flush: boolean): void => {
-        // (1) deselect each selected widget: remove its outline and move it
-        //     from GroupSelection2 back to the base widgets
-        const group = this.getGroupSelection2Widget();
-
-        for (let widget of group.getWidgets().values()) {
-            widget.simpleDeselect(false);
-        }
-        // (2) update the sidebar, and redraw GroupSelection2 so that the
-        //     selection box disappears
-        g_widgets1.updateSidebar(false);
-        this.markForRedraw("GroupSelection2");
-        // (3) flush now if asked
-        if (flush && g_flushWidgets !== undefined) {
-            g_flushWidgets();
-        }
+        this.getWidgetEditor().deselectAllWidgets(flush);
     };
 
     /**
@@ -276,6 +243,8 @@ export class WidgetsManager {
      * find a widget either way.
      *
      * This is the live map, not a copy: changing it changes the manager's state.
+     *
+     * @returns The mutable map of unselected base widgets, keyed by widget key.
      */
     getBaseWidgets = (): Map<string, BaseWidget> => {
         return this._baseWidgets;
@@ -284,10 +253,23 @@ export class WidgetsManager {
     // ----------------- structural widgets ---------------------
 
     /**
-     * Get the Canvas widget. Every display has exactly one.
+     * Return the Canvas stored for this display.
+     *
+     * @returns The live Canvas instance; it is not copied.
      */
     getCanvasWidget = (): Canvas => {
         return this._canvasWidget;
+    };
+
+    /**
+     * Replace the display's Canvas reference.
+     *
+     * Only changes the stored reference; the caller handles redraw scheduling.
+     *
+     * @param widget Canvas instance to store.
+     */
+    setCanvasWidget = (widget: Canvas): void => {
+        this._canvasWidget = widget;
     };
 
     /**
@@ -301,11 +283,35 @@ export class WidgetsManager {
     };
 
     /**
-     * Get the GroupSelection2 widget, the box around the currently selected
-     * widgets. Every display has exactly one.
+     * Set or clear the display's drag-selection region.
+     *
+     * Only changes the stored reference; the caller handles listener cleanup and redraws.
+     *
+     * @param widget Selection region to store, or `undefined` to clear it.
+     */
+    setMouseSelectionRegionWidget = (widget: MouseSelectionRegion | undefined): void => {
+        this._mouseSelectionRegionWidget = widget;
+    };
+
+    /**
+     * Return the selection container stored for this display.
+     *
+     * @returns The live GroupSelection2 instance containing the selected widgets.
      */
     getGroupSelection2Widget = (): GroupSelection2 => {
         return this._groupSelection2Widget;
+    };
+
+    /**
+     * Replace the display's selection container.
+     *
+     * Only changes the stored reference; it does not transfer the previous selection
+     * or schedule a redraw.
+     *
+     * @param widget GroupSelection2 instance to store.
+     */
+    setGroupSelection2Widget = (widget: GroupSelection2): void => {
+        this._groupSelection2Widget = widget;
     };
 
     // ------------------------- redraw marks ------------------------------
@@ -349,4 +355,23 @@ export class WidgetsManager {
         this._widgetsToRedraw.delete(widgetKey);
     };
 
+    /**
+     * Return the live set of widget keys waiting for the next flush.
+     *
+     * Mutating this set changes pending redraw marks directly; no copy is made.
+     *
+     * @returns The mutable redraw-key set.
+     */
+    getWidgetsToRedraw = (): Set<string> => {
+        return this._widgetsToRedraw;
+    };
+
+    /**
+     * Clear all pending widget redraw marks.
+     *
+     * This only empties the set; it does not redraw widgets or invoke a flush.
+     */
+    clearRedrawMarks = (): void => {
+        this._widgetsToRedraw.clear();
+    };
 }
