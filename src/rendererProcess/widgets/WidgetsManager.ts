@@ -1,76 +1,11 @@
-import { TextUpdate } from "../widgets/TextUpdate/TextUpdate";
-import { Terminal } from "../widgets/Terminal/Terminal";
-import { ChannelGraph } from "../widgets/ChannelGraph/ChannelGraph";
-import { Calculator } from "../widgets/Calculator/Calculator";
 import { Canvas } from "../helperWidgets/Canvas/Canvas";
-import { g_flushWidgets } from "../helperWidgets/Root/Root";
 import { GroupSelection2 } from "../helperWidgets/GroupSelection/GroupSelection2";
 import { MouseSelectionRegion } from "../helperWidgets/MouseSelectionRegion/MouseSelectionRegion";
-import { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE, type_dbrData, type_LocalChannel_data } from "../../common/Epics";
-import { g_widgets1 } from "../global/GlobalVariables";
-import { v4 as uuidv4 } from "uuid";
-import { ReadWriteIos } from "../channel/ReadWriteIos";
-import { ChannelSeverity, TcaChannel } from "../channel/TcaChannel";
 import { Root } from "../helperWidgets/Root/Root";
-import { insertToMapAtIndex } from "../../common/GlobalMethods";
-import * as GlobalMethods from "../../common/GlobalMethods";
-import { Probe } from "../widgets/Probe/Probe";
-import { DataViewer } from "../widgets/DataViewer/DataViewer";
-import { Talhk } from "../widgets/Talhk/Talhk";
-import { XYPlot } from "../widgets/XYPlot/XYPlot";
-import { PvTable } from "../widgets/PvTable/PvTable";
-import { TextEntry } from "../widgets/TextEntry/TextEntry";
-import { ScaledSlider } from "../widgets/ScaledSlider/ScaledSlider";
-import { Spinner } from "../widgets/Spinner/Spinner";
-import { ThumbWheel } from "../widgets/ThumbWheel/ThumbWheel";
-import { ChoiceButton } from "../widgets/ChoiceButton/ChoiceButton";
-import { CheckBox } from "../widgets/CheckBox/CheckBox";
-import { SlideButton } from "../widgets/SlideButton/SlideButton";
-import { BooleanButton } from "../widgets/BooleanButton/BooleanButton";
-import { RadioButton } from "../widgets/RadioButton/RadioButton";
-import { ComboBox } from "../widgets/ComboBox/ComboBox";
-import { BinaryImage } from "../widgets/BinaryImage/BinaryImage";
-import { Image } from "../widgets/Image/Image";
-import { Repeater } from "../widgets/Repeater/Repeater";
-import { Polyline } from "../widgets/Polyline/Polyline";
-import { Arc } from "../widgets/Arc/Arc";
-import { Rectangle } from "../widgets/Rectangle/Rectangle";
-import { Media } from "../widgets/Media/Media";
-import { Symbol } from "../widgets/Symbol/Symbol";
-import { TextSymbol } from "../widgets/TextSymbol/TextSymbol";
-import { LED } from "../widgets/LED/LED";
-import { LEDMultiState } from "../widgets/LEDMultiState/LEDMultiState";
-import { ByteMonitor } from "../widgets/ByteMonitor/ByteMonitor";
 import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
-import { ProfilesViewer } from "../widgets/ProfilesViewer/ProfilesViewer";
-import { LogViewer } from "../widgets/LogViewer/LogViewer";
-import { TdlViewer } from "../widgets/TdlViewer/TdlViewer";
-import { TextEditor } from "../widgets/TextEditor/TextEditor";
-import { CaSnooper } from "../widgets/CaSnooper/CaSnooper";
-import { Casw } from "../widgets/Casw/Casw";
-import { FileConverter } from "../widgets/FileConverter/FileConverter";
-import { Meter } from "../widgets/Meter/Meter";
-import { Tank } from "../widgets/Tank/Tank";
-import { Thermometer } from "../widgets/Thermometer/Thermometer";
-import { Label } from "../widgets/Label/Label";
-import { EmbeddedDisplay } from "../widgets/EmbeddedDisplay/EmbeddedDisplay";
-import { Group } from "../widgets/Group/Group";
-import { PvMonitor } from "../widgets/PvMonitor/PvMonitor";
-import { FileBrowser } from "../widgets/FileBrowser/FileBrowser";
-import { ActionButton } from "../widgets/ActionButton/ActionButton";
-import path, { dirname } from "path";
-import { Log } from "../../common/Log";
-import { SidebarWidgetsList } from "../helperWidgets/SidebarComponents/SidebarWidgetsList";
-import { SeqGraph } from "../widgets/SeqGraph/SeqGraph";
-import { type_tdl } from "../../common/GlobalVariables";
-import { Table } from "../widgets/Table/Table";
-import { ErrorBox } from "../widgets/ErrorBox/ErrorBox";
-import { EpicsDate } from "../../common/EpicsTime";
-import { defaultCanvasTdl, type_base_widget_tdl, type_widget_tdl, type_widget_type_name, widgetMinHeight, widgetMinWidth } from "../../common/types/type_widget_tdl";
-import { type_widgetTypeName } from "../global/Widgets";
+import { type_base_widget_tdl, type_base_widget_type_name, type_Canvas_tdl, type_GroupSelection2_tdl, type_MouseSelectionRegion_tdl } from "../../common/types/type_widget_tdl";
 import { type_widget, WidgetCreator } from "./WidgetCreator";
 import { WidgetEditor } from "./WidgetEditor";
-import { ChannelsManager } from "../channel/ChannelsManager";
 
 
 /**
@@ -143,21 +78,75 @@ export class WidgetsManager {
     // --------------------- widget creation and removal --------------------
 
     /**
-     * Generate default widget TDL with the requested position and size where supported.
+     * Generate a base widget's default TDL at the requested position and size.
      *
-     * @see WidgetCreator.createWidgetDefaultTdl
+     * @see WidgetCreator.createBaseWidgetDefaultTdl
      */
-    createWidgetDefaultTdl = (widgetTypeName: type_widget_type_name, x: number, y: number, width: number, height: number): type_widget_tdl => {
-        return this.getWidgetCreator().createWidgetDefaultTdl(widgetTypeName, x, y, width, height);
+    createBaseWidgetDefaultTdl = (widgetTypeName: type_base_widget_type_name, x: number, y: number, width: number, height: number): type_base_widget_tdl => {
+        return this.getWidgetCreator().createBaseWidgetDefaultTdl(widgetTypeName, x, y, width, height);
     };
 
     /**
-     * Build and register a widget, then flush if requested.
+     * Generate the Canvas's default TDL.
      *
-     * @see WidgetCreator.createWidget
+     * @see WidgetCreator.createCanvasWidgetDefaultTdl
      */
-    createWidget = (widgetTdl: type_widget_tdl, flush: boolean): type_widget => {
-        return this.getWidgetCreator().createWidget(widgetTdl, flush);
+    createCanvasWidgetDefaultTdl = (): type_Canvas_tdl => {
+        return this.getWidgetCreator().createCanvasWidgetDefaultTdl();
+    };
+
+    /**
+     * Generate the mouse selection region's default TDL at the requested point.
+     *
+     * @see WidgetCreator.createMouseSelectionRegionWidgetDefaultTdl
+     */
+    createMouseSelectionRegionWidgetDefaultTdl = (x: number, y: number): type_MouseSelectionRegion_tdl => {
+        return this.getWidgetCreator().createMouseSelectionRegionWidgetDefaultTdl(x, y);
+    };
+
+    /**
+     * Generate the group selection widget's default TDL.
+     *
+     * @see WidgetCreator.createGroupSelection2WidgetDefaultTdl
+     */
+    createGroupSelection2WidgetDefaultTdl = (): type_GroupSelection2_tdl => {
+        return this.getWidgetCreator().createGroupSelection2WidgetDefaultTdl();
+    };
+
+    /**
+     * Build and register a base widget, then flush if requested.
+     *
+     * @see WidgetCreator.createBaseWidget
+     */
+    createBaseWidget = (widgetTdl: type_base_widget_tdl, flush: boolean): BaseWidget => {
+        return this.getWidgetCreator().createBaseWidget(widgetTdl, flush);
+    };
+
+    /**
+     * Build and register the Canvas, then flush if requested.
+     *
+     * @see WidgetCreator.createCanvasWidget
+     */
+    createCanvasWidget = (widgetTdl: type_Canvas_tdl, flush: boolean): Canvas => {
+        return this.getWidgetCreator().createCanvasWidget(widgetTdl, flush);
+    };
+
+    /**
+     * Build and register a mouse selection region, then flush if requested.
+     *
+     * @see WidgetCreator.createMouseSElectionRegionWidget
+     */
+    createMouseSElectionRegionWidget = (widgetTdl: type_MouseSelectionRegion_tdl, flush: boolean): MouseSelectionRegion => {
+        return this.getWidgetCreator().createMouseSElectionRegionWidget(widgetTdl, flush);
+    };
+
+    /**
+     * Build and register the group selection widget, then flush if requested.
+     *
+     * @see WidgetCreator.createGroupSelection2Widget
+     */
+    createGroupSelection2Widget = (widgetTdl: type_GroupSelection2_tdl, flush: boolean): GroupSelection2 => {
+        return this.getWidgetCreator().createGroupSelection2Widget(widgetTdl, flush);
     };
 
     /**
@@ -331,7 +320,7 @@ export class WidgetsManager {
      * @param widgetKey the widget's key
      */
     markForRedraw = (widgetKey: string): void => {
-        this._widgetsToRedraw.add(widgetKey);
+        this.getWidgetsToRedraw().add(widgetKey);
     };
 
     /**
@@ -342,7 +331,7 @@ export class WidgetsManager {
      * @returns `true` if the widget is marked for redraw
      */
     isMarkedForRedraw = (widgetKey: string): boolean => {
-        return this._widgetsToRedraw.has(widgetKey);
+        return this.getWidgetsToRedraw().has(widgetKey);
     };
 
     /**
@@ -352,7 +341,7 @@ export class WidgetsManager {
      * @param widgetKey the widget's key
      */
     unmarkForRedraw = (widgetKey: string): void => {
-        this._widgetsToRedraw.delete(widgetKey);
+        this.getWidgetsToRedraw().delete(widgetKey);
     };
 
     /**
@@ -372,6 +361,6 @@ export class WidgetsManager {
      * This only empties the set; it does not redraw widgets or invoke a flush.
      */
     clearRedrawMarks = (): void => {
-        this._widgetsToRedraw.clear();
+        this.getWidgetsToRedraw().clear();
     };
 }

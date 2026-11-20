@@ -1,8 +1,4 @@
-import { parseIaChannelName, verifyChannelName } from "../../common/Epics";
-import { Canvas } from "../helperWidgets/Canvas/Canvas";
-import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
 import { CaChannel } from "./CaChannel";
-import { IaChannel } from "./IaChannel";
 import { LocChannel } from "./LocChannel";
 import { GlbChannel } from "./GlbChannel";
 import { PvaChannel } from "./PvaChannel";

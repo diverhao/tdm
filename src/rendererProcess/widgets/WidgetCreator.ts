@@ -6,14 +6,7 @@ import { Canvas } from "../helperWidgets/Canvas/Canvas";
 import { g_flushWidgets } from "../helperWidgets/Root/Root";
 import { GroupSelection2 } from "../helperWidgets/GroupSelection/GroupSelection2";
 import { MouseSelectionRegion } from "../helperWidgets/MouseSelectionRegion/MouseSelectionRegion";
-import { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE, type_dbrData, type_LocalChannel_data } from "../../common/Epics";
 import { g_widgets1 } from "../global/GlobalVariables";
-import { v4 as uuidv4 } from "uuid";
-import { ReadWriteIos } from "../channel/ReadWriteIos";
-import { ChannelSeverity, TcaChannel } from "../channel/TcaChannel";
-import { Root } from "../helperWidgets/Root/Root";
-import { insertToMapAtIndex } from "../../common/GlobalMethods";
-import * as GlobalMethods from "../../common/GlobalMethods";
 import { Probe } from "../widgets/Probe/Probe";
 import { DataViewer } from "../widgets/DataViewer/DataViewer";
 import { Talhk } from "../widgets/Talhk/Talhk";
@@ -58,16 +51,11 @@ import { Group } from "../widgets/Group/Group";
 import { PvMonitor } from "../widgets/PvMonitor/PvMonitor";
 import { FileBrowser } from "../widgets/FileBrowser/FileBrowser";
 import { ActionButton } from "../widgets/ActionButton/ActionButton";
-import path, { dirname } from "path";
 import { Log } from "../../common/Log";
-import { SidebarWidgetsList } from "../helperWidgets/SidebarComponents/SidebarWidgetsList";
 import { SeqGraph } from "../widgets/SeqGraph/SeqGraph";
-import { type_tdl } from "../../common/GlobalVariables";
 import { Table } from "../widgets/Table/Table";
 import { ErrorBox } from "../widgets/ErrorBox/ErrorBox";
-import { EpicsDate } from "../../common/EpicsTime";
-import { defaultCanvasTdl, type_base_widget_tdl, type_widget_tdl, type_widget_type_name, widgetMinHeight, widgetMinWidth } from "../../common/types/type_widget_tdl";
-import { type_widgetTypeName } from "../global/Widgets";
+import { defaultCanvasTdl, type_base_widget_tdl, type_base_widget_type_name, type_Canvas_tdl, type_GroupSelection2_tdl, type_MouseSelectionRegion_tdl } from "../../common/types/type_widget_tdl";
 import type { WidgetsManager } from "./WidgetsManager";
 
 
@@ -109,35 +97,27 @@ export class WidgetCreator {
     // --------------------- create/remove/get widget(s) --------------------
 
     /**
-     * Create the default TDL (the widget's JSON description) for a new widget,
+     * Create the default TDL (the widget's JSON description) for a new base widget,
      * placed at the given position and size.
      *
      * The TDL comes from the widget class's `generateDefaultTdl()`, which returns
-     * a fresh copy each time, so the result can be changed freely.
+     * a fresh copy each time, so the result can be changed freely. Position and size
+     * are written to `style.left`, `style.top`, `style.width` and `style.height`
+     * (see {@link placeTdl}).
      *
-     * Position and size are written to `style.left`, `style.top`, `style.width`
-     * and `style.height` (see {@link placeTdl}), except:
-     * - `MouseSelectionRegion`: only `left` and `top`
-     * - `Canvas` and `GroupSelection2`: none; their defaults are kept
-     *
-     * @param widgetTypeName widget type name, e.g. `"TextUpdate"`
+     * @param widgetTypeName base widget type name, e.g. `"TextUpdate"`
      * @param x left position, in pixels
      * @param y top position, in pixels
      * @param width width, in pixels
      * @param height height, in pixels
      * @returns the widget's TDL
-     * @throws {Error} when `widgetTypeName` has no case here. This includes 8 names
-     * that are in {@link type_widget_type_name}: `Talhk`, `ProfilesViewer`,
-     * `LogViewer`, `TdlViewer`, `TextEditor`, `CaSnooper`, `Casw`, `FileConverter`.
+     * @throws {Error} when `widgetTypeName` has no case here. This includes 9 names
+     * that are in {@link type_base_widget_type_name}: `Talhk`, `ProfilesViewer`,
+     * `LogViewer`, `TdlViewer`, `TextEditor`, `CaSnooper`, `Casw`, `FileConverter`,
+     * `ErrorBox`.
      */
-    createWidgetDefaultTdl = (widgetTypeName: type_widget_type_name, x: number, y: number, width: number, height: number): type_widget_tdl => {
+    createBaseWidgetDefaultTdl = (widgetTypeName: type_base_widget_type_name, x: number, y: number, width: number, height: number): type_base_widget_tdl => {
         switch (widgetTypeName) {
-            case "MouseSelectionRegion": {
-                const tdl = MouseSelectionRegion.generateDefaultTdl();
-                tdl.style.left = x;
-                tdl.style.top = y;
-                return tdl;
-            }
             case "TextUpdate":
                 return this.placeTdl(TextUpdate.generateDefaultTdl(), x, y, width, height);
             case "Terminal":
@@ -220,13 +200,48 @@ export class WidgetCreator {
                 return this.placeTdl(SeqGraph.generateDefaultTdl(), x, y, width, height);
             case "PvTable":
                 return this.placeTdl(PvTable.generateDefaultTdl(), x, y, width, height);
-            case "Canvas":
-                return Canvas.generateDefaultTdl();
-            case "GroupSelection2":
-                return GroupSelection2.generateDefaultTdl();
             default:
-                throw new Error(`Wrong widget type: ${widgetTypeName} in WidgetCreator.createWidgetDefaultTdl()`);
+                throw new Error(`Wrong widget type: ${widgetTypeName} in WidgetCreator.createBaseWidgetDefaultTdl()`);
         }
+    };
+
+    /**
+     * Create the default TDL for the Canvas.
+     *
+     * No position or size is applied; the Canvas defaults are kept.
+     *
+     * @returns a fresh Canvas TDL
+     */
+    createCanvasWidgetDefaultTdl = (): type_Canvas_tdl => {
+        return Canvas.generateDefaultTdl();
+    };
+
+    /**
+     * Create the default TDL for the drag-selection region, placed at the given point.
+     *
+     * Only `style.left` and `style.top` are set; the region starts with its default
+     * size and grows as the mouse moves.
+     *
+     * @param x left position, in pixels
+     * @param y top position, in pixels
+     * @returns a fresh MouseSelectionRegion TDL
+     */
+    createMouseSelectionRegionWidgetDefaultTdl = (x: number, y: number): type_MouseSelectionRegion_tdl => {
+        const tdl = MouseSelectionRegion.generateDefaultTdl();
+        tdl.style.left = x;
+        tdl.style.top = y;
+        return tdl;
+    };
+
+    /**
+     * Create the default TDL for the group selection box.
+     *
+     * No position or size is applied; the box sizes itself around the selected widgets.
+     *
+     * @returns a fresh GroupSelection2 TDL
+     */
+    createGroupSelection2WidgetDefaultTdl = (): type_GroupSelection2_tdl => {
+        return GroupSelection2.generateDefaultTdl();
     };
 
     /**
@@ -251,25 +266,22 @@ export class WidgetCreator {
     };
 
     /**
-     * Construct a widget from a cloned TDL without registering or redrawing it.
+     * Construct a base widget from a cloned TDL without registering or redrawing it.
      *
      * The input is cloned before construction so widget constructors do not mutate
      * the caller's definition. Constructor failures and unsupported widget types
-     * are logged. Selection-widget failures are rethrown; other failures produce a
-     * default Canvas when the widget key contains `Canvas`, or an ErrorBox retaining
-     * the cloned definition in `originalTdl` otherwise.
+     * are logged and produce an ErrorBox retaining the cloned definition in
+     * `originalTdl`.
      *
      * @param widgetTdl Widget definition to clone and instantiate.
-     * @returns The constructed widget, or a fallback Canvas or ErrorBox.
-     * @throws If cloning fails, a selection-widget constructor fails, or construction
-     * of the fallback widget fails.
+     * @returns The constructed base widget, or a fallback ErrorBox.
+     * @throws If cloning or construction of the fallback widget fails.
      */
-    private _createWidgetObj = (widgetTdl: type_widget_tdl): type_widget => {
+    private _createBaseWidgetObj = (widgetTdl: type_base_widget_tdl): BaseWidget => {
         // make a copy, do not use original
         widgetTdl = structuredClone(widgetTdl);
-        let widgetKey: string = widgetTdl.widgetKey;
         try {
-            // switch on widgetTdl.type itself (not the string copy above), so that
+            // switch on widgetTdl.type itself so that
             // TypeScript narrows widgetTdl to the matching TDL type in each case
             switch (widgetTdl.type) {
                 case "TextUpdate": {
@@ -377,15 +389,6 @@ export class WidgetCreator {
                 case "TextSymbol": {
                     return new TextSymbol(widgetTdl);
                 }
-                case "Canvas": {
-                    return new Canvas(widgetTdl);
-                }
-                case "MouseSelectionRegion": {
-                    return new MouseSelectionRegion(widgetTdl);
-                }
-                case "GroupSelection2": {
-                    return new GroupSelection2(widgetTdl);
-                }
                 case "Probe": {
                     return new Probe(widgetTdl);
                 }
@@ -429,23 +432,12 @@ export class WidgetCreator {
                     return new FileConverter(widgetTdl);
                 }
                 default: {
-                    const errorMsg = `Wrong widget type: ${widgetTdl.type} in WidgetCreator.createWidgetObj()`;
+                    const errorMsg = `Wrong widget type: ${widgetTdl.type} in WidgetCreator._createBaseWidgetObj()`;
                     throw new Error(errorMsg);
                 }
             }
         } catch (e) {
             Log.error(e);
-            if (widgetTdl.type === "MouseSelectionRegion" || widgetTdl.type === "GroupSelection2") {
-                // built by our own code, not read from a file: a failure here is a bug
-                throw e;
-            }
-
-            if (widgetKey.includes("Canvas")) {
-                const canvas = new Canvas(structuredClone(defaultCanvasTdl));
-                canvas.inputTdlVerifyResult = `${e}`;
-                return canvas;
-            }
-
             const errorBoxTdl = ErrorBox.generateDefaultTdl();
             errorBoxTdl["originalTdl"] = structuredClone(widgetTdl);
             return new ErrorBox(errorBoxTdl);
@@ -454,36 +446,133 @@ export class WidgetCreator {
     };
 
     /**
-     * Construct a widget from its TDL and register it with the widgets manager.
+     * Construct a Canvas from a cloned TDL without registering or redrawing it.
      *
-     * Uses {@link _createWidgetObj} to clone the input and handle construction
-     * failures. Canvas and selection widgets replace their dedicated slots; base
-     * widgets are stored under their widget key. The registered widget is marked
-     * for redraw, then pending updates are flushed if requested and available.
-     *
-     * @param widgetTdl Definition used to construct the widget.
-     * @param flush Whether to flush pending widget updates immediately.
-     * @returns The registered widget, including any construction fallback.
-     * @throws If construction fails without a fallback or produces an unsupported
-     * widget object.
+     * @param widgetTdl Canvas definition to clone and instantiate.
+     * @returns The Canvas, or a default Canvas carrying the logged construction error.
+     * @throws If cloning or construction of the fallback Canvas fails.
      */
-    createWidget = (widgetTdl: type_widget_tdl, flush: boolean): type_widget => {
-        const widgetsManager = this.getWidgetsManager();
-        const widget = this._createWidgetObj(widgetTdl);
-
-        if (widget instanceof Canvas) {
-            widgetsManager.setCanvasWidget(widget);
-        } else if (widget instanceof MouseSelectionRegion) {
-            widgetsManager.setMouseSelectionRegionWidget(widget);
-        } else if (widget instanceof GroupSelection2) {
-            widgetsManager.setGroupSelection2Widget(widget);
-        } else if (widget instanceof BaseWidget) {
-            widgetsManager.getBaseWidgets().set(widget.getWidgetKey(), widget);
-        } else {
-            // should never be here
-            const unexpected: never = widget;
-            throw new Error(`Unknown widget object: ${unexpected}`);
+    private _createCanvasWidgetObj = (widgetTdl: type_Canvas_tdl): Canvas => {
+        widgetTdl = structuredClone(widgetTdl);
+        try {
+            return new Canvas(widgetTdl);
+        } catch (e) {
+            Log.error(e);
+            const canvas = new Canvas(structuredClone(defaultCanvasTdl));
+            canvas.inputTdlVerifyResult = `${e}`;
+            return canvas;
         }
+    };
+
+    /**
+     * Construct a mouse selection region from a cloned TDL without registering it.
+     *
+     * @param widgetTdl Selection-region definition to clone and instantiate.
+     * @returns The constructed mouse selection region.
+     * @throws If cloning or construction fails; constructor errors are logged.
+     */
+    private _createMouseSelectionRegionWidgetObj = (widgetTdl: type_MouseSelectionRegion_tdl): MouseSelectionRegion => {
+        widgetTdl = structuredClone(widgetTdl);
+        try {
+            return new MouseSelectionRegion(widgetTdl);
+        } catch (e) {
+            Log.error(e);
+            throw e;
+        }
+    };
+
+    /**
+     * Construct a group selection widget from a cloned TDL without registering it.
+     *
+     * @param widgetTdl Group-selection definition to clone and instantiate.
+     * @returns The constructed group selection widget.
+     * @throws If cloning or construction fails; constructor errors are logged.
+     */
+    private _createGroupSelection2WidgetObj = (widgetTdl: type_GroupSelection2_tdl): GroupSelection2 => {
+        widgetTdl = structuredClone(widgetTdl);
+        try {
+            return new GroupSelection2(widgetTdl);
+        } catch (e) {
+            Log.error(e);
+            throw e;
+        }
+    };
+
+    /**
+     * Construct a base widget, store it under its widget key, and mark it for redraw.
+     *
+     * @param widgetTdl Base-widget definition to clone and instantiate.
+     * @param flush Whether to flush pending updates immediately when available.
+     * @returns The registered base widget, including any ErrorBox fallback.
+     * @throws If cloning or construction of the fallback widget fails.
+     */
+    createBaseWidget = (widgetTdl: type_base_widget_tdl, flush: boolean): BaseWidget => {
+        const widgetsManager = this.getWidgetsManager();
+        const widget = this._createBaseWidgetObj(widgetTdl);
+        widgetsManager.getBaseWidgets().set(widget.getWidgetKey(), widget);
+
+        widgetsManager.markForRedraw(widget.getWidgetKey());
+        if (flush && g_flushWidgets !== undefined) {
+            g_flushWidgets();
+        }
+
+        return widget;
+    };
+
+    /**
+     * Construct the Canvas, replace its dedicated slot, and mark it for redraw.
+     *
+     * @param widgetTdl Canvas definition to clone and instantiate.
+     * @param flush Whether to flush pending updates immediately when available.
+     * @returns The registered Canvas, including any default Canvas fallback.
+     * @throws If cloning or construction of the fallback Canvas fails.
+     */
+    createCanvasWidget = (widgetTdl: type_Canvas_tdl, flush: boolean): Canvas => {
+        const widgetsManager = this.getWidgetsManager();
+        const widget = this._createCanvasWidgetObj(widgetTdl);
+        widgetsManager.setCanvasWidget(widget);
+
+        widgetsManager.markForRedraw(widget.getWidgetKey());
+        if (flush && g_flushWidgets !== undefined) {
+            g_flushWidgets();
+        }
+
+        return widget;
+    };
+
+    /**
+     * Construct a mouse selection region, replace its slot, and mark it for redraw.
+     *
+     * @param widgetTdl Selection-region definition to clone and instantiate.
+     * @param flush Whether to flush pending updates immediately when available.
+     * @returns The registered mouse selection region.
+     * @throws If cloning or construction fails.
+     */
+    createMouseSElectionRegionWidget = (widgetTdl: type_MouseSelectionRegion_tdl, flush: boolean): MouseSelectionRegion => {
+        const widgetsManager = this.getWidgetsManager();
+        const widget = this._createMouseSelectionRegionWidgetObj(widgetTdl);
+        widgetsManager.setMouseSelectionRegionWidget(widget);
+
+        widgetsManager.markForRedraw(widget.getWidgetKey());
+        if (flush && g_flushWidgets !== undefined) {
+            g_flushWidgets();
+        }
+
+        return widget;
+    };
+
+    /**
+     * Construct a group selection widget, replace its slot, and mark it for redraw.
+     *
+     * @param widgetTdl Group-selection definition to clone and instantiate.
+     * @param flush Whether to flush pending updates immediately when available.
+     * @returns The registered group selection widget.
+     * @throws If cloning or construction fails.
+     */
+    createGroupSelection2Widget = (widgetTdl: type_GroupSelection2_tdl, flush: boolean): GroupSelection2 => {
+        const widgetsManager = this.getWidgetsManager();
+        const widget = this._createGroupSelection2WidgetObj(widgetTdl);
+        widgetsManager.setGroupSelection2Widget(widget);
 
         widgetsManager.markForRedraw(widget.getWidgetKey());
         if (flush && g_flushWidgets !== undefined) {

@@ -1,9 +1,8 @@
 import { getMouseEventClientX, getMouseEventClientY } from "../global/GlobalVariables";
-import { rendererWindowStatus, type_widgetTypeName } from "../global/Widgets";
 import { rendererWindowState } from "../windows/DisplayWindow/WindowState";
 import { BaseWidget } from "./BaseWidget/BaseWidget";
 import { WidgetCreator } from "./WidgetCreator";
-import { defaultCanvasTdl, widgetMinHeight, widgetMinWidth } from "../../common/types/type_widget_tdl";
+import { type_base_widget_type_name, widgetMinHeight, widgetMinWidth } from "../../common/types/type_widget_tdl";
 import { Polyline } from "./Polyline/Polyline";
 
 export class WidgetMouseCreator {
@@ -41,9 +40,9 @@ export class WidgetMouseCreator {
      * (3) change mouse cursor style to "crosshair"
      *
      * (4) add mouse-down event listener
-     * @param {type_widgetTypeName} widgetType Type of a widget, a string
+     * @param {type_base_widget_type_name} widgetTypeName Type of a base widget, a string
      */
-    createWidgetFromMouse = (widgetTypeName: type_widgetTypeName) => {
+    createWidgetFromMouse = (widgetTypeName: type_base_widget_type_name) => {
         // (1)
         this.getWidgetCreator().getWidgetsManager().deselectAllWidgets(true);
         // (2)
@@ -77,7 +76,7 @@ export class WidgetMouseCreator {
      *
      * (5) listen to Escape key down event, when this key is pressed, cancel the widget creation <br>
      */
-    private _handleMouseDownOnCreatingWidget = (event: MouseEvent, widgetType: type_widgetTypeName) => {
+    private _handleMouseDownOnCreatingWidget = (event: MouseEvent, widgetType: type_base_widget_type_name) => {
         // cancel if any other mouse button down, undo the above createWidgetFromMouse() function
         if (event.button !== 0) {
             this.getWidgetCreator().getWidgetsManager().getRoot().getWindowState().setState(rendererWindowState.editing);
@@ -97,15 +96,9 @@ export class WidgetMouseCreator {
         const cursorX = getMouseEventClientX(event);
         const cursorY = getMouseEventClientY(event);
         // (2)
-        const widgetTdl = this.getWidgetCreator().createWidgetDefaultTdl(widgetType, cursorX, cursorY, 0, 0);
-        const widget = this.getWidgetCreator().createWidget(widgetTdl, false);
-
-        if (!(widget instanceof BaseWidget)) {
-            const errMsg = `Only BaseWidget can be created in mouse`;
-            throw new Error(errMsg);
-        } else {
-            widget.createSidebar();
-        }
+        const widgetTdl = this.getWidgetCreator().createBaseWidgetDefaultTdl(widgetType, cursorX, cursorY, 0, 0);
+        const widget = this.getWidgetCreator().getWidgetsManager().createBaseWidget(widgetTdl, false);
+        widget.createSidebar();
         // (3)
         widget.simpleSelect(true);
         // (4)
@@ -215,7 +208,7 @@ export class WidgetMouseCreator {
 
     _tmp_polylineWidget: undefined | Polyline;
 
-    private _handleMouseClickOnCreatingPolylineWidget = (event: MouseEvent, widgetType: type_widgetTypeName) => {
+    private _handleMouseClickOnCreatingPolylineWidget = (event: MouseEvent, widgetType: type_base_widget_type_name) => {
         // handled by this._handleMouseDownOnCreatingWidget()
         if (widgetType !== "Polyline") {
             return;
@@ -244,15 +237,10 @@ export class WidgetMouseCreator {
         // (2)
         if (this._tmp_polylineWidget === undefined) {
             // this.polylineWidgetCreated = true;
-            const widgetTdl = this.getWidgetCreator().createWidgetDefaultTdl(widgetType, cursorX, cursorY, 0, 0);
-            const widget = this.getWidgetCreator().createWidget(widgetTdl, false);
+            const widgetTdl = this.getWidgetCreator().createBaseWidgetDefaultTdl(widgetType, cursorX, cursorY, 0, 0);
+            const widget = this.getWidgetCreator().getWidgetsManager().createBaseWidget(widgetTdl, false);
             this._tmp_polylineWidget = widget as Polyline;
-            if (!(widget instanceof BaseWidget)) {
-                const errMsg = `Only BaseWidget can be created in mouse`;
-                throw new Error(errMsg);
-            } else {
-                widget.createSidebar();
-            }
+            widget.createSidebar();
             // do not select this object
             // widget.simpleSelect(true);
             // (3)
