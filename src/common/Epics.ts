@@ -277,12 +277,14 @@ export type type_IaValue = string | number | string[] | number[];
 
 // ------------- local channel ---------------------------
 
-export type type_LocalChannel_data = {
+export type type_local_channel_data = {
     value: number | string | number[] | string[];
     type?: "number" | "string" | "number[]" | "string[]" | "enum";
     // for enum, if "strings" is empty or not long enough, we will use "0", "1" ... as enum names
     strings?: string[];
 } & Record<string, any>;
+
+export type type_global_channel_data = type_local_channel_data;
 
 
 

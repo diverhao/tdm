@@ -2,10 +2,13 @@ import { CaChannel } from "./CaChannel";
 import { LocChannel } from "./LocChannel";
 import { GlbChannel } from "./GlbChannel";
 import { PvaChannel } from "./PvaChannel";
-import { ChannelProtocol } from "../../common/Epics";
+import { ChannelProtocol, type_global_channel_data, type_local_channel_data, type_LocalChannel_data } from "../../common/Epics";
 import { Root } from "../helperWidgets/Root/Root";
 import { ChannelPropertyGetters } from "./ChannelPropertyGetters";
 import { ChannelCreator } from "./ChannelCreator";
+import { Log } from "../../common/Log";
+import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
+import { type_dbrData } from "epics-tca";
 
 /**
  * Part of g_widgets1
@@ -539,44 +542,85 @@ export class ChannelsManager {
     // --------------------------
 
 
-    copyWidgetChannelNames = async (widgetKeys: string[]) => {
-        if (widgetKeys.length !== 1) {
-            Log.error("Only one widgetKey allowed");
-            return;
-        }
-        const widget = this.getWidget2(widgetKeys[0]);
+    /**
+     * Copy a widget's channel names to the clipboard as a pretty-printed JSON
+     * array. Triggered by the "copy-widget-pv-names" context menu command.
+     *
+     * The names come from {@link BaseWidget.getChannelNames}, so they depend on
+     * the display mode:
+     *
+     * - editing: the names as typed in the widget, e.g. `loc://ABC$(SYS) = 3`
+     * - operating: macros expanded and local/global initial values or enum
+     *   choices stripped, e.g. `loc://ABC1`
+     *
+     * Selected widgets are found too. If the key does not belong to a base
+     * widget (e.g. Canvas, or no widget at all), logs an error and copies
+     * nothing. Clipboard errors are also logged, not thrown.
+     *
+     * @param widgetKey key of the widget whose channel names to copy
+     */
+    copyWidgetChannelNames = async (widgetKey: string) => {
+        const widget = this.getRoot().getWidgetsManager().getWidget(widgetKey, true);
         if (widget instanceof BaseWidget) {
             const channelNames = widget.getChannelNames();
             try {
                 await navigator.clipboard.writeText(JSON.stringify(channelNames, null, 4));
             } catch (e) {
-                Log.error(e);
+                Log.error("Failed to copy channel names of widget", widgetKey, "to clipboard:", e);
             }
+        } else {
+            Log.error("Failed to copy channel names: no base widget with key", widgetKey);
         }
     };
 
-    copyWidgetChannelValues = async (widgetKeys: string[]) => {
-        if (widgetKeys.length !== 1) {
-            Log.error("Only one widgetKey allowed");
+    /**
+     * Copy the current values of a widget's channels to the clipboard as a
+     * pretty-printed JSON object, keyed by channel name. Triggered by the
+     * "copy-widget-pv-values" context menu command.
+     *
+     * Only works in operating mode. In editing mode it returns without copying
+     * anything.
+     *
+     * The keys are the widget's operating-mode channel names (see
+     * {@link copyWidgetChannelNames}): macros expanded, initial values and enum
+     * choices stripped. A channel is left out of the result if it is not found
+     * (see {@link getChannel}) or has no value yet.
+     *
+     * Selected widgets are found too. If the key does not belong to a base
+     * widget (e.g. Canvas, or no widget at all), logs an error and copies
+     * nothing. Clipboard errors are also logged, not thrown.
+     *
+     * @param widgetKey key of the widget whose channel values to copy
+     */
+    copyWidgetChannelValues = async (widgetKey: string) => {
+
+        // must in operating mode
+        const root = this.getRoot();
+        if (root.getWindowState().isEditing()) {
             return;
         }
-        const widget = this.getWidget2(widgetKeys[0]);
+
+        const widget = this.getRoot().getWidgetsManager().getWidget(widgetKey, true);
         if (widget instanceof BaseWidget) {
             const channelNames = widget.getChannelNames();
-            const result: Record<string, type_dbrData | type_LocalChannel_data | { value: undefined }> = {};
+            const result: Record<string, type_dbrData | type_local_channel_data | type_global_channel_data | { value: undefined }> = {};
             for (let channelName of channelNames) {
-                try {
-                    const tcaChannel = this.getTcaChannel(channelName);
-                    result[channelName] = tcaChannel.getDbrData();
-                } catch (e) {
-                    result[channelName] = { value: undefined };
+                // find channel, then find value
+                const channel = this.getChannel(channelName);
+                if (channel !== undefined) {
+                    let value = channel.getValue();
+                    if (value !== undefined) {
+                        result[channelName] = value;
+                    }
                 }
             }
             try {
                 await navigator.clipboard.writeText(JSON.stringify(result, null, 4));
             } catch (e) {
-                Log.error(e);
+                Log.error("Failed to copy channel values of widget", widgetKey, "to clipboard:", e);
             }
+        } else {
+            Log.error("Failed to copy channel values: no base widget with key", widgetKey);
         }
     };
 
