@@ -922,7 +922,7 @@ export class ImagePlot {
             return this.imageValueBackup;
         }
         // {index: number, value: number[]}
-        const choiceValue = g_widgets1.getChannelValue(mainWidget.getChannelNames()[0]) as any;
+        const choiceValue = g_widgets1.getChannelsManager().getPvaFieldData(mainWidget.getChannelNames()[0], "value");
 
         if (typeof choiceValue === "object") {
             return choiceValue["value"];
@@ -1175,8 +1175,7 @@ export class ImagePlot {
         }
 
         try {
-            const channel = g_widgets1.getTcaChannel(mainWidget.getChannelNames()[0]);
-            const dbrData = channel.getDbrData();
+            const dbrData = g_widgets1.getChannelsManager().getPvaFieldData(mainWidget.getChannelNames()[0]);
             if (dbrData !== undefined) {
                 const dimension = dbrData["dimension"];
                 const attribute = dbrData["attribute"];

@@ -6,7 +6,7 @@ import { Collapsible } from "../ColorPicker/Collapsible";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { Log } from "../../../common/Log";
 import { ElementButton } from "../SharedElements/MacrosTable";
-import { DiscreteStateWidget } from "../../global/Widgets";
+import type { DiscreteStateWidget } from "../../widgets/WidgetCreator";
 import { defaultFontSize } from "../../../common/GlobalVariables";
 
 export class SidebarDiscreteStateItem {

@@ -26,10 +26,12 @@ export class WindowState {
 
     constructor(root: Root) {
         this._root = root;
+        this._state = root.getInitialMode();
     }
 
     isEditing = () => {
-        return this.getState() === rendererWindowState.editing;
+        // Creating, selecting, moving and resizing are all editing states.
+        return this.getState() !== rendererWindowState.operating;
     }
 
     getState = () => {

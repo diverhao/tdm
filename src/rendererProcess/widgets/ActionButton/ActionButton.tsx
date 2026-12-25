@@ -183,7 +183,7 @@ export class ActionButton extends BaseWidget {
         const rawText = this.getAllText()["text"];
         const macros = this.getAllMacros();
         // "\\n" is "\n"
-        const buttonText = BaseWidget.expandChannelName(rawText, macros, true).replaceAll("\\n", "\n");
+        const buttonText = BaseWidget.expandChannelName(rawText, macros).replaceAll("\\n", "\n");
 
         return (
             <div

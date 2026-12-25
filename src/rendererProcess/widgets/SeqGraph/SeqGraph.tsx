@@ -8,10 +8,13 @@ import { v4 as uuidv4 } from "uuid";
 import { DataSet } from "vis-data";
 import { Network } from "vis-network/standalone";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
-import { ChannelAlarmStatus, ChannelSeverity, menuScan, TcaChannel } from "../../channel/TcaChannel";
+import { CA_ALARM_STATUS as ChannelAlarmStatus, ChannelSeverity, menuScan } from "../../../common/Epics";
 import { Log } from "../../../common/Log";
 import { SeqGraphSidebar } from "./SeqGraphSidebar";
-import { Condition, SeqProgram, SeqState, SeqStateSet } from "./SeqProgram";
+import { Condition } from "./Condition";
+import { SeqProgram } from "./SeqProgram";
+import { SeqState } from "./SeqState";
+import { SeqStateSet } from "./SeqStateSet";
 import { ElementMacrosTable } from "../../helperWidgets/SharedElements/MacrosTable";
 import { parseSeq } from "./SeqParser";
 import { defaultSeqGraphTdl, type_SeqGraph_tdl } from "../../../common/types/type_widget_tdl";
@@ -965,7 +968,7 @@ export class SeqGraph extends BaseWidget {
         // update the this.valueChangedChannelNames
         for (const name of Object.keys(this.prevChannelValues)) {
             const currentChannelValue = this.value_of(name);
-            if (channelNames.includes(name)) {
+            if (channelNames.includes(g_widgets1.getChannelsManager().keyFor(name) ?? "")) {
                 if (this.prevChannelValues[name] !== currentChannelValue) {
                     this.valueChangedChannelNames.push(name);
                 }
@@ -1233,7 +1236,7 @@ ss volt_check {
 
             this.getChannelNamesLevel0().push(...this.getSeqProgram().getChannelNames());
             this.processChannelNames();
-            g_widgets1.connectAllTcaChannels(true)
+            g_widgets1.getChannelsManager().connectAllChannels()
 
             // (3) prepare data set for plot
             const prog = this.getSeqProgram();
@@ -1347,79 +1350,16 @@ ss volt_check {
         return true;
     }
 
-    value_of = (channelName: string) => {
-        try {
-            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            const channel = g_widgets1.getTcaChannel(channelName);
-            const channelValue = channel.getValueForDisplay();
-            return channelValue;
-        } catch (e) {
-            Log.error("Failed to get channel value for", channelName);
-        }
-        return undefined;
-    }
+    value_of = (channelName: string) => g_widgets1.getChannelsManager().getWidgetValue(channelName);
 
+    value_is_changed = (channelName: string) => this.valueChangedChannelNames.includes(channelName);
 
-    value_is_changed = (channelName: string) => {
-        return this.valueChangedChannelNames.includes(channelName);
-    }
+    severity_of = (channelName: string) => g_widgets1.getChannelsManager().getWidgetSeverity(channelName);
 
+    alarm_of = (channelName: string) => g_widgets1.getChannelsManager().getStatus(channelName) ?? ChannelAlarmStatus.UDF;
 
-
-    severity_of = (channelName: string) => {
-        try {
-            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            const channel = g_widgets1.getTcaChannel(channelName);
-            const severity = channel.getSeverity();
-            return severity;
-        } catch (e) {
-            Log.error("Failed to get channel severity for", channelName);
-        }
-        return ChannelSeverity.NOT_CONNECTED;
-    }
-
-    alarm_of = (channelName: string) => {
-        try {
-            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            const channel = g_widgets1.getTcaChannel(channelName);
-            const alarmStatus = channel.getStatus();
-            return alarmStatus;
-        } catch (e) {
-            Log.error("Failed to get channel alarm status for", channelName);
-        }
-        return ChannelAlarmStatus.UDF;
-    }
-
-
-    caput = async (channelName: string, value: string | string[] | number | number[]): Promise<boolean> => {
-        try {
-            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            const channel = g_widgets1.getTcaChannel(channelName);
-            // always wait notify
-            const status = await channel.put(displayWindowId, { value: value }, 1, true); // always wait notify
-            // should not happend: the above .put is waitNotify
-            if (status === undefined) {
-                return false;
-            }
-            // failed
-            if (typeof status === "boolean") {
-                return status;
-            }
-            // ca, success, a number
-            if (status === 1) {
-                return true;
-            }
-            // pva, success
-            if (typeof status === "object" && (status["type"] === 0 || status["type"] === 255)) {
-                return true;
-            }
-            // fallback
-            return false;
-        } catch (e) {
-            Log.error("Failed to put channel value for", channelName);
-            return false;
-        }
-    }
+    caput = (channelName: string, value: string | string[] | number | number[]) =>
+        g_widgets1.getChannelsManager().put(channelName, value);
 
     print = (info: string) => {
         this.getSeqProgram().prependLog(info);
@@ -1515,14 +1455,7 @@ ss volt_check {
         this.getSeqProgram().clear();
 
         // (4)
-        for (let channelName of this.getChannelNames()) {
-            try {
-                const tcaChannel = g_widgets1.getTcaChannel(channelName);
-                tcaChannel.destroy(this.getWidgetKey());
-            } catch (e) {
-                Log.error(e);
-            }
-        }
+        g_widgets1.getChannelsManager().destroyWidgetChannels(this.getWidgetKey());
 
         // (5)
         this.getChannelNamesLevel0().length = 0;

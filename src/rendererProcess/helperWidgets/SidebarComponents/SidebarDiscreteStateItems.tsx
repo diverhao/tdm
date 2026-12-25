@@ -5,7 +5,7 @@ import { g_flushWidgets } from "../Root/Root";
 import { SidebarDiscreteStateItem } from "./SidebarDiscreteStateItem";
 import { ElementButton } from "../SharedElements/MacrosTable";
 import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
-import { DiscreteStateWidget } from "../../global/Widgets";
+import type { DiscreteStateWidget } from "../../widgets/WidgetCreator";
 import { generateRgbaColor } from "../../../common/GlobalMethods";
 
 export class SidebarDiscreteStateItems extends SidebarComponent {

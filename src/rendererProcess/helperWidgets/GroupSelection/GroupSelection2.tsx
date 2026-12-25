@@ -4,7 +4,7 @@ import { GroupSelectionSidebar2 } from "./GroupSelectionSidebar2";
 import { TextUpdate } from "../../widgets/TextUpdate/TextUpdate";
 import { g_flushWidgets } from "../Root/Root";
 import { BaseWidget } from "../../widgets/BaseWidget/BaseWidget";
-import { type_widget } from "../../global/Widgets";
+import type { type_widget } from "../../widgets/WidgetCreator";
 import { Group } from "../../widgets/Group/Group";
 import { Log } from "../../../common/Log";
 import { Canvas } from "../Canvas/Canvas";
@@ -100,10 +100,10 @@ export class GroupSelection2 {
                     this.getWidgets().set(key, value);
                 }
                 // this.getWidgets().set(widgetKey, widget);
-                g_widgets1.getWidgets().set(widgetKey, undefined);
+                g_widgets1.getBaseWidgets().set(widgetKey, undefined);
             } else {
                 this.getWidgets().set(widgetKey, widget);
-                g_widgets1.getWidgets().set(widgetKey, undefined);
+                g_widgets1.getBaseWidgets().set(widgetKey, undefined);
             }
         } else {
             const errMsg = `${widget.getWidgetKey()} should not be selected.`;
@@ -119,7 +119,7 @@ export class GroupSelection2 {
      */
     migrateWidgetBack = (widgetKey: string) => {
         const widget = this.getWidgets().get(widgetKey);
-        g_widgets1.getWidgets().set(widgetKey, widget);
+        g_widgets1.getBaseWidgets().set(widgetKey, widget);
         this.getWidgets().delete(widgetKey);
     };
 
@@ -375,7 +375,7 @@ export class GroupSelection2 {
         // (1)
         const result = this.calcSizes();
         // (2)
-        g_widgets1.setSidebarWidgetKey(result.widgetKey, false);
+        g_widgets1.getWidgetsSidebar().setSidebarWidgetKey(result.widgetKey, false);
         // (3)
         if (result.count >= 1) {
             const widget = g_widgets1.getWidget2(result.widgetKey);
@@ -788,7 +788,7 @@ export class GroupSelection2 {
     private showSidebar = (): boolean => {
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
 
-        const result = g_widgets1.isEditing() && g_widgets1.getSidebarWidgetKey() === this.getWidgetKey();
+        const result = g_widgets1.isEditing() && g_widgets1.getWidgetsSidebar().getSidebarWidgetKey() === this.getWidgetKey();
         return result;
     };
 

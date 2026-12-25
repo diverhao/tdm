@@ -308,15 +308,7 @@ export class ScaledSlider extends BaseWidget {
                             event.preventDefault();
                             try {
                                 const channelName = this.getChannelNames()[0];
-                                const channel = g_widgets1.getTcaChannel(channelName);
-                                const windowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                                channel.put(
-                                    windowId,
-                                    {
-                                        value: channelValue,
-                                    },
-                                    1
-                                );
+                                void g_widgets1.getChannelsManager().put(channelName, channelValue);
                             } catch (e) {
                                 Log.error(e);
                             }
@@ -915,9 +907,7 @@ export class ScaledSlider extends BaseWidget {
     putDragValue = (value: number) => {
         try {
             const channelName = this.getChannelNames()[0];
-            const channel = g_widgets1.getTcaChannel(channelName);
-            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            channel.put(displayWindowId, { value: value }, 1);
+            void g_widgets1.getChannelsManager().put(channelName, value);
         } catch (e) {
             Log.error(e);
         }

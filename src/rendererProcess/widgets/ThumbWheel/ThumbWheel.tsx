@@ -266,11 +266,7 @@ export class ThumbWheel extends BaseWidget {
 
             (event.currentTarget.elements[0] as HTMLInputElement).blur();
             try {
-                const tcaChannel = g_widgets1.getTcaChannel(this.getChannelNames()[0]);
-                // if user includes the unit, the put() should be able to parseInt() or praseFloat()
-                // the text before unit
-                const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                tcaChannel.put(displayWindowId, { value: value }, 1);
+                void g_widgets1.getChannelsManager().put(this.getChannelNames()[0], value);
             } catch (e) {
                 Log.error(e);
             }
@@ -345,8 +341,7 @@ export class ThumbWheel extends BaseWidget {
     changeChannelValue = (direction: "positive" | "negative" | "nomove") => {
         const channelName = this.getChannelNames()[0];
         try {
-            const channel = g_widgets1.getTcaChannel(channelName);
-            const channelValue = g_widgets1.getChannelValue(channelName); // do not use raw = true option, enum value should not be expanded
+            const channelValue = g_widgets1.getChannelsManager().getWidgetValue(channelName); // do not use raw = true option, enum value should not be expanded
             if (typeof channelValue === "number") {
                 let newChannelValue = channelValue;
                 if (direction === "negative") {
@@ -357,11 +352,7 @@ export class ThumbWheel extends BaseWidget {
                     // no move
                     return;
                 }
-                const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                const dbrData = {
-                    value: newChannelValue,
-                };
-                channel.put(displayWindowId, dbrData, 1);
+                void g_widgets1.getChannelsManager().put(channelName, newChannelValue);
             }
         } catch (e) {
             Log.error(e);
@@ -481,15 +472,7 @@ export class ThumbWheel extends BaseWidget {
                             event.preventDefault();
                             try {
                                 const channelName = this.getChannelNames()[0];
-                                const channel = g_widgets1.getTcaChannel(channelName);
-                                const windowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                                channel.put(
-                                    windowId,
-                                    {
-                                        value: channelValue,
-                                    },
-                                    1
-                                );
+                                void g_widgets1.getChannelsManager().put(channelName, channelValue);
                             } catch (e) {
                                 Log.error(e);
                             }

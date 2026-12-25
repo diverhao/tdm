@@ -1,3 +1,4 @@
+import { Log } from "../../../common/Log";
 import type { Root } from "../Root/Root";
 
 /**
@@ -8,6 +9,7 @@ import type { Root } from "../Root/Root";
  */
 export class PeekComponents {
     private readonly _root: Root;
+    private _channelNamePeekDivId = "";
 
     /**
      * Create the peek helper for a display window.
@@ -68,7 +70,7 @@ export class PeekComponents {
                 channelNamePeekDiv.innerText = `${channelName}`;
             }
             channelNamePeekDiv.setAttribute("id", id);
-            g_widgets1.setChannelNamePeekDivId(id);
+            this.setChannelNamePeekDivId(id);
             channelNamePeekDiv.style.position = `absolute`;
             let width = channelNamePeekDiv.offsetWidth;
             let height = channelNamePeekDiv.offsetHeight;

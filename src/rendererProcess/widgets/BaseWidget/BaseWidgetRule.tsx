@@ -639,7 +639,7 @@ export abstract class BaseWidgetRule {
                 continue;
             }
             try {
-                const value = g_widgets1.getChannelValue(channelName, true);
+                const value = g_widgets1.getChannelsManager().getWidgetValue(channelName, true);
                 tmp[this._channelNameIndicesInBoolExpression[index]] = `${value}`;
             } catch (e) {
                 Log.error(e);
@@ -674,11 +674,10 @@ export abstract class BaseWidgetRule {
         for (let index = 0; index < channelNames.length; index++) {
             const channelName = channelNames[index];
             try {
-                // const tcaChannel = g_widgets1.getTcaChannel(channelName);
-                // const dbrData = tcaChannel.getDbrData();
+                // const dbrData = channel.getDbrData();
                 // const value = dbrData["value"];
-                // const value = tcaChannel.getValue(true);
-                const value = g_widgets1.getChannelValue(channelName, true);
+                // const value = channel.getValue(true);
+                const value = g_widgets1.getChannelsManager().getWidgetValue(channelName, true);
                 if (value === undefined) {
                     return undefined;
                 }
@@ -770,7 +769,7 @@ export abstract class BaseWidgetRule {
 
         for (const rawChannelName of this.getRawChannelNamesInBoolExpression()) {
             // result.push(widget.expandChannelName(rawChannelName, macros));
-            result.push(BaseWidget.expandChannelName(rawChannelName, macros, true));
+            result.push(BaseWidget.expandChannelName(rawChannelName, macros));
         }
         this._expandedChannelNamesInBoolExpression = result;
     };
@@ -788,7 +787,7 @@ export abstract class BaseWidgetRule {
 
         for (const rawChannelName of this.getRawChannelNamesInPropertyValue()) {
             // result.push(widget.expandChannelName(rawChannelName, macros));
-            result.push(BaseWidget.expandChannelName(rawChannelName, macros, true));
+            result.push(BaseWidget.expandChannelName(rawChannelName, macros));
         }
         this._expandedChannelNamesInPropertyValue = result;
     };

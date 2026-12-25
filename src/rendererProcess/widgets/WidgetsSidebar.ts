@@ -1,3 +1,5 @@
+import { g_flushWidgets } from "../helperWidgets/Root/Root";
+import { SidebarWidgetsList } from "../helperWidgets/SidebarComponents/SidebarWidgetsList";
 import type { WidgetsManager } from "./WidgetsManager";
 
 /**
@@ -8,6 +10,8 @@ import type { WidgetsManager } from "./WidgetsManager";
  */
 export class WidgetsSidebar {
     private readonly _widgetsManager: WidgetsManager;
+    private _sidebarWidgetKey = "Canvas";
+    private readonly _sidebarWidgetsList = new SidebarWidgetsList();
 
     /**
      * Create a sidebar helper backed by the supplied widget registry.
@@ -52,7 +56,7 @@ export class WidgetsSidebar {
      */
     setSidebarWidgetKey = (widgetKey: string, doFlush: boolean): void => {
         this._sidebarWidgetKey = widgetKey;
-        this.addToForceUpdateWidgets(widgetKey);
+        this.getWidgetsManager().markForRedraw(widgetKey);
         if (doFlush) {
             g_flushWidgets();
         }

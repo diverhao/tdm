@@ -9,7 +9,7 @@ import { v4 as uuidv4 } from "uuid";
 export class GroupItem {
     private readonly _group: Group;
     private _widgetKeys: string[] = [];
-    private readonly _groupKey: string = `group_widget_group_${uuidv4}`;
+    private readonly _groupKey: string = `group_widget_group_${uuidv4()}`;
 
     getGroupKey = () => {
         return this._groupKey;

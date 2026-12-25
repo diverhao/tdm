@@ -298,7 +298,7 @@ export class DisplayWindowClient {
      */
     showContextMenu = (widgetKey: string, [x, y]: [number, number], options: Record<string, any> = {}) => {
         if (g_widgets1 !== undefined) {
-            g_widgets1.setContextMenuCursorPosition(x, y);
+            this.getContextMenu().setContextMenuCursorPosition(x, y);
         }
         this.getContextMenu().show(widgetKey, [x, y], options);
     };

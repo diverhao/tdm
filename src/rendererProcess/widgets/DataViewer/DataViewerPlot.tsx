@@ -3,7 +3,7 @@ import * as React from "react";
 import { ElementProfileBlockNameInput } from "../../mainWindow/MainWindowStyledComponents";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { defaultFontSize } from "../../../common/GlobalVariables";
-import { type_dbrData, type_LocalChannel_data, type_pva_value } from "../../../common/Epics";
+import { ChannelBatch, ChannelSample } from "../../../common/Epics";
 import { g_widgets1, getMouseEventClientX, getMouseEventClientY } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { OrthographicCamera, Scene, WebGLRenderer, Color, Vector2 } from "three";
@@ -16,7 +16,7 @@ import { DataViewerPlotTraceHelper } from "./DataViewerPlotTraceHelper";
 import { DataViewerPlotDataHelper } from "./DataViewerPlotDataHelper";
 import { DataViewerPlotMouseHelper } from "./DataViewerPlotMouseHelper";
 import { type_DataViewer_yAxis } from "../../../common/types/type_widget_tdl";
-import { EpicsDate } from "../../../common/EpicsTime";
+import { EpicsDate } from "../../../common/EpicsDate";
 import { calcTickPositions, calcTicks, mapPointToXy, mapXYsToPointsWebGl } from "../../global/PlotHelpers";
 
 
@@ -1101,11 +1101,11 @@ export class DataViewerPlot {
         this.getPlotDataHelper().mapDbrDataWitNewArchiveData(data);
     };
 
-    mapDbrDataWitNewData = (dbrDataList: Record<string, type_pva_value | type_pva_value[] | type_dbrData | type_dbrData[] | type_LocalChannel_data | undefined>) => {
+    mapDbrDataWitNewData = (dbrDataList: ChannelBatch) => {
         this.getPlotDataHelper().mapDbrDataWitNewData(dbrDataList);
     };
 
-    addOneDbrData = (data: type_dbrData | type_LocalChannel_data | undefined, yAxis: type_DataViewer_yAxis) => {
+    addOneDbrData = (data: ChannelSample | undefined, yAxis: type_DataViewer_yAxis) => {
         this.getPlotDataHelper().addOneDbrData(data, yAxis);
     };
 

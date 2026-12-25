@@ -154,7 +154,7 @@ export class WidgetMouseCreator {
             // do nothing
         }
         // (3)
-        this.getWidgetCreator().getWidgetsManager().getWidgetEditor().updateSidebar(true);
+        this.getWidgetCreator().getWidgetsManager().getWidgetsSidebar().updateSidebar(true);
     };
 
     /**
@@ -190,7 +190,7 @@ export class WidgetMouseCreator {
         widget.getStyle().top = Math.round(widget.getStyle().top / yGridSize) * yGridSize;
         widget.getStyle().width = Math.round(widget.getStyle().width / xGridSize) * xGridSize;
         widget.getStyle().height = Math.round(widget.getStyle().height / yGridSize) * yGridSize;
-        this.getWidgetCreator().getWidgetsManager().getWidgetEditor().updateSidebar(true);
+        this.getWidgetCreator().getWidgetsManager().getWidgetsSidebar().updateSidebar(true);
 
         // (3)
         this.getWidgetCreator().getWidgetsManager().getRoot().getWindowState().setState(rendererWindowState.editing);
@@ -286,7 +286,7 @@ export class WidgetMouseCreator {
         const cursorY = getMouseEventClientY(event);
         (widget as Polyline).updateWidgetRemovePoint();
         (widget as Polyline).updateWidgetAddPoint(cursorX, cursorY);
-        this.getWidgetCreator().getWidgetsManager().getWidgetEditor().updateSidebar(true);
+        this.getWidgetCreator().getWidgetsManager().getWidgetsSidebar().updateSidebar(true);
     };
 
     /**
@@ -318,7 +318,7 @@ export class WidgetMouseCreator {
 
             widget.simpleSelect(true);
         }
-        this.getWidgetCreator().getWidgetsManager().getWidgetEditor().updateSidebar(true);
+        this.getWidgetCreator().getWidgetsManager().getWidgetsSidebar().updateSidebar(true);
 
         // we are canceling the creation of this widget: destroy the newly created data
         if (event === undefined) {

@@ -4,7 +4,7 @@ import { g_flushWidgets } from "../Root/Root";
 import { TextUpdate } from "../../widgets/TextUpdate/TextUpdate";
 import { GroupSelection2 } from "../GroupSelection/GroupSelection2";
 import { BaseWidget } from "../../widgets/BaseWidget/BaseWidget";
-import { rendererWindowStatus } from "../../global/Widgets";
+import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { type_MouseSelectionRegion_tdl } from "../../../common/types/type_widget_tdl";
 
 export class MouseSelectionRegion {
@@ -41,7 +41,7 @@ export class MouseSelectionRegion {
 	// (3) update widgets appearance according to the new "mouse selection region" dimension
 	private _handleMouseMove = (event: MouseEvent) => {
 		event.preventDefault();
-		if (g_widgets1.getRendererWindowStatus() !== rendererWindowStatus.selectingWidget) {
+		if (g_widgets1.getRendererWindowStatus() !== rendererWindowState.selectingWidget) {
 			return;
 		}
 		// (1)
@@ -73,7 +73,7 @@ export class MouseSelectionRegion {
 	private _handleMouseUp = (event: MouseEvent) => {
 		event.preventDefault();
 		// (1)
-		g_widgets1.setRendererWindowStatus(rendererWindowStatus.editing);
+		g_widgets1.setRendererWindowStatus(rendererWindowState.editing);
 		// (2)
 		window.removeEventListener("mousemove", this._handleMouseMove);
 		window.removeEventListener("mouseup", this._handleMouseUp);

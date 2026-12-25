@@ -1,51 +1,64 @@
 import { Context, type_log_levels } from "epics-tca";
-// import { WindowAgentsManager } from "../windows/WindowAgentsManager";
-import { CaChannelAgent } from "./CaChannelAgent";
-import { Profile } from "../profile/Profile";
-import { MainProcess } from "../mainProcess/MainProcess";
-import { LocalChannelAgent } from "./LocalChannelAgent";
+import { ChannelProtocol, type ChannelSample, getChannelProtocol, normalizeChannelName } from "../../common/Epics";
 import { Log } from "../../common/Log";
-import { Dbd } from "../../common/Dbd";
-import { FileReader } from "../file/FileReader";
+import type { Dbd } from "../../common/Dbd";
+import type { MainProcess } from "../mainProcess/MainProcess";
+import { CaChannelAgent } from "./CaChannelAgent";
+import { PvaChannelAgent } from "./PvaChannelAgent";
+import { LocalChannelAgent } from "./LocalChannelAgent";
+import { GlobalChannelAgent } from "./GlobalChannelAgent";
+import { EpicsConnection } from "./EpicsConnection";
 
-//todo: singleton class
+export type DisplayChannelAgent = CaChannelAgent | PvaChannelAgent | LocalChannelAgent | GlobalChannelAgent;
 
-type ChannelAgent = CaChannelAgent | LocalChannelAgent;
+export interface ChannelListener {
+    onData(data: ChannelSample): void;
+    onDisconnect(): void;
+}
+
+type SearchAddress = [port: number, host: string];
+
+/**
+ * epics-tca 1.1.33 validates hosts before its UDP transport can parse
+ * host:port. Let it validate the hosts and discover automatic broadcasts,
+ * then restore the explicit ports for those hosts only.
+ */
+export function searchAddressList(value: unknown) {
+    if (typeof value !== "string" || !value.includes(":")) return undefined;
+    const ports = new Map<string, Set<number | undefined>>();
+    for (const address of value.trim().split(/[\s,]+/)) {
+        const match = /^([^:]+)(?::(\d+))?$/.exec(address);
+        if (!match) return undefined;
+        const [, host, portText] = match;
+        const port = portText === undefined ? undefined : Number(portText);
+        if (port !== undefined && (port < 1 || port > 65535)) return undefined;
+        const choices = ports.get(host) ?? new Set<number | undefined>();
+        choices.add(port);
+        ports.set(host, choices);
+    }
+    return {
+        hosts: [...ports.keys()].join(" "),
+        withPorts(addresses: SearchAddress[]) {
+            const result: SearchAddress[] = [];
+            for (const [port, host] of addresses) {
+                const choices = ports.get(host);
+                if (!choices) result.push([port, host]);
+                else {
+                    const unique = new Set([...choices].map(choice => choice ?? port));
+                    for (const target of unique) result.push([target, host]);
+                }
+            }
+            return result;
+        },
+    };
+}
 
 export class ChannelAgentsManager {
-    // private _profile: Profile;
-    private _context: Context | undefined = undefined;
-    private _mainProcess: MainProcess;
+    private _context?: Context;
+    private readonly agents = new Map<string, DisplayChannelAgent>();
+    private readonly connections = new Map<string, EpicsConnection>();
 
-    private _dbd: Dbd;
-
-    // <channelName, CaChannelAgent>
-    private _channelAgents: Record<string, CaChannelAgent | LocalChannelAgent> = {};
-
-    // private _mainProcessId: string;
-
-    constructor(profile: Profile, mainProcess: MainProcess) {
-        // this._profile = profile;
-        this._mainProcess = mainProcess;
-        // this._mainProcessId = mainProcess.getProcessId();
-
-        // all dbd files are read and parsed
-        this._dbd = FileReader.readAllDbdFiles();
-    }
-
-    // updateProfileAndReInitContext = async (newProfile: Profile) => {
-    // this._profile = newProfile;
-    // await this.createAndInitContext();
-    // };
-
-    // getProfile = () => {
-    //     return this._profile;
-    // };
-
-
-    // getMainProcessId = () => {
-    //     return this._mainProcessId;
-    // }
+    constructor(private readonly _mainProcess: MainProcess, private readonly _dbd: Dbd) {}
 
     /**
      * Create and initialize the epics-tca context.
@@ -58,43 +71,93 @@ export class ChannelAgentsManager {
     createAndInitContext = async () => {
         const selectedProfile = this.getMainProcess().getProfiles().getSelectedProfile();
         if (this._context === undefined && selectedProfile !== undefined) {
-            Log.info("Creating EPICS CA context");
+            Log.info("Creating EPICS CA and PVA context");
             let epicsLogLevel: type_log_levels = type_log_levels.error;
             const epicsLogLevelEntryValue = selectedProfile.getEpicsLogLevel();
             if (epicsLogLevelEntryValue !== undefined) {
                 epicsLogLevel = type_log_levels[epicsLogLevelEntryValue as keyof typeof type_log_levels];
             }
-            const epicsCaSettings = selectedProfile.convertToTcaInput()["EPICS CA Settings"];
-            const epicsTcaLibSettings = selectedProfile.convertToTcaInput()["epics-tca Settings"];
-            this._context = new Context({ ...epicsCaSettings, ...epicsTcaLibSettings }, epicsLogLevel);
+            const settings = selectedProfile.convertToTcaInput();
+            const env = {
+                ...settings["EPICS CA Settings"],
+                ...settings["EPICS PVA Settings"],
+                ...settings["epics-tca Settings"],
+            };
+            const ca = searchAddressList(env.EPICS_CA_ADDR_LIST);
+            const pva = searchAddressList(env.EPICS_PVA_ADDR_LIST);
+            if (ca) env.EPICS_CA_ADDR_LIST = ca.hosts;
+            if (pva) env.EPICS_PVA_ADDR_LIST = pva.hosts;
+            this._context = new Context(env, epicsLogLevel);
+            const udp = this._context.getUdpTransport();
+            if (ca) udp.setCaBroadcastAddresses(ca.withPorts(udp.getCaBroadcastAddresses()));
+            if (pva) udp.setPvaBroadcastAddresses(pva.withPorts(udp.getPvaBroadcastAddresses()));
             await this._context.initialize();
         } else {
-            Log.info("EPICS CA context already exists");
+            Log.info("EPICS context already exists");
         }
     };
 
-    /**
-     * Create a `CaChannelAgent` object if this channel does not exist, and register this object to `ChannelAgentsManager`.
-     * If the channel agent already exist, return it. <br>
-     *
-     * No network connection is established. It is realized in `async CaChannelAgent.connect()`
-     * 
-     * undefined return value means we cannot create such a channel.
-     */
-    createChannelAgent = (channelName: string): CaChannelAgent | LocalChannelAgent | undefined => {
-        let channelAgent = this.getChannelAgent(channelName);
-        if (channelAgent !== undefined) {
-            return channelAgent;
-        } else {
-            if (this.determineChannelType(channelName) === "ca" || this.determineChannelType(channelName) === "pva") {
-                channelAgent = new CaChannelAgent(this, channelName);
-            } else {
-                channelAgent = new LocalChannelAgent(this, channelName);
-            }
-            this._channelAgents[channelName] = channelAgent;
-            return channelAgent;
+    /** Script clients may omit the protocol. Renderer commands specify it explicitly. */
+    normalizeName(name: string) {
+        const profile = this.getMainProcess().getProfiles().getSelectedProfile();
+        return normalizeChannelName(name, profile?.getEntry("EPICS Custom Environment", "Default Protocol"));
+    }
+
+    /** Local scope comes from the sending window, never from text in a PV name. */
+    createChannelAgent(name: string, windowId: string): DisplayChannelAgent | undefined {
+        const key = this.normalizeName(name);
+        if (!key) return undefined;
+        const existing = this.getChannelAgent(key, windowId);
+        if (existing) return existing;
+        let agent: DisplayChannelAgent;
+        switch (getChannelProtocol(key)) {
+            case ChannelProtocol.CA:
+                agent = new CaChannelAgent(this, key);
+                break;
+            case ChannelProtocol.PVA:
+                agent = new PvaChannelAgent(this, key);
+                break;
+            case ChannelProtocol.LOC:
+                agent = new LocalChannelAgent(this, key, windowId);
+                break;
+            case ChannelProtocol.GLB:
+                agent = new GlobalChannelAgent(this, key);
+                break;
         }
-    };
+        this.agents.set(agent.getChannelName(), agent);
+        return agent;
+    }
+
+    getChannelAgent(name: string, windowId: string) {
+        const key = this.normalizeName(name);
+        if (!key) return undefined;
+        return this.agents.get(key.startsWith("loc://") ? LocalChannelAgent.scopedName(key, windowId) : key);
+    }
+
+    getChannelAgents = (): ReadonlyMap<string, DisplayChannelAgent> => this.agents;
+
+    removeChannelAgent(agent: DisplayChannelAgent) {
+        if (this.agents.get(agent.getChannelName()) === agent) {
+            this.agents.delete(agent.getChannelName());
+        }
+    }
+
+    getConnection(protocol: "ca" | "pva", name: string) {
+        const key = `${protocol}://${name}`;
+        let connection = this.connections.get(key);
+        if (!connection) {
+            connection = new EpicsConnection(this, protocol, name);
+            this.connections.set(key, connection);
+        }
+        return connection;
+    }
+
+    removeConnection(connection: EpicsConnection) {
+        const key = `${connection.protocol}://${connection.name}`;
+        if (this.connections.get(key) === connection) {
+            this.connections.delete(key);
+        }
+    }
 
     /**
      * @returns {address: array of channel names}
@@ -125,70 +188,7 @@ export class ChannelAgentsManager {
         }
     }
 
-    /**
-     * Both loc:// and glb:// are considered as local type in main process
-     */
-    determineChannelType = (channelName: string): "ca" | "local" | "pva" | "global" | undefined => {
-        if (channelName.startsWith("loc://")) {
-            return "local";
-        } else if (channelName.startsWith("glb://")) {
-            return "global";
-        } else if (channelName.startsWith("pva://")) {
-            return "pva"
-        } else if (channelName.startsWith("ca://")) {
-            return "ca"
-        } else {
-            // get default protocol
-            const profile = this.getMainProcess().getProfiles().getSelectedProfile();
-            if (profile !== undefined) {
-                const defaultProtodol = profile.getEntry("EPICS Custom Environment", "Default Protocol");
-                if (defaultProtodol === "PVA") {
-                    return "pva";
-                } else if (defaultProtodol === "CA") {
-                    return "ca";
-                } else {
-                    // if there is no default protocol setting, use CA
-                    return "ca";
-                }
-            } else {
-                // if there is no default protocol setting, use CA
-                return "ca";
-            }
-
-        }
-
-    };
-
-    getContext = (): Context | undefined => {
-        return this._context;
-    };
-
-    /**
-     * Simply remove the channel agent object from `_channelAgents`.
-     */
-    removeChannelAgent = (channelName: string): void => {
-        delete this._channelAgents[channelName];
-    };
-
-    getChannelAgents = () => {
-        return this._channelAgents;
-    };
-
-    /**
-     * Get the channe agent object.
-     *
-     * @param {string} channelName Channel name.
-     * @returns {CaChannelAgent | undefined} If not exist, return `undefined`.
-     */
-    getChannelAgent = (channelName: string): CaChannelAgent | LocalChannelAgent | undefined => {
-        return this._channelAgents[channelName];
-    };
-
-    getMainProcess = (): MainProcess => {
-        return this._mainProcess;
-    };
-
-    getDbd = () => {
-        return this._dbd;
-    }
+    getContext = () => this._context;
+    getMainProcess = () => this._mainProcess;
+    getDbd = () => this._dbd;
 }

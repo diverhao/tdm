@@ -305,15 +305,13 @@ export class Thermometer extends BaseWidget {
                             }
 
                             return (
-                                <>
-                                    <path
-                                        d={`M 2 ${position} L ${scaleTickSize} ${position}`}
-                                        strokeWidth="2"
-                                        // stroke={this.getAllStyle()["color"]}
-                                        stroke={this._getElementAreaRawTextStyle()}
-                                        fill="none"
-                                    ></path>
-                                </>
+                                <path
+                                    key={index}
+                                    d={`M 2 ${position} L ${scaleTickSize} ${position}`}
+                                    strokeWidth="2"
+                                    stroke={this._getElementAreaRawTextStyle()}
+                                    fill="none"
+                                />
                             );
                         })}
                     </svg>
@@ -327,6 +325,7 @@ export class Thermometer extends BaseWidget {
 
                         return (
                             <div
+                                key={index}
                                 style={{
                                     position: "absolute",
                                     transform: "rotate(270deg)",
@@ -435,32 +434,6 @@ export class Thermometer extends BaseWidget {
         result = Math.min(Math.max(result, 0), fullSize);
 
         return (result / fullSize) * 100;
-    };
-
-    calcPvLimits = (): [number, number] => {
-        let minPvValue = this.getAllText()["minPvValue"];
-        let maxPvValue = this.getAllText()["maxPvValue"];
-        if (minPvValue === undefined || maxPvValue === undefined) {
-            return [0, 10];
-        }
-        const channelName = this.getChannelNames()[0];
-        try {
-            const channel = g_widgets1.getTcaChannel(channelName);
-            if (this.getAllText()["usePvLimits"]) {
-                const upper_display_limit = channel.getUpperDisplayLimit();
-                if (upper_display_limit !== undefined && typeof upper_display_limit === "number") {
-                    maxPvValue = upper_display_limit;
-                }
-                const lower_display_limit = channel.getLowerDisplayLimit();
-                if (lower_display_limit !== undefined && typeof lower_display_limit === "number") {
-                    minPvValue = lower_display_limit;
-                }
-            }
-        } catch (e) {
-            Log.error(e);
-            return [0, 10];
-        }
-        return [minPvValue, maxPvValue];
     };
 
     // -------------------- helper functions ----------------

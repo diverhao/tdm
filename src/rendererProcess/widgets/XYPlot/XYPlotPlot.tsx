@@ -1,7 +1,5 @@
 import { XYPlot } from "./XYPlot";
 import * as React from "react";
-import { type_dbrData } from "epics-tca";
-import { type_LocalChannel_data } from "../../../common/Epics";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { generateRgbaColor } from "../../../common/GlobalMethods";
 import { g_widgets1, getBasePath, getMouseEventClientX, getMouseEventClientY } from "../../global/GlobalVariables";
@@ -799,17 +797,7 @@ export class XYPlotPlot {
                         if (g_widgets1.isEditing()) {
                             return;
                         }
-                        const result: Record<string, type_dbrData | type_LocalChannel_data | undefined> = {};
-                        for (const channelName of this.getMainWidget().getChannelNames()) {
-                            try {
-                                const tcaChannel = g_widgets1.getTcaChannel(channelName);
-                                const dbrData = tcaChannel.getDbrData();
-                                result[channelName] = dbrData;
-                            } catch (e) {
-                                result[channelName] = undefined;
-                            }
-                        }
-                        navigator.clipboard.writeText(JSON.stringify(result, null, 4));
+                        void g_widgets1.getChannelsManager().copyWidgetChannelValues(this.getMainWidget().getWidgetKey());
                     }}
                 >
                     <img
@@ -1139,8 +1127,8 @@ export class XYPlotPlot {
         for (let ii = 0; ii < channelNames.length; ii++) {
             const channelName = channelNames[ii];
 
-            if (newChannelNames.includes(channelName)) {
-                const newValue = g_widgets1.getChannelValue(channelName);
+            if (newChannelNames.includes(g_widgets1.getChannelsManager().keyFor(channelName) ?? "")) {
+                const newValue = g_widgets1.getChannelsManager().getWidgetValue(channelName);
                 if (Array.isArray(newValue)) {
                     if (typeof newValue[0] === "number") {
                         const yAxisIndex = Math.floor(ii / 2 + 0.1);

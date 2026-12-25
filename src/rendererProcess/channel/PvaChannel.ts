@@ -1,22 +1,19 @@
 import {
+    ChannelProtocol,
+    PvaFieldType,
+    pvaFieldType,
+    pvaValueRequest,
     Channel_ACCESS_RIGHTS,
-    Channel_DBR_TYPE,
-    type_dbrData,
-    verifyDbrData,
-    CA_ALARM_STATUS,
-    CA_ALARM_SEVRITY,
     type_pva_value,
     type_pva_value_pv_request,
     PVA_ALARM_SEVRITY,
     PVA_ALARM_STATUS,
 } from "../../common/Epics";
-import { ChannelState, g_widgets1 } from "../global/GlobalVariables";
-import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
-import { rendererWindowStatus } from "../global/Widgets";
+import { ChannelState } from "../global/GlobalVariables";
+import { IO_TYPE } from "./ReadWriteIos";
 import * as GlobalMethods from "../../common/GlobalMethods";
 import { Log } from "../../common/Log";
-import { EpicsDate } from "../../common/EpicsTime";
-import { g_flushWidgets } from "../helperWidgets/Root/Root";
+import { EpicsDate } from "../../common/EpicsDate";
 import type { ChannelsManager } from "./ChannelsManager";
 
 
@@ -96,6 +93,7 @@ export enum NtType {
  * 
  */
 export class PvaChannel {
+    readonly protocol = ChannelProtocol.PVA;
     private readonly _channelName: string = "";
     private _state: ChannelState = ChannelState.NOT_CONNECTED;
 
@@ -108,7 +106,7 @@ export class PvaChannel {
     private _channelsManager: ChannelsManager;
 
     // pv access
-    private _pvaType: any = {}; // full pva type
+    private _pvaType: PvaFieldType = {}; // full pva type
     private _pvaData: any = {}; // corresponds to full pva type
 
     private _ntType: NtType = NtType.None;
@@ -121,13 +119,7 @@ export class PvaChannel {
     private _valuePvRequest: type_pva_value_pv_request = "";
 
 
-    /**
-     * Create a renderer-side representation of a Channel Access channel.
-     *
-     * the name must be in normalized form, such as pva://ABC
-     *
-     * @param channelName Fully expanded CA channel name.
-     */
+    /** The name includes the optional field path, for example ABC/display/precision. */
     constructor(channelName: string, widgetKey: string, channelsManager: ChannelsManager) {
         this._channelName = channelName;
         this._widgetKeys.add(widgetKey);
@@ -145,62 +137,29 @@ export class PvaChannel {
 
     // --------------------- GET, PUT, and MONITOR operations ---------------------
 
-    /**
-     * Request channel data from the main process and merge the response into the
-     * local DBR cache.
-     *
-     * The request is registered as a pending read operation using the same
-     * timeout. Completion and rendering are coordinated by the corresponding IPC
-     * result handler. Failures are logged and are not rethrown.
-     *
-     * @param ioTimeout Maximum time, in seconds, to wait for the GET operation;
-     * `0` disables the renderer-side timeout.
-     * @returns A promise that settles after the response is cached or the failure
-     * is logged.
-     */
-    get = async (
-        ioTimeout: number,
-    ): Promise<void> => {
-
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const ipcManager = displayWindowClient.getIpcManager();
-
-        ipcManager.sendFromRendererProcess("pva-get",
-            {
-                channelName: this.getChannelName(),
-                ioTimeout: ioTimeout,
-            }
-        )
+    /** A zero timeout keeps the request pending until a reply or channel release. */
+    get = (ioTimeout: number = 1) => {
+        return this._channelsManager.request<type_pva_value>(this, IO_TYPE.READ, ioTimeout, (ipc, ioId) => {
+            ipc.sendFromRendererProcess("pva-get", { channelName: this.getChannelName(), ioTimeout, ioId });
+        });
     };
 
-    /**
-     * Fetch PVA channel's type.
-     * 
-     * never timeout
-     * 
-     * the main process will fetch the full pva type for channel pva://demo:abc and send it back
-     * The returned top-level type is stored in `_pvaType` and exposed by
-     * `PvaChannel.getPvaType()`.
-     */
-    getMeta = async (): Promise<void> => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const ipcManager = displayWindowClient.getIpcManager();
-
-        // channel name, pva://demo:abc/timeStamp/nanoseconds
-        ipcManager.sendFromRendererProcess("pva-get-meta",
-            {
-                channelName: this.getChannelName(),
-            }
-        )
+    getMeta = (ioTimeout: number = 0) => {
+        return this._channelsManager.request<boolean>(this, IO_TYPE.READ, ioTimeout, (ipc, ioId) => {
+            ipc.sendFromRendererProcess("pva-get-meta", { channelName: this.getChannelName(), ioTimeout, ioId });
+        });
     };
 
+    monitor = () => {
+        this._channelsManager.getIpc().sendFromRendererProcess("pva-monitor", { channelName: this.getChannelName() });
+    };
 
-
-    handlePvaGetResult = (pvaData: any) => {
+    handlePvaGetResult = (pvaData: type_pva_value) => {
         this.appendToPvaData(pvaData);
+        this.setState(ChannelState.CONNECTED);
     }
 
-    handlePvaGetMetaResult = (pvaType: any, accessRight: Channel_ACCESS_RIGHTS, serverAddr: string) => {
+    handlePvaGetMetaResult = (pvaType: PvaFieldType, accessRight: Channel_ACCESS_RIGHTS, serverAddr: string) => {
         this.setPvaType(pvaType);
         this.setAccessRight(accessRight);
         this.setServerAddr(serverAddr);
@@ -220,69 +179,23 @@ export class PvaChannel {
             this.setNtType(NtType.None);
         }
 
-        // assign the "value"
-        let valuePvaType = this.getPvaFieldType("");
-        let valuePvRequest: type_pva_value_pv_request = "value";
-        if (this.isEnumType(valuePvaType)) {
-            // if pv request is a enum_t
-            valuePvRequest = "index";
-        } else {
-            // if pv request is not an enum_t
-            valuePvaType = this.getPvaFieldType("value");
-            if (valuePvaType !== undefined) {
-                // pv request has a "value" field
-                if (this.isEnumType(valuePvaType)) {
-                    // if "value" field is a enum_t
-                    valuePvRequest = "value.index";
-                } else {
-                    valuePvRequest = "value";
-                }
-            } else {
-                // pv request has no "value" field
-                valuePvRequest = "";
-            }
-        }
-
-        this.setValuePvRequest(valuePvRequest);
-
-
+        this.setValuePvRequest(pvaValueRequest(this.getPvaFieldType()));
         this.setState(ChannelState.CONNECTED);
-        const widgetKeys = this.getWidgetKeys();
-        for (let key of widgetKeys) {
-            g_widgets1.addToForceUpdateWidgets(key);
-        }
-        g_flushWidgets();
     }
 
     // ---------------------------- PUT ---------------------
 
-    isEnumType = (pvaType: any) => {
+    put = async (input: string): Promise<boolean> => {
         try {
-            return pvaType["fields"]["index"]["typeIndex"] === "0x22" && pvaType["fields"]["choices"]["typeIndex"] === "0x68";
-        } catch (e) {
+            const value = this.parseInput(input);
+            return await this._channelsManager.request<boolean>(this, IO_TYPE.WRITE, 1, (ipc, ioId) => {
+                ipc.sendFromRendererProcess("pva-put", {
+                    channelName: this.getChannelName(), ioId, value, valuePvRequest: this.getValuePvRequest(),
+                });
+            }) ?? false;
+        } catch (error) {
+            Log.error(error);
             return false;
-        }
-    }
-
-    put = async (dbrValueStr: string): Promise<void> => {
-        try {
-            const value = this.parseInput(dbrValueStr);
-
-            let channelName = this.getChannelName();
-
-            g_widgets1
-                .getRoot()
-                .getDisplayWindowClient()
-                .getIpcManager()
-                .sendFromRendererProcess("pva-put",
-                    {
-                        channelName: channelName,
-                        value: value,
-                        valuePvRequest: this.getValuePvRequest(),
-                    }
-                )
-        } catch (e) {
-            Log.error(e);
         }
     };
 
@@ -333,7 +246,7 @@ export class PvaChannel {
         ) {
             const size = valuePvaType["size"];
 
-            if (!Number.isInteger(size) || size < 0) {
+            if (size === undefined || !Number.isInteger(size) || size < 0) {
                 throw new Error(`There is no valid size for complex_scalar_boundedString`);
             }
             if (pvaValueStr.length > size) {
@@ -565,7 +478,7 @@ export class PvaChannel {
 
         if (valuePvaTypeIndex === fixedSizeTypeIndex || valuePvaTypeIndex === boundedSizeTypeIndex) {
             const size = valuePvaType["size"];
-            if (!Number.isInteger(size) || size < 0) {
+            if (size === undefined || !Number.isInteger(size) || size < 0) {
                 throw new Error(`There is no valid size for ${typeName}`);
             }
             if (valuePvaTypeIndex === fixedSizeTypeIndex && valueStrings.length !== size) {
@@ -598,21 +511,17 @@ export class PvaChannel {
     }
 
     private parseUnsignedLong = (str: string) => {
-        const valueFloat = parseFloat(str);
-        if (isNaN(valueFloat) || valueFloat > 18446744073709551615n || valueFloat < 0) {
-            throw new Error(`Failed to parse value ${str} or overflow`);
-        } else {
-            return Math.trunc(valueFloat);
-        }
+        const value = this.parseSignedLong(str);
+        if (value < 0) throw new Error("Unsigned integer cannot be negative");
+        return value;
     }
 
     private parseSignedLong = (str: string) => {
-        const valueFloat = parseFloat(str);
-        if (isNaN(valueFloat) || valueFloat > 9223372036854775807n || valueFloat < -9223372036854775808n) {
-            throw new Error(`Failed to parse value ${str} or overflow`);
-        } else {
-            return Math.trunc(valueFloat);
+        const value = Number(str);
+        if (!str.trim() || !Number.isSafeInteger(value)) {
+            throw new Error(`Cannot write ${str} as an exact integer through epics-tca`);
         }
+        return value;
     }
 
     private parseUnsignedInt = (str: string) => {
@@ -680,7 +589,7 @@ export class PvaChannel {
     }
 
     // monitor = () => {
-    //     g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("pva-monitor",
+    //     this._channelsManager.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("pva-monitor",
     //         {
     //             channelName: this.getChannelName()
     //         }
@@ -689,9 +598,11 @@ export class PvaChannel {
 
     // ----------------- pva type and data ------------------
 
-    getPvaType = (): any => {
+    getPvaType = (): PvaFieldType => {
         return this._pvaType;
     };
+
+    getValue = (): type_pva_value | undefined => this.getPvaFieldData(this.getValuePvRequest());
 
     getPvaData = (): any => {
         return this._pvaData;
@@ -702,7 +613,7 @@ export class PvaChannel {
     };
 
 
-    setPvaType = (newPvaType: any): void => {
+    setPvaType = (newPvaType: PvaFieldType): void => {
         this._pvaType = newPvaType;
     };
 
@@ -726,35 +637,12 @@ export class PvaChannel {
      * 
      * It returns the type of the subPvRequest.
      */
-    getPvaFieldType = (subPvRequest: string = "") => {
-        const pvaType = this.getPvaType();
-        if (pvaType === undefined) {
-            return undefined;
-        }
+    getPvaFieldType = (subPvRequest = "") => {
+        const path = [this.getPvRequest(), subPvRequest].filter(Boolean).join(".");
+        return pvaFieldType(this.getPvaType(), path);
+    };
 
-        const pvRequest = [this.getPvRequest(), subPvRequest]
-            .filter((part) => part !== "")
-            .join(".");
-        if (pvRequest === "") {
-            return pvaType;
-        }
-        const pvRequestArray = pvRequest.split(".");
-
-        let result: Record<string, any> = pvaType;
-        for (const pvRequstElement of pvRequestArray) {
-            const fields = result["fields"];
-            if (fields !== undefined) {
-                result = fields[pvRequstElement];
-            } else {
-                return undefined;
-            }
-        }
-        return result;
-    }
-
-
-    getPvaFieldData = (subPvRequest: string = "") => {
-        const pvaData = this.getPvaData();
+    getPvaFieldData = (subPvRequest: string = "", pvaData = this.getPvaData()) => {
         if (pvaData === undefined) {
             return undefined;
         }
@@ -768,12 +656,8 @@ export class PvaChannel {
         const pvRequestArray = pvRequest.split(".");
 
         let result: any = pvaData;
-        try {
-            for (const pvRequstElement of pvRequestArray) {
-                result = result[pvRequstElement];
-            }
-        } catch (e) {
-            Log.error("Failed to get field data");
+        for (const field of pvRequestArray) {
+            result = result?.[field];
         }
         return result;
     }
@@ -793,17 +677,8 @@ export class PvaChannel {
      * fully release the renderer-side channel.
      */
     destroy = (widgetKey: string) => {
-        // unbind the widget 
-        this.getWidgetKeys().delete(widgetKey);
-
-        // Fully release the channel after its final widget unbound.
-        if (this.getWidgetKeys().size === 0) {
-            this.setState(ChannelState.NOT_CONNECTED);
-            g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("destroy-pva-channel",
-                {
-                    channelName: this.getChannelName()
-                }
-            );
+        if (this._channelsManager.release(this, widgetKey)) {
+            this._channelsManager.getIpc().sendFromRendererProcess("destroy-pva-channel", { channelName: this.getChannelName() });
         }
     };
     // ----------------------- getters ------------------------
@@ -825,7 +700,7 @@ export class PvaChannel {
      * the connected channel has no cached value.
      */
     getValueForDisplay = (raw: boolean = false): type_pva_value | undefined => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return this.getChannelName();
         }
         if (!this.isConnected()) {
@@ -866,7 +741,7 @@ export class PvaChannel {
      */
     getSeverity = (): PVA_ALARM_SEVRITY => {
         // Editing mode suppresses runtime alarm styling.
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return PVA_ALARM_SEVRITY.NO_ALARM;
         }
 
@@ -910,7 +785,7 @@ export class PvaChannel {
      */
     getStatus = (): PVA_ALARM_STATUS => {
         // Editing mode suppresses runtime alarm styling.
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return PVA_ALARM_STATUS.NONE;
         }
 
@@ -955,7 +830,7 @@ export class PvaChannel {
      * when the metadata is unavailable.
      */
     getUnit = (): string => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return "";
         }
         const unit = this.getPvaFieldData("display.units");
@@ -977,12 +852,12 @@ export class PvaChannel {
      * @returns Effective channel access right.
      */
     getAccessRight = (): Channel_ACCESS_RIGHTS => {
-        if (g_widgets1.getRendererWindowStatus() !== rendererWindowStatus.operating) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
         }
 
         // Apply the selected profile's PUT restriction to the cached access right.
-        const allowPutByProfile = g_widgets1.getRoot().getDisplayWindowClient().allowPut();
+        const allowPutByProfile = this._channelsManager.getRoot().getDisplayWindowClient().allowPut();
         if (allowPutByProfile === false) {
             return Channel_ACCESS_RIGHTS.READ_ONLY;
         }
@@ -1001,7 +876,7 @@ export class PvaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getUpperDisplayLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const limit = this.getPvaFieldData("display.limitHigh");
@@ -1018,7 +893,7 @@ export class PvaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getLowerDisplayLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const limit = this.getPvaFieldData("display.limitLow");
@@ -1035,7 +910,7 @@ export class PvaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getUpperWarningLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const limit = this.getPvaFieldData("valueAlarm.highWarningLimit");
@@ -1052,7 +927,7 @@ export class PvaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getLowerWarningLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const limit = this.getPvaFieldData("valueAlarm.lowWarningLimit");
@@ -1069,7 +944,7 @@ export class PvaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getUpperCtrlLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const limit = this.getPvaFieldData("control.limitHigh");
@@ -1086,7 +961,7 @@ export class PvaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getLowerCtrlLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const limit = this.getPvaFieldData("control.limitLow");
@@ -1103,7 +978,7 @@ export class PvaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getUpperAlarmLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const limit = this.getPvaFieldData("valueAlarm.highAlarmLimit");
@@ -1120,7 +995,7 @@ export class PvaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getLowerAlarmLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const limit = this.getPvaFieldData("valueAlarm.lowAlarmLimit");
@@ -1185,7 +1060,7 @@ export class PvaChannel {
      * @param fieldPath e.g. `valueAlarm.lowAlarmSeverity`
      */
     private getLimitSeverity = (fieldPath: string): PVA_ALARM_SEVRITY => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return PVA_ALARM_SEVRITY.NO_ALARM;
         }
         const severityNum = this.getPvaFieldData(fieldPath);
@@ -1205,7 +1080,7 @@ export class PvaChannel {
      * @returns the hysteresis; `0` while editing or when the field is missing
      */
     getHysteresis = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const hysteresis = this.getPvaFieldData("valueAlarm.hysteresis");
@@ -1224,7 +1099,7 @@ export class PvaChannel {
      * @returns the tag; `0` while editing or when the field is missing
      */
     getTimeStampUserTag = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const userTag = this.getPvaFieldData("timeStamp.userTag");
@@ -1245,14 +1120,13 @@ export class PvaChannel {
      * @returns Cached timestamp, or the EPICS epoch when unavailable.
      */
     getTimeStamp = (): EpicsDate => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return EpicsDate.fromEpicsTimeMs(0);
         }
         const secondsPastEpoch = this.getPvaFieldData("timeStamp.secondsPastEpoch");
         const nanoseconds = this.getPvaFieldData("timeStamp.nanoseconds");
         if (typeof secondsPastEpoch === "number" && typeof nanoseconds === "number") {
-            const msSince1990UTC = 1000 * secondsPastEpoch + nanoseconds * 1e-6;
-            return EpicsDate.fromEpicsTimeMs(msSince1990UTC);
+            return EpicsDate.fromUnixTimeMs(1000 * secondsPastEpoch + nanoseconds * 1e-6);
         } else {
             return EpicsDate.fromEpicsTimeMs(0);
         }
@@ -1264,7 +1138,7 @@ export class PvaChannel {
      * @returns Cached precision, or `0` while editing or when unavailable.
      */
     getPrecision = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const precision = this.getPvaFieldData("display.precision");
@@ -1282,7 +1156,7 @@ export class PvaChannel {
      * enum metadata is unavailable.
      */
     getEnumChoices = (): string[] => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return [];
         }
         const valuePvRequest = this.getValuePvRequest();
@@ -1301,7 +1175,7 @@ export class PvaChannel {
      * when enum metadata is unavailable.
      */
     getNumerOfStringsUsed = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         return this.getEnumChoices().length;
@@ -1394,6 +1268,9 @@ export class PvaChannel {
      * @param newDbrData Single DBR update or ordered collection of updates.
      */
     appendToPvaData = (newPvaData: any) => {
-        this._pvaData = GlobalMethods.deepMerge(this._pvaData, newPvaData, false)
+        const isRecord = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value);
+        this._pvaData = isRecord(this._pvaData) && isRecord(newPvaData)
+            ? GlobalMethods.deepMerge(this._pvaData, newPvaData, false)
+            : newPvaData;
     };
 }

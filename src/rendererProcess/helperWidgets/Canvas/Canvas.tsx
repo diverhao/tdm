@@ -4,7 +4,7 @@ import { g_widgets1, getMouseEventClientX, getMouseEventClientY, getScrollTop, c
 import { CanvasSidebar } from "./CanvasSidebar";
 import { g_flushWidgets } from "../Root/Root";
 import { rgbaArrayToRgbaStr } from "../../../common/GlobalMethods";
-import { rendererWindowStatus } from "../../global/Widgets";
+import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { Macros } from "../../../common/Macros";
 import { defaultCanvasTdl, type_Canvas_tdl, verifyWidgetTdl } from "../../../common/types/type_widget_tdl";
 
@@ -193,7 +193,7 @@ export class Canvas {
         }
 
         // do nothing when we are creating widget
-        if (g_widgets1.getRendererWindowStatus() === rendererWindowStatus.creatingWidget) {
+        if (g_widgets1.getRendererWindowStatus() === rendererWindowState.creatingWidget) {
             return;
         }
 
@@ -201,7 +201,7 @@ export class Canvas {
         // middle button = 1
         // right button = 2
         if (event.button === 0) {
-            if (g_widgets1.getRendererWindowStatus() === rendererWindowStatus.editing) {
+            if (g_widgets1.getRendererWindowStatus() === rendererWindowState.editing) {
                 // (1) deselect all widgets, including "GroupSelection2", and update sidebar
                 // (2) create "mouse selection region" widget
                 // (3) change window status to "selecting-widget"
@@ -210,10 +210,10 @@ export class Canvas {
                 Log.debug("deselect all widgets");
                 g_widgets1.deselectAllWidgets(false);
                 // (2)
-                const widgetTdl = g_widgets1.initWidgetTdl("MouseSelectionRegion", getMouseEventClientX(event), getMouseEventClientY(event), 0, 0);
-                g_widgets1.createWidget(widgetTdl, false);
+                const widgetTdl = g_widgets1.createMouseSelectionRegionWidgetDefaultTdl(getMouseEventClientX(event), getMouseEventClientY(event));
+                g_widgets1.createMouseSelectionRegionWidget(widgetTdl, false);
                 // (3)
-                g_widgets1.setRendererWindowStatus(rendererWindowStatus.selectingWidget);
+                g_widgets1.setRendererWindowStatus(rendererWindowState.selectingWidget);
                 // (4)
                 g_flushWidgets();
             }
@@ -367,8 +367,8 @@ export class Canvas {
     // calcualte Canvas width
     private _calcWidth = () => {
         // window.innerWidth includes the scrollbar width
-        // return window.innerWidth - calcSidebarTotalWidth() * (g_widgets1.getRendererWindowStatus() === rendererWindowStatus.operating ? 0 : 1);
-        if (g_widgets1.getRendererWindowStatus() === rendererWindowStatus.operating) {
+        // return window.innerWidth - calcSidebarTotalWidth() * (g_widgets1.getRendererWindowStatus() === rendererWindowState.operating ? 0 : 1);
+        if (g_widgets1.getRendererWindowStatus() === rendererWindowState.operating) {
             return window.innerWidth;
         } else {
             return window.innerWidth - calcSidebarWidth() - getWindowVerticalScrollBarWidth();
@@ -384,7 +384,7 @@ export class Canvas {
     private showSidebar = (): boolean => {
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
 
-        const result = g_widgets1.isEditing() && g_widgets1.getSidebarWidgetKey() === this.getWidgetKey();
+        const result = g_widgets1.isEditing() && g_widgets1.getWidgetsSidebar().getSidebarWidgetKey() === this.getWidgetKey();
         return result;
     };
 

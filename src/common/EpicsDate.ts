@@ -59,7 +59,7 @@ export class EpicsDate {
      * Create an `EpicsDate` for the current time.
      */
     static fromNow = () => {
-        return new EpicsDate(Date.now());
+        return EpicsDate.fromUnixTimeMs(Date.now());
     }
 
     /**

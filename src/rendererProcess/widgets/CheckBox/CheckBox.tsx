@@ -138,6 +138,7 @@ export class CheckBox extends BaseWidget {
                             margin: 0,
                         }}
                         checked={this.calcCheckState()}
+                        readOnly
                     ></input>
                 </div>
                 <label htmlFor={widgetKey}>{text}</label>

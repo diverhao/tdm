@@ -39,17 +39,15 @@ class WsPvClient:
             # -------------- GET ------------------
             if command == "GET":
                 channelName = self.stripChannelName(message["channelName"])
-                if channelName in self.getChannels.keys():
-                    getChannel = self.getChannels[channelName]
-                    if "id" in message.keys():
-                        id = message["id"]
-                        if id in getChannel.keys():
-                            req = getChannel[id]
-                            callback = req["callback"]
-                            if callback != "":
-                                message["channelName"] = channelName
-                                callback(message)
-                del self.getChannels[channelName]
+                pending = self.getChannels.get(channelName, {})
+                request = pending.pop(message.get("id"), None)
+                if request is None:
+                    return
+                if not pending:
+                    del self.getChannels[channelName]
+                if request["callback"] != "":
+                    message["channelName"] = channelName
+                    request["callback"](message)
             # -------------- MONITOR ------------------
             elif command == "MONITOR":
                 if "dbrDataObj" not in message.keys():

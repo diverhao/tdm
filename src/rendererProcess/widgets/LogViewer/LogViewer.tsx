@@ -9,7 +9,7 @@ import { Table } from "../../helperWidgets/Table/Table";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
 import { type_logData } from "../../../common/types/IpcEventArgType";
 import { defaultLogViewerTdl, type_LogViewer_tdl } from "../../../common/types/type_widget_tdl";
-import { EpicsDate } from "../../../common/EpicsTime";
+import { EpicsDate } from "../../../common/EpicsDate";
 
 export class LogViewer extends BaseWidget {
     showProcessInfo = false;

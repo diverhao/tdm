@@ -394,6 +394,7 @@ const Ticks = ({ tickPositions, color, showTicks }: { tickPositions: number[]; c
             {tickPositions.map((position: number, index: number) => {
                 return (
                     <Tick
+                        key={index}
                         position={position}
                         color={color}
                     ></Tick>
@@ -421,6 +422,7 @@ const TicksTopBottom = ({ tickPositions, color, showTicks }: { tickPositions: nu
             {tickPositions.map((position: number, index: number) => {
                 return (
                     <TickTopBottom
+                        key={index}
                         position={position}
                         color={color}
                     ></TickTopBottom>
@@ -473,6 +475,7 @@ const Labels = ({ tickPositions, refinedTicks, fontSize, compact, color, showLab
                 const numTicks = tickPositions.length;
                 return (
                     <Label
+                        key={index}
                         position={position}
                         text={text}
                         index={index}
@@ -506,6 +509,7 @@ const LabelsTopBottom = ({ tickPositions, refinedTicks, fontSize, compact, color
                 const numTicks = tickPositions.length;
                 return (
                     <LabelTopBottom
+                        key={index}
                         position={position}
                         text={text}
                         index={index}

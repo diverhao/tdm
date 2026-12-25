@@ -6,8 +6,8 @@ import * as GlobalMethods from "../../../common/GlobalMethods";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { PvTableSidebar } from "./PvTableSidebar";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { rendererWindowStatus, Widgets } from "../../global/Widgets";
-import { ChannelSeverity } from "../../channel/TcaChannel";
+import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
+import { ChannelSeverity, stringifyChannelData } from "../../../common/Epics";
 import { PvTableSettings } from "./PvTableSettings";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { Table } from "../../helperWidgets/Table/Table";
@@ -16,7 +16,6 @@ import { ElementDropDownMenu } from "../../helperWidgets/SharedElements/DropDown
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
 import { Log } from "../../../common/Log";
 import { defaultPvTableTdl, type_PvTable_tdl } from "../../../common/types/type_widget_tdl";
-import { EpicsDate } from "../../../common/EpicsTime";
 import { Macros } from "../../../common/Macros";
 
 
@@ -273,7 +272,7 @@ export class PvTable extends BaseWidget {
                             this.getFieldlNames().splice(columnIndex - 2, 1);
                             this.processChannelNames();
                             // re-connect all channels (we are lazy)
-                            g_widgets1.connectAllTcaChannels(true);
+                            g_widgets1.getChannelsManager().connectAllChannels();
                             this.forceUpdateTable();
                         },
                         "Move to left": () => {
@@ -345,13 +344,13 @@ export class PvTable extends BaseWidget {
 
                             for (let fieldName of this.getFieldlNames()) {
                                 try {
-                                    g_widgets1.removeTcaChannel(`${deletedBaseChannelName}.${fieldName}`, this.getWidgetKey());
+                                    g_widgets1.getChannelsManager().destroyChannel(`${deletedBaseChannelName}.${fieldName}`, this.getWidgetKey());
                                 } catch (e) {
                                     Log.error(e);
                                 }
                             }
                             try {
-                                g_widgets1.removeTcaChannel(`${deletedBaseChannelName}`, this.getWidgetKey());
+                                g_widgets1.getChannelsManager().destroyChannel(`${deletedBaseChannelName}`, this.getWidgetKey());
                             } catch (e) {
                                 Log.error(e);
                             }
@@ -407,23 +406,21 @@ export class PvTable extends BaseWidget {
                             // level 5 channel name is level 0 channel name without field
                             const channelNameLevel5 = this.getChannelNamesLevel5()[channelNameIndex];
                             const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5);
-                            g_widgets1.openProbeWindow([], channelNameLevel4);
+                            g_widgets1.getUtilityWindows().openProbeWindow([], channelNameLevel4);
                         },
                         "Channel Graph": () => {
                             // level 5 channel name is level 0 channel name without field
                             const channelNameLevel5 = this.getChannelNamesLevel5()[channelNameIndex];
                             const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5);
-                            g_widgets1.openChannelGraphWindow([], channelNameLevel4);
+                            g_widgets1.getUtilityWindows().openChannelGraphWindow([], channelNameLevel4);
                         },
                         "Copy data": () => {
                             // level 5 channel name is level 0 channel name without field
                             const channelNameLevel5 = this.getChannelNamesLevel5()[channelNameIndex];
                             const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5);
                             try {
-                                const tcaChannel = g_widgets1.getTcaChannel(channelNameLevel4);
-                                const dbrData = tcaChannel.getDbrData();
-                                dbrData["channelName"] = channelNameLevel4;
-                                navigator.clipboard.writeText(JSON.stringify(dbrData, null, 4));
+                                const data = g_widgets1.getChannelsManager().getSnapshot(channelNameLevel4);
+                                if (data) navigator.clipboard.writeText(stringifyChannelData({ ...data, channelName: channelNameLevel4 }, 4));
                             } catch (e) {
                                 Log.error(e);
                             }
@@ -482,16 +479,16 @@ export class PvTable extends BaseWidget {
 
             try {
                 for (let fieldName of this.getFieldlNames()) {
-                    g_widgets1.removeTcaChannel(`${oldChannelNameLevel4}.${fieldName}`, this.getWidgetKey());
+                    g_widgets1.getChannelsManager().destroyChannel(`${oldChannelNameLevel4}.${fieldName}`, this.getWidgetKey());
                 }
-                g_widgets1.removeTcaChannel(`${oldChannelNameLevel4}`, this.getWidgetKey());
+                g_widgets1.getChannelsManager().destroyChannel(`${oldChannelNameLevel4}`, this.getWidgetKey());
             } catch (e) {
                 Log.error(e);
             }
 
             // connect new channel
             this.processChannelNames();
-            g_widgets1.connectAllTcaChannels(true);
+            g_widgets1.getChannelsManager().connectAllChannels();
             this.forceUpdateTable();
         }
 
@@ -506,7 +503,7 @@ export class PvTable extends BaseWidget {
                         if (event.button === 1) {
                             event.preventDefault();
                             // this <div /> element is removed in DisplayWindowClient mouseup event
-                            g_widgets1.createChannelNamePeekDiv(getMouseEventClientX(event), getMouseEventClientY(event), channelName);
+                            g_widgets1.getRoot().getPeekComponents().createChannelNamePeekDiv(getMouseEventClientX(event), getMouseEventClientY(event), channelName);
                         }
                     }}
 
@@ -529,16 +526,16 @@ export class PvTable extends BaseWidget {
 
                             try {
                                 for (let fieldName of this.getFieldlNames()) {
-                                    g_widgets1.removeTcaChannel(`${oldChannelNameLevel4}.${fieldName}`, this.getWidgetKey());
+                                    g_widgets1.getChannelsManager().destroyChannel(`${oldChannelNameLevel4}.${fieldName}`, this.getWidgetKey());
                                 }
-                                g_widgets1.removeTcaChannel(`${oldChannelNameLevel4}`, this.getWidgetKey());
+                                g_widgets1.getChannelsManager().destroyChannel(`${oldChannelNameLevel4}`, this.getWidgetKey());
                             } catch (e) {
                                 Log.error(e);
                             }
 
                             // connect new channel
                             this.processChannelNames();
-                            g_widgets1.connectAllTcaChannels(true);
+                            g_widgets1.getChannelsManager().connectAllChannels();
                             this.forceUpdateTable();
 
                         }}
@@ -654,7 +651,7 @@ export class PvTable extends BaseWidget {
                     if (event.button === 1) {
                         event.preventDefault();
                         // this <div /> element is removed in DisplayWindowClient mouseup event
-                        g_widgets1.createChannelNamePeekDiv(getMouseEventClientX(event), getMouseEventClientY(event), channelName);
+                        g_widgets1.getRoot().getPeekComponents().createChannelNamePeekDiv(getMouseEventClientX(event), getMouseEventClientY(event), channelName);
                     }
                 }}
 
@@ -705,7 +702,7 @@ export class PvTable extends BaseWidget {
                         this.modifyingColumnIndex = -1;
                         this.processChannelNames();
                         // we are lazy
-                        g_widgets1.connectAllTcaChannels(true);
+                        g_widgets1.getChannelsManager().connectAllChannels();
                         this.forceUpdateTable();
                     }}
                     style={{
@@ -875,17 +872,9 @@ export class PvTable extends BaseWidget {
                         const result: Record<string, any> = {};
                         for (let channelNameLevel5 of this.getChannelNamesLevel5()) {
                             const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5);
-                            if (!channelNameLevel4.includes(".")) {
-                                try {
-                                    const tcaChannel = g_widgets1.getTcaChannel(channelNameLevel4);
-                                    const dbrData = tcaChannel.getDbrData();
-                                    result[channelNameLevel4] = dbrData;
-                                } catch (e) {
-                                    Log.error(e);
-                                }
-                            }
+                            result[channelNameLevel4] = g_widgets1.getChannelsManager().getSnapshot(channelNameLevel4);
                         }
-                        navigator.clipboard.writeText(JSON.stringify(result, null, 4));
+                        navigator.clipboard.writeText(stringifyChannelData(result, 4));
                     }}
                 >
                     Copy all data
@@ -896,20 +885,8 @@ export class PvTable extends BaseWidget {
                         const result: (number | undefined)[] = [];
                         for (let channelNameLevel5 of this.getChannelNamesLevel5()) {
                             const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5);
-                            try {
-                                const tcaChannel = g_widgets1.getTcaChannel(channelNameLevel4);
-                                const dbrData = tcaChannel.getDbrData();
-                                const value = dbrData["value"];
-                                if (typeof value === "number") {
-                                    result.push(value);
-                                } else {
-                                    result.push(undefined);
-                                }
-                            } catch (e) {
-                                Log.error(e);
-                                result.push(undefined);
-                            }
-                            // }
+                            const value = g_widgets1.getChannelsManager().getWidgetValue(channelNameLevel4, true);
+                            result.push(typeof value === "number" ? value : undefined);
                         }
                         this.setChannelValues(result);
                     }}
@@ -928,8 +905,7 @@ export class PvTable extends BaseWidget {
                             const channelSelected = this.getChannelSelects()[ii];
                             if (channelSelected === true && channelValue !== undefined) {
                                 try {
-                                    const tcaChannel = g_widgets1.getTcaChannel(channelNameLevel4);
-                                    tcaChannel.put(g_widgets1.getRoot().getDisplayWindowClient().getWindowId(), { value: channelValue }, 1);
+                                    void g_widgets1.getChannelsManager().put(channelNameLevel4, channelValue);
                                 } catch (e) {
                                     Log.error(e);
                                 }
@@ -1083,13 +1059,7 @@ export class PvTable extends BaseWidget {
                             if (shownInWindow) {
                                 // level 5 channel name is basically level 0 without field name
                                 const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5, this.getMacros());
-                                let severity = ChannelSeverity.INVALID;
-                                try {
-                                    const channel = g_widgets1.getTcaChannel(channelNameLevel5);
-                                    severity = channel.getDbrData()["severity"]; // not SEVR
-                                } catch (e) {
-                                    severity = ChannelSeverity.INVALID;
-                                }
+                                const severity = g_widgets1.getChannelsManager().getWidgetSeverity(channelNameLevel4);
                                 return (
                                     <this._ElementTableLineMemo
                                         key={`${channelNameLevel4}-${channelNameIndex}`}
@@ -1188,10 +1158,7 @@ export class PvTable extends BaseWidget {
                     onSubmit={(event) => {
                         event.preventDefault();
                         try {
-                            const tcaChannel = g_widgets1.getTcaChannel(channelNameLevel4);
-                            // if user includes the unit, the put() is able to parseInt() or praseFloat() the text before unit
-                            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                            tcaChannel.put(displayWindowId, { value: value }, 1);
+                            void g_widgets1.getChannelsManager().put(channelNameLevel4, value);
                         } catch (e) {
                             Log.error(e);
                         }
@@ -1259,77 +1226,18 @@ export class PvTable extends BaseWidget {
     };
 
     getChannelValue = (baseChannelName: string, fieldName: string) => {
-        if (g_widgets1.getRendererWindowStatus() !== rendererWindowStatus.operating) {
+        if (g_widgets1.getRendererWindowStatus() !== rendererWindowState.operating) {
             return `${baseChannelName}.${fieldName}`;
         }
-        // val1.SEVR
-        if (baseChannelName.includes(".")) {
-            // val1.SEVR has "value", "units" and "time", all other fields are ignored
-            if (fieldName === "value") {
-                // val1.SEVR.value === (val1.SEVR).dbrData("value")
-                return g_widgets1.getChannelValue(baseChannelName);
-            } else {
-                try {
-                    const tcaChannel = g_widgets1.getTcaChannel(baseChannelName);
-                    const dbrData = tcaChannel.getDbrData();
-                    if (fieldName === "units") {
-                        // val1.SEVR.units === (val1.SEVR).dbrData["units"]
-                        return dbrData["units"];
-                    } else if (fieldName === "severity") {
-                        // val1.SEVR.severity === (val1.SEVR).dbrData["severity"]
-                        return ChannelSeverity[dbrData["severity"]];
-                    } else if (fieldName === "time") {
-                        // val1.SEVR.time === (val1.SEVR).dbrData["timeStamp"]
-                        const s = dbrData["secondsSinceEpoch"];
-                        const ns = dbrData["nanoSeconds"];
-                        if (s !== undefined && ns !== undefined) {
-                            const epicsTime = EpicsDate.fromEpicsTimeMs(s * 1000 + ns / 1e6);
-                            return epicsTime.toString();
-                        } else {
-                            return undefined;
-                        }
-                    } else {
-                        // val1.SEVR.RTYP === undefined
-                        return undefined;
-                    }
-                } catch (e) {
-                    Log.error(e);
-                    return undefined;
-                }
-            }
-        } else // val1
-        {
-            if (fieldName === "value") {
-                // val1.value === val1.dbrData("value")
-                return g_widgets1.getChannelValue(baseChannelName);
-            } else {
-                try {
-                    const tcaChannel = g_widgets1.getTcaChannel(baseChannelName);
-                    const dbrData = tcaChannel.getDbrData();
-                    if (fieldName === "units") {
-                        // val1.units === val1.dbrData["units"]
-                        return dbrData["units"];
-                    } else if (fieldName === "severity") {
-                        // val1.severity === val1.dbrData["severity"]
-                        return ChannelSeverity[dbrData["severity"]];
-                    } else if (fieldName === "time") {
-                        // val1.time === val1.dbrData["timeStamp"]
-                        const s = dbrData["secondsSinceEpoch"];
-                        const ns = dbrData["nanoSeconds"];
-                        if (s !== undefined && ns !== undefined) {
-                            const epicsTime = EpicsDate.fromEpicsTimeMs(s * 1000 + ns / 1e6);
-                            return epicsTime.toString();
-                        } else {
-                            return undefined;
-                        }
-                    }
-                    // val1.SEVR === (val1.SEVR).dbrData["SEVR"]
-                    return g_widgets1.getChannelValue(`${baseChannelName}.${fieldName}`);
-                } catch (e) {
-                    Log.error(e);
-                    return undefined;
-                }
-            }
+        const channels = g_widgets1.getChannelsManager();
+        switch (fieldName) {
+            case "value": return channels.getWidgetValue(baseChannelName);
+            case "units": return channels.getUnit(baseChannelName);
+            case "severity": return ChannelSeverity[channels.getWidgetSeverity(baseChannelName)];
+            case "time": return channels.getTimeStamp(baseChannelName)?.toString();
+            default:
+                if (baseChannelName.includes(".")) return undefined;
+                return channels.getWidgetValue(baseChannelName + "." + fieldName);
         }
     };
 

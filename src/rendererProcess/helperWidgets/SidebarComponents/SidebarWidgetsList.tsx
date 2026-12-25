@@ -4,7 +4,7 @@ import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import * as GlobalMethods from "../../../common/GlobalMethods"
 import { BaseWidget } from "../../widgets/BaseWidget/BaseWidget";
 import { GroupSelectionSidebar2 } from "../GroupSelection/GroupSelectionSidebar2";
-import { type_widget } from "../../global/Widgets";
+import type { type_widget } from "../../widgets/WidgetCreator";
 import { g_widgets1, getBasePath, sidebarBorderWidth, calcScrollBarWidth, calcSidebarWidth } from "../../global/GlobalVariables";
 
 /**

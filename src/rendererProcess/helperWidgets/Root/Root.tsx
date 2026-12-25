@@ -1,11 +1,9 @@
 import * as React from "react";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../../common/GlobalVariables";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { type_widget } from "../../global/Widgets";
+import type { type_widget } from "../../widgets/WidgetCreator";
 import { g_setWidgets1 } from "../../global/GlobalVariables";
-import { Widgets, rendererWindowStatus } from "../../global/Widgets";
-import { TextUpdate } from "../../widgets/TextUpdate/TextUpdate";
-import { Canvas } from "../Canvas/Canvas";
+import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { DisplayWindowClient } from "../../windows/DisplayWindow/DisplayWindowClient";
 import { type_tdl } from "../../../common/GlobalVariables";
 import { Log } from "../../../common/Log";
@@ -21,7 +19,7 @@ import { PeekComponents } from "../PeekComponents/PeekComponents";
 /**
  * Update the widgets.
  */
-export let g_flushWidgets: any = undefined;
+export let g_flushWidgets: (widgetKeys?: string[]) => void;
 
 // todo: macros
 /**
@@ -49,7 +47,7 @@ export class Root {
     /**
      * The inital mode of this display window: editing or operating.
      */
-    private readonly _initialMode: rendererWindowStatus.editing | rendererWindowStatus.operating;
+    private readonly _initialMode: rendererWindowState.editing | rendererWindowState.operating;
 
     /**
      * If this display window editable.
@@ -64,18 +62,10 @@ export class Root {
 
     isNewTdl: boolean = true;
 
-    // (1) create g_widgets1: Widgets object according to the tdl file,
-    //     if there is no "Canvas" object, create it
-    // (2) assign macros to Canvas, move to Widgets
-    // (3) set external macros, move to Widgets
-    // (4) create GroupSelection2, it is not explicitly in tdl, move to Widgets
-    // (5) define g_flushWidgets function
-    // (6) start listeners
-    // (7) context menu
     constructor(
         tdl: type_tdl,
         displayWindowClient: DisplayWindowClient,
-        initialMode: rendererWindowStatus.editing | rendererWindowStatus.operating,
+        initialMode: rendererWindowState.editing | rendererWindowState.operating,
         editable: boolean,
         externalMacros: Macros, // go to Canvas
         useExternalMacros: boolean // go to Canvas
@@ -85,30 +75,37 @@ export class Root {
         this._editable = editable;
         this._externalMacros = externalMacros;
         this._useExternalMacros = useExternalMacros;
-        g_setWidgets1(new Widgets(tdl, this));
-        g_flushWidgets = this._flushWidgets;
-
-        this._channelsManager = new ChannelsManager(this);
-        this._widgetsManager = new WidgetsManager(this);
+        // A new TDL (including undo/redo) replaces the previous display in this renderer.
+        g_widgets1?.getRoot().dispose();
         this._windowState = new WindowState(this);
+        this._channelsManager = new ChannelsManager(this);
         this._windowModeController = new WindowModeController(this);
         this._windowAttachedScript = new WindowAttachedScript(this);
         this._peekComponents = new PeekComponents(this);
-
-        // this.startToListen();
+        this._widgetsManager = new WidgetsManager(this, tdl.Canvas);
+        g_setWidgets1(this._widgetsManager);
+        g_flushWidgets = this.flushWidgets;
+        this._widgetsManager.getWidgetCreator().loadWidgets(tdl);
     }
 
-    // ------------------- mouse event -----------------------
-
+    dispose = () => {
+        this.getWindowModeController().cancel();
+        this.getWindowAttachedScript().terminateScript();
+        const widgets = this.getWidgetsManager();
+        for (const key of widgets.getBaseWidgets().keys()) widgets.getBaseWidget(key)?.clearSchedule();
+        this.getChannelsManager().destroyAllChannels();
+        this.getPeekComponents().removeChannelNamePeekDiv();
+        window.removeEventListener("resize", this.getWidgetsManager().getCanvasWidget().handleWindowResize);
+    };
 
     // ------------------------ elements -------------------------
-    private _flushWidgets = (notMemoedWidgets: string[] = []) => {
+    flushWidgets = (notMemoedWidgets: string[] = []) => {
         try {
             for (let widgetKey of notMemoedWidgets) {
-                g_widgets1.addToForceUpdateWidgets(widgetKey);
+                this.getWidgetsManager().markForRedraw(widgetKey);
             }
             if (this._setWidgets !== undefined) {
-                this._setWidgets([...g_widgets1.getWidgets().values()]);
+                this._setWidgets([...this.getWidgetsManager().getWidgets().values()]);
             }
         } catch (e) {
             Log.error(e);
@@ -118,7 +115,7 @@ export class Root {
     // singleton class
     private _Element = () => {
         // synchronize with an object g_widgets
-        const [widgets, setWidgets] = React.useState<(type_widget | undefined)[]>([...g_widgets1.getWidgets().values()]);
+        const [widgets, setWidgets] = React.useState<(type_widget | undefined)[]>([...this.getWidgetsManager().getWidgets().values()]);
 
         // always use brutal force!
         this._setWidgets = setWidgets;
@@ -129,7 +126,7 @@ export class Root {
 
         React.useEffect(() => {
             setTimeout(() => {
-                g_widgets1.setModeAsyncResolve(123);
+                this.getWindowModeController().rendered();
             }, 0)
         })
 
@@ -139,10 +136,10 @@ export class Root {
                 const displayWindowClient = this.getDisplayWindowClient();
                 const displayWindowId = displayWindowClient.getWindowId();
                 const ipcManager = displayWindowClient.getIpcManager();
-                const canvas = g_widgets1.getWidget2("Canvas") as Canvas;
+                const canvas = this.getWidgetsManager().getCanvasWidget();
                 const windowName = canvas.getWindowName();
-                const tdlFileName = g_widgets1.getTdlFileName();
-                const mode = g_widgets1.isEditing() ? "editing" : "operating";
+                const tdlFileName = displayWindowClient.getTdlFileName();
+                const mode = this.getWindowState().isEditing() ? "editing" : "operating";
                 ipcManager.sendFromRendererProcess("new-tdl-rendered",
                     {
                         displayWindowId: displayWindowId,
@@ -168,7 +165,7 @@ export class Root {
             }
             // todo: history
             // g_widgets1.getEditorHistory().setIsValidHistory(true);
-            // g_widgets1.addToHistories([...g_widgets1.getWidgets().keys()], g_widgets1.getWidgetsIndices([...g_widgets1.getWidgets().keys()]));
+            // g_widgets1.addToHistories([...this.getWidgetsManager().getWidgets().keys()], g_widgets1.getWidgetsIndices([...this.getWidgetsManager().getWidgets().keys()]));
         }, []);
 
         // "Root" does not need a size, it is the parent of "Canvas" and any widgets

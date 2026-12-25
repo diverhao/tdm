@@ -9,7 +9,7 @@ import { Table } from "../../helperWidgets/Table/Table";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
 import { Log } from "../../../common/Log";
 import { defaultPvMonitorTdl, type_PvMonitor_tdl } from "../../../common/types/type_widget_tdl";
-import { EpicsDate } from "../../../common/EpicsTime";
+import { EpicsDate } from "../../../common/EpicsDate";
 
 type type_data = {
     time: string,
@@ -68,17 +68,11 @@ export class PvMonitor extends BaseWidget {
         const channelName = this.getChannelNames()[0];
         const lastData = this.getData()[this.getData().length - 1];
         try {
-            const tcaChannel = g_widgets1.getTcaChannel(channelName);
-            const dbrData = tcaChannel.getDbrData();
-            let timeRaw = tcaChannel.getTimeStamp();
-            let time = "undefined";
-            if (timeRaw instanceof Date) {
-                time = EpicsDate.fromUnixTimeMs(timeRaw.getTime()).toString();
-            }
-            if (time === "undefined") {
-                return;
-            }
-            const contents = `${dbrData["value"]}`;
+            const channel = g_widgets1.getChannelsManager().findChannel(channelName);
+            if (!channel?.isConnected()) return;
+            const time = channel.getTimeStamp()?.toString();
+            if (!time) return;
+            const contents = `${channel.getValueForDisplay()}`;
             if (lastData !== undefined) {
                 const lastTime = lastData["time"];
                 const lastContents = lastData["contents"];
@@ -355,13 +349,7 @@ export class PvMonitor extends BaseWidget {
 
 
             // disconnect the old channel softly and clean up data
-            const oldChannelName = this.getChannelNamesLevel0()[0];
-            try {
-                const oldTcaChannel = g_widgets1.getTcaChannel(oldChannelName);
-                oldTcaChannel.destroy(this.getWidgetKey());
-            } catch (e) {
-                Log.error(e);
-            }
+            g_widgets1.getChannelsManager().destroyWidgetChannels(this.getWidgetKey());
             this.clearData();
 
             // update channel name
@@ -370,11 +358,7 @@ export class PvMonitor extends BaseWidget {
             this.processChannelNames();
 
             // connect new channel 
-            const newTcaChannel = g_widgets1.createTcaChannel(channelName, this.getWidgetKey());
-            if (newTcaChannel !== undefined) {
-                newTcaChannel.getMeta(undefined);
-                newTcaChannel.monitor();
-            }
+            g_widgets1.getChannelsManager().connectChannel(this.getChannelNamesLevel3()[0], this.getWidgetKey());
             // blur the input box
             if (inputRef.current !== null) {
                 inputRef.current.blur();
@@ -407,36 +391,7 @@ export class PvMonitor extends BaseWidget {
                     }}
                     onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
                         event.preventDefault();
-                        setShowChannelNameHint(false);
-
-                        // disconnect the old channel softly and clean up data
-                        const oldChannelName = this.getChannelNamesLevel0()[0];
-                        try {
-                            const oldTcaChannel = g_widgets1.getTcaChannel(oldChannelName);
-                            oldTcaChannel.destroy(this.getWidgetKey());
-                        } catch (e) {
-                            Log.error(e);
-                        }
-                        this.clearData();
-
-                        // update channel name
-                        this.getChannelNamesLevel0().length = 0;
-                        this.getChannelNamesLevel0().push(channelName);
-                        this.processChannelNames();
-
-                        // connect new channel 
-                        const newTcaChannel = g_widgets1.createTcaChannel(channelName, this.getWidgetKey());
-                        if (newTcaChannel !== undefined) {
-                            newTcaChannel.getMeta(undefined);
-                            newTcaChannel.monitor();
-                        }
-                        // blur the input box
-                        if (inputRef.current !== null) {
-                            inputRef.current.blur();
-                        }
-                        // re-render
-                        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                        g_flushWidgets();
+                        selectHint(channelName);
                     }}
                 >
                     <input

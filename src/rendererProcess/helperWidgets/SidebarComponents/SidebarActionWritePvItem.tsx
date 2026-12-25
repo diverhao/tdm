@@ -268,8 +268,7 @@ export class SidebarActionWritePvItem {
         if (propertyValue === oldVal) {
             return;
         } else {
-            // dbrData fed to TcaChannel.put() is always string type
-            // it is parased by TcaChannel.parseInput()
+            // Each channel parses the text according to its native type.
             this.getTdl()["channelValue"] = `${propertyValue}`;
         }
 

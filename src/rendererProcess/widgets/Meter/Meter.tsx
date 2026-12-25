@@ -142,13 +142,14 @@ export class Meter extends BaseWidget {
 
         return (
             <>
-                {angles.map((angle: number) => {
+                {angles.map((angle: number, index: number) => {
                     const x1 = cX + a * Math.cos((angle * this.pi) / 180);
                     const y1 = cY - b * Math.sin((angle * this.pi) / 180);
                     const x2 = cX + (1 - tickLength) * a * Math.cos((angle * this.pi) / 180);
                     const y2 = cY - (1 - tickLength) * b * Math.sin((angle * this.pi) / 180);
                     return (
                         <path
+                            key={index}
                             d={`M ${x1} ${y1} L ${x2} ${y2}`}
                             strokeWidth="2"
                             // stroke={this.getAllText()["dialColor"]}
@@ -174,6 +175,7 @@ export class Meter extends BaseWidget {
                     const y2 = cY - (this.getAllText()["labelPositionPercentage"] / 100) * b * Math.sin((angle * this.pi) / 180);
                     return (
                         <div
+                            key={index}
                             style={{
                                 position: "absolute",
                                 left: x2,
@@ -324,28 +326,6 @@ export class Meter extends BaseWidget {
         return result;
     };
 
-    calcPvLimits = (): [number, number] => {
-        let minPvValue = this.getAllText()["minPvValue"];
-        let maxPvValue = this.getAllText()["maxPvValue"];
-        const channelName = this.getChannelNames()[0];
-        try {
-            const channel = g_widgets1.getTcaChannel(channelName);
-            if (this.getAllText()["usePvLimits"]) {
-                const upper_display_limit = channel.getUpperDisplayLimit();
-                if (upper_display_limit !== undefined && typeof upper_display_limit === "number") {
-                    maxPvValue = upper_display_limit;
-                }
-                const lower_display_limit = channel.getLowerDisplayLimit();
-                if (lower_display_limit !== undefined && typeof lower_display_limit === "number") {
-                    minPvValue = lower_display_limit;
-                }
-            }
-        } catch (e) {
-            Log.error(e);
-        }
-        return [minPvValue, maxPvValue];
-    };
-
     /**
      * Calcualte the angle for the current PV value, e.g. the angle of the pointer, if in editing mode, the angle is 90 degree
      */
@@ -459,7 +439,7 @@ export class Meter extends BaseWidget {
     // 			return channelValue.toFixed(scale);
     // 		} else if (format === "default") {
     // 			const channelName = this.getChannelNames()[0];
-    // 			const defaultScale = g_widgets1.getChannelPrecision(channelName);
+    // 			const defaultScale = g_widgets1.getChannelsManager().getPrecision(channelName) ?? 0;
     // 			if (defaultScale !== undefined) {
     // 				return channelValue.toFixed(defaultScale);
     // 			} else {

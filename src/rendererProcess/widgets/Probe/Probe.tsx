@@ -1,12 +1,11 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
-import { Channel_ACCESS_RIGHTS } from "../../../common/Epics";
+import { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE, ChannelProtocol } from "../../../common/Epics";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ProbeSidebar } from "./ProbeSidebar";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { TcaChannel } from "../../channel/TcaChannel";
 import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor, ElementRectangleButtonDefaultTextColor } from "../../helperWidgets/SharedElements/RectangleButton";
 import { Log } from "../../../common/Log";
 import { ElementJsonViewer } from "../../helperWidgets/SharedElements/JsonViewer";
@@ -390,7 +389,7 @@ export class Probe extends BaseWidget {
      * Table row that lets the user force-process the current record.
      *
      * Clicking the highlighted "here" text writes `1` to the channel's
-     * `.PROC` field via {@link TcaChannel.put}, which triggers the
+     * `.PROC` field via the channel manager, which triggers the
      * record's processing routine on the IOC.
      *
      * Used inside {@link _ElementBasics}.
@@ -415,9 +414,7 @@ export class Probe extends BaseWidget {
                             onClick={() => {
                                 try {
                                     const channelName = this.getChannelNames()[0].split(".")[0];
-                                    const tcaChannel = g_widgets1.getTcaChannel(channelName + ".PROC");
-                                    const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                                    tcaChannel.put(displayWindowId, { value: 1 }, 1);
+                                    void g_widgets1.getChannelsManager().put(channelName + ".PROC", 1);
                                 } catch (e) {
                                     const errMsg = `Channel ${this.getChannelNames()} cannot be found`;
                                     Log.error(errMsg);
@@ -490,7 +487,7 @@ export class Probe extends BaseWidget {
                                     return;
                                 }
                                 const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                                g_widgets1.openTextEditorWindow({
+                                g_widgets1.getUtilityWindows().openTextEditorWindow({
                                     displayWindowId: displayWindowId,
                                     widgetKey: this.getWidgetKey(),
                                     fileName: "",
@@ -528,7 +525,7 @@ export class Probe extends BaseWidget {
                                     return;
                                 }
                                 const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                                g_widgets1.openTextEditorWindow({
+                                g_widgets1.getUtilityWindows().openTextEditorWindow({
                                     displayWindowId: displayWindowId,
                                     widgetKey: this.getWidgetKey(),
                                     fileName: "",
@@ -569,19 +566,11 @@ export class Probe extends BaseWidget {
      * type name (e.g. `"epics:nt/NTScalar:1.0"`) is shown in the header.
      */
     _ElementPvaData = () => {
-        let tcaChannel: undefined | TcaChannel = undefined;
-        try {
-            tcaChannel = g_widgets1.getTcaChannel(this.getChannelNames()[0]);
-        } catch (e) {
-            Log.error(e);
-        }
-
-        if (tcaChannel === undefined || tcaChannel.getProtocol() !== "pva") {
-            return null;
-        }
-
-        const pvaData = tcaChannel.getDbrData();
-        const pvaType = tcaChannel.getPvaType();
+        const channels = g_widgets1.getChannelsManager();
+        const name = this.getChannelNames()[0];
+        const pvaType = channels.getPvaType(name);
+        if (!pvaType) return null;
+        const pvaData = channels.getPvaData(name);
         let jsonDataAndType: any = {};
         let jsonTypeName = "";
         if (pvaData !== undefined && pvaType !== undefined) {
@@ -597,10 +586,7 @@ export class Probe extends BaseWidget {
         return (
             <div>
                 <h3>PV Access Raw Data {jsonTypeName === "" ? "" : "( " + jsonTypeName + ")"}</h3>
-                {g_widgets1.getChannelProtocol(this.getChannelNames()[0]) === "pva" ?
-                    <ElementJsonViewer json={jsonDataAndType} topLevel={true}></ElementJsonViewer>
-                    : null
-                }
+                <ElementJsonViewer json={jsonDataAndType} topLevel={true} />
             </div>
         );
     };
@@ -722,7 +708,7 @@ export class Probe extends BaseWidget {
                             return null;
                         }
                         const channelName = `${this.getChannelNamesLevel4()[0]}.${fieldName}`;
-                        const value = g_widgets1.getChannelValue(channelName);
+                        const value = g_widgets1.getChannelsManager().getWidgetValue(channelName);
                         if (value === undefined) {
                             return null;
                         }
@@ -764,7 +750,7 @@ export class Probe extends BaseWidget {
                         for (let fieldName of this.getFieldNames()) {
                             const channelName = `${this.getChannelNamesLevel4()[0]}.${fieldName}`;
                             // value may be undefined for NOACCESS type data, that's fine
-                            const value = g_widgets1.getChannelValue(channelName);
+                            const value = g_widgets1.getChannelsManager().getWidgetValue(channelName);
                             result[fieldName] = value;
                         }
                         navigator.clipboard.writeText(JSON.stringify(result, null, 4));
@@ -810,7 +796,7 @@ export class Probe extends BaseWidget {
                                 const displayWindowId = displayWindowClient.getWindowId();
                                 const mainProcessMode = displayWindowClient.getMainProcessMode();
                                 if (mainProcessMode === "web") {
-                                    g_widgets1.openProbeWindow([], channelName);
+                                    g_widgets1.getUtilityWindows().openProbeWindow([], channelName);
                                 } else {
                                     g_widgets1
                                         .getRoot()
@@ -837,8 +823,7 @@ export class Probe extends BaseWidget {
                             onSubmit={(event) => {
                                 event.preventDefault();
                                 try {
-                                    const tcaChannel = g_widgets1.getTcaChannel(channelName);
-                                    tcaChannel.put(g_widgets1.getRoot().getDisplayWindowClient().getWindowId(), { value: inputValue }, 1);
+                                    void g_widgets1.getChannelsManager().put(channelName, inputValue);
                                 } catch (e) {
                                     Log.error(e);
                                 }
@@ -899,9 +884,8 @@ export class Probe extends BaseWidget {
                                 // do not change the selection until the new data arrives
                                 event.preventDefault();
                                 try {
-                                    const tcaChannel = g_widgets1.getTcaChannel(channelName);
                                     const newValue = event.target.value;
-                                    tcaChannel.put(g_widgets1.getRoot().getDisplayWindowClient().getWindowId(), { value: newValue }, 1);
+                                    void g_widgets1.getChannelsManager().put(channelName, newValue);
                                 } catch (e) {
                                     Log.error(e);
                                 }
@@ -926,7 +910,7 @@ export class Probe extends BaseWidget {
                         highlightBackgroundColor={ElementRectangleButtonDefaultBackgroundColor}
                         highlightTextColor={ElementRectangleButtonDefaultTextColor}
                         handleClick={(event) => {
-                            const value = g_widgets1.getChannelValue(channelName);
+                            const value = g_widgets1.getChannelsManager().getWidgetValue(channelName);
                             navigator.clipboard.writeText(JSON.stringify(value, null, 4));
                         }}
                     >
@@ -1087,7 +1071,7 @@ export class Probe extends BaseWidget {
                 const channelName = `${this.getChannelNamesLevel4()[0]}.${fieldName}`;
                 const rtyp = this.getRtyp();
                 const fieldDefaultValue = dbd.getFieldDefaultValue(rtyp, fieldName);
-                const value = g_widgets1.getChannelValue(channelName);
+                const value = g_widgets1.getChannelsManager().getWidgetValue(channelName);
                 if (value !== undefined) {
 
                     if (value === fieldDefaultValue) {
@@ -1132,15 +1116,12 @@ export class Probe extends BaseWidget {
         super.processChannelNames();
 
         const rtyp = this.getRtyp();
-        if (rtyp === "") {
-            return;
-        }
-
         const dbd = this.getDbd();
         this.getChannelNamesLevel5().length = 0;
         const baseChannelName = this.getChannelNamesLevel4()[0];
         if (baseChannelName !== undefined) {
-            this.getChannelNamesLevel5().push(baseChannelName);
+            this.getChannelNamesLevel5().push(this.getChannelNamesLevel3()[0]);
+            if (!rtyp) return;
             for (let fieldName of this.getFieldNames()) {
                 // do not try to connect DBF_NOACCESS, it causes CA server error
                 const fieldType = dbd.getFieldType(rtyp, fieldName);
@@ -1162,25 +1143,28 @@ export class Probe extends BaseWidget {
             return;
         }
         try {
-            const tcaChannel = g_widgets1.getTcaChannel(channelNameLevel4);
+            const channels = g_widgets1.getChannelsManager();
+            const channel = channels.findChannel(channelNameLevel4);
+            if (!channel) return;
+            const value = channel.getValue();
+            const type = channels.getValueType(channelNameLevel4);
 
-            this.getBasicInfoData()["Value"] = `${tcaChannel.getValueForDisplay()}`;
-            this.getBasicInfoData()["Value count"] = `${tcaChannel.getValueCount()}`;
-            this.getBasicInfoData()["Severity"] = `${tcaChannel.getSeverityStr()}`;
-            this.getBasicInfoData()["Alarm status"] = `${tcaChannel.getStatusStr()}`;
-            this.getBasicInfoData()["Access right"] = `${tcaChannel.getAccessRightStr()}`;
-            this.getBasicInfoData()["Unit"] = `${tcaChannel.getUnit()}`;
-            this.getBasicInfoData()["DBR type"] = `${tcaChannel.getDbrType()}`;
-            this.getBasicInfoData()["Precision"] = `${tcaChannel.getPrecision()}`;
-            this.getBasicInfoData()["Alarm upper limit"] = `${tcaChannel.getUpperAlarmLimit()}`;
-            this.getBasicInfoData()["Alarm lower limit"] = `${tcaChannel.getLowerAlarmLimit()}`;
-            this.getBasicInfoData()["Display lower limit"] = `${tcaChannel.getLowerDisplayLimit()}`;
-            this.getBasicInfoData()["Display upper limit"] = `${tcaChannel.getUpperDisplayLimit()}`;
-            this.getBasicInfoData()["Display lower limit"] = `${tcaChannel.getLowerDisplayLimit()}`;
-            this.getBasicInfoData()["Control upper limit"] = `${tcaChannel.getUpperWarningLimit()}`;
-            this.getBasicInfoData()["Control lower limit"] = `${tcaChannel.getLowerWarningLimit()}`;
-            this.getBasicInfoData()["Time"] = `${tcaChannel.getTimeStamp()}`;
-            this.getBasicInfoData()["Server address"] = `${tcaChannel.getServerAddress()}`;
+            this.getBasicInfoData()["Value"] = `${channel.getValueForDisplay()}`;
+            this.getBasicInfoData()["Value count"] = `${channels.getValueCount(channelNameLevel4) ?? (Array.isArray(value) ? value.length : 1)}`;
+            this.getBasicInfoData()["Severity"] = `${channel.getSeverityStr()}`;
+            this.getBasicInfoData()["Alarm status"] = `${channel.getStatusStr()}`;
+            this.getBasicInfoData()["Access right"] = `${channel.getAccessRightStr()}`;
+            this.getBasicInfoData()["Unit"] = `${channel.getUnit()}`;
+            this.getBasicInfoData()["DBR type"] = `${type === undefined ? "" : Channel_DBR_TYPE[type]}`;
+            this.getBasicInfoData()["Precision"] = `${channel.getPrecision()}`;
+            this.getBasicInfoData()["Alarm upper limit"] = `${channel.getUpperAlarmLimit()}`;
+            this.getBasicInfoData()["Alarm lower limit"] = `${channel.getLowerAlarmLimit()}`;
+            this.getBasicInfoData()["Display lower limit"] = `${channel.getLowerDisplayLimit()}`;
+            this.getBasicInfoData()["Display upper limit"] = `${channel.getUpperDisplayLimit()}`;
+            this.getBasicInfoData()["Control upper limit"] = `${channel.getUpperCtrlLimit()}`;
+            this.getBasicInfoData()["Control lower limit"] = `${channel.getLowerCtrlLimit()}`;
+            this.getBasicInfoData()["Time"] = `${channel.getTimeStamp()}`;
+            this.getBasicInfoData()["Server address"] = `${channel.getServerAddr()}`;
         } catch (e) {
             Log.error(e);
             return;
@@ -1218,110 +1202,33 @@ export class Probe extends BaseWidget {
         }
     }
 
-    /**
-     * Start (or restart) a probe session for the given channel.
-     *
-     * This is the main entry point for inspecting a new PV. It tears down
-     * any existing connections and sets up fresh ones for every field of
-     * the target record. The steps are:
-     *
-     * 1. **Destroy** all existing {@link TcaChannel}s owned by this widget.
-     * 2. **Clear** the cached basic-info data so stale values are not shown.
-     * 3. **Update** the Level 0 channel name and run
-     *    {@link processChannelNames} to derive higher-level names.
-     * 4. **Fetch RTYP** — an asynchronous CA/PVA get that retrieves the
-     *    record type (e.g. `"ai"`, `"bo"`). If the type cannot be
-     *    determined the method returns early.
-     * 5. **Re-process** channel names now that the record type (and
-     *    therefore the field list) is known, populating the Level 5 names.
-     * 6. **Connect** every field channel: create a {@link TcaChannel},
-     *    fetch its metadata (or PVA type), perform an initial `get`, and
-     *    start monitoring for updates.
-     * 7. **Flush** the display so the UI re-renders with the new data.
-     *
-     * @param newChannelName - The PV / channel name to probe
-     *   (e.g. `"LINAC:QUAD:BDES"`).
-     */
+    private probeGeneration = 0;
+
+    /** Connect the base channel even when it has no CA record fields. */
     newProbe = async (newChannelName: string) => {
-        // (1)
-        g_widgets1.destroyAllTcaChannels();
-
-
-        // (2)
-        for (const key of Object.keys(this.getBasicInfoData())) {
-            delete this.getBasicInfoData()[key];
-        }
-
-        // (3)
-        this.getChannelNamesLevel0().length = 0;
-        this.getChannelNamesLevel0()[0] = newChannelName;
-        this.processChannelNames();
-
-        // (4)
-        const channelName = this.getChannelNames()[0];
-        const rtyp = await this.fetchRTYP(channelName);
-        this.getBasicInfoData()["Type"] = rtyp;
-        if (rtyp === "undefined") {
-            Log.error("Failed to create new probe: no RTYP value");
-            return;
-        }
-
-        // (5)
-        this.processChannelNames();
-
-        // (6)
+        const generation = ++this.probeGeneration;
+        const channels = g_widgets1.getChannelsManager();
         const widgetKey = this.getWidgetKey();
-        for (const channelNameLevel5 of this.getChannelNamesLevel5()) {
-            const fieldTcaChannel = g_widgets1.createTcaChannel(channelNameLevel5, widgetKey);
-            if (fieldTcaChannel === undefined) {
-                continue;
-            }
-            if (fieldTcaChannel.getProtocol() === "pva") {
-                fieldTcaChannel.fetchPvaType(widgetKey);
-            } else {
-                fieldTcaChannel.getMeta(widgetKey);
-            }
-            fieldTcaChannel.get(widgetKey, undefined, undefined, true);
-            fieldTcaChannel.monitor();
-        }
+        channels.destroyWidgetChannels(widgetKey);
+        for (const key of Object.keys(this.getBasicInfoData())) delete this.getBasicInfoData()[key];
 
-        // (7)
+        this.getChannelNamesLevel0().splice(0, this.getChannelNamesLevel0().length, newChannelName);
+        this.processChannelNames();
+        const name = this.getChannelNamesLevel3()[0];
+        if (!name || !channels.connectChannel(name, widgetKey)) return;
+
+        if (channels.getProtocol(name) === ChannelProtocol.CA) {
+            const type = await channels.readChannel(name.split(".")[0] + ".RTYP", widgetKey);
+            if (generation !== this.probeGeneration || channels !== g_widgets1.getChannelsManager() || g_widgets1.isEditing()) return;
+            if (typeof type === "string" && type !== "") {
+                this.getBasicInfoData()["Type"] = type;
+                this.processChannelNames();
+                for (const field of this.getChannelNamesLevel5().slice(1)) channels.connectChannel(field, widgetKey);
+            }
+        }
         g_widgets1.addToForceUpdateWidgets(widgetKey);
         g_widgets1.addToForceUpdateWidgets("GroupSelection2");
         g_flushWidgets();
-
-    };
-
-
-    /**
-     * Fetch the `RTYP` (record type) of a channel via Channel Access.
-     *
-     * Strips any field suffix from the channel name, appends `.RTYP`,
-     * creates a temporary {@link TcaChannel}, and performs a synchronous
-     * `get`. For example, given `"LINAC:QUAD:BDES.VAL"` it will query
-     * `"LINAC:QUAD:BDES.RTYP"`.
-     *
-     * Also clears the cached {@link _basicInfoData} before the request so
-     * that stale entries do not persist when switching channels.
-     *
-     * @param channelName - The fully-qualified channel name (may include a
-     *   field suffix such as `.VAL`).
-     * @returns The record type string (e.g. `"ai"`, `"bo"`), or
-     *   `"undefined"` if the channel could not be reached or has no RTYP.
-     */
-    fetchRTYP = async (channelName: string): Promise<string> => {
-
-        const rtypChannelName = channelName.split(".")[0] + ".RTYP";
-        const tcaChannel = g_widgets1.createTcaChannel(rtypChannelName, this.getWidgetKey());
-        if (tcaChannel === undefined) {
-            Log.error("Failed to fetch RTYP for Probe");
-            return "undefined";
-        }
-        const widgetKey = this.getWidgetKey();
-        const rtypData = await tcaChannel.get(widgetKey, undefined, undefined, false);
-        const rtyp = rtypData["value"];
-
-        return `${rtyp}`;
     };
 
     // ------------------ getters -----------------------------

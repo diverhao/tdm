@@ -1,10 +1,6 @@
 import { type_options_createDisplayWindow, WindowAgentsManager } from "../../windows/WindowAgentsManager";
-import { CaChannelAgent } from "../../channel/CaChannelAgent";
-import { Channel_DBR_TYPE, type_dbrData, type_LocalChannel_data, type_pva_value, type_pva_value_pv_request } from "../../../common/Epics";
-import { LocalChannelAgent } from "../../channel/LocalChannelAgent";
 import { WebSocket } from "ws";
 import { v4 as uuidv4 } from "uuid";
-import { Promises, type_pva_status} from "epics-tca";
 import { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 import { DisplayWindowAttachedScript } from "./DisplayWindowAttachedScript";
 import { DisplayWindowChannel } from "./DisplayWindowChannel";
@@ -122,7 +118,6 @@ export class DisplayWindowAgent {
         this.creationReject = reject;
     });
 
-    promises: Promises = new Promises();
 
     _initialMode: "operating" | "editing";
     _replaceMacros: boolean;
@@ -178,8 +173,6 @@ export class DisplayWindowAgent {
         // }
         this._displayWindowChannelsManager.startChannelsDataInterval();
 
-        this.promises.appendPromise("tca-get-meta", false);
-        this.promises.appendPromise("fetch-pva-type", false);
     }
 
     // --------------------- options ------------------
@@ -269,106 +262,6 @@ export class DisplayWindowAgent {
 
     removeWebSocketMonitorChannels = () => {
         this.getDisplayWindowIpc().removeWebSocketMonitorChannels();
-    };
-
-    // --------------------- channels -----------------
-
-    tcaGet = async (channelName: string, ioTimeout: number): Promise<type_dbrData | type_LocalChannel_data | undefined> => {
-        return await this.getDisplayWindowChannelsManager().tcaGet(channelName, ioTimeout);
-    };
-
-    iaGet = async (channelName: string, ioTimeout: number): Promise<type_LocalChannel_data | undefined> => {
-        return await this.getDisplayWindowChannelsManager().iaGet(channelName, ioTimeout);
-    };
-
-    tcaGetMeta = async (channelName: string): Promise<IpcMainProcToDispWin["tca-get-meta-result"] | type_LocalChannel_data | undefined> => {
-        return await this.getDisplayWindowChannelsManager().tcaGetMeta(channelName);
-    };
-
-    iaGetMeta = async (channelName: string): Promise<IpcMainProcToDispWin["ia-get-meta-result"] | undefined> => {
-        return await this.getDisplayWindowChannelsManager().iaGetMeta(channelName) as any;
-    };
-
-    pvaGet = async (channelName: string, ioTimeout: number) => {
-        return await this.getDisplayWindowChannelsManager().pvaGet(channelName, ioTimeout);
-    };
-
-    pvaGetMeta = async (channelName: string): Promise<any | undefined> => {
-        return await this.getDisplayWindowChannelsManager().pvaGetMeta(channelName);
-    };
-
-    // tcaPutMeta = (
-    //     channelName: string,
-    //     dbrMetaData: {
-    //         value: number | string | undefined;
-    //         type: "number" | "string" | "enum";
-    //         strings: string[];
-    //     }
-    // ): void => {
-    //     this.getDisplayWindowChannelsManager().tcaPutMeta(channelName, dbrMetaData);
-    // };
-
-    tcaPut = async (channelName: string, dbrData: type_dbrData | type_LocalChannel_data, ioTimeout: number): Promise<void> => {
-        await this.getDisplayWindowChannelsManager().tcaPut(channelName, dbrData, ioTimeout);
-    };
-
-
-    pvaPut = async (channelName: string, dbrData: type_pva_value, ioTimeout: number, valuePvRequest: type_pva_value_pv_request): Promise<void> => {
-        return await this.getDisplayWindowChannelsManager().pvaPut(channelName, dbrData, ioTimeout, valuePvRequest);
-    };
-
-    tcaMonitor = async (channelName: string): Promise<boolean> => {
-        return await this.getDisplayWindowChannelsManager().tcaMonitor(channelName);
-    };
-
-    removeAllChannels = () => {
-        this.getDisplayWindowChannelsManager().removeAllChannels();
-    };
-
-    removeChannel = (channelName: string) => {
-        this.getDisplayWindowChannelsManager().removeChannel(channelName);
-    };
-
-    checkChannelOperations = (channelName: string): boolean => {
-        return this.getDisplayWindowChannelsManager().checkChannelOperations(channelName);
-    };
-
-    addAndConnectChannel = async (channelName: string, ioTimeout: number): Promise<boolean> => {
-        return await this.getDisplayWindowChannelsManager().addAndConnectChannel(channelName, ioTimeout);
-    };
-
-    addAndConnectLocalChannel = (channelName: string): boolean => {
-        return this.getDisplayWindowChannelsManager().addAndConnectLocalChannel(channelName);
-    };
-
-    addChannelAgent = (agent: CaChannelAgent | LocalChannelAgent) => {
-        this.getDisplayWindowChannelsManager().addChannelAgent(agent);
-    };
-
-    removeChannelAgent = (agent: CaChannelAgent | LocalChannelAgent) => {
-        this.getDisplayWindowChannelsManager().removeChannelAgent(agent);
-    };
-
-    addNewChannelData = (channelName: string, newData: type_dbrData | type_LocalChannel_data | type_pva_value) => {
-        this.getDisplayWindowChannelsManager().addNewChannelData(channelName, newData);
-    };
-
-    getChannelAgents = () => {
-        return this.getDisplayWindowChannelsManager().getChannelAgents();
-    };
-
-    getChannelAgent = (channelName: string) => {
-        return this.getDisplayWindowChannelsManager().getChannelAgent(channelName);
-    };
-
-    // getChannelAgentsManager = () => {
-    // 	const windowAgentsManager = this.getWindowAgentsManager();
-    // 	const mainProcess = windowAgentsManager.getMainProcess();
-    // 	return mainProcess.getChannelAgentsManager();
-    // };
-
-    checkChannelsState = () => {
-        this.getDisplayWindowChannelsManager().checkChannelsState();
     };
 
     // --------------------- context menu --------------

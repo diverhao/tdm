@@ -1,119 +1,28 @@
-import { Promises, type_promise_entry } from "../../channel/Promises";
+import type { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
+import { Promises } from "../../channel/Promises";
 
-interface type_terminal_io extends type_promise_entry {
-	command: string;
-    callback: any;
-}
+type CommandRequest = { command: string; callback?: () => void };
+type CommandResult = IpcMainProcToDispWin["terminal-command-result"]["result"];
 
-// used only by Context, singleton
-export class TerminalIos extends Promises {
-	registry: Record<string, type_terminal_io> = {};
-	// the most recent id
-	private id: number = 0;
-	private constructor() {
-		super();
-	}
+/** Terminal replies are routed by widget key, so each terminal owns its requests. */
+export class TerminalIos {
+    private readonly pending = new Promises<CommandRequest, CommandResult>();
 
-	public static instance: TerminalIos;
-
-	public static getInstance = () => {
-		if (TerminalIos.instance) {
-			return this.instance;
-		} else {
-			return new TerminalIos();
-		}
-	};
-
-	// timeoutSeconds is measured in seconds
-	addIo(command: string, timeoutSeconds: number | undefined = undefined, callback: any = undefined) {
-		const id = this.obtainAnId();
-		this.addPromise(this.id.toString(), timeoutSeconds ?? 0, {
-			command: command,
-			callback: callback,
-		});
-		return id;
-	}
-
-	private obtainAnId = (): number => {
-		let id = this.id + 1;
-		while (!this.validateId(id)) {
-			if (id === 4294967295) {
-				id = 0;
-			} else {
-				id++;
-			}
-		}
-		this.id = id;
-		return id;
-	};
-
-	private validateId = (id: number): boolean => {
-		if (this.getIo(id) !== undefined) {
-			return false;
-		}
-		if (id >= 4294967295 || id < 0) {
-			return false;
-		}
-		return true;
-	};
-
-	// public getEnv = (
-	// 	envName: string = ""
-	// ): string | number | string[] | number[] | Record<string, string | number | string[] | number[]> | undefined => {
-	// 	return Environment.getInstance().getEnv(envName);
-	// };
-
-	// --------------- promise --------------
-
-	getIo = (id: number) => {
-		return this.getPromiseEntry(id.toString());
-	};
-
-	getAllIos = () => {
-		return this.registry;
-	};
-
-	getIoPromise = (id: number) => {
-		return this.getPromise(id.toString());
-	};
-
-	// -------------- resolve ---------------
-
-	getIoResolveFunc = (id: number) => {
-		return this.getResolveFunc(id.toString());
-	};
-
-	resolveIo = (id: number, result: any) => {
-        // before resolve()
-        const callback = this.getCallback(id);
-		this.resolve(id.toString(), result);
-        // run callback
-        if (callback !== undefined) {
-            callback();
-        }
-	};
-
-    // --------------- callback ------------
-
-    getCallback = (id: number): any => {
-        if (this.registry[id.toString()] === undefined) {
-            return undefined;
-        }
-        return this.registry[id.toString()].callback;
+    addIo(command: string, timeoutSeconds = 0, callback?: () => void) {
+        return this.pending.add(timeoutSeconds, { command, callback });
     }
 
-	// --------------- reject --------------
+    getIo(id: number) { return this.pending.registry[id]; }
+    getAllIos() { return this.pending.registry; }
+    getIoPromise(id: number) { return this.pending.getPromise(id); }
+    getIoResolveFunc(id: number) { return this.getIo(id)?.resolveFunc; }
+    getIoRejectFunc(id: number) { return this.getIo(id)?.rejectFunc; }
+    getCallback(id: number) { return this.getIo(id)?.callback; }
 
+    resolveIo(id: number, result: CommandResult) {
+        this.pending.resolve(id, result)?.callback?.();
+    }
 
-	getIoRejectFunc = (id: number) => {
-		return this.getRejectFunc(id.toString());
-	};
-
-	rejectAllIos = () => {
-		this.rejectAll();
-	};
-
-	rejectIo = (id: number, reason: string = "") => {
-		this.reject(id.toString(), reason);
-	};
+    rejectAllIos() { this.pending.rejectAll(); }
+    rejectIo(id: number, reason = "") { this.pending.reject(id, reason); }
 }

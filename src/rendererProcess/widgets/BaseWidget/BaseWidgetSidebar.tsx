@@ -468,7 +468,7 @@ export abstract class BaseWidgetSidebar {
     }
 
     getSidebarWidgetsList = () => {
-        return g_widgets1.getSidebarWidgetsList();
+        return g_widgets1.getWidgetsSidebar().getSidebarWidgetsList();
     }
 
     getSidebarAlarmLevel = () => {

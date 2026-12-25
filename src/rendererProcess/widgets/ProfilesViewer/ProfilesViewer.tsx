@@ -502,7 +502,7 @@ export class ProfilesViewer extends BaseWidget {
                     }
                 }}
                 onClick={() => {
-                    g_widgets1.openPvTableWindow(undefined, channelNames);
+                    g_widgets1.getUtilityWindows().openPvTableWindow(undefined, channelNames);
                 }}
             >
                 channels
@@ -545,7 +545,7 @@ export class ProfilesViewer extends BaseWidget {
                     }
                 }}
                 onClick={() => {
-                    g_widgets1.openProbeWindow([], channelName);
+                    g_widgets1.getUtilityWindows().openProbeWindow([], channelName);
                 }}
 
             >
@@ -1084,8 +1084,7 @@ export class ProfilesViewer extends BaseWidget {
                 if (widget instanceof DataViewer) {
                     const channelName = widget.getChannelNames()[0];
                     if (channelName !== undefined) {
-                        const channel = g_widgets1.getTcaChannel(channelName);
-                        channel.put(displayWindowId, { value: lastSecondCount }, 1);
+                        void g_widgets1.getChannelsManager().put(channelName, lastSecondCount);
                     } else {
                         throw new Error("There is no channel name defined");
                     }

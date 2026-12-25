@@ -5,7 +5,7 @@ import * as fs from "fs";
 import crypto from "crypto";
 import { argv } from "process";
 import { Log } from "../../common/Log";
-import { EpicsDate } from "../../common/EpicsTime";
+import { EpicsDate } from "../../common/EpicsDate";
 
 // iterate over all the files in the folder, calculate the MD5, save to a new JSON files
 // {file-full-path: md5} -- F2

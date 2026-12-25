@@ -1,6 +1,6 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
-import { type_dbrData, type_LocalChannel_data, type_pva_value } from "../../../common/Epics";
+import { ChannelBatch, ChannelSample } from "../../../common/Epics";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { DataViewerSidebar } from "./DataViewerSidebar";
@@ -179,7 +179,7 @@ export class DataViewer extends BaseWidget {
         }, 1000)
     }
 
-    mapDbrDataWitNewData = (newDbrData: Record<string, type_pva_value | type_pva_value[] | type_dbrData | type_dbrData[] | type_LocalChannel_data | undefined>) => {
+    mapDbrDataWitNewData = (newDbrData: ChannelBatch) => {
         this.getPlot().mapDbrDataWitNewData(newDbrData);
     };
 

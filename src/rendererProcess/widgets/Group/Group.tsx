@@ -189,7 +189,7 @@ export class Group extends BaseWidget {
                         }
 
                         return (
-                            <>
+                            <React.Fragment key={item.getGroupKey()}>
                                 {/* beginning horizontal line */}
                                 <div
                                     style={{
@@ -240,7 +240,7 @@ export class Group extends BaseWidget {
                                 >
                                     {itemName}
                                 </div>
-                            </>
+                            </React.Fragment>
                         )
                     })}
                     <div
@@ -470,7 +470,7 @@ export class Group extends BaseWidget {
         }
         // (1)
         for (const widgetKey of item.getWidgetKeys()) {
-            g_widgets1.removeWidget(widgetKey, true, false, false);
+            g_widgets1.removeBaseWidget(widgetKey, false);
         }
         // (2)
         this.getItems().splice(index, 1);
@@ -682,7 +682,7 @@ export class Group extends BaseWidget {
             }
         }
 
-        const widgets = g_widgets1.getWidgets();
+        const widgets = g_widgets1.getBaseWidgets();
         const widgetKeys = [...widgets.keys()];
         let thisWidgetIndex = -1;
         let firstChildWidgetIndex = -1;

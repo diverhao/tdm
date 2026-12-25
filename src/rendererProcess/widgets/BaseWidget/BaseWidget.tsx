@@ -1,15 +1,14 @@
 import katex from "katex";
 import * as React from "react";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../../common/GlobalVariables";
-import { Channel_ACCESS_RIGHTS } from "../../../common/Epics";
+import { Channel_ACCESS_RIGHTS, ChannelSeverity, stripIaDeclaration } from "../../../common/Epics";
 import { g_widgets1, getMouseEventClientX, getMouseEventClientY } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { GroupSelection2 } from "../../helperWidgets/GroupSelection/GroupSelection2";
 import * as GlobalMethods from "../../../common/GlobalMethods";
-import { ChannelSeverity, TcaChannel } from "../../channel/TcaChannel";
 import { Canvas } from "../../helperWidgets/Canvas/Canvas";
 import { BaseWidgetSidebar } from "./BaseWidgetSidebar";
-import { rendererWindowStatus } from "../../global/Widgets";
+import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { BaseWidgetRules, type_rules_tdl } from "../BaseWidget/BaseWidgetRules";
 import { Log } from "../../../common/Log";
 import { evaluate } from "mathjs";
@@ -176,7 +175,7 @@ export abstract class BaseWidget {
     /**
      * macro/windowId expanded, meta data kept
      * 
-     * loc://xxx is expaned to loc://xxx@window_yyy where yyy is the display window ID
+     * Local channel names stay independent of the display window ID.
      */
     _channelNamesLevel3: string[] = [];
     /**
@@ -266,7 +265,7 @@ export abstract class BaseWidget {
 
 
         // do nothing when we are creating widget
-        if (g_widgets1.getRendererWindowStatus() === rendererWindowStatus.creatingWidget) {
+        if (g_widgets1.getRendererWindowStatus() === rendererWindowState.creatingWidget) {
             return;
         }
 
@@ -275,13 +274,13 @@ export abstract class BaseWidget {
             if (g_widgets1.isEditing()) {
 
                 // do nothing in operation mode
-                if (g_widgets1.getRendererWindowStatus() === rendererWindowStatus.operating) {
+                if (g_widgets1.getRendererWindowStatus() === rendererWindowState.operating) {
                     return;
                 }
                 // (1)
                 this.selectOnMouseDown(false, event.shiftKey);
                 // (2)
-                g_widgets1.setRendererWindowStatus(rendererWindowStatus.movingWidget);
+                g_widgets1.setRendererWindowStatus(rendererWindowState.movingWidget);
                 // (3)
                 window.addEventListener("mousemove", this._handleMouseMove);
                 window.addEventListener("mouseup", this._handleMouseUp);
@@ -295,7 +294,7 @@ export abstract class BaseWidget {
             }
         } else if (event.button === 2) {
             if (g_widgets1.isEditing()) {
-                if (g_widgets1.getRendererWindowStatus() !== rendererWindowStatus.creatingWidget) {
+                if (g_widgets1.getRendererWindowStatus() !== rendererWindowState.creatingWidget) {
                     // (1)
                     this.selectOnMouseDown(true, event.shiftKey);
                     // (2)
@@ -329,7 +328,7 @@ export abstract class BaseWidget {
     _handleMouseMove = (event: MouseEvent) => {
         event.preventDefault();
 
-        if (!(g_widgets1.getRendererWindowStatus() === rendererWindowStatus.movingWidget)) {
+        if (!(g_widgets1.getRendererWindowStatus() === rendererWindowState.movingWidget)) {
             return;
         }
 
@@ -356,14 +355,14 @@ export abstract class BaseWidget {
     _handleMouseUp = (event: MouseEvent) => {
         event.preventDefault();
         // (1)
-        g_widgets1.setRendererWindowStatus(rendererWindowStatus.editing);
+        g_widgets1.setRendererWindowStatus(rendererWindowState.editing);
         // (2)
         window.removeEventListener("mousemove", this._handleMouseMove);
         window.removeEventListener("mouseup", this._handleMouseUp);
 
         //
-        const channelNamePeekDivId = g_widgets1.getChannelNamePeekDivId();
-        g_widgets1.setChannelNamePeekDivId("");
+        const channelNamePeekDivId = g_widgets1.getRoot().getPeekComponents().getChannelNamePeekDivId();
+        g_widgets1.getRoot().getPeekComponents().setChannelNamePeekDivId("");
         const channelNamePeekDiv = document.getElementById(channelNamePeekDivId);
         channelNamePeekDiv?.remove();
 
@@ -415,7 +414,7 @@ export abstract class BaseWidget {
 
 
         // (1)
-        g_widgets1.setRendererWindowStatus(rendererWindowStatus[`resizingWidget${index}`]);
+        g_widgets1.setRendererWindowStatus(rendererWindowState[`resizingWidget${index}`]);
         // (2)
         // they are set back to undefined upon mouseUpOnResizer
         if (this._tmp_mouseMoveOnResizerListener === undefined && this._tmp_mouseUpOnResizerListener === undefined) {
@@ -439,7 +438,7 @@ export abstract class BaseWidget {
     _handleMouseMoveOnResizer = (event: MouseEvent, index: "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H") => {
         event.preventDefault();
 
-        if (!rendererWindowStatus[g_widgets1.getRendererWindowStatus()].includes("resizingWidget")) {
+        if (!rendererWindowState[g_widgets1.getRendererWindowStatus()].includes("resizingWidget")) {
             return;
         }
 
@@ -460,7 +459,7 @@ export abstract class BaseWidget {
     _handleMouseUpOnResizer(event: MouseEvent, index: "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H") {
         event.preventDefault();
         // (1)
-        g_widgets1.setRendererWindowStatus(rendererWindowStatus.editing);
+        g_widgets1.setRendererWindowStatus(rendererWindowState.editing);
         // (2)
         // this step must be before next step
         window.removeEventListener("mousemove", this._tmp_mouseMoveOnResizerListener);
@@ -986,7 +985,7 @@ export abstract class BaseWidget {
     // -------------------- helper functions ----------------
 
     showSidebar = (): boolean => {
-        const result = g_widgets1.isEditing() && g_widgets1.getSidebarWidgetKey() === this.getWidgetKey();
+        const result = g_widgets1.isEditing() && g_widgets1.getWidgetsSidebar().getSidebarWidgetKey() === this.getWidgetKey();
         return result;
     };
 
@@ -1398,8 +1397,6 @@ export abstract class BaseWidget {
             && !this.getChannelNamesLevel0()[0].includes("loc://")
             && !this.getChannelNamesLevel0()[0].includes("glb://")
             // ! improve: be able to use local channels
-            // && TcaChannel.checkChannelName(this.getChannelNamesLevel0()[0]) !== "loc://" 
-            // && TcaChannel.checkChannelName(this.getChannelNamesLevel0()[0]) !== "glb://"
         ) {
             // isCalcChanenl = true;
             // this is a formula-based PV, like "[val0] + 5", "=[val0] / 2"
@@ -1449,7 +1446,7 @@ export abstract class BaseWidget {
         }
         // ------------ level 3 --------------
         for (let channelNameLevel1 of this.getChannelNamesLevel1()) {
-            const channelNameLevel3 = BaseWidget.expandChannelName(channelNameLevel1, macros, true);
+            const channelNameLevel3 = BaseWidget.expandChannelName(channelNameLevel1, macros);
             this.getChannelNamesLevel3().push(channelNameLevel3);
         }
         // ------------ level 4 --------------
@@ -1466,7 +1463,7 @@ export abstract class BaseWidget {
 
     static channelNameLevel0to4 = (channelNameLevel0: string, macros?: Macros) => {
         // 0 --> 3
-        const channelNameLevel3 = BaseWidget.expandChannelName(channelNameLevel0, macros, true);
+        const channelNameLevel3 = BaseWidget.expandChannelName(channelNameLevel0, macros);
         // 3 --> 4
         const channelNameLevel4 = this.channelNameLevel3to4(channelNameLevel3);
         return channelNameLevel4;
@@ -1474,7 +1471,7 @@ export abstract class BaseWidget {
 
 
     getChannelNames(): string[] {
-        if (g_widgets1.getRendererWindowStatus() === rendererWindowStatus.operating) {
+        if (g_widgets1.getRendererWindowStatus() === rendererWindowState.operating) {
             return this.getChannelNamesLevel4();
         } else {
             return this.getChannelNamesLevel0();
@@ -1559,7 +1556,7 @@ export abstract class BaseWidget {
             try {
                 // the val0.SEVR is a real channel on renderer and main processes
                 // but it is interpreted as val0, and the value is the dbrData["severity"]
-                const value = g_widgets1.getChannelValue(channelName, true);
+                const value = g_widgets1.getChannelsManager().getWidgetValue(channelName, true);
                 // if value === undefined, the channel value is a string "undefined",
                 // i.e. the "[val0a]" is replaced by "undefined".
                 // In this way we can write the rule like "[val0a] == undefined" to
@@ -1599,53 +1596,11 @@ export abstract class BaseWidget {
 
     // ----------------------------- static methods for channel names -------------------------------
 
-    static extractLocalChannelName = (localChannelName: string) => {
-        if (TcaChannel.checkChannelName(localChannelName) === "local" || TcaChannel.checkChannelName(localChannelName) === "global") {
-            return localChannelName.split(/(=)|(:[\s]*\[)/)[0].trim()
-        } else {
-            return localChannelName;
-        }
-    };
+    static extractLocalChannelName = stripIaDeclaration;
 
-
-    /**
-     * Input could be: abc$(SYS), loc://abc$(SYS), loc://abc$(SYS)<number[]>, loc://abc$(SYS)<string>(ABC), glb://abc$(SYS)<string>(ABC)
-     * 
-     * The macro on at the beginning of macros array will be picked. <br>
-     *
-     * The macros may propagate, e.g. ["SYS", "${RNG}"], we have to expand it resursively.
-     * 
-     * The local/global channel name should not contain any initial value or type def
-     * 
-     * the local channel name (loc://xxx) is expaneded to loc://xxx@window_yyy where yyy is the display window ID
-     */
-    static expandChannelName(str: string, macros?: Macros, honorDisplayWindowId: boolean = true) {
-        try {
-            let strTmp = str;
-            // const macros1 = [...macros];
-            if (honorDisplayWindowId) {
-                // const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                // const displayWindowId = displayWindowClient.getWindowId();
-                // macros1.push(["DID", displayWindowId]);
-            }
-            // local channel, add window ID: "@window_x-y"
-            if (TcaChannel.checkChannelName(strTmp) === "local") {
-                const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                // if the local channel is not addressed, add address (display window ID)
-                // to prevent user mistakes, replace text after the first "@" to the current display window ID
-                let tmp0 = this.extractLocalChannelName(strTmp);
-                let tmp1 = tmp0.replace(/@.*/, "") + `@window_${displayWindowId}`;
-                strTmp = strTmp.replace(tmp0, tmp1);
-            }
-            if (macros instanceof Macros) {
-                strTmp = macros.apply(strTmp);
-            }
-            return strTmp;
-        }
-        catch (e) {
-            Log.error(e);
-            return str;
-        }
+    /** Only the main process scopes local channels to a window. */
+    static expandChannelName(str: string, macros?: Macros) {
+        return macros?.apply(str) ?? str;
     }
 
     // ------------------------- getters ----------------------------------------
@@ -1930,9 +1885,8 @@ export abstract class BaseWidget {
             if (value !== undefined) {
                 return value;
             }
-        } else if (TcaChannel.checkChannelName(channelName) !== undefined) {
-            // regular TCA channel
-            const value = g_widgets1.getChannelValue(channelName, raw);
+        } else {
+            const value = g_widgets1.getChannelsManager().getWidgetValue(channelName, raw);
             if (value !== undefined) {
                 return value;
             }
@@ -1952,30 +1906,30 @@ export abstract class BaseWidget {
         if (channelName === undefined) {
             return ChannelSeverity.NO_ALARM;
         } else {
-            return g_widgets1.getChannelSeverity(channelName);
+            return g_widgets1.getChannelsManager().getWidgetSeverity(channelName);
         }
     };
 
     _getFirstChannelUnit = (): string => {
-        if (g_widgets1.getRendererWindowStatus() !== rendererWindowStatus.operating) {
+        if (g_widgets1.getRendererWindowStatus() !== rendererWindowState.operating) {
             return "";
         }
         if (this.getChannelNames().length === 0) {
             return "";
         }
         const channelName = this.getChannelNames()[0];
-        return g_widgets1.getChannelUnit(channelName);
+        return g_widgets1.getChannelsManager().getUnit(channelName) ?? "";
     };
 
     _getFirstChannelAccessRight = (): Channel_ACCESS_RIGHTS => {
-        if (g_widgets1.getRendererWindowStatus() !== rendererWindowStatus.operating) {
+        if (g_widgets1.getRendererWindowStatus() !== rendererWindowState.operating) {
             return Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
         }
         if (this.getChannelNames().length === 0) {
             return Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
         }
         const channelName = this.getChannelNames()[0];
-        return g_widgets1.getChannelAccessRight(channelName);
+        return g_widgets1.getChannelsManager().getAccessRight(channelName) ?? Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
     };
 
 
@@ -1983,14 +1937,14 @@ export abstract class BaseWidget {
      * Actually the scale, not precision. Default 0
      */
     _getFirstChannelPrecision = (): number => {
-        if (g_widgets1.getRendererWindowStatus() !== rendererWindowStatus.operating) {
+        if (g_widgets1.getRendererWindowStatus() !== rendererWindowState.operating) {
             return 0;
         }
         if (this.getChannelNames().length === 0) {
             return 0;
         }
         const channelName = this.getChannelNames()[0];
-        return g_widgets1.getChannelPrecision(channelName);
+        return g_widgets1.getChannelsManager().getPrecision(channelName) ?? 0;
     };
 
     // this function is used in monitor widgets: TextUpdate, ProgressBar, Meter, Tank, Thermometer, LED, LEDMultiState, ByteMonitor
@@ -2111,22 +2065,13 @@ export abstract class BaseWidget {
             return [0, 100];
         }
 
-        if (usePvLimits === true) {
-            const channelName = this.getChannelNames()[0];
-            try {
-                const channel = g_widgets1.getTcaChannel(channelName);
-                const upper_display_limit = channel.getUpperDisplayLimit();
-                if (typeof upper_display_limit === "number") {
-                    maxPvValue = upper_display_limit;
-                }
-                const lower_display_limit = channel.getLowerDisplayLimit();
-                if (typeof lower_display_limit === "number") {
-                    minPvValue = lower_display_limit;
-                }
-            } catch (e) {
-                Log.error(e);
+        if (usePvLimits && !g_widgets1.isEditing()) {
+            const channel = g_widgets1.getChannelsManager().findChannel(this.getChannelNames()[0]);
+            const low = channel?.getLowerDisplayLimit();
+            const high = channel?.getUpperDisplayLimit();
+            if (channel?.isConnected() && low !== undefined && high !== undefined && high > low) {
+                return [low, high];
             }
-
         }
         return [minPvValue, maxPvValue];
     };
@@ -2203,23 +2148,13 @@ export abstract class BaseWidget {
      * otherwise return the provided values
      */
     calcItemValues = () => {
-        const allText = this.getAllText();
-        const defaultValues: (number | string)[] = this.getItemValues();
-        const useChannelItems = allText["useChannelItems"];
+        const count = this.channelItemCount();
+        return count > 0 ? Array.from({ length: count }, (_, i) => i) : this.getItemValues();
+    };
 
-        if (useChannelItems === true) {
-            try {
-                const channelName = this.getChannelNames()[0];
-                const channel = g_widgets1.getTcaChannel(channelName);
-                const numberOfStringsUsed = channel.getNumerOfStringsUsed();
-                if (typeof (numberOfStringsUsed) === "number") {
-                    return Array.from({ length: numberOfStringsUsed }, (_, i) => i);
-                }
-            } catch (e) {
-                Log.error(e);
-            }
-        }
-        return defaultValues;
+    private channelItemCount() {
+        if (!this.getAllText()["useChannelItems"] || g_widgets1.isEditing()) return 0;
+        return g_widgets1.getChannelsManager().getNumerOfStringsUsed(this.getChannelNames()[0]) ?? 0;
     }
 
     /**
@@ -2229,25 +2164,10 @@ export abstract class BaseWidget {
      * otherwise return the provided strings
      */
     calcItemTexts = (): string[] => {
-        const allText = this.getAllText();
-        const defaultTexts = this.getItemNames();
-        const useChannelItems = allText["useChannelItems"];
-        if (useChannelItems === true) {
-            try {
-                const channelName = this.getChannelNames()[0];
-                const channel = g_widgets1.getTcaChannel(channelName);
-                const numberOfStringsUsed = channel.getNumerOfStringsUsed();
-                const strs = channel.getEnumChoices();
-                if (typeof (numberOfStringsUsed) === "number") {
-                    return strs.slice(0, numberOfStringsUsed);
-                }
-            } catch (e) {
-                Log.error(e);
-            }
-        }
-        return defaultTexts;
-    }
-
+        const count = this.channelItemCount();
+        if (!count) return this.getItemNames();
+        return g_widgets1.getChannelsManager().getEnumChoices(this.getChannelNames()[0])?.slice(0, count) ?? this.getItemNames();
+    };
 
     /**
      * find the color that corresponds to the channel value
@@ -2434,7 +2354,7 @@ export abstract class BaseWidget {
             try {
                 const macros = this.getAllMacros();
                 // macros
-                const expandedText = BaseWidget.expandChannelName(rawText, macros, true);
+                const expandedText = BaseWidget.expandChannelName(rawText, macros);
                 // new line feed
                 // user types "\n", it is saved as "\\n" in tdl file, in here we convert it back to "\n"
                 const textArray = expandedText.replaceAll("\\n", "\n").split("\n");
@@ -2510,11 +2430,9 @@ export abstract class BaseWidget {
 
 
         try {
-            const tcaChannel = g_widgets1.getTcaChannel(channelName);
-            // if user includes the unit, the put() should be able to parseInt() or praseFloat()
-            // the text before unit
-            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-
+            const channels = g_widgets1.getChannelsManager();
+            if (!channels.findChannel(channelName)) return;
+            const write = () => channels.put(channelName, value);
 
             // intercepted by confirm write
             if (text["confirmOnWrite"] === true) {
@@ -2555,7 +2473,7 @@ export abstract class BaseWidget {
                                                 return;
                                             }
                                             try {
-                                                tcaChannel.put(displayWindowId, { value: value }, 1);
+                                                void write();
                                             } catch (e) {
                                                 Log.error(e);
                                             }
@@ -2579,7 +2497,7 @@ export abstract class BaseWidget {
                                         text: "Yes",
                                         handleClick: () => {
                                             try {
-                                                tcaChannel.put(displayWindowId, { value: value }, 1);
+                                                void write();
                                             } catch (e) {
                                                 Log.error(e);
                                             }
@@ -2601,8 +2519,7 @@ export abstract class BaseWidget {
                 }
                 return;
             }
-            Log.info("put channel value ===========", tcaChannel.getChannelName())
-            tcaChannel.put(displayWindowId, { value: value }, 1);
+            void write();
         } catch (e) {
             Log.error(e);
         }
@@ -2610,52 +2527,9 @@ export abstract class BaseWidget {
 
     // ------------------------ z direction --------------------------
 
-    // do not need to touch GroupSelection2, only operate on g_widgets1._widgets
-    // even the widget is null
-    // (1) obtain the index of this widget in g_widgets1._widgets (might be null)
-    // (2) calculate the new index this widget will be moved to, and obtain the new neighbor's
-    //     widgetKey, will flush it
-    // (3) delete this widget from g_widgets1._widgets, it does not matter if the value of this entry is null or not, we only care about the order
-    // (4) insert this widget to new postion in g_widgets1._widgets
-    // (5) add this widget and the neighbor to g_widgets1.forceFlushWidgets
-    // (6) flush
+    // Reorder the base widget slots, preserving the place of selected widgets.
     moveInZ = (direction: "forward" | "backward" | "front" | "back", doFlush: boolean) => {
-        // (1)
-        const widgetKeys = [...g_widgets1.getWidgets().keys()];
-        const widgetKey = this.getWidgetKey();
-        const currentIndex = widgetKeys.indexOf(widgetKey);
-        // there is 1 element in front of it: GroupSelecton2
-        if ((direction === "forward" || direction === "front") && currentIndex === widgetKeys.length - 2) {
-            Log.debug("Already on top, cannot move forward/front");
-            return;
-        }
-        // there is 1 elements behind it: Canvas
-        if ((direction === "backward" || direction === "back") && currentIndex === 1) {
-            Log.debug("Already on bottom, cannot move backward/back");
-            return;
-        }
-        // (2)
-        const newIndex =
-            direction === "forward"
-                ? currentIndex + 1
-                : direction === "backward"
-                    ? currentIndex - 1
-                    : direction === "front"
-                        ? widgetKeys.length - 2
-                        : 1;
-        const theOtherWidgetKey = widgetKeys[newIndex];
-        // (3)
-        const [, widget] = GlobalMethods.deleteFromMapAtIndex(g_widgets1.getWidgets(), currentIndex);
-        // (4)
-        GlobalMethods.insertToMapAtIndex(g_widgets1.getWidgets(), newIndex, widgetKey, widget);
-        // (5)
-        g_widgets1.addToForceUpdateWidgets(widgetKey);
-        g_widgets1.addToForceUpdateWidgets(theOtherWidgetKey);
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-        // (6)
-        if (doFlush) {
-            g_flushWidgets();
-        }
+        g_widgets1.getWidgetEditor().moveWidgetsInZ([this.getWidgetKey()], direction, doFlush);
     };
 
     // ------------------- rules --------------------
@@ -2687,7 +2561,7 @@ export abstract class BaseWidget {
     };
 
     // -------------------- mode ------------------------
-    setMode(oldMode: rendererWindowStatus, newMode: rendererWindowStatus) { }
+    setMode(newMode: rendererWindowState, oldMode: rendererWindowState) { }
     jobsAsEditingModeBegins() {
         this.deactivateRules();
         this.processChannelNames();

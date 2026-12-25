@@ -9,7 +9,7 @@ import { ChoiceButtonRule } from "./ChoiceButtonRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { deepMerge } from "../../../common/GlobalMethods";
 import { type_ChoiceButton_tdl, defaultChoiceButtonTdl } from "../../../common/types/type_widget_tdl";
-import { ChannelSeverity } from "../../channel/TcaChannel";
+import { ChannelSeverity } from "../../../common/Epics";
 
 export class ChoiceButton extends BaseWidget {
 
@@ -120,6 +120,7 @@ export class ChoiceButton extends BaseWidget {
 
                     return (
                         <this._ElementChoiceButtonItem
+                            key={`${name}-${index}`}
                             name={name}
                             index={index}
                         ></this._ElementChoiceButtonItem>

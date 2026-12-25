@@ -79,7 +79,7 @@ export class PvTableSettings {
                             const mainWidget = this.getMainWidget();
                             mainWidget.processChannelNames()
 
-                            g_widgets1.connectAllTcaChannels(true);
+                            g_widgets1.getChannelsManager().connectAllChannels();
 
                             mainWidget.showSettings = false;
                             g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
@@ -111,7 +111,7 @@ export class PvTableSettings {
             const channelNames = channelNamesStr.split(/[,|\t|\n|\s]+/);
             for (let oldChannelName of oldBaseChannelNames) {
                 if (!channelNames.includes(oldChannelName)) {
-                    g_widgets1.removeTcaChannel(oldChannelName, this.getMainWidget().getWidgetKey());
+                    g_widgets1.getChannelsManager().destroyChannel(oldChannelName, this.getMainWidget().getWidgetKey());
                 }
             }
             this.getMainWidget().getChannelNamesLevel5().length = 0;
@@ -177,7 +177,7 @@ export class PvTableSettings {
             const fieldNames = fieldNamesStr.split(/[,|\t|\n|\s]+/);
             // for (let oldFieldName of oldFieldNames) {
             // 	if (!fieldNames.includes(oldFieldName)) {
-            // 		g_widgets1.removeTcaChannel(oldChannelName, this.getMainWidget().getWidgetKey());
+            // 		g_widgets1.getChannelsManager().destroyChannel(oldChannelName, this.getMainWidget().getWidgetKey());
             // 	}
             // }
             this.getMainWidget().getFieldlNames().length = 0;

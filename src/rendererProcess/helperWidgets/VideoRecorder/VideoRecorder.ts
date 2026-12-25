@@ -5,7 +5,7 @@ import { g_widgets1,  } from "../../global/GlobalVariables";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../../common/GlobalVariables";
 import { Log } from "../../../common/Log";
 import { arrayBufferToBase64 } from "../../../common/GlobalMethods";
-import { EpicsDate } from "../../../common/EpicsTime";
+import { EpicsDate } from "../../../common/EpicsDate";
 
 export class VideoRecorder {
     private _sourceId: string = "";

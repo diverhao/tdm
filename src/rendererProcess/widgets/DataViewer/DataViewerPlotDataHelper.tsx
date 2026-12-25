@@ -1,10 +1,10 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
-import { type_dbrData, type_LocalChannel_data, type_pva_value } from "../../../common/Epics";
+import { ChannelBatch, ChannelSample } from "../../../common/Epics";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { Log } from "../../../common/Log";
 import { DataViewerPlot } from "./DataViewerPlot";
 import { type_DataViewer_yAxis } from "../../../common/types/type_widget_tdl";
-import { EpicsDate } from "../../../common/EpicsTime";
+import { EpicsDate } from "../../../common/EpicsDate";
 import { binarySearchRange } from "../../global/PlotHelpers";
 
 /**
@@ -148,7 +148,7 @@ export class DataViewerPlotDataHelper {
      * This funciton does not update plot. The plot is updated periodically or in mouse/keyboard actions
      *
      */
-    mapDbrDataWitNewData = (dbrDataList: Record<string, type_pva_value | type_pva_value[] | type_dbrData | type_dbrData[] | type_LocalChannel_data | undefined>) => {
+    mapDbrDataWitNewData = (dbrDataList: ChannelBatch) => {
         const plot = this.getPlot();
         if (g_widgets1.isEditing()) {
             return;
@@ -159,7 +159,8 @@ export class DataViewerPlotDataHelper {
         for (let ii = 0; ii < plot.getChannelNames().length; ii++) {
             const channelName = plot.getChannelNames()[ii];
 
-            const data = dbrDataList[channelName];
+            const key = g_widgets1.getChannelsManager().keyFor(channelName);
+            const data = key ? dbrDataList[key] : undefined;
             if (data === undefined) {
                 continue;
             }
@@ -169,13 +170,8 @@ export class DataViewerPlotDataHelper {
                 continue;
             }
 
-            // if the data is an array, that means there were more than one DBR data coming in
-            if (Array.isArray(data)) {
-                for (let dataElement of data) {
-                    this.addOneDbrData(dataElement, yAxis);
-                }
-            } else {
-                this.addOneDbrData(data, yAxis);
+            for (const sample of data) {
+                this.addOneDbrData(sample, yAxis);
             }
 
             // remove data if exceeds buffer size
@@ -201,38 +197,22 @@ export class DataViewerPlotDataHelper {
      *
      * (4) add new patch point Z', this point has current time stamp, and new value
      */
-    addOneDbrData = (data: type_pva_value | type_dbrData | type_LocalChannel_data | undefined, yAxis: type_DataViewer_yAxis) => {
+    addOneDbrData = (data: ChannelSample | undefined, yAxis: type_DataViewer_yAxis) => {
         const plot = this.getPlot();
         if (!(typeof data === "object" && "value" in data)) {
             Log.debug("data is not valid", data);
             return;
         }
 
-        let secondsSinceEpoch = 0;
-        let nanoSeconds = 0;
-        // let value: PvaRecord | Primitive | undefined = 0;
+        const raw = data.value;
+        const value = raw && typeof raw === "object" && "index" in raw ? raw.index : raw;
+        if (typeof value !== "number") return;
 
-        let value = data.value;
-        if (typeof value !== "number") {
-            if (typeof value === "object" && !Array.isArray(value) && typeof value["index"] === "number") {
-                // pva enum
-                value = value["index"];
-            } else {
-                Log.debug("value is not valid", data);
-                return;
-            }
-        }
-
-        // get timestamp
-        if (data["timeStamp"] !== undefined) {
-            // pva data
-            secondsSinceEpoch = data["timeStamp"]["secondsPastEpoch"];
-            nanoSeconds = data["timeStamp"]["nanoseconds"];
-        } else {
-            secondsSinceEpoch = data["secondsSinceEpoch"];
-            nanoSeconds = data["nanoSeconds"];
-        }
-
+        const stamp = "timeStamp" in data ? data.timeStamp : undefined;
+        const secondsSinceEpoch = stamp && typeof stamp === "object" && "secondsPastEpoch" in stamp
+            ? stamp.secondsPastEpoch : "secondsSinceEpoch" in data ? data.secondsSinceEpoch : undefined;
+        const nanoSeconds = stamp && typeof stamp === "object" && "nanoseconds" in stamp
+            ? stamp.nanoseconds : "nanoSeconds" in data ? data.nanoSeconds : undefined;
         if (typeof secondsSinceEpoch !== "number" || typeof nanoSeconds !== "number") {
             Log.info("new data does not have time stamp");
             return;
@@ -240,7 +220,7 @@ export class DataViewerPlotDataHelper {
 
         // convert EPICS timestamp to UNIX timestamp
         let timeStamp = secondsSinceEpoch * 1000 + nanoSeconds * 1e-6;
-        if (data["timeStamp"] === undefined) {
+        if (stamp === undefined) {
             timeStamp = EpicsDate.fromEpicsTimeMs(timeStamp).getUnixTimeMs();
         }
 

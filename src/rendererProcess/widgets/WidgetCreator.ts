@@ -6,7 +6,10 @@ import { Canvas } from "../helperWidgets/Canvas/Canvas";
 import { g_flushWidgets } from "../helperWidgets/Root/Root";
 import { GroupSelection2 } from "../helperWidgets/GroupSelection/GroupSelection2";
 import { MouseSelectionRegion } from "../helperWidgets/MouseSelectionRegion/MouseSelectionRegion";
-import { g_widgets1 } from "../global/GlobalVariables";
+import { v4 as uuidv4 } from "uuid";
+import * as GlobalMethods from "../../common/GlobalMethods";
+import type { type_tdl } from "../../common/types/type_widget_tdl";
+import { WidgetMouseCreator } from "./WidgetMouseCreator";
 import { Probe } from "../widgets/Probe/Probe";
 import { DataViewer } from "../widgets/DataViewer/DataViewer";
 import { Talhk } from "../widgets/Talhk/Talhk";
@@ -57,6 +60,7 @@ import { Table } from "../widgets/Table/Table";
 import { ErrorBox } from "../widgets/ErrorBox/ErrorBox";
 import { defaultCanvasTdl, type_base_widget_tdl, type_base_widget_type_name, type_Canvas_tdl, type_GroupSelection2_tdl, type_MouseSelectionRegion_tdl } from "../../common/types/type_widget_tdl";
 import type { WidgetsManager } from "./WidgetsManager";
+import { normalizeWidgetTdl } from "./WidgetTdl";
 
 
 
@@ -65,6 +69,8 @@ import type { WidgetsManager } from "./WidgetsManager";
  * All other widgets extend BaseWidget.
  */
 export type type_widget = Canvas | MouseSelectionRegion | GroupSelection2 | BaseWidget;
+export type DiscreteStateWidget = LED | LEDMultiState | Symbol | TextSymbol | BooleanButton | SlideButton
+    | CheckBox | ChoiceButton | ComboBox | RadioButton;
 
 /**
  * Create widget definitions and manage widget construction and removal.
@@ -75,6 +81,20 @@ export type type_widget = Canvas | MouseSelectionRegion | GroupSelection2 | Base
  */
 export class WidgetCreator {
     private readonly _widgetsManager: WidgetsManager;
+    private readonly _mouseCreator = new WidgetMouseCreator(this);
+
+    getMouseCreator = () => this._mouseCreator;
+    private getRoot = () => this.getWidgetsManager().getRoot();
+
+    // The manager has already constructed the Canvas (including its macros)
+    // and the selection container. Only base widgets come from the remaining entries.
+    loadWidgets = (tdl: type_tdl) => {
+        for (const widget of Object.values(tdl)) {
+            if (widget.type !== "Canvas") {
+                this.createBaseWidget(widget, false);
+            }
+        }
+    };
 
     /**
      * Create a widget factory backed by the supplied display registry.
@@ -278,9 +298,8 @@ export class WidgetCreator {
      * @throws If cloning or construction of the fallback widget fails.
      */
     private _createBaseWidgetObj = (widgetTdl: type_base_widget_tdl): BaseWidget => {
-        // make a copy, do not use original
-        widgetTdl = structuredClone(widgetTdl);
         try {
+            widgetTdl = normalizeWidgetTdl(widgetTdl);
             // switch on widgetTdl.type itself so that
             // TypeScript narrows widgetTdl to the matching TDL type in each case
             switch (widgetTdl.type) {
@@ -431,8 +450,11 @@ export class WidgetCreator {
                 case "FileConverter": {
                     return new FileConverter(widgetTdl);
                 }
+                case "ErrorBox": {
+                    return new ErrorBox(widgetTdl);
+                }
                 default: {
-                    const errorMsg = `Wrong widget type: ${widgetTdl.type} in WidgetCreator._createBaseWidgetObj()`;
+                    const errorMsg = `Unrecognized widget type in WidgetCreator._createBaseWidgetObj()`;
                     throw new Error(errorMsg);
                 }
             }
@@ -548,7 +570,7 @@ export class WidgetCreator {
      * @returns The registered mouse selection region.
      * @throws If cloning or construction fails.
      */
-    createMouseSElectionRegionWidget = (widgetTdl: type_MouseSelectionRegion_tdl, flush: boolean): MouseSelectionRegion => {
+    createMouseSelectionRegionWidget = (widgetTdl: type_MouseSelectionRegion_tdl, flush: boolean): MouseSelectionRegion => {
         const widgetsManager = this.getWidgetsManager();
         const widget = this._createMouseSelectionRegionWidgetObj(widgetTdl);
         widgetsManager.setMouseSelectionRegionWidget(widget);
@@ -612,18 +634,14 @@ export class WidgetCreator {
         if (groupSelection2.getWidgets().delete(widgetKey)) {
             widgetsManager.markForRedraw(groupSelection2.getWidgetKey());
         }
-        // (3) release its channels; skip any channel that is not open
-        const channelNames = widget.getChannelNames();
-        const channelsManager = widgetsManager.getRoot().getChannelsManager();
-        for (const channelName of channelNames) {
-            // notify the main process, and remove the widget key from this channel
-            channelsManager.getChannelCreator().destroyChannel(channelName, widgetKey);
-        }
+        // A utility widget can own channels beyond its declared channel names.
+        widget.clearSchedule();
+        widgetsManager.getRoot().getChannelsManager().destroyWidgetChannels(widgetKey);
 
         // (4) remove it
         widgetsManager.getBaseWidgets().delete(widgetKey);
         // (5) update the sidebar, then flush if asked
-        g_widgets1.updateSidebar(false);
+        this.getWidgetsManager().getWidgetsSidebar().updateSidebar(false);
         if (flush && g_flushWidgets !== undefined) {
             g_flushWidgets();
         }
@@ -661,11 +679,11 @@ export class WidgetCreator {
     //     mode, editable, external macros are all preserved
     reloadTdlFile = () => {
         // (1)
-        this.destroyAllTcaChannels();
+        this.getRoot().getChannelsManager().destroyAllChannels();
         // (2)
         const windowId = this.getRoot().getDisplayWindowClient().getWindowId();
         const tdlFileName = this.getTdlFileName();
-        const rendererWindowStatus = g_widgets1.isEditing() ? "editing" : "operating";
+        const rendererWindowStatus = this.getRoot().getWindowState().isEditing() ? "editing" : "operating";
         const editable = this.getEditable();
         const externalMacros = structuredClone(this.getRoot().getExternalMacros().getArr());
         const externalReplaceMacros = this.getRoot().getUseExternalMacros();
@@ -711,7 +729,7 @@ export class WidgetCreator {
                 options:
                 {
                     tdl: this.getRoot().getDisplayWindowClient().getDisplayWindowFile().generateTdl() as type_tdl,
-                    mode: this.isEditing() ? "editing" : "operating",
+                    mode: this.getRoot().getWindowState().isEditing() ? "editing" : "operating",
                     externalMacros: this.getRoot().getExternalMacros().getArr(),
                     windowId: this.getRoot().getDisplayWindowClient().getWindowId(),
                 }
@@ -724,30 +742,33 @@ export class WidgetCreator {
     // todo: under what condition we can group widgets
     groupSelectedWidgets = () => {
         const newGroupName = `group-${uuidv4()}`;
-        const groupSelection2 = this.getWidget2("GroupSelection2") as GroupSelection2;
+        const groupSelection2 = this.getWidgetsManager().getGroupSelection2Widget();
+        if (groupSelection2.getWidgets().size === 0) return;
         for (let widget of [...groupSelection2.getWidgets().values()]) {
             if (widget instanceof BaseWidget) {
                 widget.addToGroup(newGroupName);
             }
         }
-        // no need to flush
+        this.getRoot().getDisplayWindowClient().getActionHistory().registerAction();
     };
 
     // todo: under what condition we can ungroup widgets
     ungroupSelectedWidgets = () => {
-        const groupSelection2 = this.getWidget2("GroupSelection2") as GroupSelection2;
+        const groupSelection2 = this.getWidgetsManager().getGroupSelection2Widget();
+        let changed = false;
         for (let widget of [...groupSelection2.getWidgets().values()]) {
-            if (widget instanceof BaseWidget) {
+            if (widget instanceof BaseWidget && widget.isInGroup()) {
                 widget.removeFromGroup();
+                changed = true;
             }
         }
-        // no need to flush
+        if (changed) this.getRoot().getDisplayWindowClient().getActionHistory().registerAction();
     };
 
     copySelectedWidgets = async () => {
         const result: Record<string, any>[] = [];
-        for (let widgetKey of this.getSelectedWidgetKeys()) {
-            const widget = this.getWidget2(widgetKey);
+        for (let widgetKey of this.getWidgetsManager().getWidgetEditor().getSelectedWidgetKeys()) {
+            const widget = this.getWidgetsManager().getWidget(widgetKey, true);
             if (widget instanceof BaseWidget) {
                 const widgetTdl = widget.getTdlCopy(true);
                 result.push(widgetTdl);
@@ -767,17 +788,18 @@ export class WidgetCreator {
         // (1)
         await this.copySelectedWidgets();
         // (2)
-        this.addToForceUpdateWidgets("GroupSelection2");
-        this.removeSelectedWidgets(true);
+        this.getWidgetsManager().markForRedraw("GroupSelection2");
+        this.removeSelectedWidgets(doFlush);
     };
 
     removeSelectedWidgets = (doFlush: boolean) => {
-        const selectedWidgetKeys = this.getSelectedWidgetKeys();
+        const selectedWidgetKeys = this.getWidgetsManager().getWidgetEditor().getSelectedWidgetKeys();
+        if (selectedWidgetKeys.length === 0) return;
         for (let widgetKey of selectedWidgetKeys) {
-            this.removeWidget(widgetKey, true, false);
+            this.removeBaseWidget(widgetKey, false);
         }
-
-        g_widgets1.updateSidebar(false);
+        this.getRoot().getDisplayWindowClient().getActionHistory().registerAction();
+        this.getWidgetsManager().getWidgetsSidebar().updateSidebar(false);
 
         if (doFlush) {
             g_flushWidgets();
@@ -808,8 +830,9 @@ export class WidgetCreator {
     // (8) select the new widget, simple select
     // (9) calculate sidebar, flush widgets, together with GroupSelection2
     pasteSelectedWidgets = async (byMouse: boolean) => {
+        const originalSize = this.getWidgetsManager().getBaseWidgets().size;
         // (1)
-        this.deselectAllWidgets(false);
+        this.getWidgetsManager().deselectAllWidgets(false);
 
         // (2)
         try {
@@ -829,8 +852,8 @@ export class WidgetCreator {
                 widgetTdl.widgetKey = newWidgetKey;
                 // (5)
                 if (byMouse) {
-                    widgetTdl.style.left = widgetTdl.style.left - xmin + this.getContextMenuCursorPosition()[0];
-                    widgetTdl.style.top = widgetTdl.style.top - ymin + this.getContextMenuCursorPosition()[1];
+                    widgetTdl.style.left = widgetTdl.style.left - xmin + this.getRoot().getDisplayWindowClient().getContextMenu().getContextMenuCursorPosition()[0];
+                    widgetTdl.style.top = widgetTdl.style.top - ymin + this.getRoot().getDisplayWindowClient().getContextMenu().getContextMenuCursorPosition()[1];
                 } else {
                     widgetTdl.style.top = widgetTdl.style.top + 10;
                     widgetTdl.style.left = widgetTdl.style.left + 10;
@@ -838,7 +861,7 @@ export class WidgetCreator {
                 // (6)
                 widgetTdl["groupNames"] = [];
                 // (7)
-                const widget = this.createWidget(widgetTdl, false);
+                const widget = this.createBaseWidget(widgetTdl, false);
                 // (8)
                 if (widget instanceof BaseWidget) {
                     widget.createSidebar();
@@ -846,9 +869,9 @@ export class WidgetCreator {
                 }
             }
             // (9)
-            this.addToForceUpdateWidgets("GroupSelection2");
+            this.getWidgetsManager().markForRedraw("GroupSelection2");
             // (10)
-            g_widgets1.updateSidebar(false);
+            this.getWidgetsManager().getWidgetsSidebar().updateSidebar(false);
             g_flushWidgets();
         } catch (e) {
             Log.error(e);
@@ -858,14 +881,14 @@ export class WidgetCreator {
 
                 for (const clipboardItem of clipboardItems) {
                     for (const type of clipboardItem.types) {
-                        const widgetTdl = this.initWidgetTdl("Media", 0, 0, 100, 100);
+                        const widgetTdl = this.createBaseWidgetDefaultTdl("Media", 0, 0, 100, 100);
 
                         const blob = await clipboardItem.getType(type);
                         const dataType = blob.type;
-                        if (imageTypes.includes(dataType)) {
+                        if (imageTypes.includes(dataType) && widgetTdl.type === "Media") {
                             const base64Prefix = `data:${dataType};base64,`;
                             widgetTdl["text"]["fileName"] = `${base64Prefix}${GlobalMethods.arrayBufferToBase64(await blob.arrayBuffer())}`;
-                            const widget = this.createWidget(widgetTdl, true);
+                            const widget = this.createBaseWidget(widgetTdl, true);
                             if (widget instanceof BaseWidget) {
                                 widget.createSidebar();
                             }
@@ -874,6 +897,10 @@ export class WidgetCreator {
                 }
             } catch (e) {
                 Log.error(e);
+            }
+        } finally {
+            if (this.getWidgetsManager().getBaseWidgets().size !== originalSize) {
+                this.getRoot().getDisplayWindowClient().getActionHistory().registerAction();
             }
         }
     };

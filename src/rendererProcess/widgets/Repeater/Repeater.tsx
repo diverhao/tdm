@@ -6,9 +6,9 @@ import * as GlobalMethods from "../../../common/GlobalMethods";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { Canvas } from "../../helperWidgets/Canvas/Canvas";
-import { defaultRepeaterTdl, type_macro_tdl, type_macros_tdl, type_Repeater_tdl } from "../../../common/types/type_widget_tdl";
+import { type_base_widget_tdl, defaultRepeaterTdl, type_macro_tdl, type_macros_tdl, type_Repeater_tdl } from "../../../common/types/type_widget_tdl";
 import { v4 as uuidv4 } from "uuid";
-import { rendererWindowStatus } from "../../global/Widgets";
+import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { Macros } from "../../../common/Macros";
 
 export class Repeater extends BaseWidget {
@@ -47,7 +47,7 @@ export class Repeater extends BaseWidget {
 
         // do it once, bring this box to bottom
         React.useEffect(() => {
-            g_widgets1.moveWidgetsInZ([this.getWidgetKey()], "back", false);
+            g_widgets1.getWidgetEditor().moveWidgetsInZ([this.getWidgetKey()], "back", false);
         }, []);
 
         return (
@@ -200,7 +200,7 @@ export class Repeater extends BaseWidget {
             if (templateWidget instanceof BaseWidget) {
                 // (1)
                 this.getTemplateWidgets().push(templateWidget);
-                g_widgets1.getWidgets().delete(templateWidgetKey);
+                g_widgets1.getBaseWidgets().set(templateWidgetKey, undefined);
                 // get tdl copy for these template widgets
                 templateWidgetTdls.push(templateWidget.getTdlCopy(false));
             }
@@ -257,7 +257,7 @@ export class Repeater extends BaseWidget {
 
                         // replace macros in Label text 
                         if (widgetTdl["widgetKey"].startsWith("Label_")) {
-                            widgetTdl["text"]["text"] = BaseWidget.expandChannelName(widgetTdl["text"]["text"], macros, true);
+                            widgetTdl["text"]["text"] = BaseWidget.expandChannelName(widgetTdl["text"]["text"], macros);
                         }
 
                         // replace macros in rules
@@ -269,47 +269,50 @@ export class Repeater extends BaseWidget {
                         //     "propertyValue": 923
                         // }
                         for (const rule of widgetTdl["rules"]) {
-                            rule["boolExpression"] = BaseWidget.expandChannelName(rule["boolExpression"], macros, true);
-                            rule["propertyValue"] = BaseWidget.expandChannelName(rule["propertyValue"], macros, true);
+                            rule["boolExpression"] = BaseWidget.expandChannelName(rule["boolExpression"], macros);
+                            rule["propertyValue"] = BaseWidget.expandChannelName(rule["propertyValue"], macros);
                         }
 
                         // replace macros in Action Button
                         if (widgetTdl["widgetKey"].startsWith("ActionButton_")) {
 
-                            widgetTdl["text"]["text"] = BaseWidget.expandChannelName(widgetTdl["text"]["text"], macros, true);
+                            widgetTdl["text"]["text"] = BaseWidget.expandChannelName(widgetTdl["text"]["text"], macros);
 
                             for (const action of widgetTdl["actions"]) {
-                                action["label"] = BaseWidget.expandChannelName(action["label"], macros, true);
+                                action["label"] = BaseWidget.expandChannelName(action["label"], macros);
 
                                 if (action["type"] === "OpenDisplay") {
-                                    action["fileName"] = BaseWidget.expandChannelName(action["fileName"], macros, true);
+                                    action["fileName"] = BaseWidget.expandChannelName(action["fileName"], macros);
                                     const widgetMacro = this.getWidgetMacro(ii);
                                     action["externalMacros"] = Macros.fromMacros(widgetMacro, new Macros(action["externalMacros"])).getArr();
                                 } else if (action["type"] === "WritePV") {
-                                    action["channelName"] = BaseWidget.expandChannelName(action["channelName"], macros, true);
-                                    action["channelValue"] = BaseWidget.expandChannelName(action["channelValue"], macros, true);
+                                    action["channelName"] = BaseWidget.expandChannelName(action["channelName"], macros);
+                                    action["channelValue"] = BaseWidget.expandChannelName(action["channelValue"], macros);
                                 } else if (action["type"] === "ExecuteScript") {
-                                    action["fileName"] = BaseWidget.expandChannelName(action["fileName"], macros, true);
+                                    action["fileName"] = BaseWidget.expandChannelName(action["fileName"], macros);
                                 } else if (action["type"] === "ExecuteCommand") {
-                                    action["command"] = BaseWidget.expandChannelName(action["command"], macros, true);
+                                    action["command"] = BaseWidget.expandChannelName(action["command"], macros);
                                 } else if (action["type"] === "OpenWebPage") {
-                                    action["url"] = BaseWidget.expandChannelName(action["url"], macros, true);
+                                    action["url"] = BaseWidget.expandChannelName(action["url"], macros);
                                 }
                             }
                         }
 
                         for (let ii = 0; ii < widgetTdl["channelNames"].length; ii++) {
                             const channelName = widgetTdl["channelNames"][ii];
-                            const expandedChannelName = BaseWidget.expandChannelName(channelName, macros, true);
+                            const expandedChannelName = BaseWidget.expandChannelName(channelName, macros);
                             widgetTdl["channelNames"][ii] = expandedChannelName;
                         }
                     }
 
                     // (2)
-                    const widget = g_widgets1.createWidget(widgetTdl, false);
+                    const widget = g_widgets1.createBaseWidget(widgetTdl as type_base_widget_tdl, false);
                     if (widget instanceof BaseWidget) {
                         widget.setMacros(macros);
                         this.appendDynamicWidgetKey(newWidgetKey);
+                        // The mode controller took its widget snapshot before these rows existed.
+                        widget.jobsAsOperatingModeBegins();
+                        widget.setMode(rendererWindowState.operating, rendererWindowState.editing);
                     }
                 }
             }
@@ -323,11 +326,11 @@ export class Repeater extends BaseWidget {
      */
     restoreTemplateWidgets = () => {
         for (const templateWidget of this.getTemplateWidgets()) {
-            g_widgets1.getWidgets().set(templateWidget.getWidgetKey(), templateWidget);
+            g_widgets1.getBaseWidgets().set(templateWidget.getWidgetKey(), templateWidget);
             // run jobsAsEditingModeBegins() for the template widget
-            // the g_widgets1.setMode() cannot capture the newly added widget
-            const newMode = rendererWindowStatus.editing;
-            const oldMode = rendererWindowStatus.operating;
+            // the g_widgets1.getRoot().getWindowModeController().setMode() cannot capture the newly added widget
+            const newMode = rendererWindowState.editing;
+            const oldMode = rendererWindowState.operating;
             templateWidget.jobsAsEditingModeBegins();
             templateWidget.setMode(newMode, oldMode);
             g_widgets1.addToForceUpdateWidgets(templateWidget.getWidgetKey());
@@ -343,8 +346,9 @@ export class Repeater extends BaseWidget {
     removeDynamicWidgets = () => {
         // remove dynamic widgets
         for (const dynamicWidgetKey of this.getDynamicWidgetKeys()) {
-            g_widgets1.removeWidget(dynamicWidgetKey, true, false, true);
+            g_widgets1.removeBaseWidget(dynamicWidgetKey, false);
         }
+        this.clearDynamicWidgetKeys();
 
         g_widgets1.addToForceUpdateWidgets("GroupSelection2");
         g_flushWidgets();

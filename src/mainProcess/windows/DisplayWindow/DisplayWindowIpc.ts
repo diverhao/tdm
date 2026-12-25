@@ -1,7 +1,8 @@
 import { WebSocket } from "ws";
 import { Log } from "../../../common/Log";
 import { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
-import { DisplayWindowAgent } from "./DisplayWindowAgent";
+import { stringifyChannelData } from "../../../common/Epics";
+import type { DisplayWindowAgent } from "./DisplayWindowAgent";
 
 export class DisplayWindowIpc {
 
@@ -21,33 +22,26 @@ export class DisplayWindowIpc {
 
         const wsClient = ipcManager.getClients()[displayWindowAgent.getId()];
 
-        if (wsClient === undefined) {
-            Log.debug("Cannot find WebSocket IPC client for window", displayWindowAgent.getId());
-            return;
-        }
-
         try {
-            Log.debug("send from main process:", { processId: "0", windowId: displayWindowAgent.getId(), eventName: channel, data: arg });
-            if (typeof wsClient !== "string") {
-                const str = JSON.stringify({ processId: "0", windowId: displayWindowAgent.getId(), eventName: channel, data: arg });
-                wsClient.send(str);
+            if (wsClient !== undefined && typeof wsClient !== "string") {
+                const message = { processId: "0", windowId: displayWindowAgent.getId(), eventName: channel, data: arg };
+                // Only PVA samples need the 64-bit integer replacer.
+                wsClient.send(channel === "new-channel-data" || channel === "pva-get-result"
+                    ? stringifyChannelData(message) : JSON.stringify(message));
             }
 
-            if (channel === "new-channel-data") {
-                const webSocketMonitorClient = this.getWebSocketMonitorClient();
-                const webSocketMonitorData: Record<string, any> = {};
-                const dbrData = (arg as any)["newDbrData"];
-                if (dbrData === undefined) {
-                    return;
-                }
-                if (webSocketMonitorClient !== undefined) {
-                    for (const channelName of Object.keys(dbrData)) {
-                        if (this.getWebSocketMonitorChannelNames().includes(channelName)) {
-                            webSocketMonitorData[channelName] = { ...dbrData[channelName], channelName: channelName };
-                        }
-                    }
-                    if (Object.keys(webSocketMonitorData).length > 0) {
-                        webSocketMonitorClient.send(JSON.stringify({ command: "MONITOR", dbrDataObj: webSocketMonitorData }));
+            const script = this.getWebSocketMonitorClient();
+            if (channel === "new-channel-data" && script?.readyState === WebSocket.OPEN) {
+                const { newDbrData } = arg as IpcMainProcToDispWin["new-channel-data"];
+                const agents = displayWindowAgent.getWindowAgentsManager().getMainProcess().getChannelAgentsManager();
+                // Preserve the script's requested names and deliver every sample in order.
+                for (const channelName of this.getWebSocketMonitorChannelNames()) {
+                    const key = agents.normalizeName(channelName);
+                    if (!key) continue;
+                    for (const sample of newDbrData[key] ?? []) {
+                        const fields = typeof sample === "object" && !Array.isArray(sample) ? sample : { value: sample };
+                        const dbrDataObj = { [channelName]: { ...fields, channelName } };
+                        script.send(stringifyChannelData({ command: "MONITOR", dbrDataObj }));
                     }
                 }
             }
@@ -65,8 +59,11 @@ export class DisplayWindowIpc {
     removeWebSocketMonitorChannels = () => {
         const displayWindowAgent = this.getDisplayWindowAgent();
         for (const channelName of this.getWebSocketMonitorChannelNames()) {
-            displayWindowAgent.removeChannel(channelName);
+            const agents = displayWindowAgent.getWindowAgentsManager().getMainProcess().getChannelAgentsManager();
+            const key = agents.normalizeName(channelName);
+            if (key) displayWindowAgent.getDisplayWindowChannelsManager().removeChannel(key, "script");
         }
+        this.setWebSocketMonitorChannelNames([]);
     };
 
     // ------------------- setters and getters ------------------

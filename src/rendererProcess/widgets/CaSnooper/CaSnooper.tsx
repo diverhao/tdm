@@ -12,7 +12,7 @@ import { Log } from "../../../common/Log";
 import { DataViewer } from "../DataViewer/DataViewer";
 import { defaultCaSnooperTdl, type_CaSnooper_tdl } from "../../../common/types/type_widget_tdl";
 import { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
-import { EpicsDate } from "../../../common/EpicsTime";
+import { EpicsDate } from "../../../common/EpicsDate";
 
 export type type_CaProtoSearchData = {
     msSinceEpoch: number,
@@ -92,8 +92,7 @@ export class CaSnooper extends BaseWidget {
                     if (widget instanceof DataViewer) {
                         const channelName = widget.getChannelNames()[0];
                         if (channelName !== undefined) {
-                            const channel = g_widgets1.getTcaChannel(channelName);
-                            channel.put(displayWindowId, { value: lastSecondCount }, 1);
+                            void g_widgets1.getChannelsManager().put(channelName, lastSecondCount);
                         } else {
                             throw new Error("There is no channel name defined");
                         }
@@ -646,7 +645,7 @@ export class CaSnooper extends BaseWidget {
                         }
                     }}
                     onClick={() => {
-                        g_widgets1.openProbeWindow([], channelName.split(".")[0])
+                        g_widgets1.getUtilityWindows().openProbeWindow([], channelName.split(".")[0])
                     }}
                 >
                     {channelName}

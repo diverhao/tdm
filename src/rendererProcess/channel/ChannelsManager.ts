@@ -1,20 +1,22 @@
 import { CaChannel } from "./CaChannel";
-import { LocChannel } from "./LocChannel";
 import { GlbChannel } from "./GlbChannel";
+import { LocChannel } from "./LocChannel";
 import { PvaChannel } from "./PvaChannel";
-import { ChannelProtocol, type_global_channel_data, type_local_channel_data, type_LocalChannel_data } from "../../common/Epics";
-import { Root } from "../helperWidgets/Root/Root";
+import {
+    channelPrefixes, ChannelProtocol, ChannelSeverity, getChannelProtocol, isIaValue,
+    normalizeChannelName, stringifyChannelData, stripIaDeclaration, type_IaValue, type_pva_value,
+} from "../../common/Epics";
+import type { Root } from "../helperWidgets/Root/Root";
+import type { IpcManagerOnDisplayWindow } from "../windows/DisplayWindow/IpcManagerOnDisplayWindow";
+import { ChannelState } from "../global/GlobalVariables";
 import { ChannelPropertyGetters } from "./ChannelPropertyGetters";
 import { ChannelCreator } from "./ChannelCreator";
+import { IO_TYPE, ReadWriteIos } from "./ReadWriteIos";
 import { Log } from "../../common/Log";
-import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
-import { type_dbrData } from "epics-tca";
 
-/**
- * Part of g_widgets1
- * 
- * a channel must affliate to a widget
- */
+export type RendererChannel = CaChannel | PvaChannel | LocChannel | GlbChannel;
+
+/** Per-display registry shared by widgets, rules, and utility windows. */
 export class ChannelsManager {
     /**
      * All channels in this display window, one object per channel.
@@ -25,7 +27,9 @@ export class ChannelsManager {
      *
      * Access it through {@link getChannels} or {@link getChannel}.
      */
-    private _channels: Map<string, CaChannel | PvaChannel | LocChannel | GlbChannel> = new Map();
+    private readonly _channels = new Map<string, RendererChannel>();
+    private readonly _ios = ReadWriteIos.getInstance();
+    private readonly _connecting = new Set<RendererChannel>();
 
 
     private readonly _root: Root;
@@ -439,7 +443,7 @@ export class ChannelsManager {
     };
 
     /**
-     * Return the underlying value of a local or global channel without display formatting.
+     * Return the raw channel value without display formatting.
      *
      * @see ChannelPropertyGetters.getValue
      */
@@ -479,32 +483,195 @@ export class ChannelsManager {
      * @param channelName macro-expanded, trimmed channel name
      * @returns the channel's protocol; never `undefined`
      */
-    getProtocol = (channelName: string) => {
+    getProtocol = (name: string) => getChannelProtocol(name, this.defaultProtocol(name));
 
-        channelName = channelName.trimEnd().trimStart();
+    private defaultProtocol(name: string) {
+        if (/^(ca|pva|loc|glb):\/\//.test(name.trim())) return undefined;
+        return this.getRoot().getDisplayWindowClient().getProfileEntry("EPICS Custom Environment", "Default Protocol");
+    }
 
-        if (channelName.startsWith("ca://")) {
-            return ChannelProtocol.CA;
-        } else if (channelName.startsWith("pva://")) {
-            return ChannelProtocol.PVA;
-        } else if (channelName.startsWith("glb://")) {
-            return ChannelProtocol.GLB;
-        } else if (channelName.startsWith("loc://")) {
-            return ChannelProtocol.LOC;
-        } else {
-            const displayWindowClient = this.getRoot().getDisplayWindowClient();
-            const defaultProtocol = displayWindowClient.getProfileEntry("EPICS Custom Environment", "Default Protocol");
-            if (defaultProtocol === "CA") {
-                return ChannelProtocol.CA;
-            } else if (defaultProtocol === "PVA") {
-                return ChannelProtocol.PVA;
-            } else {
-                // fallback to CA
-                return ChannelProtocol.CA;
-            }
+    expandName(name: string) {
+        if (!name.includes("$")) return name.trim();
+        const canvas = this.getRoot().getWidgetsManager().getCanvasWidget();
+        return canvas.getAllMacros().apply(name).trim();
+    }
+
+    /** CA severity and internal .PROC are views of a base PV. */
+    keyFor(name: string) {
+        if (!name) return undefined;
+        if (this._channels.has(name)) return name;
+        const expanded = this.expandName(name);
+        const key = normalizeChannelName(expanded, this.defaultProtocol(expanded));
+        if (key?.startsWith("ca://") && key.endsWith(".SEVR")) return key.slice(0, -5);
+        if ((key?.startsWith("loc://") || key?.startsWith("glb://")) && key.endsWith(".PROC")) return key.slice(0, -5);
+        return key;
+    }
+
+    private keyOf(channel: RendererChannel) {
+        return channelPrefixes[channel.protocol] + channel.getChannelName();
+    }
+
+    /** .SEVR shares the underlying CA monitor but is a read-only view of its alarm. */
+    isSeverityView(name: string, channel: RendererChannel) {
+        return channel instanceof CaChannel && this.expandName(name).endsWith(".SEVR");
+    }
+
+    /** Resolve a widget name, which may omit its protocol or include an initializer. */
+    findChannel(name: string) {
+        if (!name) return undefined;
+        const key = this.keyFor(name);
+        return key ? this.getChannel(key) : undefined;
+    }
+
+    getIpc = () => this.getRoot().getDisplayWindowClient().getIpcManager();
+
+    async request<T>(channel: RendererChannel, type: IO_TYPE, timeout: number,
+        send: (ipc: IpcManagerOnDisplayWindow, ioId: number) => void): Promise<T | undefined> {
+        if (this.getChannel(this.keyOf(channel)) !== channel) return undefined;
+        const id = this._ios.addIo(channel, type, timeout);
+        const pending = this._ios.getIoPromise<T>(id);
+        try {
+            send(this.getIpc(), id);
+            return await pending;
+        } catch (error) {
+            this._ios.rejectIo(id, String(error));
+            return undefined;
         }
     }
 
+    /** Return only the exact owner of a pending operation, even after a TDL reload. */
+    channelForReply(name: string, id?: number) {
+        const channel = this.getChannel(name);
+        if (channel && (id === undefined || this._ios.belongsTo(id, channel))) return channel;
+        return undefined;
+    }
+
+    finishRequest(id: number | undefined, result: unknown) {
+        if (id !== undefined) this._ios.resolveIo(id, result);
+    }
+
+    /** Return true precisely once, when the last widget releases this channel. */
+    release(channel: RendererChannel, widgetKey: string): boolean {
+        const key = this.keyOf(channel);
+        if (this.getChannel(key) !== channel || !channel.getWidgetKeys().delete(widgetKey)) return false;
+        if (channel.getWidgetKeys().size !== 0) return false;
+        this._channels.delete(key);
+        this._connecting.delete(channel);
+        this._ios.rejectChannelIos(channel);
+        channel.setState(ChannelState.NOT_CONNECTED);
+        return true;
+    }
+
+    destroyAllChannels() {
+        for (const channel of this._channels.values()) {
+            for (const key of channel.getWidgetKeys()) channel.destroy(key);
+        }
+    }
+
+    destroyWidgetChannels(widgetKey: string) {
+        for (const channel of this._channels.values()) channel.destroy(widgetKey);
+    }
+
+    /** Start monitoring after this particular channel has received its metadata. */
+    connectChannel(name: string, widgetKey: string) {
+        const channel = this.createChannel(name, widgetKey);
+        if (channel) void this.startMonitor(channel);
+        return channel;
+    }
+
+    private async startMonitor(channel: RendererChannel) {
+        if (this._connecting.has(channel)) return;
+        this._connecting.add(channel);
+        if (await channel.getMeta() && this.getChannel(this.keyOf(channel)) === channel) {
+            channel.monitor();
+        } else {
+            this._connecting.delete(channel);
+        }
+    }
+
+    /** Register declarations before references, even if a reference occurs first in the TDL. */
+    connectAllChannels(widgetKeys?: Iterable<string>) {
+        const widgets = this.getRoot().getWidgetsManager();
+        const entries: [string, string][] = [];
+        for (const key of widgetKeys ?? widgets.getBaseWidgets().keys()) {
+            const widget = widgets.getBaseWidget(key);
+            if (!widget) continue;
+            for (const raw of widget.getChannelNamesLevel3()) {
+                const name = this.expandName(raw);
+                if (name !== stripIaDeclaration(name)) {
+                    this.createChannel(name, key);
+                }
+                entries.push([name, key]);
+            }
+        }
+        for (const [name, key] of entries) this.connectChannel(name, key);
+    }
+
+    /** Map a PVA value to the scalar/array types supported by ordinary display widgets. */
+    getWidgetValue(name: string, raw = false): type_IaValue | undefined {
+        if (this.getRoot().getWindowState().isEditing()) return name;
+        const channel = this.findChannel(name);
+        if (!channel?.isConnected()) return undefined;
+        if (this.isSeverityView(name, channel)) return channel.getSeverity();
+        const value = channel.getValueForDisplay(raw);
+        if (value === undefined || isIaValue(value)) return value;
+        if (typeof value === "boolean") return Number(value);
+        if (typeof value === "bigint") return value.toString();
+        if (Array.isArray(value)) return value.map(String);
+        return stringifyChannelData(value);
+    }
+
+    getWidgetSeverity(name: string): ChannelSeverity {
+        if (this.getRoot().getWindowState().isEditing()) return ChannelSeverity.NO_ALARM;
+        const channel = this.findChannel(name);
+        if (!channel?.isConnected()) return ChannelSeverity.NOT_CONNECTED;
+        const severity = channel.getSeverity();
+        return severity > 3 ? ChannelSeverity.INVALID : Number(severity);
+    }
+
+    /** One-shot requests use a separate owner so they cannot remove an existing monitor. */
+    async readChannel(name: string, widgetKey: string, timeout = 1) {
+        const owner = widgetKey + ":read:" + this.nextRead++;
+        const channel = this.createChannel(name, owner);
+        if (!channel) return undefined;
+        try {
+            if (channel instanceof CaChannel && this.isSeverityView(name, channel)) {
+                return (await channel.get(timeout))?.severity;
+            }
+            let sample = await channel.get(timeout);
+            if (channel instanceof PvaChannel && sample !== undefined) {
+                // A GET returns data rooted at the PV, even for a field request.
+                sample = channel.getPvaFieldData("", sample);
+            }
+            if (sample !== null && typeof sample === "object" && "value" in sample) return sample.value;
+            return sample;
+        } finally {
+            channel.destroy(owner);
+        }
+    }
+    private nextRead = 0;
+
+    /** Resolve the native type before parsing terminal input and wait for the write acknowledgement. */
+    async writeAndReadChannel(name: string, input: string, widgetKey: string, timeout = 1) {
+        const owner = widgetKey + ":write:" + this.nextRead++;
+        const channel = this.createChannel(name, owner);
+        if (!channel) return undefined;
+        try {
+            if (!await channel.getMeta(timeout) || !await this.put(name, input)) return undefined;
+            if (await channel.get(timeout) === undefined) return undefined;
+            return channel.getValue();
+        } finally {
+            channel.destroy(owner);
+        }
+    }
+
+
+    put(name: string, value: type_IaValue) {
+        const channel = this.findChannel(name);
+        if (!channel || this.isSeverityView(name, channel) || !this.getRoot().getDisplayWindowClient().allowPut()) return Promise.resolve(false);
+        if (channel instanceof LocChannel || channel instanceof GlbChannel) return channel.put(value, this.expandName(name).endsWith(".PROC"));
+        return channel.put(String(value));
+    }
 
     /**
      * Get all channels in this display window.
@@ -522,7 +689,7 @@ export class ChannelsManager {
      *
      * @returns map from normalized channel name to channel object
      */
-    getChannels = (): Map<string, CaChannel | PvaChannel | LocChannel | GlbChannel> => {
+    getChannels = (): Map<string, RendererChannel> => {
         return this._channels;
     }
 
@@ -536,7 +703,7 @@ export class ChannelsManager {
      * @param channelName normalized channel name
      * @returns the channel, or `undefined` if there is no such channel
      */
-    getChannel = (channelName: string): CaChannel | PvaChannel | LocChannel | GlbChannel | undefined => {
+    getChannel = (channelName: string): RendererChannel | undefined => {
         return this.getChannels().get(channelName);
     }
     // --------------------------
@@ -560,8 +727,8 @@ export class ChannelsManager {
      * @param widgetKey key of the widget whose channel names to copy
      */
     copyWidgetChannelNames = async (widgetKey: string) => {
-        const widget = this.getRoot().getWidgetsManager().getWidget(widgetKey, true);
-        if (widget instanceof BaseWidget) {
+        const widget = this.getRoot().getWidgetsManager().getBaseWidget(widgetKey);
+        if (widget) {
             const channelNames = widget.getChannelNames();
             try {
                 await navigator.clipboard.writeText(JSON.stringify(channelNames, null, 4));
@@ -600,53 +767,57 @@ export class ChannelsManager {
             return;
         }
 
-        const widget = this.getRoot().getWidgetsManager().getWidget(widgetKey, true);
-        if (widget instanceof BaseWidget) {
+        const widget = this.getRoot().getWidgetsManager().getBaseWidget(widgetKey);
+        if (widget) {
             const channelNames = widget.getChannelNames();
-            const result: Record<string, type_dbrData | type_local_channel_data | type_global_channel_data | { value: undefined }> = {};
-            for (let channelName of channelNames) {
-                // find channel, then find value
-                const channel = this.getChannel(channelName);
-                if (channel !== undefined) {
-                    let value = channel.getValue();
-                    if (value !== undefined) {
-                        result[channelName] = value;
-                    }
-                }
-            }
-            try {
-                await navigator.clipboard.writeText(JSON.stringify(result, null, 4));
-            } catch (e) {
-                Log.error("Failed to copy channel values of widget", widgetKey, "to clipboard:", e);
-            }
+            await this.copyValues(channelNames);
         } else {
             Log.error("Failed to copy channel values: no base widget with key", widgetKey);
         }
     };
 
-    copyAllChannelValues = async () => {
-        const result: Record<string, type_dbrData | type_LocalChannel_data> = {};
-        for (let channelName of Object.keys(this.getTcaChannels())) {
-            try {
-                const tcaChannel = this.getTcaChannel(channelName);
-                result[channelName] = tcaChannel.getDbrData();
-            } catch (e) {
-                result[channelName] = { value: undefined };
-            }
+    /** Copy data for the PV table without adding UI fields to a live channel cache. */
+    getSnapshot(name: string) {
+        const channel = this.findChannel(name);
+        if (!channel?.isConnected()) return undefined;
+        if (channel instanceof CaChannel) {
+            const data = { ...channel.getDbrData() };
+            if (this.isSeverityView(name, channel)) data.value = channel.getSeverity();
+            return data;
+        }
+        if (channel instanceof PvaChannel) {
+            const data = channel.getPvaFieldData();
+            return data && typeof data === "object" && !Array.isArray(data) ? { ...data } : { value: data };
+        }
+        const ms = channel.getTimeStamp().getEpicsTimeMs();
+        return {
+            value: channel.getValue(), enumChoices: channel.getEnumChoices(),
+            secondsSinceEpoch: Math.floor(ms / 1000), nanoSeconds: (ms % 1000) * 1e6,
+        };
+    }
+
+    private async copyValues(names: Iterable<string>) {
+        const result: Record<string, type_pva_value> = {};
+        for (const name of names) {
+            const channel = this.findChannel(name);
+            if (!channel?.isConnected()) continue;
+            const value = this.isSeverityView(name, channel) ? channel.getSeverity() : channel.getValue();
+            if (value !== undefined) result[name] = value;
         }
         try {
-            await navigator.clipboard.writeText(JSON.stringify(result, null, 4));
-        } catch (e) {
-            Log.error(e);
+            await navigator.clipboard.writeText(stringifyChannelData(result, 4));
+        } catch (error) {
+            Log.error("Failed to copy channel values", error);
         }
-    };
+    }
+
+    copyAllChannelValues = () => this.copyValues(this.getChannels().keys());
 
     copyAllChannelNames = async () => {
         try {
-            await navigator.clipboard.writeText(JSON.stringify(Object.keys(this.getTcaChannels()), null, 4));
-        } catch (e) {
-            Log.error(e);
+            await navigator.clipboard.writeText(JSON.stringify([...this.getChannels().keys()], null, 4));
+        } catch (error) {
+            Log.error("Failed to copy channel names", error);
         }
     };
 }
-

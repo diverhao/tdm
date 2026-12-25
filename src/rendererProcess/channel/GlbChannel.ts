@@ -1,99 +1,125 @@
-import { parseIaChannelName, type_IaValue, verifyChannelName } from "../../common/Epics";
-import { EpicsDate } from "../../common/EpicsTime";
+import { CA_ALARM_SEVRITY, CA_ALARM_STATUS, Channel_ACCESS_RIGHTS, ChannelProtocol } from "../../common/Epics";
+import type { type_IaValue, type_global_channel_data } from "../../common/Epics";
+import { EpicsDate } from "../../common/EpicsDate";
 import type { type_iaChannelInfo } from "../../common/GlobalVariables";
 import { Log } from "../../common/Log";
-import { ChannelState, g_widgets1 } from "../global/GlobalVariables";
+import { ChannelState } from "../global/GlobalVariables";
 import type { ChannelsManager } from "./ChannelsManager";
-import { IaChannel } from "./IaChannel";
+import { parseInternalInput } from "./parseInternalInput";
+import { IO_TYPE } from "./ReadWriteIos";
 
+/** An internal variable shared by displays in the same main process. */
+export class GlbChannel {
+    readonly protocol = ChannelProtocol.GLB;
+    private readonly name: string;
+    private readonly widgetKeys = new Set<string>();
+    private value: type_IaValue;
+    private enumChoices: string[];
+    private timeStamp = EpicsDate.fromEpicsTimeMs(0);
+    private state = ChannelState.NOT_CONNECTED;
 
-/**
- * Global channel class.
- *
- * A global channel (`glb://`) is shared by all display windows in this TDM
- * instance. Unlike a local channel (`loc://`), its name is not tied to a window,
- * so every window that uses the same name sees the same value.
- */
-export class GlbChannel extends IaChannel {
-
-    constructor(channelInfo: type_iaChannelInfo, widgetKey: string, channelsManager: ChannelsManager) {
-        super(channelInfo, widgetKey, channelsManager);
+    constructor(info: type_iaChannelInfo, widgetKey: string, private readonly manager: ChannelsManager) {
+        this.name = info.channelName;
+        this.enumChoices = info.enumChoices;
+        this.value = info.value;
+        this.widgetKeys.add(widgetKey);
     }
 
-    // --------------------- GET, PUT, MONITOR ---------------------------------
+    getMeta(timeout = 0) {
+        return this.manager.request<boolean>(this, IO_TYPE.READ, timeout, (ipc, ioId) => {
+            ipc.sendFromRendererProcess("global-channel-get-meta", {
+                channelName: this.name, ioId, initialValue: this.value, enumChoices: this.enumChoices,
+            });
+        });
+    }
 
-    /**
-     * Ask the main process for this channel's current value, enum choices and timestamp.
-     *
-     * This should be the first operation on the channel. The main process creates
-     * the global channel if it does not exist yet, then replies with the result,
-     * which is handled by {@link handleGetResult}.
-     * For global channels there is no separate metadata, so this returns the same
-     * data as a GET.
-     *
-     * Fire-and-forget: returns immediately without waiting for the reply. If the
-     * channel cannot be created, no reply is sent.
-     */
-    getMeta = () => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const ipcManager = displayWindowClient.getIpcManager();
+    get(timeout = 1) {
+        return this.manager.request<type_global_channel_data>(this, IO_TYPE.READ, timeout, (ipc, ioId) => {
+            ipc.sendFromRendererProcess("global-channel-get", { channelName: this.name, ioId });
+        });
+    }
 
-        ipcManager.sendFromRendererProcess("global-channel-get-meta",
-            {
-                channelName: this.getChannelName(),
-            }
-        );
-    };
-
-    /**
-     * Ask the main process for this channel's current value, enum choices and timestamp.
-     *
-     * The main process replies with the result, which is handled by
-     * {@link handleGetResult}.
-     *
-     * Fire-and-forget: returns immediately without waiting for the reply. If the
-     * channel cannot be created, no reply is sent.
-     */
-    get = (): void => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const ipcManager = displayWindowClient.getIpcManager();
-
-        ipcManager.sendFromRendererProcess("global-channel-get",
-            {
-                channelName: this.getChannelName(),
-            }
-        )
-    };
-
-    put = async (value: type_IaValue) => {
-        let channelName = this.getChannelName();
-        g_widgets1
-            .getRoot()
-            .getDisplayWindowClient()
-            .getIpcManager()
-            .sendFromRendererProcess("global-channel-put",
-                {
-                    channelName: channelName,
-                    value: value,
-                }
-            )
-    };
-
-    // ------------- lifecycle ----------------
-
-    destroy = (widgetKey: string) => {
-        // unbind the widget
-        this.getWidgetKeys().delete(widgetKey);
-
-        // Fully release the channel after its final widget unbound.
-        if (this.getWidgetKeys().size === 0) {
-            this.setState(ChannelState.NOT_CONNECTED);
-            g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("destroy-global-channel",
-                {
-                    channelName: this.getChannelName()
-                }
-            );
+    async put(input: type_IaValue, process = false): Promise<boolean> {
+        try {
+            const value = !process && typeof input === "string" ? this.parseInput(input) : input;
+            return await this.manager.request<boolean>(this, IO_TYPE.WRITE, 1, (ipc, ioId) => {
+                ipc.sendFromRendererProcess("global-channel-put", { channelName: this.name, ioId, value, process });
+            }) ?? false;
+        } catch (error) {
+            Log.error(error);
+            return false;
         }
-    };
+    }
 
+    monitor() {
+        this.manager.getIpc().sendFromRendererProcess("global-channel-monitor", { channelName: this.name });
+    }
+
+    destroy(widgetKey: string) {
+        if (this.manager.release(this, widgetKey)) {
+            this.manager.getIpc().sendFromRendererProcess("destroy-global-channel", { channelName: this.name });
+        }
+    }
+
+    handleGetResult(secondsSinceEpoch: number, nanoSeconds: number, enumChoices: string[], value: type_IaValue) {
+        this.timeStamp = EpicsDate.fromEpicsTimeMs(secondsSinceEpoch * 1000 + nanoSeconds / 1000000);
+        this.enumChoices = enumChoices;
+        this.value = value;
+        this.state = ChannelState.CONNECTED;
+    }
+
+    handleMonitorResult = this.handleGetResult;
+
+    parseInput(text: string) {
+        return parseInternalInput(text, this.value, this.enumChoices);
+    }
+
+    getValueForDisplay(raw = false): type_IaValue {
+        if (!this.isConnected()) return this.name;
+        if (!raw && typeof this.value === "number") return this.enumChoices[this.value] ?? this.value;
+        return this.value;
+    }
+
+    getAccessRight(): Channel_ACCESS_RIGHTS {
+        const root = this.manager.getRoot();
+        if (root.getWindowState().isEditing()) return Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
+        return root.getDisplayWindowClient().allowPut() ? Channel_ACCESS_RIGHTS.READ_WRITE : Channel_ACCESS_RIGHTS.READ_ONLY;
+    }
+
+    getDisplayWindowId() { return this.manager.getRoot().getDisplayWindowClient().getWindowId(); }
+    getChannelsManager() { return this.manager; }
+    getChannelName() { return this.name; }
+    getEnumChoices() { return this.enumChoices; }
+    setEnumChoices(choices: string[]) { this.enumChoices = choices; }
+    getValue() { return this.value; }
+    setValue(value: type_IaValue) { this.value = value; }
+    getTimeStamp() { return this.timeStamp; }
+    setTimeStamp(stamp: EpicsDate) { this.timeStamp = stamp; }
+    getState() { return this.state; }
+    setState(state: ChannelState) { this.state = state; }
+    isConnected() { return this.state === ChannelState.CONNECTED; }
+    isEnumType() { return this.enumChoices.length > 0; }
+    getNumerOfStringsUsed() { return this.manager.getRoot().getWindowState().isEditing() ? 0 : this.enumChoices.length; }
+    getAccessRightStr() { return Channel_ACCESS_RIGHTS[this.getAccessRight()]; }
+
+    addWidgetKey(key: string) { this.widgetKeys.add(key); }
+    removeWidgetKey(key: string) { this.widgetKeys.delete(key); }
+    emptyWidgetKeys() { this.widgetKeys.clear(); }
+    getWidgetKeys() { return this.widgetKeys; }
+
+    getSeverity() { return CA_ALARM_SEVRITY.NO_ALARM; }
+    getSeverityStr() { return CA_ALARM_SEVRITY[this.getSeverity()]; }
+    getStatus() { return CA_ALARM_STATUS.NO_ALARM; }
+    getStatusStr() { return CA_ALARM_STATUS[this.getStatus()]; }
+    getServerAddr() { return ""; }
+    getUnit() { return ""; }
+    getPrecision() { return undefined; }
+    getUpperDisplayLimit() { return undefined; }
+    getLowerDisplayLimit() { return undefined; }
+    getUpperWarningLimit() { return undefined; }
+    getLowerWarningLimit() { return undefined; }
+    getUpperCtrlLimit() { return undefined; }
+    getLowerCtrlLimit() { return undefined; }
+    getUpperAlarmLimit() { return undefined; }
+    getLowerAlarmLimit() { return undefined; }
 }

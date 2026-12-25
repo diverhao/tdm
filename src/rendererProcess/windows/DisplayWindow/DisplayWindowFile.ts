@@ -2,7 +2,7 @@ import { Terminal } from "@xterm/xterm";
 import { type_tdl } from "../../../common/GlobalVariables";
 import { Log } from "../../../common/Log";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { rendererWindowStatus } from "../../global/Widgets";
+import { rendererWindowState } from "./WindowState";
 import { Root } from "../../helperWidgets/Root/Root";
 import { DataViewer } from "../../widgets/DataViewer/DataViewer";
 import { FileConverter } from "../../widgets/FileConverter/FileConverter";
@@ -21,11 +21,10 @@ import { Talhk } from "../../widgets/Talhk/Talhk";
 import { Casw } from "../../widgets/Casw/Casw";
 import { PvMonitor } from "../../widgets/PvMonitor/PvMonitor";
 import { Probe } from "../../widgets/Probe/Probe";
-import { BaseWidget } from "../../widgets/BaseWidget/BaseWidget";
 import { toBlob } from "dom-to-image-more";
 import { isDataUri, isRemotePath } from "../../../common/GlobalMethods";
 import path from "path";
-import { EpicsDate } from "../../../common/EpicsTime";
+import { EpicsDate } from "../../../common/EpicsDate";
 import { Macros } from "../../../common/Macros";
 import { type_macros_tdl } from "../../../common/types/type_widget_tdl";
 
@@ -44,12 +43,11 @@ export class DisplayWindowFile {
      *
      * (2) create the Root object for this display window, g_widgets1 is also created with all widgets defined in the tdl <br>
      *
-     * (3) render the page with Root._Element, with initialMode mode (g_widgets1._rendererWindowStatus's initial value)
+     * (3) render the page with Root._Element, with initialMode mode (g_widgets1._rendererWindowState's initial value)
      *     but the channels are not created yet <br>
      *
-     * (4) set mode to the initialMode ("editing" | "operating"), the TCA channels do not need to be destroyed, they should have been
-     *     take care of in previous step, i.e. in the load-tdl-file event sent from renderer process to main process.
-     *     if necessary, the channels are created at this step <br>
+     * (4) set the initial mode and connect this display's channels if operating.
+     *     Creating the new Root already released the previous display's resources. <br>
      *
      * (5) set window title. If the "window name" is empty, switch to "file name"<br>
      *
@@ -68,11 +66,11 @@ export class DisplayWindowFile {
         Log.info("new tdl ", newTdl, utilityType, editable)
         this.getDisplayWindowClient().setTdlFileName(tdlFileName);
         // (1)
-        let initialMode: rendererWindowStatus.editing | rendererWindowStatus.operating = rendererWindowStatus.editing;
+        let initialMode: rendererWindowState.editing | rendererWindowState.operating = rendererWindowState.editing;
         if (initialModeStr === "editing") {
-            initialMode = rendererWindowStatus.editing;
+            initialMode = rendererWindowState.editing;
         } else {
-            initialMode = rendererWindowStatus.operating;
+            initialMode = rendererWindowState.operating;
         }
 
         if (
@@ -97,7 +95,7 @@ export class DisplayWindowFile {
         ) {
             if (utilityOptions !== undefined) {
                 this._appendUtilityWidgetTdl(newTdl, utilityType, utilityOptions);
-                initialMode = rendererWindowStatus.operating;
+                initialMode = rendererWindowState.operating;
             }
         }
         // (2)
@@ -106,12 +104,12 @@ export class DisplayWindowFile {
         // (3)
         this.getDisplayWindowClient().getRoot().render(rootElement.getElement());
         // (4)
-        g_widgets1.setMode(initialMode, true, false);
+        rootElement.getWindowModeController().setMode(initialMode, true, false);
         // (5)
         this.getDisplayWindowClient().setWindowTitleType("window-name");
         this.getDisplayWindowClient().updateWindowTitle();
-        const canvasTdl = newTdl["Canvas"];
-        if (canvasTdl["windowName"].trim() === "") {
+        const canvas = rootElement.getWidgetsManager().getCanvasWidget();
+        if (canvas.getWindowName().trim() === "") {
             this.getDisplayWindowClient().setWindowTitleType("file-name");
             this.getDisplayWindowClient().updateWindowTitle();
         }
@@ -131,14 +129,14 @@ export class DisplayWindowFile {
         if (oldTdl === undefined) {
             return;
         }
-        const mode = rendererWindowStatus.editing;
+        const mode = rendererWindowState.editing;
         const editable = g_widgets1.getRoot().getEditable();
         const externalMacros = g_widgets1.getRoot().getExternalMacros();
         const useExternalMacros = g_widgets1.getRoot().getUseExternalMacros();
         const rootElement = new Root(oldTdl, this.getDisplayWindowClient(), mode, editable, externalMacros, useExternalMacros);
         this.getDisplayWindowClient().getRoot().render(rootElement.getElement());
         // the window is resized to fit the Canvas size
-        g_widgets1.setMode(rendererWindowStatus.editing, true, false);
+        rootElement.getWindowModeController().setMode(rendererWindowState.editing, true, false);
         // window title, anyway
         if (this.getDisplayWindowClient().getWindowTitleType() === "window-name") {
             this.getDisplayWindowClient().updateWindowTitle();
@@ -153,13 +151,13 @@ export class DisplayWindowFile {
         if (nextTdl === undefined) {
             return;
         }
-        const mode = rendererWindowStatus.editing;
+        const mode = rendererWindowState.editing;
         const editable = g_widgets1.getRoot().getEditable();
         const externalMacros = g_widgets1.getRoot().getExternalMacros();
         const useExternalMacros = g_widgets1.getRoot().getUseExternalMacros();
         const rootElement = new Root(nextTdl, this.getDisplayWindowClient(), mode, editable, externalMacros, useExternalMacros);
         this.getDisplayWindowClient().getRoot().render(rootElement.getElement());
-        g_widgets1.setMode(rendererWindowStatus.editing, true, false);
+        rootElement.getWindowModeController().setMode(rendererWindowState.editing, true, false);
         if (this.getDisplayWindowClient().getWindowTitleType() === "window-name") {
             this.getDisplayWindowClient().updateWindowTitle();
         }
@@ -404,15 +402,8 @@ export class DisplayWindowFile {
     generateTdl = (): Record<string, any> => {
         let result: Record<string, any> = {};
         try {
-            const specialWidgetKeys = ["GroupSelection2", "MouseSelectionRegion"];
-            for (let [widgetKey, widget] of g_widgets1.getWidgets2()) {
-                if (!specialWidgetKeys.includes(widgetKey)) {
-                    if ((widget instanceof BaseWidget) && widget.getEmbeddedDisplayWidgetKey() !== "") {
-                        // only if it is not a child of an EmbeddedDisplay
-                        continue;
-                    }
-                    result[widgetKey] = widget.getTdlCopy(false);
-                }
+            for (const [widgetKey, widget] of g_widgets1.getWidgetsForSave()) {
+                result[widgetKey] = widget.getTdlCopy(false);
             }
         } catch (e) {
             Log.error(e);
@@ -726,8 +717,8 @@ export class DisplayWindowFile {
     /**
      * Pop up file selector.
      */
-    manualOpenTdl = (status: rendererWindowStatus) => {
-        const statusStr = rendererWindowStatus[status];
+    manualOpenTdl = (status: rendererWindowState) => {
+        const statusStr = rendererWindowState[status];
         // this.getDisplayWindowClient().getIpcManager().sendFromRendererProcess("open-tdl-file", undefined, statusStr, false, [], false);
         // this.getDisplayWindowClient().getIpcManager().sendFromRendererProcess("open-tdl-file", {
         //     // tdlFileNames?: string[];

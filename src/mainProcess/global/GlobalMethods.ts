@@ -40,14 +40,11 @@ export const generateAboutInfo = (): type_about_info => {
     const nodeVersion = [process.versions.node];
     const v8Version = [process.versions.v8];
 
-    // Path to your app's package.json inside resources
     let buildDate = "N/A";
     try {
-        const pkgPath = path.join(app.getAppPath(), "package.json");
-        const pkg = JSON.parse(readFileSync(pkgPath, "utf8"));
-        buildDate = pkg.buildDate ? pkg.buildDate : "N/A";
+        buildDate = readFileSync(path.join(app.getAppPath(), "dist", "build-date.txt"), "utf8").trim();
     } catch (e) {
-        Log.error("Failed to read package.json to get build date.");
+        Log.error("Failed to read build date.");
     }
 
     return {

@@ -7,13 +7,12 @@ import { EmbeddedDisplaySidebar } from "./EmbeddedDisplaySidebar";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { Canvas } from "../../helperWidgets/Canvas/Canvas";
-import { rendererWindowStatus } from "../../global/Widgets";
+import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { EmbeddedDisplayRule } from "./EmbeddedDisplayRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import * as path from "path";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { Log } from "../../../common/Log";
-import { TcaChannel } from "../../channel/TcaChannel";
 import { v4 as uuidv4 } from "uuid";
 import { defaultEmbeddedDisplayTdl, type_EmbeddedDisplay_display_tdl, type_EmbeddedDisplay_tdl } from "../../../common/types/type_widget_tdl";
 import { Macros } from "../../../common/Macros";
@@ -30,43 +29,13 @@ export class EmbeddedDisplay extends BaseWidget {
     private _loadingText = "";
     private _loadingTextTimer: number | undefined = undefined;
 
-    static normalizeDisplays = (widgetTdl: type_EmbeddedDisplay_tdl | Record<string, any>): type_EmbeddedDisplay_display_tdl[] => {
-        const rawWidgetTdl = widgetTdl as Record<string, any>;
-
-        if (Array.isArray(rawWidgetTdl["displays"])) {
-            return structuredClone(
-                rawWidgetTdl["displays"].map((display: Record<string, any>) => ({
-                    tdlFileName: typeof display?.["tdlFileName"] === "string" ? display["tdlFileName"] : "",
-                    name: typeof display?.["name"] === "string" ? display["name"] : "",
-                    macros: Array.isArray(display?.["macros"]) ? display["macros"] : [],
-                    isWebpage: display?.["isWebpage"] === true,
-                }))
-            );
-        }
-
-        const tdlFileNames = Array.isArray(rawWidgetTdl["tdlFileNames"]) ? rawWidgetTdl["tdlFileNames"] : [];
-        const itemNames = Array.isArray(rawWidgetTdl["itemNames"]) ? rawWidgetTdl["itemNames"] : [];
-        const itemMacros = Array.isArray(rawWidgetTdl["itemMacros"]) ? rawWidgetTdl["itemMacros"] : [];
-        const itemIsWebpage = Array.isArray(rawWidgetTdl["itemIsWebpage"]) ? rawWidgetTdl["itemIsWebpage"] : [];
-        const displayCount = Math.max(tdlFileNames.length, itemNames.length, itemMacros.length, itemIsWebpage.length);
-
-        return structuredClone(
-            Array.from({ length: displayCount }, (_, index) => ({
-                tdlFileName: typeof tdlFileNames[index] === "string" ? tdlFileNames[index] : "",
-                name: typeof itemNames[index] === "string" ? itemNames[index] : "",
-                macros: Array.isArray(itemMacros[index]) ? itemMacros[index] : [],
-                isWebpage: itemIsWebpage[index] === true,
-            }))
-        );
-    };
-
     constructor(widgetTdl: type_EmbeddedDisplay_tdl) {
         super(widgetTdl);
         this.initStyle(widgetTdl);
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
-        this._displays = EmbeddedDisplay.normalizeDisplays(widgetTdl);
+        this._displays = structuredClone(widgetTdl.displays);
 
         this._rules = new BaseWidgetRules(this, widgetTdl, EmbeddedDisplayRule);
     }
@@ -410,7 +379,7 @@ export class EmbeddedDisplay extends BaseWidget {
             if (childWidget instanceof EmbeddedDisplay) {
                 childWidget.removeChildWidgets();
             }
-            g_widgets1.removeWidget(childWidgetKey, false, false, true);
+            g_widgets1.removeBaseWidget(childWidgetKey, false);
 
         }
         this.clearChildWidgetKeys();
@@ -451,7 +420,7 @@ export class EmbeddedDisplay extends BaseWidget {
 
         this.removeChildWidgets();
         for (const widgetTdl of Object.values(tdl)) {
-            if (!widgetTdl["widgetKey"].includes("Canvas")) {
+            if (widgetTdl.type !== "Canvas") {
                 const oldWidgetKey = widgetTdl["widgetKey"];
                 const newWidgetKey = oldWidgetKey.split("_")[0] + "_" + uuidv4();
                 widgetTdl["widgetKey"] = newWidgetKey;
@@ -462,7 +431,7 @@ export class EmbeddedDisplay extends BaseWidget {
                 widgetStyle["width"] = widgetStyle["width"] * scalingFactor;
                 widgetStyle["height"] = widgetStyle["height"] * scalingFactor;
                 widgetStyle["fontSize"] = widgetStyle["fontSize"] * scalingFactor;
-                const widget = g_widgets1.createWidget(widgetTdl, false);
+                const widget = g_widgets1.createBaseWidget(widgetTdl, false);
                 if (widget instanceof BaseWidget) {
                     widget.setMacros(allMacros);
                     widget.setEmbeddedDisplayWidgetKey(widgetKey);
@@ -480,56 +449,20 @@ export class EmbeddedDisplay extends BaseWidget {
 
         this.setLoadingText("");
 
-        const widgetsMap = g_widgets1.getWidgets();
+        const widgetsMap = g_widgets1.getBaseWidgets();
         for (const widgetMapPair of widgetMapPairs) {
             widgetsMap.delete(widgetMapPair[0]);
         }
-        g_widgets1._widgets = GlobalMethods.insertToMapAfterKey(widgetsMap, widgetKey, widgetMapPairs);
+        const reordered = GlobalMethods.insertToMapAfterKey(widgetsMap, widgetKey, widgetMapPairs);
+        widgetsMap.clear();
+        for (const [key, widget] of reordered) {
+            widgetsMap.set(key, widget);
+        }
 
-        this.connectAllTcaChannels();
+        g_widgets1.getChannelsManager().connectAllChannels(this.getChildWidgetKeys());
         g_widgets1.addToForceUpdateWidgets(widgetKey);
         g_flushWidgets();
     }
-
-    /**
-     * Similar to g_widgets1.connectAllTcaChannels()
-     */
-    connectAllTcaChannels = (reconnect: boolean = false) => {
-
-        const tcaChannels: TcaChannel[] = [];
-
-        // (1)
-        for (let childWidgetKey of this.getChildWidgetKeys()) {
-            const childWidget = g_widgets1.getWidget(childWidgetKey);
-            if (childWidget instanceof BaseWidget) {
-                for (let channelNameLevel3 of childWidget.getChannelNamesLevel3()) {
-                    const tcaChannel = g_widgets1.createTcaChannel(channelNameLevel3, childWidgetKey);
-                    if (tcaChannel instanceof TcaChannel) {
-                        tcaChannels.push(tcaChannel);
-                    }
-                }
-            }
-        }
-        for (let tcaChannel of tcaChannels) {
-            // (2)
-            // level 4 channel name
-            const channelName = tcaChannel.getChannelName();
-            if (TcaChannel.checkChannelName(channelName) === "local" || TcaChannel.checkChannelName(channelName) === "global") {
-                // if the initial dbr data is different from default, put init values
-                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                const displayWindowId = displayWindowClient.getWindowId();
-                // the meta data is extracted in TcaChannel constructor
-                tcaChannel.put(displayWindowId, tcaChannel.getDbrData(), 1);
-            }
-            if (TcaChannel.checkChannelName(channelName) === "pva") {
-                tcaChannel.fetchPvaType(undefined);
-            } else {
-                tcaChannel.getMeta(undefined);
-            }
-            // (3)
-            tcaChannel.monitor();
-        }
-    };
 
     openChildTdlFile = (index: number) => {
 

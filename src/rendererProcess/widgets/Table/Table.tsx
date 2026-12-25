@@ -268,7 +268,7 @@ export class Table extends BaseWidget {
                 return channelValueElement.toFixed(scale);
             } else if (format === "default") {
                 // const channelName = this.getChannelNames()[0];
-                // const defaultScale = g_widgets1.getChannelPrecision(channelName);
+                // const defaultScale = g_widgets1.getChannelsManager().getPrecision(channelName) ?? 0;
                 // if (defaultScale !== undefined) {
                 //     return channelValueElement.toFixed(defaultScale);
                 // } else {
@@ -310,8 +310,8 @@ export class Table extends BaseWidget {
             return undefined;
         }
         try {
-            const tcaChannel = g_widgets1.getTcaChannel(channelName);
-            let dbrData = tcaChannel.getDbrData();
+            const dbrData = g_widgets1.getChannelsManager().getPvaFieldData(channelName);
+            if (!dbrData?.value) return undefined;
             const labels = dbrData["labels"];
             const valuesObj = dbrData["value"] as any;
             const values = Object.values(valuesObj) as (number | string | boolean)[][];

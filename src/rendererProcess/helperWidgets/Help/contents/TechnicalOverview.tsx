@@ -5,7 +5,9 @@ import { LINK, IMG, ARTICLE, P, H1, H2, H3, SLIDESHOW, LI, CODE, parseTree, TREE
 const treeStr = `
 
 ├── common
-│   └── Dbd.ts
+│   ├── Dbd.ts
+│   ├── Epics.ts
+│   └── EpicsDate.ts
 ├── mainProcess
 │   ├── archive
 │   │   └── Sql.ts
@@ -13,7 +15,12 @@ const treeStr = `
 │   │   └── ArgParser.ts
 │   ├── channel
 │   │   ├── CaChannelAgent.ts
+│   │   ├── PvaChannelAgent.ts
+│   │   ├── GlobalChannelAgent.ts
 │   │   ├── ChannelAgentsManager.ts
+│   │   ├── EpicsConnection.ts
+│   │   ├── EpicsMonitor.ts
+│   │   ├── internalChannelSample.ts
 │   │   └── LocalChannelAgent.ts
 │   ├── file
 │   │   ├── FileReader.ts
@@ -328,14 +335,21 @@ const treeStr = `
 │   ├── channel
 │   │   ├── Promises.ts
 │   │   ├── ReadWriteIos.ts
-│   │   └── TcaChannel.ts
+│   │   ├── ChannelCreator.ts
+│   │   ├── ChannelPropertyGetters.ts
+│   │   ├── ChannelsManager.ts
+│   │   ├── ChannelUpdates.ts
+│   │   ├── parseInternalInput.ts
+│   │   ├── CaChannel.ts
+│   │   ├── PvaChannel.ts
+│   │   ├── LocChannel.ts
+│   │   └── GlbChannel.ts
 │   ├── global
 │   │   ├── EditorHistories.ts
 │   │   ├── EditorHistory.ts
 │   │   ├── FontsData.ts
 │   │   ├── GlobalMethods.tsx
 │   │   ├── GlobalVariables.tsx
-│   │   └── Widgets.tsx
 │   ├── helperWidgets
 │   │   ├── Canvas
 │   │   │   ├── Canvas.tsx
@@ -791,10 +805,14 @@ const treeStr = `
 │       │   ├── ScaledSliderRules.tsx
 │       │   └── ScaledSliderSidebar.tsx
 │       ├── SeqGraph
+│       │   ├── Condition.ts
+│       │   ├── SeqChannel.ts
 │       │   ├── SeqGraph.tsx
 │       │   ├── SeqGraphSidebar.tsx
 │       │   ├── SeqParser.ts
-│       │   └── SeqProgram.ts
+│       │   ├── SeqProgram.ts
+│       │   ├── SeqState.ts
+│       │   └── SeqStateSet.ts
 │       ├── SlideButton
 │       │   ├── SlideButton.tsx
 │       │   ├── SlideButtonRule.tsx
@@ -1070,13 +1088,20 @@ npm install -g typescript
             sideNote={{
                 "/common": "code shared by the main and renderer processes",
                 "/common/Dbd.ts": "parsed EPICS record and menu definitions",
+                "/common/Epics.ts": "channel data types and protocol helpers",
+                "/common/EpicsDate.ts": "EPICS and Unix time conversion",
                 "/mainProcess": "main process for the backend logic",
                 "/mainProcess/archive": "communication with EPICS Archive",
                 "/mainProcess/arg": "command line arguments",
                 "/mainProcess/channel": "TDM abstraction of CA and PVA protocols, as well as the virtual PV",
-                "/mainProcess/channel/CaChannelAgent.ts": "represent a CA or PVA channel",
+                "/mainProcess/channel/CaChannelAgent.ts": "Channel Access connections",
+                "/mainProcess/channel/PvaChannelAgent.ts": "PV Access connections and field subscriptions",
+                "/mainProcess/channel/GlobalChannelAgent.ts": "global channels shared between windows",
                 "/mainProcess/channel/ChannelAgentsManager.ts": "manage the life cycle of all the channels",
-                "/mainProcess/channel/LocalChannelAgent.ts": "virtual channel",
+                "/mainProcess/channel/LocalChannelAgent.ts": "channels local to a single window",
+                "/mainProcess/channel/EpicsConnection.ts": "network connection shared by subscriptions to a PV",
+                "/mainProcess/channel/EpicsMonitor.ts": "deliver channel samples to subscribed windows",
+                "/mainProcess/channel/internalChannelSample.ts": "validate and timestamp local and global values",
                 "/mainProcess/file": "read and parse .dbd, .edl, .tdl files, and local font loader",
                 "/mainProcess/global": "methods and variables shared by the main process code",
                 "/mainProcess/helpers": "EDM file conversion",
@@ -1125,16 +1150,26 @@ npm install -g typescript
                 "/mainProcess/wsPv": "WebSocket-based CA client",
                 "/rendererProcess": "renderer process for the frontend GUI",
                 "/rendererProcess/channel": "CA/PVA/virtual channels in renderer process",
-                "/rendererProcess/channel/Promises.ts": "asynchronous event framework for renderer process",
-                "/rendererProcess/channel/ReadWriteIos.ts": "channel read/write I/O event framework",
-                "/rendererProcess/channel/TcaChannel.ts": "CA/PVA/virtual channels",
+                "/rendererProcess/channel/Promises.ts": "pending IPC requests and timeouts",
+                "/rendererProcess/channel/ReadWriteIos.ts": "pending channel reads and writes",
+                "/rendererProcess/channel/ChannelCreator.ts": "choose a channel type and create a channel",
+                "/rendererProcess/channel/ChannelPropertyGetters.ts": "read channel properties for widgets",
+                "/rendererProcess/channel/ChannelUpdates.ts": "handle channel replies and refresh widgets",
+                "/rendererProcess/channel/parseInternalInput.ts": "parse edits to local and global channels",
+                "/rendererProcess/channel/ChannelsManager.ts": "channel registry for one display",
+                "/rendererProcess/channel/CaChannel.ts": "Channel Access",
+                "/rendererProcess/channel/PvaChannel.ts": "PV Access",
+                "/rendererProcess/channel/LocChannel.ts": "local channels",
+                "/rendererProcess/channel/GlbChannel.ts": "global channels",
                 "/rendererProcess/global": "shared data/methods for each renderer process",
                 "/rendererProcess/global/EditorHistories.ts": "histories of text editors",
                 "/rendererProcess/global/EditorHistory.ts": "history of text editors",
                 "/rendererProcess/global/FontsData.ts": "definitions of fonts used in renderer process",
                 "/rendererProcess/global/GlobalMethods.tsx": "shared methods in renderer process",
                 "/rendererProcess/global/GlobalVariables.tsx": "shared variables in renderer process",
-                "/rendererProcess/global/Widgets.tsx": "manager of all the widgets in a display window",
+                "/rendererProcess/widgets/WidgetsManager.ts": "widget registry for a display window",
+                "/rendererProcess/widgets/WidgetCreator.ts": "widget creation and removal",
+                "/rendererProcess/widgets/WidgetEditor.ts": "selection and editing operations",
                 "/rendererProcess/helperWidgets": "widgets and components that have special purposes",
                 "/rendererProcess/helperWidgets/Canvas": "Canvas of the display window",
                 "/rendererProcess/helperWidgets/Canvas/Canvas.tsx": "Canvas of the display window",

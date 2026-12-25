@@ -2,7 +2,7 @@ import { app } from "electron";
 import { WindowAgentsManager } from "../windows/WindowAgentsManager";
 import { IpcManagerOnMainProcess } from "./IpcManagerOnMainProcess";
 import { ChannelAgentsManager } from "../channel/ChannelAgentsManager";
-import { Profile } from "../profile/Profile";
+import { FileReader } from "../file/FileReader";
 import { WsPvServer } from "./WsPvServer";
 // import { MainProcesses } from "../mainProcesses/MainProcesses";
 import { Log } from "../../common/Log";
@@ -173,7 +173,7 @@ export class MainProcess {
         // create a dummy first to silent TypeScript
         // to make it usable, we must createAndInitContext(), this is done
         // after the profile is selected
-        this._channelAgentsManager = new ChannelAgentsManager(new Profile("tmp", {}), this);
+        this._channelAgentsManager = new ChannelAgentsManager(this, FileReader.readAllDbdFiles());
 
         // create a websocket server listening to messages for reading/writing PVs
         this._wsPvServer = new WsPvServer(this, websocketPvServerPort);

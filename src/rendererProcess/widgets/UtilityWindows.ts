@@ -1,3 +1,6 @@
+import path from "path";
+import { Log } from "../../common/Log";
+import { BaseWidget } from "./BaseWidget/BaseWidget";
 import type { WidgetsManager } from "./WidgetsManager";
 
 /**
@@ -27,6 +30,8 @@ export class UtilityWindows {
         return this._widgetsManager;
     };
 
+
+    private getRoot = () => this.getWidgetsManager().getRoot();
 
     // ---------------------------- Open utility windows -----------------------------
 
@@ -83,7 +88,7 @@ export class UtilityWindows {
             const widgetKey = widgetKeys[0];
             let widget = undefined;
             try {
-                widget = this.getWidget2(widgetKey);
+                widget = this.getWidgetsManager().getWidget(widgetKey, true);
             } catch (e) {
                 Log.error(e);
             }
@@ -179,7 +184,7 @@ export class UtilityWindows {
         const widgetKey = widgetKeys[0];
         let widget = undefined;
         try {
-            widget = this.getWidget2(widgetKey);
+            widget = this.getWidgetsManager().getWidget(widgetKey, true);
         } catch (e) {
             Log.error(e);
         }
@@ -352,7 +357,7 @@ export class UtilityWindows {
         let channelNames: string[] = [];
         if (inputChannelNames === undefined) {
             if (widgetKeys === null || widgetKeys === undefined) {
-                for (let channelName of Object.keys(this.getTcaChannels())) {
+                for (let channelName of this.getRoot().getChannelsManager().getChannels().keys()) {
                     channelNames.push(channelName);
                 }
             } else {
@@ -364,17 +369,12 @@ export class UtilityWindows {
                         throw new Error(errMsg);
                     }
                     // (2)
-                    const widget = this.getWidget2(widgetKey);
+                    const widget = this.getWidgetsManager().getWidget(widgetKey, true);
                     if (!(widget instanceof BaseWidget)) {
                         const errMsg = `We are probing a non-BaseWidget`;
                         throw new Error(errMsg);
                     }
-                    channelNames = widget.getChannelNames();
-                    const channelName = channelNames[0];
-                    if (channelName !== undefined) {
-                        // (3)
-                        channelNames.push(channelName);
-                    }
+                    channelNames = [...widget.getChannelNames()];
                 } catch (e) {
                     Log.error(e);
                 }
@@ -431,7 +431,7 @@ export class UtilityWindows {
             const widgetKey = widgetKeys[0];
             let widget = undefined;
             try {
-                widget = this.getWidget2(widgetKey);
+                widget = this.getWidgetsManager().getWidget(widgetKey, true);
             } catch (e) {
                 Log.error(e);
             }
@@ -586,7 +586,7 @@ export class UtilityWindows {
             const widgetKey = widgetKeys[0];
             let widget = undefined;
             try {
-                widget = this.getWidget2(widgetKey);
+                widget = this.getWidgetsManager().getWidget(widgetKey, true);
             } catch (e) {
                 Log.error(e);
             }

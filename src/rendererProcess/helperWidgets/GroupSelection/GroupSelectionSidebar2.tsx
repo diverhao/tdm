@@ -328,6 +328,6 @@ export class GroupSelectionSidebar2 {
     };
 
     getSidebarWidgetsList = () => {
-        return g_widgets1.getSidebarWidgetsList();
+        return g_widgets1.getWidgetsSidebar().getSidebarWidgetsList();
     }
 }

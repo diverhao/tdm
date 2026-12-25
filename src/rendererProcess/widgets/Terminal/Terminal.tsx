@@ -7,7 +7,7 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import * as xterm from "@xterm/xterm";
 import path from "path";
-import { ChannelSeverity } from "../../channel/TcaChannel";
+import { ChannelSeverity } from "../../../common/Epics";
 // import { clipboard } from "electron";
 // import { homedir } from "os";
 import { FitAddon } from "@xterm/addon-fit";
@@ -25,7 +25,7 @@ export class Terminal extends BaseWidget {
 
     _terminal: xterm.Terminal;
 
-    _ios: TerminalIos = TerminalIos.getInstance();
+    private readonly _ios = new TerminalIos();
 
     constructor(widgetTdl: type_Terminal_tdl) {
         super(widgetTdl);
@@ -180,7 +180,7 @@ export class Terminal extends BaseWidget {
 
 
     terminalCommand = async (command: string, args: any[] = []) => {
-        const ioId = this.getIos().addIo("os.homedir", 1, undefined);
+        const ioId = this.getIos().addIo(command, 1);
         g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("terminal-command", {
             displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
             // bounce back
@@ -552,92 +552,29 @@ export class Terminal extends BaseWidget {
         cancel: undefined,
     };
 
-    // todo: options
     tcaget: type_Terminal_command = {
         execute: async (line: string) => {
-            const lineArray = line.trim().split(" ");
-            const ii = 1;
-            const channelName = lineArray[ii].trim();
-            if (channelName !== undefined) {
-                try {
-                    const tcaChannel = g_widgets1.getTcaChannel(channelName);
-                    const dbrData = await tcaChannel.get(this.getWidgetKey(), 1, undefined, false);
-                    if (dbrData !== undefined) {
-                        this.getTerminal().write(`${channelName}     ${dbrData["value"]}`);
-                    }
-
-                    // do not destroy the channel
-                } catch (e) {
-                    Log.error(e);
-                    const tcaChannel = g_widgets1.createTcaChannel(channelName, this.getWidgetKey());
-                    if (tcaChannel !== undefined) {
-                        const dbrData = await tcaChannel.get(this.getWidgetKey(), 1, undefined, false);
-                        if (dbrData !== undefined) {
-                            this.getTerminal().write(`${channelName}     ${dbrData["value"]}`);
-                        }
-
-                        tcaChannel.destroy(this.getWidgetKey());
-                    }
-                }
+            const channelName = line.trim().split(/\s+/)[1];
+            if (channelName) {
+                const value = await g_widgets1.getChannelsManager().readChannel(channelName, this.getWidgetKey());
+                this.getTerminal().write(value === undefined ? "Get failed for " + channelName : channelName + "     " + value);
             } else {
-                this.getTerminal().write(`Syntax error for command ${line}`);
+                this.getTerminal().write("Syntax error for command " + line);
             }
             this.commandFinished();
         },
         cancel: undefined,
     };
 
-    // todo: options
     tcaput: type_Terminal_command = {
         execute: async (line: string) => {
-            const lineArray = line.trim().split(" ");
-            const ii = 1;
-            const channelNameRaw = lineArray[1];
-            const valueRaw = lineArray[2];
-            if (valueRaw !== undefined && channelNameRaw !== undefined) {
-                const channelName = channelNameRaw.trim();
-                const valueStr = valueRaw.trim();
-                const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                try {
-                    const tcaChannel = g_widgets1.getTcaChannel(channelName);
-                    setTimeout(() => {
-                        // cancel getMeta
-                        tcaChannel.destroy(this.getWidgetKey());
-                    }, 100);
-                    await tcaChannel.getMeta(this.getWidgetKey());
-                    // value is always string, TcaChannel can prase it
-                    // do not block
-                    tcaChannel.put(displayWindowId, { value: valueStr }, 1);
-                    const dbrData = await tcaChannel.get(this.getWidgetKey(), 1, undefined, false);
-                    if (dbrData !== undefined) {
-                        this.getTerminal().write(`${channelName}     ${dbrData["value"]}`);
-                    }
-
-                    // do not destroy the channel
-                } catch (e) {
-                    Log.error(e);
-                    const tcaChannel = g_widgets1.createTcaChannel(channelName, this.getWidgetKey());
-                    if (tcaChannel !== undefined) {
-                        setTimeout(() => {
-                            // cancel getMeta
-                            tcaChannel.destroy(this.getWidgetKey());
-                        }, 1000);
-                        // value is always string, TcaChannel can prase it
-                        const oldDbrData = await tcaChannel.getMeta(this.getWidgetKey());
-                        // do not block
-                        tcaChannel.put(displayWindowId, { value: valueStr }, 1);
-                        const dbrData = await tcaChannel.get(this.getWidgetKey(), 1, undefined, false);
-                        if (dbrData !== undefined) {
-                            this.getTerminal().write(`Old : ${channelName}     ${oldDbrData["value"]}\n\r`);
-                            this.getTerminal().write(`New : ${channelName}     ${dbrData["value"]}`);
-                        }
-                        tcaChannel.destroy(this.getWidgetKey());
-                    }
-                }
+            const [, channelName, ...words] = line.trim().split(/\s+/);
+            if (channelName && words.length > 0) {
+                const value = await g_widgets1.getChannelsManager().writeAndReadChannel(channelName, words.join(" "), this.getWidgetKey());
+                this.getTerminal().write(value === undefined ? "Put or readback failed for " + channelName : channelName + "     " + value);
             } else {
-                this.getTerminal().write(`Syntax error for command ${line}`);
+                this.getTerminal().write("Syntax error for command " + line);
             }
-
             this.commandFinished();
         },
         cancel: undefined,
@@ -645,35 +582,17 @@ export class Terminal extends BaseWidget {
 
     tcamonitor: type_Terminal_command = {
         execute: (line: string) => {
-            const lineArray = line.trim().split(" ");
-            const ii = 1;
-            const channelName = lineArray[ii].trim();
-            if (channelName !== undefined) {
-                try {
-                    this.getChannelNamesLevel0().push(channelName);
-                    const tcaChannel = g_widgets1.getTcaChannel(channelName);
-                    tcaChannel.monitor();
-                    // do not destroy the channel
-                } catch (e) {
-                    const tcaChannel = g_widgets1.createTcaChannel(channelName, this.getWidgetKey());
-                    if (tcaChannel !== undefined) {
-                        tcaChannel.monitor();
-                    }
-                    // tcaChannel.destroy(this.getWidgetKey());
-                }
+            const channelName = line.trim().split(/\s+/)[1];
+            if (channelName && g_widgets1.getChannelsManager().connectChannel(channelName, this.getWidgetKey())) {
+                this.getChannelNamesLevel0().push(channelName);
             } else {
-                this.getTerminal().write(`Syntax error for command ${line}`);
+                this.getTerminal().write("Syntax error for command " + line);
+                this.commandFinished();
             }
         },
         cancel: () => {
-            try {
-                const channelName = this.getChannelNamesLevel0()[0];
-                const tcaChannel = g_widgets1.getTcaChannel(channelName);
-                tcaChannel.destroy(this.getWidgetKey());
-                this.getChannelNamesLevel0().length = 0;
-            } catch (e) {
-                Log.error(e);
-            }
+            g_widgets1.getChannelsManager().destroyWidgetChannels(this.getWidgetKey());
+            this.getChannelNamesLevel0().length = 0;
         },
     };
 
@@ -688,7 +607,7 @@ export class Terminal extends BaseWidget {
                     fileName = path.join(this.currentDir, fileName);
                 }
                 const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                g_widgets1.openTextEditorWindow({
+                g_widgets1.getUtilityWindows().openTextEditorWindow({
                     displayWindowId: displayWindowClient.getWindowId(),
                     widgetKey: this.getWidgetKey(),
                     fileName: fileName, // when "", do not open anything, when not "", open whatever we have
@@ -704,12 +623,14 @@ export class Terminal extends BaseWidget {
     };
 
     mapDbrDataWitNewData = (channelNames: string[]) => {
-        const channelName = channelNames[0];
-        const value = g_widgets1.getChannelValue(channelName);
+        const channelName = this.getChannelNamesLevel0()[0];
+        const channels = g_widgets1.getChannelsManager();
+        if (!channelNames.includes(channels.keyFor(channelName) ?? "")) return;
+        const value = channels.getWidgetValue(channelName);
         if (value !== undefined && this.getExecutingCommand() === this.tcamonitor) {
-            const timeStamp = g_widgets1.getChannelTimeStamp(channelName);
+            const timeStamp = channels.getTimeStamp(channelName);
             const timeStampStr = timeStamp?.toString();
-            const severity = g_widgets1.getChannelSeverity(channelName);
+            const severity = channels.getWidgetSeverity(channelName);
             const severityStr = ChannelSeverity[severity];
             this.getTerminal().write(`${channelName}  ${timeStampStr}   ${value}  ${severityStr}\r\n`);
         }

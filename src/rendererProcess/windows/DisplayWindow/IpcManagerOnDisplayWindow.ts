@@ -1,6 +1,6 @@
 import { DisplayWindowClient } from "./DisplayWindowClient";
-import { ChannelState, g_widgets1 } from "../../../rendererProcess/global/GlobalVariables";
-import { rendererWindowStatus, type_widget } from "../../../rendererProcess/global/Widgets";
+import { g_widgets1 } from "../../../rendererProcess/global/GlobalVariables";
+import { rendererWindowState } from "./WindowState";
 import { g_flushWidgets } from "../../../rendererProcess/helperWidgets/Root/Root";
 import { DataViewer } from "../../../rendererProcess/widgets/DataViewer/DataViewer";
 import { BaseWidget } from "../../../rendererProcess/widgets/BaseWidget/BaseWidget";
@@ -21,7 +21,8 @@ import { TextEditor } from "../../../rendererProcess/widgets/TextEditor/TextEdit
 import { LogViewer } from "../../../rendererProcess/widgets/LogViewer/LogViewer";
 import { PvMonitor } from "../../../rendererProcess/widgets/PvMonitor/PvMonitor";
 import { FileConverter } from "../../../rendererProcess/widgets/FileConverter/FileConverter";
-import { ChannelSeverity, pvaValueDisplayType, TcaChannel } from "../../../rendererProcess/channel/TcaChannel";
+import { registerChannelUpdates } from "../../channel/ChannelUpdates";
+import { ChannelBatch } from "../../../common/Epics";
 import { ChannelGraph } from "../../../rendererProcess/widgets/ChannelGraph/ChannelGraph";
 import { Probe } from "../../../rendererProcess/widgets/Probe/Probe";
 import { FileBrowser } from "../../../rendererProcess/widgets/FileBrowser/FileBrowser";
@@ -313,7 +314,7 @@ export class IpcManagerOnDisplayWindow {
                                 this.getDisplayWindowClient().getDisplayWindowFile().openTextFileInTextEditorInWebMode(widget, fileName, fileBlob);
                             }
                         } else {
-                            g_widgets1.openTextEditorWindow({
+                            g_widgets1.getUtilityWindows().openTextEditorWindow({
                                 displayWindowId: this.getDisplayWindowClient().getWindowId(),
                                 widgetKey: widgetKey,
                                 fileName: fileFullName,
@@ -403,17 +404,10 @@ export class IpcManagerOnDisplayWindow {
      */
     startToListen = () => {
         this.ipcRenderer.on("context-menu-command", this.handleContextMenuCommand);
-        this.ipcRenderer.on("new-channel-data", this.handleNewChannelData);
+        registerChannelUpdates(this.ipcRenderer.on, () => g_widgets1?.getChannelsManager(), this.mapWidgetData);
         this.ipcRenderer.on("new-archive-data", this.handleNewArchiveData);
         this.ipcRenderer.on("new-tdl", this.handleNewTdl);
         this.ipcRenderer.on("selected-profile-contents", this.handleSelectedProfileContents);
-        this.ipcRenderer.on("tca-get-result", this.handleTcaGetResult);
-        this.ipcRenderer.on("ia-get-result", this.handleIaGetResult);
-        this.ipcRenderer.on("ia-get-meta-result", this.handleIaGetMetaResult);
-        this.ipcRenderer.on("tca-put-result", this.handleTcaPutResult);
-
-        this.ipcRenderer.on("pva-get-result", this.handlePvaGetResult);
-        this.ipcRenderer.on("pva-get-meta-result", this.handlePvaGetMetaResult);
         this.ipcRenderer.on("dialog-show-message-box", this.handleDialogShowMessageBox);
         this.ipcRenderer.on("dialog-show-input-box", this.handleDialogShowInputBox);
         this.ipcRenderer.on("tdl-file-saved", this.handleTdlFileSaved);
@@ -470,94 +464,94 @@ export class IpcManagerOnDisplayWindow {
         // editing mode
         if (command === "create-widget") {
             if (subcommand === "text-update") {
-                g_widgets1.createWidgetFromMouse("TextUpdate");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("TextUpdate");
             } else if (subcommand === "binary-image") {
-                g_widgets1.createWidgetFromMouse("BinaryImage");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("BinaryImage");
             } else if (subcommand === "table") {
-                g_widgets1.createWidgetFromMouse("Table");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Table");
             } else if (subcommand === "image") {
-                g_widgets1.createWidgetFromMouse("Image");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Image");
             } else if (subcommand === "repeater") {
-                g_widgets1.createWidgetFromMouse("Repeater");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Repeater");
             } else if (subcommand === "terminal") {
-                g_widgets1.createWidgetFromMouse("Terminal");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Terminal");
             } else if (subcommand === "calculator") {
-                g_widgets1.createWidgetFromMouse("Calculator");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Calculator");
             } else if (subcommand === "label") {
-                g_widgets1.createWidgetFromMouse("Label");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Label");
             } else if (subcommand === "meter") {
-                g_widgets1.createWidgetFromMouse("Meter");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Meter");
             } else if (subcommand === "tank") {
-                g_widgets1.createWidgetFromMouse("Tank");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Tank");
             } else if (subcommand === "thermometer") {
-                g_widgets1.createWidgetFromMouse("Thermometer");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Thermometer");
             } else if (subcommand === "text-entry") {
-                g_widgets1.createWidgetFromMouse("TextEntry");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("TextEntry");
             } else if (subcommand === "scaled-slider") {
-                g_widgets1.createWidgetFromMouse("ScaledSlider");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("ScaledSlider");
             } else if (subcommand === "spinner") {
-                g_widgets1.createWidgetFromMouse("Spinner");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Spinner");
             } else if (subcommand === "thumb-wheel") {
-                g_widgets1.createWidgetFromMouse("ThumbWheel");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("ThumbWheel");
             } else if (subcommand === "choice-button") {
-                g_widgets1.createWidgetFromMouse("ChoiceButton");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("ChoiceButton");
             } else if (subcommand === "check-box") {
-                g_widgets1.createWidgetFromMouse("CheckBox");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("CheckBox");
             } else if (subcommand === "slide-button") {
-                g_widgets1.createWidgetFromMouse("SlideButton");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("SlideButton");
             } else if (subcommand === "boolean-button") {
-                g_widgets1.createWidgetFromMouse("BooleanButton");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("BooleanButton");
             } else if (subcommand === "radio-button") {
-                g_widgets1.createWidgetFromMouse("RadioButton");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("RadioButton");
             } else if (subcommand === "combo-box") {
-                g_widgets1.createWidgetFromMouse("ComboBox");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("ComboBox");
             } else if (subcommand === "polyline") {
-                g_widgets1.createWidgetFromMouse("Polyline");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Polyline");
             } else if (subcommand === "arc") {
-                g_widgets1.createWidgetFromMouse("Arc");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Arc");
             } else if (subcommand === "rectangle") {
-                g_widgets1.createWidgetFromMouse("Rectangle");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Rectangle");
             } else if (subcommand === "media") {
-                g_widgets1.createWidgetFromMouse("Media");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Media");
             } else if (subcommand === "symbol") {
-                g_widgets1.createWidgetFromMouse("Symbol");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Symbol");
             } else if (subcommand === "text-symbol") {
-                g_widgets1.createWidgetFromMouse("TextSymbol");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("TextSymbol");
             } else if (subcommand === "led") {
-                g_widgets1.createWidgetFromMouse("LED");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("LED");
             } else if (subcommand === "led-multi-state") {
-                g_widgets1.createWidgetFromMouse("LEDMultiState");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("LEDMultiState");
             } else if (subcommand === "byte-monitor") {
-                g_widgets1.createWidgetFromMouse("ByteMonitor");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("ByteMonitor");
             } else if (subcommand === "probe") {
-                g_widgets1.createWidgetFromMouse("Probe");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Probe");
             } else if (subcommand === "pv-table") {
-                g_widgets1.createWidgetFromMouse("PvTable");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("PvTable");
             } else if (subcommand === "data-viewer") {
-                g_widgets1.createWidgetFromMouse("DataViewer");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("DataViewer");
             } else if (subcommand === "xy-plot") {
-                g_widgets1.createWidgetFromMouse("XYPlot");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("XYPlot");
             } else if (subcommand === "channel-graph") {
-                g_widgets1.createWidgetFromMouse("ChannelGraph");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("ChannelGraph");
             } else if (subcommand === "seq-graph") {
-                g_widgets1.createWidgetFromMouse("SeqGraph");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("SeqGraph");
             } else if (subcommand === "embedded-display") {
-                g_widgets1.createWidgetFromMouse("EmbeddedDisplay");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("EmbeddedDisplay");
             } else if (subcommand === "group") {
-                g_widgets1.createWidgetFromMouse("Group");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Group");
             } else if (subcommand === "action-button") {
-                g_widgets1.createWidgetFromMouse("ActionButton");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("ActionButton");
             } else if (subcommand === "pv-monitor") {
-                g_widgets1.createWidgetFromMouse("PvMonitor");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("PvMonitor");
             } else if (subcommand === "file-browser") {
-                g_widgets1.createWidgetFromMouse("FileBrowser");
+                g_widgets1.getWidgetCreator().getMouseCreator().createWidgetFromMouse("FileBrowser");
             }
         } else if (command === "select-all-widgets") {
-            g_widgets1.selectAllWidgets(true);
+            g_widgets1.getWidgetEditor().selectAllWidgets(true);
         } else if (command === "execute-display") {
-            g_widgets1.setMode(rendererWindowStatus.operating, true, true);
+            g_widgets1.getRoot().getWindowModeController().setMode(rendererWindowState.operating, true, true);
         } else if (command === "reload-display") {
-            g_widgets1.reloadTdlFile();
+            g_widgets1.getWidgetCreator().reloadTdlFile();
         } else if (command === "save-display") {
             g_widgets1.getRoot().getDisplayWindowClient().getDisplayWindowFile().saveTdl(this.getDisplayWindowClient().getTdlFileName());
         } else if (command === "save-display-as") {
@@ -567,31 +561,31 @@ export class IpcManagerOnDisplayWindow {
         } else if (command === "toggle-title") {
             g_widgets1.getRoot().getDisplayWindowClient().toggleWindowTitle();
         } else if (command === "copy-widgets") {
-            g_widgets1.copySelectedWidgets();
+            g_widgets1.getWidgetCreator().copySelectedWidgets();
         } else if (command === "paste-widgets") {
-            g_widgets1.pasteSelectedWidgets(true);
+            g_widgets1.getWidgetCreator().pasteSelectedWidgets(true);
         } else if (command === "cut-widgets") {
-            g_widgets1.cutSelectedWidgets(true);
+            g_widgets1.getWidgetCreator().cutSelectedWidgets(true);
         } else if (command === "delete-widgets") {
-            g_widgets1.removeSelectedWidgets(true);
+            g_widgets1.getWidgetCreator().removeSelectedWidgets(true);
         } else if (command === "duplicate-widgets") {
-            g_widgets1.duplicateSelectedWidgets(true);
+            g_widgets1.getWidgetCreator().duplicateSelectedWidgets(true);
         } else if (command === "undo") {
             this.getDisplayWindowClient().getDisplayWindowFile().undo();
         } else if (command === "redo") {
             this.getDisplayWindowClient().getDisplayWindowFile().redo();
         } else if (command === "group-widgets") {
-            g_widgets1.groupSelectedWidgets();
+            g_widgets1.getWidgetCreator().groupSelectedWidgets();
         } else if (command === "ungroup-widgets") {
-            g_widgets1.ungroupSelectedWidgets();
+            g_widgets1.getWidgetCreator().ungroupSelectedWidgets();
         } else if (command === "align-widgets") {
-            g_widgets1.alignSelectedWidgets(subcommand as "left" | "center" | "right" | "top" | "middle" | "bottom", true);
+            g_widgets1.getWidgetEditor().alignSelectedWidgets(subcommand as "left" | "center" | "right" | "top" | "middle" | "bottom", true);
         } else if (command === "bring-widgets-to") {
-            g_widgets1.moveSelectedWidgetsInZ(subcommand as "front" | "forward" | "back" | "backward", true);
+            g_widgets1.getWidgetEditor().moveSelectedWidgetsInZ(subcommand as "front" | "forward" | "back" | "backward", true);
         } else if (command === "distribute-widgets") {
-            g_widgets1.distributeSelectedWidgets(subcommand as "left" | "center" | "right" | "top" | "middle" | "bottom", true);
+            g_widgets1.getWidgetEditor().distributeSelectedWidgets(subcommand as "left" | "center" | "right" | "top" | "middle" | "bottom", true);
         } else if (command === "match-widgets-size") {
-            g_widgets1.matchWidgetsSize(subcommand as "width" | "height", true);
+            g_widgets1.getWidgetEditor().matchWidgetsSize(subcommand as "width" | "height", true);
         } else if (command === "show-tdl-file-contents") {
             this.getDisplayWindowClient().getDisplayWindowFile().showTdlFileContents();
             // } else if (command === "create-new-display-in-web-mode") {
@@ -600,39 +594,39 @@ export class IpcManagerOnDisplayWindow {
 
         // operating mode
         else if (command === "edit-display") {
-            g_widgets1.setMode(rendererWindowStatus.editing, true, true);
+            g_widgets1.getRoot().getWindowModeController().setMode(rendererWindowState.editing, true, true);
         } else if (command === "copy-display-contents") {
-            g_widgets1.copyDisplayContents();
+            g_widgets1.getWidgetCreator().copyDisplayContents();
         } else if (command === "copy-widget-pv-names") {
-            g_widgets1.copyWidgetChannelNames(subcommand as string[]);
+            g_widgets1.getChannelsManager().copyWidgetChannelNames((subcommand as string[])[0]);
         } else if (command === "copy-widget-pv-values") {
-            g_widgets1.copyWidgetChannelValues(subcommand as string[]);
+            g_widgets1.getChannelsManager().copyWidgetChannelValues((subcommand as string[])[0]);
         } else if (command === "copy-all-pv-values") {
-            g_widgets1.copyAllChannelValues();
+            g_widgets1.getChannelsManager().copyAllChannelValues();
         } else if (command === "copy-all-pv-names") {
-            g_widgets1.copyAllChannelNames();
+            g_widgets1.getChannelsManager().copyAllChannelNames();
         } else if (command === "duplicate-display") {
-            g_widgets1.duplicateDisplay();
+            g_widgets1.getWidgetCreator().duplicateDisplay();
         } else if (command === "probe") {
-            g_widgets1.openProbeWindow(subcommand as string[]);
+            g_widgets1.getUtilityWindows().openProbeWindow(subcommand as string[]);
         } else if (command === "pv-table") {
-            g_widgets1.openPvTableWindow(subcommand as string[]);
+            g_widgets1.getUtilityWindows().openPvTableWindow(subcommand as string[]);
         } else if (command === "pv-monitor") {
-            g_widgets1.openPvMonitorWindow(subcommand as string[]);
+            g_widgets1.getUtilityWindows().openPvMonitorWindow(subcommand as string[]);
         } else if (command === "file-browser") {
-            g_widgets1.openFileBrowserWindow(subcommand as [string, boolean]);
+            g_widgets1.getUtilityWindows().openFileBrowserWindow(subcommand as [string, boolean]);
         } else if (command === "data-viewer") {
-            g_widgets1.openDataViewerWindow(subcommand as string[]);
+            g_widgets1.getUtilityWindows().openDataViewerWindow(subcommand as string[]);
         } else if (command === "terminal") {
-            g_widgets1.openTerminalWindow();
+            g_widgets1.getUtilityWindows().openTerminalWindow();
         } else if (command === "channel-graph") {
-            g_widgets1.openChannelGraphWindow(subcommand as string[]);
+            g_widgets1.getUtilityWindows().openChannelGraphWindow(subcommand as string[]);
         } else if (command === "seq-graph") {
-            g_widgets1.openSeqGraphWindow();
+            g_widgets1.getUtilityWindows().openSeqGraphWindow();
         } else if (command === "calculator") {
-            g_widgets1.openCalculatorWindow();
+            g_widgets1.getUtilityWindows().openCalculatorWindow();
         } else if (command === "help") {
-            g_widgets1.openHelpWindow();
+            g_widgets1.getUtilityWindows().openHelpWindow();
         }
     };
 
@@ -722,119 +716,15 @@ export class IpcManagerOnDisplayWindow {
     };
 
 
-    handleChannelDisconnected = (data: IpcMainProcToDispWin["channel-disconnected"]) => {
-        const { channelName } = data;
-        // todo: find CaChannel
-        caChannel.setState(ChannelState.NOT_CONNECTED);
-    }
-
-    /**
-     * New channel data arrives.
-     * 
-     * (1) append new data to each TcaChannel
-     * 
-     * (2) find which widgets should be updated, add them to g_widgets1.forceUpdateWidgets
-     * 
-     * (3) if the widget has mapDbrDataWitNewData() method, do it, do it once
-     * 
-     * (4) flush widgets
-     * 
-     * @param newDbrData a dictionary of channel name and its new dbr data
-     */
-    handleNewChannelData = (data: IpcMainProcToDispWin["new-channel-data"]) => {
-        const { newDbrData } = data;
-
-        Log.info("received data", JSON.stringify(newDbrData, null, 4));
-
-        let channelNames = Object.keys(newDbrData);
-
-        // special widgets that has new dbr data mapping, this mapping should only occurs once
-        const dbrDataMappedWidgetKeys: string[] = [];
-        const dbrDataMappedWidgets: type_widget[] = [];
-
-        for (let channelName of channelNames) {
-            try {
-                // (1)
-                let tcaChannels: TcaChannel[] = [];
-                const tcaChannel = g_widgets1.getTcaChannel(channelName);
-                if (tcaChannel.getProtocol() === "pva") {
-                    // tcaChannels = g_widgets1.getTcaSubPvaChannels(channelName);
-                    tcaChannels.push(g_widgets1.getTcaChannel(channelName));
-                } else {
-                    try {
-                        tcaChannels.push(tcaChannel);
-                    } catch (e) {
-                        Log.error(e);
-                    }
-                    try {
-                        tcaChannels.push(g_widgets1.getTcaChannel(channelName + ".SEVR"));
-                    } catch (e) {
-                        Log.error(e);
-                    }
-                }
-
-
-                for (let tcaChannel of tcaChannels) {
-                    if (tcaChannel === undefined) {
-                        // in case the channel is destroyed in renderer process but still in main process
-                        // does not always happen
-                        continue;
-                    }
-
-
-                    let data = newDbrData[channelName];
-                    if (data === undefined) {
-                        // the reason may be the IOC is offline, network glitch, or other issues that is not initiated
-                        // by the channel access client
-                        tcaChannel.appendToDbrData({ value: undefined, severity: ChannelSeverity.NOT_CONNECTED });
-                    } else {
-                        // (a) normal situation
-                        // (b) if the epics channel is softly destroyed (IOC offline, network down), it sends
-                        //     {value: undefined, severity: 3}, but the `value: undefined` is not serialized 
-                        //     in websocket transmission. So, we only receive {severity: 3}. In this case, the below 
-                        //     appendToDbrData() won't assign "undefined" to the value. Instead, the last valid
-                        //     value is kept. We use this feature (bug) to keep the old value, so that something 
-                        //     can be displayed in the widget. The widget only updates the severity and the corresponding 
-                        //     severity outline.
-                        tcaChannel.appendToDbrData(data);
-                    }
-                    // (2)
-                    const widgetKeys = tcaChannel.getWidgetKeys();
-                    for (let widgetKey of widgetKeys) {
-                        g_widgets1.addToForceUpdateWidgets(widgetKey);
-
-                        // (3)
-                        const widget = g_widgets1.getWidget2(widgetKey);
-                        if (!dbrDataMappedWidgetKeys.includes(widgetKey)) {
-                            if (widget instanceof DataViewer) {
-                                // do not force update this widget upon new DBR data arrival, use its own mechanism to trigger the update
-                                g_widgets1.removeFromForceUpdateWidgets(widgetKey);
-                            }
-                            if (widget instanceof DataViewer || widget instanceof XYPlot || widget instanceof Terminal || widget instanceof ChannelGraph || widget instanceof SeqGraph || widget instanceof Image) {
-                                dbrDataMappedWidgets.push(widget);
-                                dbrDataMappedWidgetKeys.push(widgetKey)
-                            }
-                        }
-                    }
-                }
-            } catch (e) {
-                Log.error(e);
-            }
+    private mapWidgetData = (widgetKey: string, batch: ChannelBatch) => {
+        const widget = g_widgets1.getBaseWidget(widgetKey);
+        if (widget instanceof DataViewer) {
+            g_widgets1.unmarkForRedraw(widgetKey);
+            widget.mapDbrDataWitNewData(batch);
+        } else if (widget instanceof XYPlot || widget instanceof Terminal || widget instanceof ChannelGraph ||
+            widget instanceof SeqGraph || widget instanceof Image) {
+            widget.mapDbrDataWitNewData(Object.keys(batch));
         }
-
-        for (const widget of dbrDataMappedWidgets) {
-            if (widget instanceof XYPlot || widget instanceof Terminal || widget instanceof ChannelGraph || widget instanceof SeqGraph || widget instanceof Image) {
-                widget.mapDbrDataWitNewData(Object.keys(newDbrData));
-            } else if (widget instanceof DataViewer) {
-                // remove force update, use the internal interval to update
-                g_widgets1.removeFromForceUpdateWidgets(widget.getWidgetKey());
-                widget.mapDbrDataWitNewData(newDbrData);
-            }
-        }
-
-        // (4)
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-        g_flushWidgets();
     };
 
     handleNewArchiveData = (data: IpcMainProcToDispWin["new-archive-data"]) => {
@@ -852,55 +742,6 @@ export class IpcManagerOnDisplayWindow {
             }
         }
     }
-
-    // (1) resolve IO, letting TcaChannel.get() to continue, writing the data to TcaChannel
-    // (2) determine which widgets should be re-rendered
-    // (3) flush widgets
-    handleTcaGetResult = (data: IpcMainProcToDispWin["tca-get-result"]) => {
-        const { channelName, newDbrData } = data;
-        // todo: obtaiin CaChannel object from channelName
-        caChannel.handleTcaGetResult(newDbrData);
-    };
-
-    handleIaGetResult = (data: IpcMainProcToDispWin["ia-get-result"]) => {
-        const { channelName, nanoSeconds, secondsSinceEpoch, enumChoices, value } = data;
-        // todo: obtaiin CaChannel object from channelName
-        iaChannel.handleTcaGetResult(secondsSinceEpoch, nanoSeconds, enumChoices, value);
-    };
-
-    handleIaGetMetaResult = this.handleIaGetResult;
-
-    handleTcaGetMetaResult = (data: IpcMainProcToDispWin["tca-get-meta-result"]) => {
-        const { channelName, newDbrGrData, serverAddr, dataType, dataCount, accessRight } = data;
-        // todo: obtaiin CaChannel object from channelName
-        caChannel.handleTcaGetResult(newDbrGrData, serverAddr, dataType, dataCount, accessRight);
-
-    };
-
-
-    // (1) resolve IO, letting TcaChannel.get() to continue, writing the data to TcaChannel
-    // (2) determine which widgets should be re-rendered
-    // (3) flush widgets
-    handleTcaPutResult = (result: IpcMainProcToDispWin["tca-put-result"]) => {
-        const readWriteIos = g_widgets1.getReadWriteIos();
-        // lift the block of PUT operation
-        readWriteIos.resolveIo(result["ioId"], result);
-    };
-
-    handlePvaGetMetaResult = (data: IpcMainProcToDispWin["pva-get-meta-result"]) => {
-        const { channelName, pvaType, accessRight, serverAddr } = data;
-        // todo: get PvaChannel
-        pvaChannel.handlePvaGetMetaResult(pvaType, accessRight, serverAddr);
-    };
-
-
-    handlePvaGetResult = (data: IpcMainProcToDispWin["pva-get-result"]) => {
-        const { channelName, pvaData } = data;
-        // todo: get PvaChannel
-        pvaChannel.handlePvaGetResult(pvaData);
-    };
-
-
 
     handleNewTdl = (
         options: IpcMainProcToDispWin["new-tdl"]

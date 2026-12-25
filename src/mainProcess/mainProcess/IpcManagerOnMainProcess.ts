@@ -1,3 +1,4 @@
+import { DisplayWindowChannel } from "../windows/DisplayWindow/DisplayWindowChannel";
 import { BrowserView, BrowserWindow, app, dialog } from "electron";
 import { MainProcess } from "../mainProcess/MainProcess";
 import { DisplayWindowAgent } from "../windows/DisplayWindow/DisplayWindowAgent";
@@ -22,11 +23,12 @@ type ipc_event_meta = {
 export class IpcManagerOnMainProcess {
     private _mainProcess: MainProcess;
     private _wsServer: WebSocketServer | undefined;
-    private _port: number = 4000 + Math.floor(Math.random() * 1000);
+    private _port: number;
     private clients: Record<string, WebSocket | string> = {};
 
-    constructor(mainProcess: MainProcess) {
+    constructor(mainProcess: MainProcess, port = 4000 + Math.floor(Math.random() * 1000)) {
         this._mainProcess = mainProcess;
+        this._port = port;
         this.createWebSocketIpcServer();
         this.startToListen();
     }
@@ -66,6 +68,7 @@ export class IpcManagerOnMainProcess {
             Log.error("Failed to create websocket server for IPC");
             return;
         }
+        this._wsServer = websocketServer;
 
         /**
          * if the port is occupied, try the next port
@@ -189,6 +192,10 @@ export class IpcManagerOnMainProcess {
      */
     private createWebSocketIpcServerDesktopMode = () => {
         const websocketServer = new WebSocketServer({ host: "127.0.0.1", port: this.getPort() });
+        websocketServer.once("listening", () => {
+            const address = websocketServer.address();
+            if (typeof address === "object" && address) this.setPort(address.port);
+        });
         return websocketServer;
     }
 
@@ -347,16 +354,18 @@ export class IpcManagerOnMainProcess {
         this.ipcMain.on("read-embedded-display-tdl", this.handleReadEmbeddedDisplayTdl);
 
         // ------------------------- channel access ------------------------
-        this.ipcMain.on("tca-get", this.handleTcaGet);
-        this.ipcMain.on("tca-get-meta", this.handleTcaGetMeta);
-        this.ipcMain.on("ia-get-meta", this.handleIaGetMeta);
-        this.ipcMain.on("pva-get", this.handlePvaGet);
-        this.ipcMain.on("pva-get-meta", this.handlePvaGetMeta);
-        this.ipcMain.on("tca-put", this.handleTcaPut);
-        this.ipcMain.on("pva-put", this.handlePvaPut);
-        this.ipcMain.on("tca-monitor", this.handleTcaMonitor);
-        this.ipcMain.on("pva-monitor", this.handleTcaMonitor);
-        this.ipcMain.on("tca-destroy", this.handleTcaDestroy);
+        DisplayWindowChannel.register((event, handler) => {
+            this.ipcMain.on(event, async ({ windowId }, data) => {
+                const agent = this.getMainProcess().getWindowAgentsManager().getAgent(windowId);
+                if (agent instanceof DisplayWindowAgent) {
+                    try {
+                        await handler(agent.getDisplayWindowChannel(), data);
+                    } catch (error) {
+                        Log.error("Channel IPC failed", event, windowId, error);
+                    }
+                }
+            });
+        });
         this.ipcMain.on("request-archive-data", this.handleRequestArchiveData);
 
         // ------------------------- EPICS services ------------------------
@@ -1096,135 +1105,6 @@ export class IpcManagerOnMainProcess {
         } else {
             Log.info("Cannot find Display Window Agent for", data["displayWindowId"]);
         }
-    };
-
-    // ------------------------- channel access ------------------------
-
-    /**
-     * Get the data, always time out <br>
-     *
-     * It should be invoked after the meta data is obtained, otherwise we do not know the
-     */
-    handleTcaGet = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["tca-get"]) => {
-        const displayWindowId = eventMeta.windowId;
-        const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
-        if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
-            Log.error(`No such display window ${displayWindowId}. Cancel TCA GET for ${data["channelName"]}.`);
-            return;
-        }
-        await displayWindowAgent.getDisplayWindowChannel().handleTcaGet(data);
-    };
-
-    handleIaGet = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["ia-get"]) => {
-        const displayWindowId = eventMeta.windowId;
-        const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
-        if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
-            Log.error(`No such display window ${displayWindowId}. Cancel TCA GET for ${data["channelName"]}.`);
-            return;
-        }
-        await displayWindowAgent.getDisplayWindowChannel().handleIaGet(data);
-    };
-
-    /**
-     * Get the meta data, it is assumed
-     */
-    handleTcaGetMeta = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["tca-get-meta"]) => {
-        const displayWindowId = eventMeta["windowId"];
-        const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
-        if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
-            Log.error(`No such display window ${displayWindowId}. Cancel TCA GET META for ${data["channelName"]}.`);
-            return;
-        }
-        await displayWindowAgent.getDisplayWindowChannel().handleTcaGetMeta(data);
-    };
-
-    handleIaGetMeta = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["ia-get-meta"]) => {
-        const displayWindowId = eventMeta["windowId"];
-        const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
-        if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
-            Log.error(`No such display window ${displayWindowId}. Cancel IA GET META for ${data["channelName"]}.`);
-            return;
-        }
-        await displayWindowAgent.getDisplayWindowChannel().handleIaGetMeta(data);
-    };
-
-    handlePvaGetMeta = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["pva-get-meta"]) => {
-        const displayWindowId = eventMeta.windowId;
-        const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
-        if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
-            Log.error(`No such display window ${displayWindowId}. Cancel fetching PVA type for ${data["channelName"]}.`);
-            return;
-        }
-        await displayWindowAgent.getDisplayWindowChannel().handlePvaGetMeta(data);
-    };
-
-
-    handlePvaGet = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["pva-get"]) => {
-        const displayWindowId = eventMeta.windowId;
-        const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
-        if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
-            Log.error(`No such display window ${displayWindowId}. Cancel Getting PVA value for ${data["channelName"]}.`);
-            return;
-        }
-        await displayWindowAgent.getDisplayWindowChannel().handlePvaGet(data);
-    };
-
-    handleTcaMonitor = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["tca-monitor"]) => {
-        const displayWindowId = eventMeta.windowId;
-        const { channelName } = data;
-        const windowAgentsManager = this.getMainProcess().getWindowAgentsManager();
-        const displayWindowAgent = windowAgentsManager.getAgent(displayWindowId);
-        if (displayWindowAgent instanceof DisplayWindowAgent) {
-            displayWindowAgent.tcaMonitor(channelName);
-        } else {
-            Log.error(`No such display window ${displayWindowId}. Cancel TCA MONITOR for ${channelName}.`);
-        }
-    };
-
-    handleTcaDestroy = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["tca-destroy"]) => {
-        const { displayWindowId, channelName } = data;
-        const windowAgentsManager = this.getMainProcess().getWindowAgentsManager();
-        const displayWindowAgent = windowAgentsManager.getAgent(displayWindowId);
-        if (displayWindowAgent instanceof DisplayWindowAgent) {
-            displayWindowAgent.removeChannel(channelName);
-        } else {
-            Log.error(`No such display window ${displayWindowId}. Cancel TCA DESTROY for ${channelName}.`);
-        }
-    };
-
-    /**
-     * Put value.  <br>
-     *
-     * If this channel already exists, use the existing one. If not, create a temporary one. <br>
-     *
-     * (1) Create a temporary channel if necessary. <br>
-     *
-     * (2) PUT operation. If the timeout is `undefined`, it never times out. <br>
-     *
-     * (3) if the channel is temporary, destroy it softly (if other display windows are using it, then don't destroy)
-     *
-     * @param {type_dbrData} dbrData The data that will be put
-     * @param {string} channelName Channel name
-     * @param {number | undefined} ioTimeout Timeout [second]. If `undefined`, never time out.
-     */
-    handleTcaPut = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["tca-put"],) => {
-        const displayWindowId = eventMeta["windowId"];
-        const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
-        if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
-            Log.error(`No such display window ${displayWindowId}. Cancel TCA PUT for ${data["channelName"]}.`);
-            return;
-        }
-        await displayWindowAgent.getDisplayWindowChannel().handleTcaPut(data);
-    };
-
-    handlePvaPut = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["pva-put"],) => {
-        const displayWindowId = eventMeta["windowId"];
-        const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
-        if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
-            Log.error(`No such display window ${displayWindowId}. Cancel PVA PUT for ${data["channelName"]}.`);
-            return;
-        }
-        await displayWindowAgent.getDisplayWindowChannel().handlePvaPut(data);
     };
 
     handleRequestArchiveData = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["request-archive-data"]) => {

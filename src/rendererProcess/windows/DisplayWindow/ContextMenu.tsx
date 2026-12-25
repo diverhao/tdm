@@ -828,7 +828,7 @@ export class ContextMenu {
             label: "Reload Display",
             accelerator: "CmdOrCtrl+r",
             click: () => {
-                g_widgets1.reloadTdlFile();
+                g_widgets1.getWidgetCreator().reloadTdlFile();
                 // this.getDisplayWindowClient().reloadDisplay();
                 // this.getDisplayWindowClient().getIpcManager().handleContextMenuCommand(undefined, "reload-display", undefined);
             },
@@ -1370,25 +1370,25 @@ export class ContextMenu {
                 {
                     label: "Bring to Front",
                     click: () => {
-                        this.getDisplayWindowClient().getIpcManager().handleContextMenuCommand({ command: "bring-widget-to", subcommand: "front" });
+                        this.getDisplayWindowClient().getIpcManager().handleContextMenuCommand({ command: "bring-widgets-to", subcommand: "front" });
                     },
                 },
                 {
                     label: "Send to Back",
                     click: () => {
-                        this.getDisplayWindowClient().getIpcManager().handleContextMenuCommand({ command: "bring-widget-to", subcommand: "back" });
+                        this.getDisplayWindowClient().getIpcManager().handleContextMenuCommand({ command: "bring-widgets-to", subcommand: "back" });
                     },
                 },
                 {
                     label: "Bring Forward",
                     click: () => {
-                        this.getDisplayWindowClient().getIpcManager().handleContextMenuCommand({ command: "bring-widget-to", subcommand: "forward" });
+                        this.getDisplayWindowClient().getIpcManager().handleContextMenuCommand({ command: "bring-widgets-to", subcommand: "forward" });
                     },
                 },
                 {
                     label: "Send Backward",
                     click: () => {
-                        this.getDisplayWindowClient().getIpcManager().handleContextMenuCommand({ command: "bring-widget-to", subcommand: "backward" });
+                        this.getDisplayWindowClient().getIpcManager().handleContextMenuCommand({ command: "bring-widgets-to", subcommand: "backward" });
                     },
                 },
             ],
@@ -1537,7 +1537,7 @@ export class ContextMenu {
             accelerator: "CmdOrCtrl+r",
             click: () => {
                 // this.getDisplayWindowClient().reloadDisplay();
-                g_widgets1.reloadTdlFile();
+                g_widgets1.getWidgetCreator().reloadTdlFile();
                 // this.getDisplayWindowClient().getIpcManager().handleContextMenuCommand(undefined, "reload-display", undefined);
             },
         },
@@ -1803,7 +1803,7 @@ export class ContextMenu {
             accelerator: "CmdOrCtrl+r",
             click: () => {
                 // this.getDisplayWindowClient().reloadDisplay();
-                g_widgets1.reloadTdlFile();
+                g_widgets1.getWidgetCreator().reloadTdlFile();
                 // this.getDisplayWindowClient().getIpcManager().handleContextMenuCommand(undefined, "reload-display", undefined);
             },
         },

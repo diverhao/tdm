@@ -1,139 +1,102 @@
-import { IpcDispWinToMainProc } from "../../../common/types/IpcEventArgType";
-import { Log } from "../../../common/Log";
+import { channelKey, ChannelProtocol, isInternalChannelData, verifyDbrData } from "../../../common/Epics";
+import type { IpcDispWinToMainProc } from "../../../common/types/IpcEventArgType";
 import type { DisplayWindowAgent } from "./DisplayWindowAgent";
 
-export class DisplayWindowChannel {
-    private readonly _displayWindowAgent: DisplayWindowAgent;
+const { CA, PVA, LOC, GLB } = ChannelProtocol;
+type Register = <K extends keyof IpcDispWinToMainProc>(
+    event: K, handler: (target: DisplayWindowChannel, data: IpcDispWinToMainProc[K]) => void | Promise<void>
+) => void;
 
-    constructor(displayWindowAgent: DisplayWindowAgent) {
-        this._displayWindowAgent = displayWindowAgent;
+/** The window is selected from the IPC envelope before dispatching these requests. */
+export class DisplayWindowChannel {
+    constructor(private readonly window: DisplayWindowAgent) {}
+
+    static register(on: Register) {
+        on("ca-get-meta", (target, data) => target.getMeta(CA, data));
+        on("pva-get-meta", (target, data) => target.getMeta(PVA, data));
+        on("local-channel-get-meta", (target, data) => target.getMeta(LOC, data));
+        on("global-channel-get-meta", (target, data) => target.getMeta(GLB, data));
+
+        on("ca-get", (target, data) => target.get(CA, data));
+        on("pva-get", (target, data) => target.get(PVA, data));
+        on("local-channel-get", (target, data) => target.get(LOC, data));
+        on("global-channel-get", (target, data) => target.get(GLB, data));
+
+        on("ca-put", (target, data) => target.put(CA, data));
+        on("pva-put", (target, data) => target.put(PVA, data));
+        on("local-channel-put", (target, data) => target.put(LOC, data));
+        on("global-channel-put", (target, data) => target.put(GLB, data));
+
+        on("ca-monitor", (target, data) => target.monitor(CA, data.channelName));
+        on("pva-monitor", (target, data) => target.monitor(PVA, data.channelName));
+        on("local-channel-monitor", (target, data) => target.monitor(LOC, data.channelName));
+        on("global-channel-monitor", (target, data) => target.monitor(GLB, data.channelName));
+
+        on("destroy-ca-channel", (target, data) => target.destroy(CA, data.channelName));
+        on("destroy-pva-channel", (target, data) => target.destroy(PVA, data.channelName));
+        on("destroy-local-channel", (target, data) => target.destroy(LOC, data.channelName));
+        on("destroy-global-channel", (target, data) => target.destroy(GLB, data.channelName));
     }
 
-    handleTcaGetMeta = async (options: IpcDispWinToMainProc["tca-get-meta"]) => {
-        let { channelName } = options;
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const data = await displayWindowAgent.tcaGetMeta(channelName);
+    private get channels() {
+        return this.window.getDisplayWindowChannelsManager();
+    }
 
-        if (data === undefined) {
-            return;
-        } else {
-            Log.debug("tca-get-meta result for", channelName, "is", data);
-            displayWindowAgent.sendFromMainProcess("tca-get-meta-result",
-                data as any
-            );
+    private finish(channelName: string, ioId: number | undefined, success: boolean) {
+        if (ioId !== undefined) {
+            this.window.sendFromMainProcess("channel-io-result", { channelName, ioId, success });
         }
-    };
+    }
 
-    handleIaGetMeta = async (options: IpcDispWinToMainProc["ia-get-meta"]) => {
-        let { channelName } = options;
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const data = await displayWindowAgent.iaGetMeta(channelName);
-
-        if (data === undefined) {
-            return;
+    private async getMeta(protocol: ChannelProtocol, options: IpcDispWinToMainProc["ca-get-meta"] & IpcDispWinToMainProc["local-channel-get-meta"]) {
+        const channelName = channelKey(protocol, options.channelName);
+        if (!channelName) return;
+        const { ioId, ioTimeout, initialValue, enumChoices } = options;
+        const meta = await this.channels.getMeta(channelName, ioTimeout ?? 0, initialValue, enumChoices);
+        if (meta === undefined) {
+            this.finish(channelName, ioId, false);
+        } else if ("newDbrGrData" in meta) {
+            this.window.sendFromMainProcess("ca-get-meta-result", { channelName, ioId, ...meta });
+        } else if ("pvaType" in meta) {
+            this.window.sendFromMainProcess("pva-get-meta-result", { channelName, ioId, ...meta });
         } else {
-            Log.debug("ia-get-meta result for", channelName, "is", data);
-            displayWindowAgent.sendFromMainProcess("ia-get-meta-result",
-                data as any
-            );
+            this.window.sendFromMainProcess("ia-get-meta-result", { channelName, ioId, ...meta });
         }
-    };
+    }
 
-    handleTcaGet = async (options: IpcDispWinToMainProc["tca-get"]) => {
-        const { channelName, ioTimeout } = options;
-        const displayWindowAgent = this.getDisplayWindowAgent();
-
-        const data = await displayWindowAgent.tcaGet(channelName, ioTimeout);
-
-        if (data === undefined) {
-            return;
+    private async get(protocol: ChannelProtocol, options: IpcDispWinToMainProc["ca-get"] | IpcDispWinToMainProc["local-channel-get"]) {
+        const channelName = channelKey(protocol, options.channelName);
+        if (!channelName) return;
+        const { ioId } = options;
+        const data = await this.channels.get(channelName, "ioTimeout" in options ? options.ioTimeout : 0);
+        if (protocol === CA && verifyDbrData(data)) {
+            this.window.sendFromMainProcess("ca-get-result", { channelName, ioId, newDbrData: data });
+        } else if ((protocol === LOC || protocol === GLB) && isInternalChannelData(data)) {
+            this.window.sendFromMainProcess("ia-get-result", { channelName, ioId, ...data });
+        } else if (protocol === PVA && data !== undefined) {
+            this.window.sendFromMainProcess("pva-get-result", { channelName, ioId, pvaData: data });
         } else {
-            Log.debug("tca-get result for", channelName, "is", data);
-            displayWindowAgent.sendFromMainProcess("tca-get-result", {
-                channelName: channelName,
-                newDbrData: data as any,
-            });
+            this.finish(channelName, ioId, false);
         }
-    };
+    }
 
-    handleIaGet = async (options: IpcDispWinToMainProc["ia-get"]) => {
-        const { channelName, ioTimeout } = options;
-        const displayWindowAgent = this.getDisplayWindowAgent();
+    private async put(protocol: ChannelProtocol, options: IpcDispWinToMainProc["ca-put" | "pva-put" | "local-channel-put"]) {
+        const channelName = channelKey(protocol, options.channelName);
+        if (!channelName) return;
+        const value = "dbrData" in options ? options.dbrData.value : options.value;
+        const valueField = "valuePvRequest" in options ? options.valuePvRequest : undefined;
+        const process = "process" in options && options.process;
+        const success = await this.channels.put(channelName, value, valueField, process);
+        this.finish(channelName, options.ioId, success);
+    }
 
-        const data = await displayWindowAgent.iaGet(channelName, ioTimeout);
+    private async monitor(protocol: ChannelProtocol, bare: string) {
+        const key = channelKey(protocol, bare);
+        if (key) await this.channels.monitor(key);
+    }
 
-        if (data === undefined) {
-            return;
-        } else {
-            Log.debug("ia-get result for", channelName, "is", data);
-            displayWindowAgent.sendFromMainProcess("ia-get-result", {
-                channelName: channelName,
-                value: data["value"],
-                enumChoices: (data )["enumChoices"],
-                secondsSinceEpoch: data["secondsSinceEpoch"],
-                nanoSeconds: data["nanoSeconds"],
-            });
-        }
-    };
-
-
-    handlePvaGetMeta = async (options: IpcDispWinToMainProc["pva-get-meta"]) => {
-        const { channelName } = options;
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const data = await displayWindowAgent.pvaGetMeta(channelName);
-
-        if (data === undefined) {
-            return;
-        } else {
-            Log.debug("pva-get-meta for", channelName, "is", data);
-            displayWindowAgent.sendFromMainProcess("pva-get-meta-result", {
-                channelName: channelName,
-                pvaType: data.pvaType,
-                accessRight: data.accessRight,
-                serverAddr: data.serverAddr,
-            });
-        }
-    };
-
-    handlePvaGet = async (options: IpcDispWinToMainProc["pva-get"]) => {
-        const { channelName, ioTimeout } = options;
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const data = await displayWindowAgent.pvaGet(channelName, ioTimeout);
-
-        if (data === undefined) {
-            return;
-        } else {
-            Log.debug("pva-get result for", channelName, "is", data);
-            displayWindowAgent.sendFromMainProcess("pva-get-result", {
-                channelName: channelName,
-                pvaData: data,
-            });
-        }
-    };
-
-    handleTcaPut = async (options: IpcDispWinToMainProc["tca-put"]) => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const channelName = options["channelName"];
-        const dbrData = options["dbrData"];
-        // const pvaValueField = options["pvaValueField"];
-
-        await displayWindowAgent.tcaPut(channelName, dbrData, 1);
-        // const status = await displayWindowAgent.tcaPut(channelName, dbrData, 1, pvaValueField, false);
-        // return status;
-    };
-
-    handlePvaPut = async (options: IpcDispWinToMainProc["pva-put"]) => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const { channelName, value, valuePvRequest } = options;
-
-        await displayWindowAgent.pvaPut(channelName, value, 1, valuePvRequest);
-    };
-
-    getDisplayWindowAgent = () => {
-        return this._displayWindowAgent;
-    };
-
-    private getChannelType = (channelName: string) => {
-        return this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess().getChannelAgentsManager().determineChannelType(channelName);
-    };
+    private destroy(protocol: ChannelProtocol, bare: string) {
+        const key = channelKey(protocol, bare);
+        if (key) this.channels.removeChannel(key);
+    }
 }

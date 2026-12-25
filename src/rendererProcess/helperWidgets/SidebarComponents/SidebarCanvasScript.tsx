@@ -97,7 +97,7 @@ export class SidebarCanvasScript {
                                     // to edit the file
                                     const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
                                     const displayWindowId = displayWindowClient.getWindowId();
-                                    g_widgets1.openTextEditorWindow({
+                                    g_widgets1.getUtilityWindows().openTextEditorWindow({
                                         displayWindowId: displayWindowId, // for showing the error message
                                         widgetKey: this.getWidgetKey(),
                                         fileName: this.getMainWidget().getScript(), // practically the only info that we need, because we are going to open it in a new window

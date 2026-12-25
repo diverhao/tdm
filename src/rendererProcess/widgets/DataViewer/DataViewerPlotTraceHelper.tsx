@@ -2,7 +2,6 @@ import { g_widgets1 } from "../../global/GlobalVariables";
 import { settingsIndexChoices } from "./DataViewerPlot";
 import type { DataViewerPlot } from "./DataViewerPlot";
 import { defaultDataViewerYAxis } from "../../../common/types/type_widget_tdl";
-import { TcaChannel } from "../../channel/TcaChannel";
 import { generateRgbaColor } from "../../../common/GlobalMethods";
 
 
@@ -65,15 +64,7 @@ export class DataViewerPlotTraceHelper {
         }
 
         // (5)
-        const newTcaChannel = g_widgets1.createTcaChannel(newChannelName, plot.getMainWidget().getWidgetKey());
-        if (newTcaChannel !== undefined) {
-            if (TcaChannel.checkChannelName(newChannelName) === "pva") {
-                newTcaChannel.fetchPvaType(undefined);
-            } else {
-                newTcaChannel.getMeta(undefined);
-            }
-            newTcaChannel.monitor();
-        }
+        g_widgets1.getChannelsManager().connectChannel(newChannelName, plot.getMainWidget().getWidgetKey());
 
     };
 
@@ -119,15 +110,7 @@ export class DataViewerPlotTraceHelper {
         }
 
         // (5)
-        const newTcaChannel = g_widgets1.createTcaChannel(newTraceName, plot.getMainWidget().getWidgetKey());
-        if (newTcaChannel !== undefined) {
-            if (TcaChannel.checkChannelName(newTraceName) === "pva") {
-                newTcaChannel.fetchPvaType(undefined);
-            } else {
-                newTcaChannel.getMeta(undefined);
-            }
-            newTcaChannel.monitor();
-        }
+        g_widgets1.getChannelsManager().connectChannel(newTraceName, plot.getMainWidget().getWidgetKey());
 
     };
 
@@ -166,7 +149,7 @@ export class DataViewerPlotTraceHelper {
 
         // (3)
         if (!plot.getMainWidget().getChannelNames().includes(traceName)) {
-            g_widgets1.removeTcaChannel(traceName, plot.getMainWidget().getWidgetKey());
+            g_widgets1.getChannelsManager().destroyChannel(traceName, plot.getMainWidget().getWidgetKey());
         }
         // (4)
         const newSelectedTrace = index - 1 > -1 ? index - 1 : index + 1 > plot.getChannelNames().length - 1 ? -1 : index + 1;

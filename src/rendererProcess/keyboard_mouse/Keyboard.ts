@@ -1,7 +1,7 @@
 import { DisplayWindowClient } from "../../rendererProcess/windows/DisplayWindow/DisplayWindowClient";
 import { g_widgets1 } from "../global/GlobalVariables";
 import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
-import { rendererWindowStatus } from "../global/Widgets";
+import { rendererWindowState } from "../windows/DisplayWindow/WindowState";
 import { Log } from "../../common/Log";
 
 export class Keyboard {
@@ -229,7 +229,7 @@ export class Keyboard {
 
     on_c_down = () => {
         if (this.onlyMetaDown()) {
-            g_widgets1.copySelectedWidgets();
+            g_widgets1.getWidgetCreator().copySelectedWidgets();
         }
     };
     on_t_down = () => {
@@ -240,29 +240,24 @@ export class Keyboard {
 
     on_x_down = () => {
         if (this.onlyMetaDown()) {
-            g_widgets1.copySelectedWidgets();
-            g_widgets1.removeSelectedWidgets(true);
-            const history = this.getDisplayWindowClient().getActionHistory();
-            history.registerAction();
+            g_widgets1.getWidgetCreator().cutSelectedWidgets(true);
         }
     };
 
     on_v_down = () => {
         if (this.onlyMetaDown()) {
-            g_widgets1.pasteSelectedWidgets(false);
-            const history = this.getDisplayWindowClient().getActionHistory();
-            history.registerAction();
+            g_widgets1.getWidgetCreator().pasteSelectedWidgets(false);
         }
     };
 
     on_e_down = () => {
         if (this.onlyMetaDown()) {
             if (g_widgets1.isEditing()) {
-                g_widgets1.setMode(rendererWindowStatus.operating, true, true);
+                g_widgets1.getRoot().getWindowModeController().setMode(rendererWindowState.operating, true, true);
             } else {
                 const editable = g_widgets1.getRoot().getEditable();
                 if (editable) {
-                    g_widgets1.setMode(rendererWindowStatus.editing, true, true);
+                    g_widgets1.getRoot().getWindowModeController().setMode(rendererWindowState.editing, true, true);
                 } else {
                     // not editable
                 }
@@ -272,56 +267,46 @@ export class Keyboard {
 
     on_r_down = () => {
         if (this.onlyMetaDown()) {
-            g_widgets1.reloadTdlFile();
+            g_widgets1.getWidgetCreator().reloadTdlFile();
         }
     }
 
     on_a_down = () => {
         if (this.onlyMetaDown()) {
-            g_widgets1.selectAllWidgets(true);
+            g_widgets1.getWidgetEditor().selectAllWidgets(true);
         }
     };
 
     on_Backspace_down = () => {
         if (this.noModifierKeyDown()) {
-            g_widgets1.removeSelectedWidgets(true);
-            const history = this.getDisplayWindowClient().getActionHistory();
-            history.registerAction();
+            g_widgets1.getWidgetCreator().removeSelectedWidgets(true);
         }
     };
 
     on_Delete_down = () => {
         if (this.noModifierKeyDown()) {
-            g_widgets1.removeSelectedWidgets(true);
-            const history = this.getDisplayWindowClient().getActionHistory();
-            history.registerAction();
+            g_widgets1.getWidgetCreator().removeSelectedWidgets(true);
         }
     };
 
     on_g_down = () => {
         if (this.onlyMetaDown()) {
-            g_widgets1.groupSelectedWidgets();
-            const history = this.getDisplayWindowClient().getActionHistory();
-            history.registerAction();
+            g_widgets1.getWidgetCreator().groupSelectedWidgets();
         }
     };
 
     on_u_down = () => {
         if (this.onlyMetaDown()) {
-            g_widgets1.ungroupSelectedWidgets();
-            const history = this.getDisplayWindowClient().getActionHistory();
-            history.registerAction();
+            g_widgets1.getWidgetCreator().ungroupSelectedWidgets();
         }
     };
 
     on_d_down = () => {
         if (this.onlyMetaDown()) {
             if (g_widgets1.isEditing()) {
-                g_widgets1.duplicateSelectedWidgets(true);
-                const history = this.getDisplayWindowClient().getActionHistory();
-                history.registerAction();
+                g_widgets1.getWidgetCreator().duplicateSelectedWidgets(true);
             } else {
-                g_widgets1.duplicateDisplay();
+                g_widgets1.getWidgetCreator().duplicateDisplay();
             }
         }
     };
@@ -382,7 +367,7 @@ export class Keyboard {
         if (this.noModifierKeyDown()) {
             const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
             if (selectedWidgetKeys.length > 0) {
-                g_widgets1.moveWidgetsInXY(selectedWidgetKeys, 1, 0, true);
+                g_widgets1.getWidgetEditor().moveWidgetsInXY(selectedWidgetKeys, 1, 0, true);
                 changed = true;
             }
         } else if (this.onlyMetaDown()) {
@@ -425,7 +410,7 @@ export class Keyboard {
         if (this.noModifierKeyDown()) {
             const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
             if (selectedWidgetKeys.length > 0) {
-                g_widgets1.moveWidgetsInXY(selectedWidgetKeys, -1, 0, true);
+                g_widgets1.getWidgetEditor().moveWidgetsInXY(selectedWidgetKeys, -1, 0, true);
                 changed = true;
             }
         } else if (this.onlyMetaDown()) {
@@ -468,7 +453,7 @@ export class Keyboard {
         if (this.noModifierKeyDown()) {
             const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
             if (selectedWidgetKeys.length > 0) {
-                g_widgets1.moveWidgetsInXY(selectedWidgetKeys, 0, -1, true);
+                g_widgets1.getWidgetEditor().moveWidgetsInXY(selectedWidgetKeys, 0, -1, true);
                 changed = true;
             }
         } else if (this.onlyMetaDown()) {
@@ -510,7 +495,7 @@ export class Keyboard {
         if (this.noModifierKeyDown()) {
             const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
             if (selectedWidgetKeys.length > 0) {
-                g_widgets1.moveWidgetsInXY(selectedWidgetKeys, 0, 1, true);
+                g_widgets1.getWidgetEditor().moveWidgetsInXY(selectedWidgetKeys, 0, 1, true);
                 changed = true;
             }
         } else if (this.onlyMetaDown()) {

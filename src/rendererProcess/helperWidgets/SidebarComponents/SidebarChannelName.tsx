@@ -3,7 +3,6 @@ import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { SidebarComponent } from "./SidebarComponent";
-import { TcaChannel } from "../../channel/TcaChannel";
 
 export class SidebarChannelName extends SidebarComponent {
     setChannelName = (newName: string) => {};
@@ -12,13 +11,18 @@ export class SidebarChannelName extends SidebarComponent {
         super(sidebar);
     }
 
+    private channelKey = (name: string) => {
+        const expanded = this.getMainWidget().getAllMacros().apply(name);
+        return g_widgets1.getChannelsManager().keyFor(expanded);
+    };
+
     _Element = () => {
         const channelNameRaw = this.getMainWidget().getChannelNamesLevel0()[0];
         const [channelName, setChannelName] = React.useState<string>(channelNameRaw === undefined ? "" : channelNameRaw);
         this.setChannelName = setChannelName;
 
         const [channeNameColor, setChanneNameColor] = React.useState<string>(
-            TcaChannel.checkChannelName(this.getMainWidget().getChannelNamesLevel0()[0]) !== undefined ? "black" : "red"
+            this.channelKey(channelName) !== undefined ? "black" : "red"
         );
 
         const inputElementRef = React.useRef<HTMLInputElement>(null);
@@ -42,7 +46,7 @@ export class SidebarChannelName extends SidebarComponent {
                 onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
                     this.updateWidget(event, channelName);
                     // setChanneNameColor(GlobalMethods.validateChannelName(channelName) ? "black" : "red");
-                    setChanneNameColor(TcaChannel.checkChannelName(channelName) !== undefined ? "black" : "red");
+                    setChanneNameColor(this.channelKey(channelName) !== undefined ? "black" : "red");
                     setShowChannelNameHint(false);
                 }}
                 style={{ ...this.getFormStyle(), position: "relative" }}
@@ -65,7 +69,7 @@ export class SidebarChannelName extends SidebarComponent {
                     onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                         const newVal = event.target.value;
                         setChannelName(newVal);
-                        setChanneNameColor(TcaChannel.checkChannelName(newVal) !== undefined ? "black" : "red");
+                        setChanneNameColor(this.channelKey(newVal) !== undefined ? "black" : "red");
 
                         // send query for channel name if there are more than 1 character input
                         if (newVal.trim().length >= 2) {
@@ -103,7 +107,7 @@ export class SidebarChannelName extends SidebarComponent {
                         const orig = this.getMainWidget().getChannelNamesLevel0()[0];
                         if (orig !== channelName) {
                             setChannelName(orig);
-                            setChanneNameColor(TcaChannel.checkChannelName(orig) !== undefined ? "black" : "red");
+                            setChanneNameColor(this.channelKey(orig) !== undefined ? "black" : "red");
                         }
                     }}
                 />

@@ -590,7 +590,7 @@ export class CanvasSidebar {
         return this._mainWidget.updateFromSidebar;
     };
     getSidebarWidgetsList = () => {
-        return g_widgets1.getSidebarWidgetsList();
+        return g_widgets1.getWidgetsSidebar().getSidebarWidgetsList();
     }
 
     getSidebarLargeInput = () => {

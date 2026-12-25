@@ -98,17 +98,11 @@ export class WsPvClient {
                 const channelName = this.stripChannelName(data["channelName"]);
                 const id = data["id"];
                 const getChannel = this.getChannels[channelName];
-                if (getChannel !== undefined && id !== undefined) {
-                    const req = getChannel[id];
-                    if (req !== undefined) {
-                        const callback = req["callback"];
-                        if (callback !== undefined) {
-                            callback(data);
-                        }
-                    }
-                }
-                delete this.getChannels[channelName];
-            } else {
+                const request = getChannel?.[id];
+                if (!request) return;
+                delete getChannel[id];
+                if (Object.keys(getChannel).length === 0) delete this.getChannels[channelName];
+                request.callback?.({ ...data, channelName });
             }
         });
     }

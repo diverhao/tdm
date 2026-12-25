@@ -1,10 +1,10 @@
 import { defaultFontFamily } from "../../common/GlobalVariables";
-import { Widgets } from "./Widgets";
+import type { WidgetsManager } from "../widgets/WidgetsManager";
 
-// a mockup is used to silence TypeScript
-export let g_widgets1: Widgets = undefined; // g_widgets1_mockup;
+// Bound by Root before it creates the display's base widgets.
+export let g_widgets1: WidgetsManager;
 
-export const g_setWidgets1 = (widgets: Widgets) => {
+export const g_setWidgets1 = (widgets: WidgetsManager) => {
     g_widgets1 = widgets;
 };
 

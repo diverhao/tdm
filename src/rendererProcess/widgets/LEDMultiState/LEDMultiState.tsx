@@ -161,6 +161,7 @@ export class LEDMultiState extends BaseWidget {
                     const lineWidth = 0;
                     return (
                         <path
+                            key={index}
                             d={d}
                             strokeWidth={`${lineWidth}`}
                             fill={fillColor}
@@ -248,7 +249,7 @@ export class LEDMultiState extends BaseWidget {
                     const d0 = this.calcLEDRoundPointXY(index)[0];
                     const d1 = this.calcLEDRoundPointXY(index)[1];
                     return (
-                        <>
+                        <React.Fragment key={index}>
                             <path
                                 d={d0}
                                 strokeWidth={`${lineWidth}`}
@@ -261,7 +262,7 @@ export class LEDMultiState extends BaseWidget {
                                 stroke={fillColor}
                                 fill={fillColor}
                             ></path>
-                        </>
+                        </React.Fragment>
                     );
                 })}
             </svg>

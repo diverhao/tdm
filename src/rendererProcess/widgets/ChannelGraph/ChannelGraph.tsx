@@ -8,7 +8,7 @@ import { v4 as uuidv4 } from "uuid";
 import { DataSet } from "vis-data";
 import { Network } from "vis-network/standalone";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
-import { ChannelSeverity, menuScan, TcaChannel } from "../../channel/TcaChannel";
+import { ChannelSeverity, menuScan } from "../../../common/Epics";
 import { Log } from "../../../common/Log";
 import { defaultChannelGraphTdl, type_ChannelGraph_tdl } from "../../../common/types/type_widget_tdl";
 import { type_dbd_menus, type_dbd_records } from "../../../common/types/type_dbd";
@@ -403,7 +403,7 @@ export class ChannelGraph extends BaseWidget {
                                                 }}
                                                 src={`${getBasePath()}/webpack/resources/webpages/modify-symbol.svg`}
                                                 onClick={() => {
-                                                    g_widgets1.openTextEditorWindow({
+                                                    g_widgets1.getUtilityWindows().openTextEditorWindow({
                                                         displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
                                                         widgetKey: this.getWidgetKey(),
                                                         manualOpen: false,
@@ -483,8 +483,7 @@ export class ChannelGraph extends BaseWidget {
             // (2)
             const nodeLabel = clickedNode["label"];
             const channelName = nodeLabel.split("\n")[0].split(".")[0];
-            const channelNameType = TcaChannel.checkChannelName(channelName);
-            if (channelNameType !== "ca" && channelName !== "pva") {
+            if (!this.isEpicsChannel(channelName)) {
                 return false;
             }
 
@@ -511,7 +510,7 @@ export class ChannelGraph extends BaseWidget {
             const nodeLabel = clickedNode["label"];
             const channelName = nodeLabel.split("\n")[0];
 
-            if (TcaChannel.checkChannelName(channelName) === "ca" || TcaChannel.checkChannelName(channelName) === "pva") {
+            if (this.isEpicsChannel(channelName)) {
                 // open Probe
                 const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
                 const displayWindowId = displayWindowClient.getWindowId();
@@ -680,14 +679,7 @@ export class ChannelGraph extends BaseWidget {
         Object.keys(linksStaticData).forEach(key => delete linksStaticData[key]);
 
         // (4)
-        for (let channelName of this.getChannelNames()) {
-            try {
-                const tcaChannel = g_widgets1.getTcaChannel(channelName);
-                tcaChannel.destroy(this.getWidgetKey());
-            } catch (e) {
-                Log.error(e);
-            }
-        }
+        g_widgets1.getChannelsManager().destroyWidgetChannels(this.getWidgetKey());
 
         // (5)
         if (this.getChannelNamesLevel0().length > 0) {
@@ -703,13 +695,13 @@ export class ChannelGraph extends BaseWidget {
         for (const node of allNodes.get()) {
             const label = node["label"];
             const nodeChannelName = label.split("\n")[0].split(".")[0]; // the node must use the base channel name
-            if (channelNames.includes(nodeChannelName)) {
+            if (channelNames.includes(g_widgets1.getChannelsManager().keyFor(nodeChannelName) ?? "")) {
                 try {
-                    const tcaChannel = g_widgets1.getTcaChannel(nodeChannelName);
-                    const dbrData = tcaChannel.getDbrData();
-                    const value = dbrData["value"];
+                    const channel = g_widgets1.getChannelsManager().findChannel(nodeChannelName);
+                    if (!channel) continue;
+                    const value = channel.getValue();
                     const currentPosition = this.network?.getPositions(node["id"])[node["id"]];
-                    const severity = tcaChannel.getSeverity();
+                    const severity = channel.getSeverity();
                     const severityStr = ChannelSeverity[severity];
 
                     allNodes.update(
@@ -751,8 +743,7 @@ export class ChannelGraph extends BaseWidget {
         // the base channel name, could be "pv1", "@dev3 c3 s2", or "27"
         const channelName = nodeLabel.split("\n")[0].split(".")[0];
         // if the base channel name is not a valid CA or PVA channel, no need to expand, stop here
-        const channelNameType = TcaChannel.checkChannelName(channelName);
-        if (channelNameType !== "ca" && channelName !== "pva") {
+        if (!this.isEpicsChannel(channelName)) {
             return false;
         }
 
@@ -860,10 +851,10 @@ export class ChannelGraph extends BaseWidget {
                 let linkFieldTargetChannelBaseName = linkFieldValue.split(" ")[0].split(".")[0]; // "pv1", "1", or "@dev3"
 
                 // link field target channel name must be a valid CA or PVA base name
-                const linkFieldTargetChannelBaseNameType = TcaChannel.checkChannelName(linkFieldTargetChannelBaseName);
+                const isLinkChannel = this.isEpicsChannel(linkFieldTargetChannelBaseName);
                 // if the base name of the link target is not a CA or PVA channel name, this link may be 
                 // a device address
-                if (linkFieldTargetChannelBaseNameType !== "pva" && linkFieldTargetChannelBaseNameType !== "ca") {
+                if (!isLinkChannel) {
                     // "@dev3 c5 s7"
                     linkFieldTargetChannelBaseName = linkFieldValue;
                 }
@@ -905,7 +896,7 @@ export class ChannelGraph extends BaseWidget {
                 // create the edge between the main node and satellite node, this edge is always new
                 // labe is like "INPA: .VAL3 NPP NMS"
                 let targetName = linkFieldValue;
-                if (linkFieldTargetChannelBaseNameType === "pva" || linkFieldTargetChannelBaseNameType === "ca") {
+                if (isLinkChannel) {
                     // "pv1.VAL3 NPP NMS" -> ".VAL3 NPP NMS", or "pv1 NPP NMS" -> " NPP NMS"
                     targetName = targetName.replace(linkFieldTargetChannelBaseName, "");
                     if (!targetName.startsWith(".")) { // " NPP NMS" -> ".VAL NPP NMS"
@@ -926,7 +917,7 @@ export class ChannelGraph extends BaseWidget {
                 })
             }
         }
-        g_widgets1.connectAllTcaChannels(true);
+        g_widgets1.getChannelsManager().connectAllChannels();
         return true;
     }
 
@@ -957,8 +948,7 @@ export class ChannelGraph extends BaseWidget {
 
 
         // new channel name must be a valid CA or PVA base name
-        const newChannelNameType = TcaChannel.checkChannelName(newChannelName);
-        if (newChannelNameType !== "pva" && newChannelNameType !== "ca") {
+        if (!this.isEpicsChannel(newChannelName)) {
             return false;
         }
         if (!isNaN(parseInt(newChannelName))) {
@@ -1072,8 +1062,7 @@ export class ChannelGraph extends BaseWidget {
         }
 
 
-        const fieldValuesePromises: Promise<boolean>[] = [];
-        const tcaChannels: TcaChannel[] = [];
+        const fieldReads: Promise<void>[] = [];
         for (const [dataFieldName, links] of Object.entries(linksStaticData)) { // inLink, outLink, fwdLink
 
             // make sure we are iterating inLinks, outLinks and fwdLinks
@@ -1093,57 +1082,13 @@ export class ChannelGraph extends BaseWidget {
                     }
                 } else {
                     const fieldFullName = `${newChannelName}.${linkFieldName}`;
-                    try {
-                        const fieldTcaChannel = g_widgets1.getTcaChannel(fieldFullName);
-                        tcaChannels.push(fieldTcaChannel);
-                        // trigger the data so that the
-                        // await fieldTcaChannel.getMeta(this.getWidgetKey());
-                        const promise = fieldTcaChannel.get(this.getWidgetKey(), 10, undefined, false).then((dbrData: any) => {
-                            const value = dbrData["value"];
-                            if (typeof value === "string") {
-                                links[linkFieldName] = value;
-                                return true;
-                            } else {
-                                links[linkFieldName] = undefined;
-                                return false;
-                            }
-                            // fieldTcaChannel.monitor();
-                        });
-                        fieldValuesePromises.push(promise);
-                    } catch (e) {
-                        const fieldTcaChannel = g_widgets1.createTcaChannel(fieldFullName, this.getWidgetKey());
-                        if (fieldTcaChannel !== undefined) {
-                            tcaChannels.push(fieldTcaChannel);
-                            // await fieldTcaChannel.getMeta(this.getWidgetKey());
-                            const promise = fieldTcaChannel.get(this.getWidgetKey(), 10, undefined, false).then((dbrData: any) => {
-                                const value = dbrData["value"];
-                                if (typeof value === "string") {
-                                    links[linkFieldName] = value;
-                                    return true;
-                                } else {
-                                    links[linkFieldName] = undefined;
-                                    return false
-                                }
-                                // fieldTcaChannel.monitor();
-                            })
-                            fieldValuesePromises.push(promise);
-                        }
-                    }
+                    fieldReads.push(g_widgets1.getChannelsManager().readChannel(fieldFullName, this.getWidgetKey(), 10).then(value => {
+                        links[linkFieldName] = typeof value === "string" ? value : undefined;
+                    }));
                 }
             }
         }
-
-        const fieldValueResultsOk = await Promise.all(fieldValuesePromises);
-
-        for (const tcaChannel of tcaChannels) {
-            tcaChannel.destroy(this.getWidgetKey());
-        }
-
-        for (let result of fieldValueResultsOk) {
-            if (result === true) {
-
-            }
-        }
+        await Promise.all(fieldReads);
 
         linksStaticData["status"] = type_nodeStatus.expaneded;
 
@@ -1166,38 +1111,14 @@ export class ChannelGraph extends BaseWidget {
     }
 
 
+    private isEpicsChannel(name: string) {
+        const key = g_widgets1.getChannelsManager().keyFor(name);
+        return key?.startsWith("ca://") || key?.startsWith("pva://");
+    }
+
     getFieldValue = async (channelName: string, fieldType: "RTYP" | "SCAN" | "CALC", timeout: number) => {
-        // if (this.rtyp !== "" || this.rtyp === this.rtypWaitingName) {
-        //     return;
-        // }
-
-        const fieldChannelName = `${channelName}.${fieldType}`;
-        let fieldTcaChannel: TcaChannel | undefined = undefined;
-        try {
-            fieldTcaChannel = g_widgets1.getTcaChannel(fieldChannelName);
-        } catch (e) {
-            fieldTcaChannel = g_widgets1.createTcaChannel(fieldChannelName, this.getWidgetKey());
-        }
-        if (fieldTcaChannel !== undefined) {
-            // await fieldTcaChannel.getMeta(this.getWidgetKey());
-            const dbrData = await fieldTcaChannel.get(this.getWidgetKey(), timeout, undefined, false);
-
-            fieldTcaChannel.destroy(this.getWidgetKey());
-            if ((dbrData !== undefined) && dbrData["value"] !== undefined) {
-                const fieldValue = dbrData["value"];
-                return fieldValue;
-                // if (rtyp !== undefined && this.rtyp === this.rtypWaitingName) {
-                //     this.rtyp = `${rtyp}`;
-                //     this.connectFieldChannels();
-                //     return;
-                // }
-            } else {
-                // GET timeout, reconnect
-                // this.rtyp = "";
-                // this.mapDbrData();
-            }
-        } else {
-        }
+        const value = await g_widgets1.getChannelsManager().readChannel(channelName + "." + fieldType, this.getWidgetKey(), timeout);
+        if (typeof value === "number" || typeof value === "string") return value;
         return undefined;
     }
 

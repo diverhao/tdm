@@ -1,4 +1,5 @@
 import {
+    ChannelProtocol,
     Channel_ACCESS_RIGHTS,
     Channel_DBR_TYPE,
     type_dbrData,
@@ -6,29 +7,18 @@ import {
     CA_ALARM_STATUS,
     CA_ALARM_SEVRITY,
 } from "../../common/Epics";
-import { ChannelState, g_widgets1 } from "../global/GlobalVariables";
-import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
-import { rendererWindowStatus } from "../global/Widgets";
+import { ChannelState } from "../global/GlobalVariables";
+import { IO_TYPE } from "./ReadWriteIos";
 import * as GlobalMethods from "../../common/GlobalMethods";
 import { Log } from "../../common/Log";
-import { EpicsDate } from "../../common/EpicsTime";
-import { type_dbr_value } from "epics-tca";
-import { g_flushWidgets } from "../helperWidgets/Root/Root";
+import { EpicsDate } from "../../common/EpicsDate";
+import type { type_dbr_value } from "../../common/Epics";
 import type { ChannelsManager } from "./ChannelsManager";
 
 
-/**
- * Represents a CA channel on renderer window. <br>
- *
- * Whenever the channel in display window is disconnected/reconnected, this object is destroyed, all its
- * relationships with widgets are disconnected. <br>
- * 
- * input channelName is level 3: macro/windowId expanded, meta kept, 
- * e.g. abc, loc://abc@window_1-2, glb://abc<string>, glb://abc<number[]>([1,2,3])
- * 
- * The local/global channel initial values are used to initialize the channel in main process.
- */
+/** The renderer's CA state and DBR cache, shared by widgets in one display. */
 export class CaChannel {
+    readonly protocol = ChannelProtocol.CA;
     private readonly _channelName: string = "";
     private _state: ChannelState = ChannelState.NOT_CONNECTED;
 
@@ -71,71 +61,29 @@ export class CaChannel {
 
     // --------------------- GET, PUT, and MONITOR operations ---------------------
 
-    /**
-     * Request channel data from the main process and merge the response into the
-     * local DBR cache.
-     *
-     * The request is registered as a pending read operation using the same
-     * timeout. Completion and rendering are coordinated by the corresponding IPC
-     * result handler. Failures are logged and are not rethrown.
-     *
-     * @param ioTimeout Maximum time, in seconds, to wait for the GET operation;
-     * `0` disables the renderer-side timeout.
-     * @returns A promise that settles after the response is cached or the failure
-     * is logged.
-     */
-    get = async (
-        ioTimeout: number,
-    ): Promise<void> => {
+    /** A zero timeout keeps the request pending until a reply or channel release. */
+    get = (ioTimeout: number = 1) => {
+        return this._channelsManager.request<type_dbrData>(this, IO_TYPE.READ, ioTimeout, (ipc, ioId) => {
+            ipc.sendFromRendererProcess("ca-get", { channelName: this.getChannelName(), ioTimeout, ioId });
+        });
+    };
 
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const ipcManager = displayWindowClient.getIpcManager();
+    getMeta = (ioTimeout: number = 0) => {
+        return this._channelsManager.request<boolean>(this, IO_TYPE.READ, ioTimeout, (ipc, ioId) => {
+            ipc.sendFromRendererProcess("ca-get-meta", { channelName: this.getChannelName(), ioTimeout, ioId });
+        });
+    };
 
-        ipcManager.sendFromRendererProcess("ca-get",
-            {
-                channelName: this.getChannelName(),
-                ioTimeout: ioTimeout,
-            }
-        )
+    monitor = () => {
+        this._channelsManager.getIpc().sendFromRendererProcess("ca-monitor", { channelName: this.getChannelName() });
     };
 
     handleGetResult = (newDbrData: type_dbrData) => {
         this.appendToDbrData(newDbrData);
-        const widgetKeys = this.getWidgetKeys();
-        for (let key of widgetKeys) {
-            g_widgets1.addToForceUpdateWidgets(key);
-        }
-        g_flushWidgets();
-    }
-
-
-    /**
-     * Request the channel's initial graphic metadata and connection properties.
-     *
-     * This should be the first operation performed for the channel. The response
-     * is merged into the DBR cache and supplies the server address, native value
-     * count, native DBR type, and access rights. A successful response marks the
-     * channel connected.
-     *
-     * The pending metadata read intentionally has no timeout and is rejected only
-     * when channel cleanup rejects its outstanding operations.
-     *
-     * @returns A promise that settles after metadata is cached or the failure is
-     * logged.
-     */
-    getMeta = async (): Promise<void> => {
-
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const ipcManager = displayWindowClient.getIpcManager();
-
-        ipcManager.sendFromRendererProcess("ca-get-meta",
-            {
-                channelName: this.getChannelName(),
-            }
-        );
+        this.setState(ChannelState.CONNECTED);
     };
 
-    handleGetMetaResult = (newDbrGrData: any, serverAddr: string, dataType: Channel_DBR_TYPE, dataCount: number, accessRight: Channel_ACCESS_RIGHTS) => {
+    handleGetMetaResult = (newDbrGrData: type_dbrData, serverAddr: string, dataType: Channel_DBR_TYPE, dataCount: number, accessRight: Channel_ACCESS_RIGHTS) => {
         this.appendToDbrData(newDbrGrData);
         this.setServerAddr(serverAddr);
         this.setValueCount(dataCount);
@@ -143,70 +91,21 @@ export class CaChannel {
         this.setAccessRight(accessRight);
 
         this.setState(ChannelState.CONNECTED);
-        const widgetKeys = this.getWidgetKeys();
-        for (let key of widgetKeys) {
-            g_widgets1.addToForceUpdateWidgets(key);
-        }
-        g_flushWidgets();
 
     }
 
-    /**
-     * Parse a user-entered value according to this channel's native DBR type and
-     * submit a Channel Access PUT request to the main process.
-     *
-     * Numeric arrays use comma-separated elements, for example `"1, 2.5, -3"`.
-     * The number of elements must not exceed {@link getValueCount}. Integer-like
-     * values are truncated toward zero, so `"12.8"` becomes `12` and `"-12.8"`
-     * becomes `-12`.
-     *
-     * Accepted inputs and parser bounds are:
-     *
-     * - `DBR_STRING`: one string, truncated to 39 characters; string arrays are
-     *   not supported.
-     * - `DBR_INT`/`DBR_SHORT`: `-32768` through `32767`.
-     * - `DBR_FLOAT`: `-3.4028234663852886e38` through
-     *   `3.4028234663852886e38`.
-     * - `DBR_ENUM`: an enum label such as `"OPEN"`, or a numeric value from `0`
-     *   through `32767`. A label match takes precedence over numeric parsing.
-     * - `DBR_CHAR`: `0` through `127`.
-     * - `DBR_LONG`: `-2147483648` through `2147483647`.
-     * - `DBR_DOUBLE`: any finite JavaScript number.
-     *
-     * Status, time, graphic, and control DBR variants are parsed according to
-     * their corresponding base DBR type. The request is sent only when the
-     * channel is connected, its DBR type is available, and every input element
-     * parses successfully. Failures are caught and logged.
-     *
-     * This method resolves after queuing the IPC request; it does not wait for
-     * write acknowledgement or IOC readback.
-     *
-     * @param dbrValueStr User-entered scalar value or comma-separated numeric
-     * array.
-     * @returns A promise that resolves after the PUT request is queued or the
-     * failure is logged.
-     */
-    put = async (dbrValueStr: string): Promise<void> => {
+    put = async (input: string): Promise<boolean> => {
         try {
-            const value = this.parseInput(dbrValueStr);
-
-            let channelName = this.getChannelName();
-
-            g_widgets1
-                .getRoot()
-                .getDisplayWindowClient()
-                .getIpcManager()
-                .sendFromRendererProcess("ca-put",
-                    {
-                        channelName: channelName,
-                        dbrData: { value: value },
-                    }
-
-                )
-        } catch (e) {
-            Log.error(e);
+            const value = this.parseInput(input);
+            return await this._channelsManager.request<boolean>(this, IO_TYPE.WRITE, 1, (ipc, ioId) => {
+                ipc.sendFromRendererProcess("ca-put", {
+                    channelName: this.getChannelName(), ioId, dbrData: { value },
+                });
+            }) ?? false;
+        } catch (error) {
+            Log.error(error);
+            return false;
         }
-
     };
 
     private parseInput = (dbrValueStr: string): type_dbr_value => {
@@ -326,47 +225,9 @@ export class CaChannel {
         }
     };
 
-    /**
-     * Ask the main process to subscribe to DBR_TIME updates for this channel.
-     *
-     * Monitor updates arrive asynchronously through the shared channel-data IPC
-     * path and are merged into the local DBR cache by its handler.
-     */
-    // monitor = () => {
-    //     const windowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-    //     g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("tca-monitor",
-    //         {
-    //             channelName: this.getChannelName(),
-    //         }
-    //     );
-    // };
-
-    // --------------------- lifecycle ---------------------
-
-    /**
-     * Detach this channel from one widget or from every subscribing widget.
-     *
-     * The method removes the reverse channel reference from the affected widgets
-     * and updates this channel's widget-key set. When no widgets remain, it marks
-     * the channel disconnected, removes it from the ChannelsManager's channels, rejects
-     * outstanding renderer I/O, and asks the main process to release the channel
-     * for this display window.
-     *
-     * @param widgetKey Widget to detach, or `undefined` to detach every widget and
-     * fully release the renderer-side channel.
-     */
     destroy = (widgetKey: string) => {
-        // unbind the widget 
-        this.getWidgetKeys().delete(widgetKey);
-
-        // Fully release the channel after its final widget unbound.
-        if (this.getWidgetKeys().size === 0) {
-            this.setState(ChannelState.NOT_CONNECTED);
-            g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("destroy-ca-channel",
-                {
-                    channelName: this.getChannelName()
-                }
-            );
+        if (this._channelsManager.release(this, widgetKey)) {
+            this._channelsManager.getIpc().sendFromRendererProcess("destroy-ca-channel", { channelName: this.getChannelName() });
         }
     };
 
@@ -389,7 +250,7 @@ export class CaChannel {
      * the connected channel has no cached value.
      */
     getValueForDisplay = (raw: boolean = false): string | number | number[] | string[] | undefined => {
-        if (g_widgets1.getRendererWindowStatus() !== rendererWindowStatus.operating) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return this.getChannelName();
         }
         if (!this.isConnected()) {
@@ -424,7 +285,7 @@ export class CaChannel {
      */
     getSeverity = (): CA_ALARM_SEVRITY => {
         // Editing mode suppresses runtime alarm styling.
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return CA_ALARM_SEVRITY.NO_ALARM;
         }
 
@@ -455,7 +316,7 @@ export class CaChannel {
      */
     getStatus = (): CA_ALARM_STATUS => {
         // Editing mode suppresses runtime alarm styling.
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return CA_ALARM_STATUS.NO_ALARM;
         }
         return this.getDbrData()["status"] ?? CA_ALARM_STATUS.UDF;
@@ -474,7 +335,7 @@ export class CaChannel {
      * when the metadata is unavailable.
      */
     getUnit = (): string => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return "";
         }
         return this.getDbrData()["units"] ?? "";
@@ -491,12 +352,12 @@ export class CaChannel {
      * @returns Effective channel access right.
      */
     getAccessRight = (): Channel_ACCESS_RIGHTS => {
-        if (g_widgets1.getRendererWindowStatus() !== rendererWindowStatus.operating) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
         }
 
         // Apply the selected profile's PUT restriction to the cached access right.
-        const allowPutByProfile = g_widgets1.getRoot().getDisplayWindowClient().allowPut();
+        const allowPutByProfile = this._channelsManager.getRoot().getDisplayWindowClient().allowPut();
         if (allowPutByProfile === false) {
             return Channel_ACCESS_RIGHTS.READ_ONLY;
         }
@@ -515,7 +376,7 @@ export class CaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getUpperDisplayLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         return this.getDbrData()["upper_display_limit"] ?? 0;
@@ -527,7 +388,7 @@ export class CaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getLowerDisplayLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         return this.getDbrData()["lower_display_limit"] ?? 0;
@@ -539,7 +400,7 @@ export class CaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getUpperWarningLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         return this.getDbrData()["upper_warning_limit"] ?? 0;
@@ -551,7 +412,7 @@ export class CaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getLowerWarningLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         return this.getDbrData()["lower_warning_limit"] ?? 0;
@@ -563,7 +424,7 @@ export class CaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getUpperCtrlLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         return this.getDbrData()["upper_ctrl_limit"] ?? 0;
@@ -575,7 +436,7 @@ export class CaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getLowerCtrlLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         return this.getDbrData()["lower_ctrl_limit"] ?? 0;
@@ -587,7 +448,7 @@ export class CaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getUpperAlarmLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         return this.getDbrData()["upper_alarm_limit"] ?? 0;
@@ -599,7 +460,7 @@ export class CaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getLowerAlarmLimit = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         return this.getDbrData()["lower_alarm_limit"] ?? 0;
@@ -615,7 +476,7 @@ export class CaChannel {
      * @returns Cached timestamp, or the EPICS epoch when unavailable.
      */
     getTimeStamp = (): EpicsDate => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return EpicsDate.fromEpicsTimeMs(0);
         }
 
@@ -633,7 +494,7 @@ export class CaChannel {
      * @returns Cached precision, or `0` while editing or when unavailable.
      */
     getPrecision = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         return this.getDbrData()["precision"] ?? 0;
@@ -646,7 +507,7 @@ export class CaChannel {
      * enum metadata is unavailable.
      */
     getEnumChoices = (): string[] => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return [];
         }
         return this.getDbrData()["strings"] ?? [];
@@ -659,7 +520,7 @@ export class CaChannel {
      * when enum metadata is unavailable.
      */
     getNumerOfStringsUsed = (): number => {
-        if (g_widgets1.isEditing()) {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         return this.getDbrData()["number_of_string_used"] ?? 0;
@@ -700,6 +561,8 @@ export class CaChannel {
      *
      * @returns Mutable cached DBR data object.
      */
+    getValue = () => this.getDbrData().value;
+
     getDbrData = (): type_dbrData => {
         return this._dbrData;
     };

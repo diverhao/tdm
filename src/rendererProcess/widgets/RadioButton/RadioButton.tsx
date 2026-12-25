@@ -134,7 +134,7 @@ export class RadioButton extends BaseWidget {
                 >
 
                     {itemNames.map((name: string, index: number) => {
-                        return (<this._ElementRadioButtonItem index={index} name={name}></this._ElementRadioButtonItem>);
+                        return <this._ElementRadioButtonItem key={`${name}-${index}`} index={index} name={name} />;
                     })}
                 </form>
             </div>
@@ -148,7 +148,6 @@ export class RadioButton extends BaseWidget {
 
         return (
             <div
-                key={`${name}-${index}`}
                 style={{
                     display: "inline-flex",
                     flexDirection: "row",

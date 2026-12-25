@@ -71,7 +71,7 @@ export class DisplayWindowEvent {
                         if (g_widgets1 === undefined) {
                             return;
                         }
-                        g_widgets1.removeChannelNamePeekDiv();
+                        g_widgets1.getRoot().getPeekComponents().removeChannelNamePeekDiv();
 
                         const dx = event.movementX;
                         const dy = event.movementY;
@@ -237,7 +237,7 @@ export class DisplayWindowEvent {
                         const left = getMouseEventClientX(event);
                         const top = getMouseEventClientY(event);
                         // mid button down: channel name peek
-                        g_widgets1.createChannelNamePeekDiv(left, top, channelName);
+                        g_widgets1.getRoot().getPeekComponents().createChannelNamePeekDiv(left, top, channelName);
                     }
                     return;
                 } else {
@@ -357,7 +357,7 @@ export class DisplayWindowEvent {
             if (g_widgets1 === undefined) {
                 return;
             }
-            const channelNamePeekDivId = g_widgets1.getChannelNamePeekDivId();
+            const channelNamePeekDivId = g_widgets1.getRoot().getPeekComponents().getChannelNamePeekDivId();
             if (channelNamePeekDivId !== "") {
                 const channelNamePeekDiv = document.getElementById(channelNamePeekDivId);
 
@@ -379,7 +379,7 @@ export class DisplayWindowEvent {
             if (g_widgets1 === undefined) {
                 return;
             }
-            g_widgets1.removeChannelNamePeekDiv();
+            g_widgets1.getRoot().getPeekComponents().removeChannelNamePeekDiv();
 
             // mid-button down causes the input element focused in e.g. TextEntry widget
             // blur this element upon button up

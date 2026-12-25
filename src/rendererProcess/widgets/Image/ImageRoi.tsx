@@ -18,7 +18,6 @@
  */
 import * as React from "react";
 import type { ImagePlot } from "./ImagePlot";
-import { TcaChannel } from "../../channel/TcaChannel";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { Log } from "../../../common/Log";
 import { type_Image_roi } from "../../../common/types/type_widget_tdl";
@@ -411,24 +410,7 @@ export class ImageRoi {
     /** Check if a PV name is a non-empty, recognized channel. */
     private isValidRoiPv = (pvName: string): boolean => {
         if (!pvName) return false;
-        const kind = TcaChannel.checkChannelName(pvName);
-        return kind !== undefined;
-    };
-
-    /**
-     * Build the channel-key that `g_widgets1.getTcaChannel()` expects.
-     *
-     * - **local / global** channels: strip the `=initValue` suffix and
-     *   append `@window_<id>` (matching what `processChannelNames` produces).
-     * - **ca / pva** channels: use the raw PV name as-is.
-     */
-    private roiChannelKey = (pvName: string): string => {
-        const kind = TcaChannel.checkChannelName(pvName);
-        if (kind === "local" || kind === "global") {
-            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            return pvName.split("=")[0] + "@window_" + displayWindowId;
-        }
-        return pvName;
+        return g_widgets1.getChannelsManager().keyFor(pvName) !== undefined;
     };
 
     /**
@@ -440,13 +422,8 @@ export class ImageRoi {
     readRoiPvValue(pvName: string, defaultValue: undefined): number | undefined;
     readRoiPvValue(pvName: string, defaultValue: number | undefined): number | undefined {
         if (!this.isValidRoiPv(pvName)) return defaultValue;
-        try {
-            const channel = g_widgets1.getTcaChannel(this.roiChannelKey(pvName));
-            const val = channel.getDbrData()["value"];
-            if (typeof val === "number") return val;
-        } catch (_e) {
-            /* channel may not be available yet */
-        }
+        const val = g_widgets1.getChannelsManager().getValue(pvName);
+        if (typeof val === "number") return val;
         // Fallback: parse initial value from PV name  (e.g. "loc://roi_x=42")
         const parts = pvName.split("=");
         if (parts.length >= 2) {
@@ -460,13 +437,7 @@ export class ImageRoi {
      *  Silently skipped when the PV name is empty or invalid. */
     private writeRoiPvValue = (pvName: string, value: number) => {
         if (!this.isValidRoiPv(pvName)) return;
-        try {
-            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            const channel = g_widgets1.getTcaChannel(this.roiChannelKey(pvName));
-            channel.put(displayWindowId, { value: value }, 1);
-        } catch (e) {
-            Log.error("ROI writeRoiPvValue failed for", pvName, "value", value, e);
-        }
+        void g_widgets1.getChannelsManager().put(pvName, value);
     };
 
     /**

@@ -268,7 +268,7 @@ export class TdlViewer extends BaseWidget {
                     defaultBackgroundColor={"grey"}
                     handleClick={() => {
                         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                        g_widgets1.openTextEditorWindow({
+                        g_widgets1.getUtilityWindows().openTextEditorWindow({
                             displayWindowId: displayWindowClient.getWindowId(), // for showing the error message
                             widgetKey: this.getWidgetKey(),
                             fileName: scriptFullFileName, // practically the only info that we need, because we are going to open it in a new window

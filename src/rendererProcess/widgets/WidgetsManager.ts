@@ -7,7 +7,9 @@ import { type_base_widget_tdl, type_base_widget_type_name, type_Canvas_tdl, type
 import { type_widget, WidgetCreator } from "./WidgetCreator";
 import { WidgetEditor } from "./WidgetEditor";
 import { WidgetsSidebar } from "./WidgetsSidebar";
+import { rendererWindowState } from "../windows/DisplayWindow/WindowState";
 import { UtilityWindows } from "./UtilityWindows";
+import { Repeater } from "./Repeater/Repeater";
 
 
 /**
@@ -30,12 +32,13 @@ export class WidgetsManager {
 
     // structural widgets: bottom up Canvas, GroupSelection2, and MouseSelectionRegion
     // the base widgets are between Canvas and GroupSelection2
-    private _canvasWidget: Canvas = new Canvas(Canvas.generateDefaultTdl());
+    private _canvasWidget: Canvas;
     private _mouseSelectionRegionWidget: MouseSelectionRegion | undefined = undefined;
-    private _groupSelection2Widget: GroupSelection2 = new GroupSelection2(GroupSelection2.generateDefaultTdl());
+    private _groupSelection2Widget: GroupSelection2;
 
     // regular visible widgets, they are derived widgets from BaseWidget
-    private _baseWidgets: Map<string, BaseWidget> = new Map();
+    // Keep a slot for each selected widget and suspended repeater template.
+    private readonly _baseWidgets = new Map<string, BaseWidget | undefined>();
 
     // keys of the widgets waiting to be redrawn on the next flush; see "redraw marks" below
     private _widgetsToRedraw: Set<string> = new Set();
@@ -48,12 +51,14 @@ export class WidgetsManager {
      *
      * @param root Display root used to access window state and channel management.
      */
-    constructor(root: Root) {
+    constructor(root: Root, canvasTdl: type_Canvas_tdl = Canvas.generateDefaultTdl()) {
         this._root = root;
         this._widgetCreator = new WidgetCreator(this);
         this._widgetEditor = new WidgetEditor(this);
         this._widgetsSidebar = new WidgetsSidebar(this);
         this._utilityWindows = new UtilityWindows(this);
+        this._canvasWidget = this.createCanvasWidget(canvasTdl, false);
+        this._groupSelection2Widget = this.createGroupSelection2Widget(this.createGroupSelection2WidgetDefaultTdl(), false);
     }
 
     /**
@@ -160,10 +165,10 @@ export class WidgetsManager {
     /**
      * Build and register a mouse selection region, then flush if requested.
      *
-     * @see WidgetCreator.createMouseSElectionRegionWidget
+     * @see WidgetCreator.createMouseSelectionRegionWidget
      */
-    createMouseSElectionRegionWidget = (widgetTdl: type_MouseSelectionRegion_tdl, flush: boolean): MouseSelectionRegion => {
-        return this.getWidgetCreator().createMouseSElectionRegionWidget(widgetTdl, flush);
+    createMouseSelectionRegionWidget = (widgetTdl: type_MouseSelectionRegion_tdl, flush: boolean): MouseSelectionRegion => {
+        return this.getWidgetCreator().createMouseSelectionRegionWidget(widgetTdl, flush);
     };
 
     /**
@@ -231,7 +236,7 @@ export class WidgetsManager {
      * by GroupSelection2
      * @returns the widget, or `undefined` if there is none with this key
      */
-    getWidget = (widgetKey: string, includeSelectedWidgets: boolean): type_widget | undefined => {
+    getWidget = (widgetKey: string, includeSelectedWidgets: boolean = false): type_widget | undefined => {
         if (widgetKey === this.getCanvasWidget().getWidgetKey()) {
             return this.getCanvasWidget();
         }
@@ -241,28 +246,79 @@ export class WidgetsManager {
         if (widgetKey === this.getMouseSelectionRegionWidget()?.getWidgetKey()) {
             return this.getMouseSelectionRegionWidget();
         }
-        if (this.getBaseWidgets().has(widgetKey)) {
-            return this.getBaseWidgets().get(widgetKey);
-        }
-        if (includeSelectedWidgets) {
-            return this.getGroupSelection2Widget().getWidget(widgetKey);
-        }
-        return undefined;
+        return this.getBaseWidgets().get(widgetKey)
+            ?? (includeSelectedWidgets ? this.getGroupSelection2Widget().getWidget(widgetKey) : undefined);
     };
 
     /**
      * Get the base widgets that are not currently selected, keyed by widget key.
      *
      * Selected base widgets are held by GroupSelection2 instead, so they are
-     * not in this map. Use {@link getWidget} with `includeSelectedWidgets` to
+     * represented by an undefined slot. Use {@link getWidget} with `includeSelectedWidgets` to
      * find a widget either way.
      *
      * This is the live map, not a copy: changing it changes the manager's state.
      *
      * @returns The mutable map of unselected base widgets, keyed by widget key.
      */
-    getBaseWidgets = (): Map<string, BaseWidget> => {
+    getBaseWidgets = (): Map<string, BaseWidget | undefined> => {
         return this._baseWidgets;
+    };
+
+    getBaseWidget = (key: string): BaseWidget | undefined => {
+        return this.getBaseWidgets().get(key) ?? this.getGroupSelection2Widget().getWidget(key);
+    };
+
+    /** Look up a required widget, including a selected widget. */
+    getWidget2 = (key: string): type_widget => {
+        const widget = this.getWidget(key, true);
+        if (!widget) {
+            throw new Error(`Cannot find widget ${key}`);
+        }
+        return widget;
+    };
+
+    /** Rendering snapshot. Selected widgets render through GroupSelection2. */
+    getWidgets = (): ReadonlyMap<string, type_widget | undefined> => {
+        const widgets = new Map<string, type_widget | undefined>();
+        widgets.set("Canvas", this.getCanvasWidget());
+        for (const [key, widget] of this.getBaseWidgets()) {
+            widgets.set(key, widget);
+        }
+        widgets.set("GroupSelection2", this.getGroupSelection2Widget());
+        const selection = this.getMouseSelectionRegionWidget();
+        if (selection) {
+            widgets.set(selection.getWidgetKey(), selection);
+        }
+        return widgets;
+    };
+
+    /** Inspect active widgets, including the selected ones, in display order. */
+    getWidgets2 = (): Map<string, type_widget> => {
+        const widgets = new Map<string, type_widget>();
+        for (const [key, item] of this.getWidgets()) {
+            const widget = item ?? this.getGroupSelection2Widget().getWidget(key);
+            if (widget) widgets.set(key, widget);
+        }
+        return widgets;
+    };
+
+    /** Serialize a repeater's source widgets in their original slots, even during operation. */
+    getWidgetsForSave = () => {
+        const widgets = new Map<string, BaseWidget | Canvas>([["Canvas", this.getCanvasWidget()]]);
+        const templates = new Map<string, BaseWidget>();
+        const generated = new Set<string>();
+        for (const widget of this._baseWidgets.values()) {
+            if (!(widget instanceof Repeater)) continue;
+            for (const template of widget.getTemplateWidgets()) templates.set(template.getWidgetKey(), template);
+            for (const key of widget.getDynamicWidgetKeys()) generated.add(key);
+        }
+        for (const key of this._baseWidgets.keys()) {
+            if (generated.has(key)) continue;
+            const widget = templates.get(key) ?? this.getBaseWidget(key);
+            if (widget && !widget.getEmbeddedDisplayWidgetKey()) widgets.set(key, widget);
+        }
+        return widgets;
     };
 
     // ----------------- structural widgets ---------------------
@@ -389,4 +445,17 @@ export class WidgetsManager {
     clearRedrawMarks = (): void => {
         this.getWidgetsToRedraw().clear();
     };
+
+    // Shortcuts used by widget views. The helpers own all state.
+    addToForceUpdateWidgets = this.markForRedraw;
+    removeFromForceUpdateWidgets = this.unmarkForRedraw;
+    getForceUpdateWidgets = this.getWidgetsToRedraw;
+    getGroupSelection2 = this.getGroupSelection2Widget;
+    getSelectedWidgetKeys = () => this.getWidgetEditor().getSelectedWidgetKeys();
+    updateSidebar = (flush: boolean) => this.getWidgetsSidebar().updateSidebar(flush);
+    getRendererWindowStatus = () => this.getRoot().getWindowState().getState();
+    getRendererWindowStatusStr = () => this.getRoot().getWindowState().getStateStr();
+    setRendererWindowStatus = (state: rendererWindowState) => this.getRoot().getWindowState().setState(state);
+    isEditing = () => this.getRoot().getWindowState().isEditing();
+    getChannelsManager = () => this.getRoot().getChannelsManager();
 }

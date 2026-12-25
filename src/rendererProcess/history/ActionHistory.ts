@@ -1,5 +1,5 @@
-import { DisplayWindowClient } from "../windows/DisplayWindow/DisplayWindowClient";
-import { type_tdl } from "../../common/GlobalVariables";
+import type { DisplayWindowClient } from "../windows/DisplayWindow/DisplayWindowClient";
+import type { type_tdl } from "../../common/GlobalVariables";
 import { Log } from "../../common/Log";
 
 /**
@@ -10,8 +10,14 @@ import { Log } from "../../common/Log";
  */
 type WidgetPatch = {
 	widgetKey: string;
-	before: Record<string, any> | null;
-	after: Record<string, any> | null;
+	before: type_tdl[string] | null;
+	after: type_tdl[string] | null;
+};
+
+type PatchSet = {
+	widgets: WidgetPatch[];
+	// Key order is the stacking order. Only structural changes need this data.
+	order?: { before: string[]; after: string[] };
 };
 
 export class ActionHistory {
@@ -23,15 +29,14 @@ export class ActionHistory {
 	 * `_patchSets[0]` is always empty — it is the baseline sentinel.
 	 * `_patchSets[i]` for i ≥ 1 holds the widget diffs going from state i-1 → state i.
 	 */
-	private _patchSets: WidgetPatch[][] = [];
+	private _patchSets: PatchSet[] = [];
 
 	/** Current position within `_patchSets`. -1 when history is empty. */
 	private _currentIndex = -1;
 
 	/**
 	 * The fully-materialized TDL at `_currentIndex`.
-	 * Updated incrementally on every undo/redo so reconstruction is
-	 * O(changed widgets) rather than O(all widgets).
+	 * Unchanged widgets are shared across successive snapshots.
 	 */
 	private _currentMaterialized: type_tdl | undefined = undefined;
 
@@ -43,8 +48,7 @@ export class ActionHistory {
 
 	/**
 	 * Register an undoable action. Diffs the current display TDL against the
-	 * previous snapshot and stores only the changed widgets, rather than a full
-	 * deep-clone of the entire display on every edit.
+	 * previous snapshot. Store changed widgets and any change in layer order.
 	 */
 	registerAction = (isInit: boolean = false) => {
 		const oldModified = this.getModified();
@@ -65,11 +69,13 @@ export class ActionHistory {
 
 		if (this._currentMaterialized === undefined) {
 			// Baseline: no previous state to diff against — push empty sentinel
-			this._patchSets.push([]);
+			this._patchSets.push({ widgets: [] });
 		} else {
 			const patches: WidgetPatch[] = [];
-			const prevKeys = new Set(Object.keys(this._currentMaterialized));
-			const newKeys = new Set(Object.keys(newTdl));
+			const before = Object.keys(this._currentMaterialized);
+			const after = Object.keys(newTdl);
+			const prevKeys = new Set(before);
+			const newKeys = new Set(after);
 
 			for (const key of newKeys) {
 				if (!prevKeys.has(key)) {
@@ -98,7 +104,8 @@ export class ActionHistory {
 				}
 			}
 
-			this._patchSets.push(patches);
+			const reordered = before.length !== after.length || before.some((key, i) => key !== after[i]);
+			this._patchSets.push({ widgets: patches, order: reordered ? { before, after } : undefined });
 			Log.info(
 				`Register action ... ${patches.length} widget(s) changed, history depth: ${this._currentIndex + 1}`
 			);
@@ -107,58 +114,32 @@ export class ActionHistory {
 		this._currentMaterialized = newTdl;
 	};
 
-	/**
-	 * Undo: reconstruct and return the previous TDL by applying inverse patches.
-	 * Returns `undefined` when already at the initial state.
-	 */
+	private apply(current: type_tdl, change: PatchSet, side: "before" | "after"): type_tdl {
+		const next = { ...current };
+		for (const patch of change.widgets) {
+			const value = patch[side];
+			if (value === null) delete next[patch.widgetKey];
+			else next[patch.widgetKey] = value;
+		}
+		const order = change.order?.[side];
+		if (!order) return next;
+		return Object.fromEntries(order.map(key => [key, next[key]])) as type_tdl;
+	}
+
 	popTdl = (): type_tdl | undefined => {
-		if (this._currentIndex <= 0 || this._currentMaterialized === undefined) {
-			return undefined;
-		}
-
-		// Shallow-copy the current materialized TDL, then revert changed widgets
-		const prevTdl = { ...this._currentMaterialized } as type_tdl;
-		for (const patch of this._patchSets[this._currentIndex]) {
-			if (patch.before === null) {
-				// Widget was added in this action → remove it to go back
-				delete (prevTdl as Record<string, any>)[patch.widgetKey];
-			} else {
-				// Widget was modified or deleted → restore the before state
-				(prevTdl as Record<string, any>)[patch.widgetKey] = patch.before;
-			}
-		}
-
+		if (this._currentIndex <= 0 || !this._currentMaterialized) return undefined;
+		const change = this._patchSets[this._currentIndex];
+		this._currentMaterialized = this.apply(this._currentMaterialized, change, "before");
 		this._currentIndex--;
-		this._currentMaterialized = prevTdl;
-		return prevTdl;
+		return this._currentMaterialized;
 	};
 
-	/**
-	 * Redo: reconstruct and return the next TDL by re-applying forward patches.
-	 * Returns `undefined` when already at the latest state.
-	 */
 	unpopTdl = (): type_tdl | undefined => {
-		if (
-			this._currentIndex >= this._patchSets.length - 1 ||
-			this._currentMaterialized === undefined
-		) {
-			return undefined;
-		}
-
+		if (this._currentIndex >= this._patchSets.length - 1 || !this._currentMaterialized) return undefined;
+		const change = this._patchSets[this._currentIndex + 1];
+		this._currentMaterialized = this.apply(this._currentMaterialized, change, "after");
 		this._currentIndex++;
-		const nextTdl = { ...this._currentMaterialized } as type_tdl;
-		for (const patch of this._patchSets[this._currentIndex]) {
-			if (patch.after === null) {
-				// Widget was deleted in this action → remove it
-				delete (nextTdl as Record<string, any>)[patch.widgetKey];
-			} else {
-				// Widget added or modified → apply the after state
-				(nextTdl as Record<string, any>)[patch.widgetKey] = patch.after;
-			}
-		}
-
-		this._currentMaterialized = nextTdl;
-		return nextTdl;
+		return this._currentMaterialized;
 	};
 
 	clearHistory = () => {
