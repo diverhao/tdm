@@ -104,7 +104,7 @@ export class SlideButtonHelper extends BaseWidgetHelper {
         tdl["text"]["text"] = label;
         tdl["itemNames"] = [label, label];
         tdl["text"]["fallbackText"] = label;
-        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl);
         tdl["rules"].push(...BobPropertyConverter.convertBobWholeValue(tdl));
 
         return tdl;

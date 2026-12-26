@@ -443,6 +443,55 @@ test("a display writes nothing by itself, whatever happens to its PVs", async t 
     }
 });
 
+test("a drag of a slider ends without a write when its PV goes away or gets another scale", async t => {
+    const text = { usePvLimits: true };
+    for (const channelName of ["ca://A", "pva://A"]) {
+        const interruptions = {
+            nothing: async () => {},
+            "the PV goes away and comes back": async ({ ioc, settle }) => {
+                ioc.disconnect(channelName);
+                await settle();
+                ioc.reconnect(channelName, { value: 5 });
+            },
+            "it comes back with another scale": async ({ ioc, settle }) => {
+                ioc.disconnect(channelName);
+                await settle();
+                ioc.reconnect(channelName, { value: 500, limits: [0, 1000] });
+            },
+            "the display takes other limits from the PV": async ({ channels }) => {
+                channels.findChannel(channelName).getUpperDisplayLimit = () => 1000;
+            },
+        };
+        for (const [name, interrupt] of Object.entries(interruptions)) {
+            const display = await openControl(t, "ScaledSlider", channelName, { text });
+            const slider = display.get("ScaledSlider"), oneTenth = (slider.getAllStyle().width - slider.getBlockWidth()) / 10;
+            const block = () => display.find("ScaledSlider", "div", isBlock);
+            const color = block().style.backgroundColor;
+            const send = (type, clientX) => display.page.send(display.page.all()[0], type, { buttons: type === "mouseup" ? 0 : 1, clientX });
+            display.page.send(block(), "mousedown", { buttons: 1 });
+            await interrupt(display);
+            await display.settle();
+            send("mousemove", oneTenth);
+            send("mouseup", oneTenth);
+            assert.deepEqual((await display.writes()).map(write => write.at(-1)), name === "nothing" ? [15] : [], `${name}, ${channelName}`);
+            assert.equal(block().style.backgroundColor, color, name);
+        }
+    }
+});
+
+test("the last value of a drag is not written after the scale has changed", async t => {
+    const display = await openControl(t, "ScaledSlider", "ca://A", { text: { usePvLimits: true } });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    display.page.send(display.find("ScaledSlider", "div", isBlock), "mousedown", { buttons: 1 });
+    for (const clientX of [20, 40]) display.page.send(display.page.all()[0], "mousemove", { buttons: 1, clientX });
+    assert.equal((await display.writes()).length, 1);
+    // the second value waits, because a drag must not write too often
+    display.channels.findChannel("ca://A").getUpperDisplayLimit = () => 1000;
+    t.mock.timers.tick(1000);
+    display.page.send(display.page.all()[0], "mouseup", { buttons: 0, clientX: 40 });
+    assert.deepEqual(await display.writes(), []);
+});
+
 test("each part of the page that writes to a PV is known here", () => {
     const folder = resolve(__dirname, "../src/rendererProcess");
     const writers = readdirSync(folder, { recursive: true }).filter(name => /\.tsx?$/.test(name))

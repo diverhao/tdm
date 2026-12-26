@@ -7,7 +7,8 @@ import { getSeverityPvName } from "./getSeverityPvName";
 type type_token = { kind: "macro" | "number" | "text" | "name" | "operator" | "end"; text: string };
 
 const tokenPatterns: [type_token["kind"], RegExp][] = [
-    ["macro", /\$\([\w.-]+\)|\$\{[\w.-]+\}/y],
+    // it can have a default value, which can be another macro: $(LIMIT=5), $(LIMIT=$(MAX=5))
+    ["macro", /\$\([\w.-]+(=([^(){}$"'[\]]|\$\([^(){}$"'[\]]*\))*)?\)|\$\{[\w.-]+(=[^(){}$"'[\]]*)?\}/y],
     ["number", /0[xX][\da-fA-F]+[lL]?|0[bB][01]+[lL]?|(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?[lL]?/y],
     ["text", /[uU]?("(\\.|[^"\\])*"|'(\\.|[^'\\])*')/y],
     ["name", /[A-Za-z_]\w*/y],
@@ -48,12 +49,12 @@ export class BobExpressionParser {
     // ------------------------- text to tokens -------------------------
 
     /**
-     * The same replacements as in RuleToScript.javascriptToPythonLogic() of Phoebus. Texts in quotes do not change.
+     * The same replacements as in RuleToScript.javascriptToPythonLogic() of Phoebus. Texts in quotes and macros do not change.
      */
     private static toPython = (expression: string): string => {
         const replacements: Record<string, string> = { true: "True", false: "False", "&&": " and ", "||": " or ", "!": " not ", "=": "==", "Math.": "" };
         return expression.replace(
-            /"(\\.|[^"\\])*"|'(\\.|[^'\\])*'|true|false|&&|\|\||!=|!|==|(?<![<>])=|Math\./g,
+            /"(\\.|[^"\\])*"|'(\\.|[^'\\])*'|\$\((?:[^()]|\([^()]*\))*\)|\$\{[^{}]*\}|true|false|&&|\|\||!=|!|==|(?<![<>])=|Math\./g,
             (found) => replacements[found] ?? found,
         );
     };

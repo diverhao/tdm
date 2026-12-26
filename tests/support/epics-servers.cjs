@@ -106,6 +106,8 @@ function* caMessages(data) {
             command: data.readUInt16BE(offset), type: data.readUInt16BE(offset + 4), count: data.readUInt16BE(offset + 6),
             cid: data.readUInt32BE(offset + 8), id: data.readUInt32BE(offset + 12),
             text: data.subarray(offset + 16, offset + 16 + size).toString().split("\0")[0],
+            // of an EVENT_ADD
+            mask: size === 16 ? data.readUInt16BE(offset + 16 + 12) : undefined,
         };
         offset += 16 + size;
     }

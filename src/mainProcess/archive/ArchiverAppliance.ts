@@ -41,6 +41,20 @@ export const normalizeRetrievalUrl = (retrievalUrl: string): string => {
     return url.replace(/\/+$/, "");
 };
 
+/** Whether a sample can be the statistics of a time bin: [mean, std, min, max, count] with numbers for the three that are drawn. */
+const isBin = (value: number | number[]): value is number[] => {
+    return Array.isArray(value) && value.length === 5 && [value[0], value[2], value[3]].every(Number.isFinite);
+};
+
+/** An array PV can have 5 elements, too, but they hardly ever fit together like the statistics of a time bin. */
+const isConsistentBin = ([average, deviation, min, max, count]: number[]): boolean => {
+    const rounding = 1e-6 * Math.max(Math.abs(min), Math.abs(max));
+    // the deviation of a single sample may be missing
+    const isDeviationWrong = deviation < 0 || deviation > max - min + rounding;
+    return min <= max && average >= min - rounding && average <= max + rounding && !isDeviationWrong
+        && Number.isInteger(count) && count > 0;
+};
+
 export class ArchiverAppliance {
     // e.g. http://mpex-ics-srv004.ornl.gov:17668/retrieval
     private readonly _retrievalUrl: string;
@@ -71,40 +85,40 @@ export class ArchiverAppliance {
     }
 
     /**
-     * Convert the reply to [times, values]. Samples that are not numbers are skipped.
+     * Convert the reply to [times, values]. A sample that is not a number becomes NaN: the value is not known from then on,
+     * so that the trace has a gap until the next number.
      *
-     * @throws when there are samples but none of them is a number, e.g. for a string PV.
+     * @throws when there are samples but none of them is a number, e.g. for a string or an array PV.
      */
     convertArchiveData = (archiveData: type_ArchiverApplianceData): [number[], number[]] => {
         const data = archiveData["data"];
         const times: number[] = [];
         const values: number[] = [];
-        let skipped = 0;
+        // all arrays in a reply are of the same kind, so one that cannot be a time bin shows that the PV is an array
+        const areArraysBins = data.every(({ val }) => !isBin(val) || isConsistentBin(val));
+        let unusable = 0;
         for (const element of data) {
             const time = element["secs"] * 1000 + element['nanos'] / 1000000;
             const value = element["val"];
             if (Number.isFinite(value)) {
                 times.push(time);
                 values.push(value as number);
-            } else if (Array.isArray(value) && value.length === 5) {
-                // [mean, std, min, max, count]
+            } else if (areArraysBins && isBin(value)) {
                 const [average, , min, max] = value;
-                if (Number.isFinite(min) && Number.isFinite(max) && Number.isFinite(average)) {
-                    times.push(time, time, time);
-                    values.push(min, max, average);
-                } else {
-                    skipped++;
-                }
+                times.push(time, time, time);
+                values.push(min, max, average);
             } else {
-                skipped++;
+                times.push(time);
+                values.push(NaN);
+                unusable++;
             }
         }
 
-        if (skipped > 0) {
-            if (values.length === 0) {
+        if (unusable > 0) {
+            if (unusable === data.length) {
                 throw new Error("Archiver data type error: no sample is a number");
             }
-            Log.info("Skipped", skipped, "of", data.length, "archived samples that are not numbers");
+            Log.info(unusable, "of", data.length, "archived samples are not numbers");
         }
 
         return [times, values];

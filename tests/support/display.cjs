@@ -21,8 +21,10 @@ function createServer({ main }, id, send) {
         getWindowAgentsManager: () => ({ getMainProcess: () => main }),
         getId: () => id,
         getDisplayWindowChannelsManager: () => server,
-        getDisplayWindowIpc: () => ({ isReadyForChannelData: () => agent.isConnected }),
+        getDisplayWindowIpc: () => ({ isReadyForChannelData: () => agent.isConnected, getClient: () => agent.client }),
         isConnected: true,
+        // the WebSocket of the page, for the tests that need it
+        client: undefined,
         sendFromMainProcess(event, data) {
             assert.ok(isIpcMainProcToDispWinEventName(event), event);
             const payload = parseChannelData(stringifyChannelData(data));

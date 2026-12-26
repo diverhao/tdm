@@ -298,7 +298,8 @@ export function normalizeChannelName(name: string, defaultProtocol?: unknown): s
  */
 export function stripIaDeclaration(name: string) {
     if (!name.startsWith("loc://") && !name.startsWith("glb://")) return name;
-    return name.split(/=|:\s*\[\s*"/, 1)[0].trim();
+    // a macro of a .bob file can have a "=" inside: loc://$(P=IOC1):A = 3
+    return (/^(?:\$\((?:[^()]|\([^()]*\))*\)|\$\{[^{}]*\}|(?!=|:\s*\[\s*").)*/s.exec(name)?.[0] ?? name).trim();
 }
 
 /**
@@ -508,6 +509,8 @@ export function isNumericText(text: string): boolean {
 
 export type type_local_channel_data = {
     value: type_IaValue;
+    /** The value is an empty array, but its elements were texts before. A text for it is read as texts again. */
+    isEmptyTextArray?: boolean;
     enumChoices: string[];
     secondsSinceEpoch: number;
     nanoSeconds: number;

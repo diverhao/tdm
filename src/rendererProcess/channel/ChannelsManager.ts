@@ -14,6 +14,8 @@ import { ChannelConnector } from "./ChannelConnector";
 import { ChannelCreator } from "./ChannelCreator";
 import { encodeText, findCharacterArray } from "./characterText";
 import { ReadWriteIos } from "./ReadWriteIos";
+import type { type_inputOptions } from "./type_inputOptions";
+import { WrittenWords } from "./WrittenWords";
 import { Log } from "../../common/Log";
 
 export type RendererChannel = CaChannel | PvaChannel | LocChannel | GlbChannel;
@@ -33,6 +35,7 @@ export class ChannelsManager {
     private readonly _ios = ReadWriteIos.getInstance();
     private readonly _connector = new ChannelConnector();
     private readonly _lastWrites = new Map<string, () => void>();
+    private readonly _writtenWords = new WrittenWords();
     private _lastOwnerId = 0;
 
     private readonly _root: Root;
@@ -235,6 +238,33 @@ export class ChannelsManager {
         else this._lastWrites.delete(widgetKey);
     }
 
+    /**
+     * Tell the main process what to write if this page loses its connection, or goes away, while a push button is held
+     * down. Call {@link releasePushButton} when the page has written the release value itself.
+     *
+     * @param change by default the value is for the whole PV, otherwise only for this bit
+     */
+    holdPushButton(widgetKey: string, name: string, releaseValue: type_IaValue, change: { bit?: number, signedSize?: number } = {}) {
+        const channel = this.findChannel(name);
+        if (!channel || ((channel instanceof LocChannel || channel instanceof GlbChannel) && this.isProcessField(name))) return;
+        try {
+            this.getIpc().sendFromRendererProcess("push-button-held", {
+                widgetKey,
+                channelName: this.keyOf(channel),
+                value: change.bit === undefined ? channel.parseInput(releaseValue) : releaseValue,
+                valuePvRequest: channel instanceof PvaChannel ? channel.getValuePvRequest() : undefined,
+                ...change,
+            });
+        } catch (error) {
+            // then the page cannot write it either
+            Log.error("There is no release value for", name, String(error));
+        }
+    }
+
+    releasePushButton(widgetKey: string) {
+        this.getIpc().sendFromRendererProcess("push-button-released", { widgetKey });
+    }
+
     /** Do all these writes now, because the display goes away. */
     finishLastWrites() {
         for (const widgetKey of [...this._lastWrites.keys()]) this.finishLastWrite(widgetKey);
@@ -310,25 +340,78 @@ export class ChannelsManager {
      *
      * @returns whether the write was sent
      */
-    put(name: string, value: type_IaValue): Promise<boolean> {
+    put(name: string, value: type_IaValue, options: type_inputOptions = {}): Promise<boolean> {
         const channel = this.findChannel(name);
         if (!channel || this.isSeverityView(name, channel) || !this.getRoot().getDisplayWindowClient().allowPut()) return Promise.resolve(false);
-        if (channel instanceof LocChannel || channel instanceof GlbChannel) return channel.put(value, this.expandName(name).endsWith(".PROC"));
-        return channel.put(value);
+        const isInternal = channel instanceof LocChannel || channel instanceof GlbChannel;
+        if (isInternal && this.isProcessField(name)) return channel.put(value, true);
+        this._writtenWords.add(channel, this.findWrittenNumber(channel, value, options));
+        return (isInternal ? channel.put(value, false, options) : channel.put(value, options)).then(isSent => {
+            if (!isSent) this._writtenWords.remove(channel);
+            return isSent;
+        });
+    }
+
+    /** The number that a PV gets from an input, also from a text. Undefined if it gets something else or nothing. */
+    private findWrittenNumber(channel: RendererChannel, input: type_IaValue, options: type_inputOptions): number | undefined {
+        if (Array.isArray(input)) return undefined;
+        try {
+            const value = channel.parseInput(input, options);
+            return typeof value === "number" ? value : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    /** A write to the .PROC of an internal PV sends its value again, the written one does not matter. */
+    private isProcessField(name: string) {
+        return this.expandName(name).endsWith(".PROC");
+    }
+
+    /**
+     * Why {@link put} would refuse an input that does not fit the PV, as a part of a message to the user.
+     *
+     * @returns undefined if the input fits, or if this is not known because the PV is away
+     */
+    findInputProblem(name: string, input: type_IaValue, options: type_inputOptions = {}): string | undefined {
+        const channel = this.findChannel(name);
+        if (!channel?.isConnected() || this.isSeverityView(name, channel)) return undefined;
+        if ((channel instanceof LocChannel || channel instanceof GlbChannel) && this.isProcessField(name)) return undefined;
+        try {
+            channel.parseInput(input, options);
+            return undefined;
+        } catch (error) {
+            return error instanceof Error ? error.message : String(error);
+        }
+    }
+
+    /**
+     * The number that this window has just written to a PV, until the PV answers. It is undefined if there is none,
+     * then the value of the PV is right.
+     */
+    getWrittenWord(name: string): number | undefined {
+        const channel = this.findChannel(name);
+        return channel && this._writtenWords.get(channel);
+    }
+
+    /** A new value of a PV has arrived. */
+    handleNewValue(channel: RendererChannel) {
+        this._writtenWords.handleNewValue(channel);
     }
 
     /**
      * Write a text that a widget shows as text. An array of characters gets its bytes and a final 0, for any other
      * PV this is the same as {@link put}.
      *
-     * @returns why the text is too long for the PV, or undefined. Nothing is written if it is too long.
+     * @returns why the text does not fit the PV, or undefined. Nothing is written if it does not fit.
      */
     async putText(name: string, text: string): Promise<string | undefined> {
         const channel = this.findChannel(name);
         const characterArray = channel && findCharacterArray(channel);
         if (!channel || !characterArray) {
-            await this.put(name, text);
-            return undefined;
+            const problem = this.findInputProblem(name, text);
+            if (problem === undefined) await this.put(name, text);
+            return problem;
         }
         const characters = encodeText(text, characterArray.isSigned);
         const size = characterArray.size ?? await this.readArraySize(channel, characters.length);
@@ -377,6 +460,8 @@ export class ChannelsManager {
                 || this.isSeverityView(name, channel)) {
                 return "the PV is read-only";
             }
+            const problem = this.findInputProblem(name, value);
+            if (problem !== undefined) return `the PV did not accept the value: ${problem}`;
             return await this.put(name, value) ? undefined : "the PV did not accept the value or did not answer";
         } finally {
             channel.destroy(owner);

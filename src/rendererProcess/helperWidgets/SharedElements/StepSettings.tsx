@@ -1,5 +1,6 @@
 import * as React from "react";
 import { parseCSSAngle } from "../../../common/GlobalMethods";
+import { parseNumberText } from "../../channel/parseNumberText";
 import { calcRotatedSize, undoRotationOfMovement } from "../../global/PlotHelpers";
 import { ElementRectangleButton } from "./RectangleButton";
 
@@ -57,10 +58,13 @@ export const placeStepSettings = (
     };
 };
 
-/** Convert the text of a number field, undefined if it is empty or not a finite number */
+/** Convert the text of a number field, undefined if it is empty, or if it is not a number that can be written as it was typed */
 export const parseNumberField = (text: string): number | undefined => {
-    const result = text.trim() === "" ? NaN : Number(text);
-    return Number.isFinite(result) ? result : undefined;
+    try {
+        return parseNumberText(text);
+    } catch {
+        return undefined;
+    }
 };
 
 const NumberField = ({ label, name, text, setText }: { label: string; name: string; text: string; setText: (text: string) => void }) => {

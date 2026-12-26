@@ -5,6 +5,7 @@ import { Log } from "../../common/Log";
 import { ChannelState } from "../global/GlobalVariables";
 import type { ChannelsManager } from "./ChannelsManager";
 import { parseInternalInput } from "./parseInternalInput";
+import type { type_inputOptions } from "./type_inputOptions";
 
 /** An internal variable shared by displays in the same main process. */
 export class GlbChannel {
@@ -12,6 +13,7 @@ export class GlbChannel {
     private readonly name: string;
     private readonly widgetKeys = new Set<string>();
     private value: type_IaValue;
+    private isEmptyTextArray = false;
     private enumChoices: string[];
     private timeStamp = EpicsDate.fromEpicsTimeMs(0);
     private state = ChannelState.NOT_CONNECTED;
@@ -37,9 +39,9 @@ export class GlbChannel {
         });
     }
 
-    async put(input: type_IaValue, process = false): Promise<boolean> {
+    async put(input: type_IaValue, process = false, options: type_inputOptions = {}): Promise<boolean> {
         try {
-            const value = !process && typeof input === "string" ? this.parseInput(input) : input;
+            const value = process ? input : this.parseInput(input, options);
             return await this.manager.request<boolean>(this, 1, (ipc, ioId) => {
                 ipc.sendFromRendererProcess("global-channel-put", { channelName: this.name, ioId, value, process });
             }) ?? false;
@@ -59,17 +61,20 @@ export class GlbChannel {
         }
     }
 
-    handleGetResult(secondsSinceEpoch: number, nanoSeconds: number, enumChoices: string[], value: type_IaValue) {
+    handleGetResult(secondsSinceEpoch: number, nanoSeconds: number, enumChoices: string[], value: type_IaValue, isEmptyTextArray = false) {
         this.timeStamp = EpicsDate.fromEpicsTimeMs(secondsSinceEpoch * 1000 + nanoSeconds / 1000000);
         this.enumChoices = enumChoices;
         this.value = value;
+        this.isEmptyTextArray = isEmptyTextArray;
         this.state = ChannelState.CONNECTED;
     }
 
     handleMonitorResult = this.handleGetResult;
 
-    parseInput(text: string) {
-        return parseInternalInput(text, this.value, this.enumChoices);
+    /** @throws when a text does not fit the present value */
+    parseInput(input: type_IaValue, { isHexadecimal }: type_inputOptions = {}): type_IaValue {
+        if (typeof input !== "string") return input;
+        return parseInternalInput(input, this.value, this.enumChoices, { isEmptyTextArray: this.isEmptyTextArray, isHexadecimal });
     }
 
     getValueForDisplay(raw = false): type_IaValue {

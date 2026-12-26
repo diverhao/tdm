@@ -12,11 +12,13 @@ import { fileDialogOptionsByType, isForeignDisplayFile, isOfFileType, replaceFor
 import { Profile } from "../../profile/Profile";
 import { WindowFileAccess } from "../WindowFileAccess";
 
-type type_saveFileResult = {
+export type type_saveFileResult = {
     status: boolean,
     fileName: string,
-    /** why the file was not saved, empty if the user cancelled */
+    /** why the file was not saved, empty if the user cancelled or must be asked first */
     reason: string,
+    /** what the user must know before the file is overwritten, `undefined` if there is nothing to ask */
+    question?: string[],
 };
 
 /**
@@ -32,6 +34,8 @@ export class DisplayWindowFile {
     private _lastReplacement = 0;
     // how many of these requests have changed the display
     private _numReplacements = 0;
+    // Two requests to save can arrive together, then the agent does not know yet what the first one has written.
+    private _justWrittenContent: string | undefined = undefined;
 
     constructor(displayWindowAgent: DisplayWindowAgent) {
         this._displayWindowAgent = displayWindowAgent;
@@ -130,10 +134,15 @@ export class DisplayWindowFile {
      * In desktop mode an empty file name means save-as. A converted Phoebus, EDM or StripTool display is also
      * saved as another file, because TDM cannot write these formats. In web mode the client must send a file name.
      *
+     * A display file is not overwritten if its contents would be lost without anybody knowing, see findOverwriteQuestion().
+     *
      * @param fileName absolute path, or `""`
      * @param dataType used to choose the defaults and filters of the save dialog
+     * @param overwrite the user has already decided to overwrite the file
      */
-    saveFile = async (fileName: string, fileContent: string, dataType: type_fileType, encoding: BufferEncoding = "utf-8"): Promise<type_saveFileResult> => {
+    saveFile = async (
+        fileName: string, fileContent: string, dataType: type_fileType, encoding: BufferEncoding = "utf-8", overwrite: boolean = false,
+    ): Promise<type_saveFileResult> => {
         const mainProcessMode = this.getMainProcess().getMainProcessMode();
         const isForeignFile = (name: string) => dataType === "tdl" && isForeignDisplayFile(name);
         const failure = (reason: string): type_saveFileResult => ({ status: false, fileName, reason });
@@ -155,6 +164,8 @@ export class DisplayWindowFile {
                 return failure("");
             }
             fileName = selectedFileName;
+            // the dialog has asked the user
+            overwrite = true;
             if (isForeignFile(fileName)) {
                 return failure(`Failed to save file ${fileName}: TDM can only save it as a .tdl file.`);
             }
@@ -167,13 +178,45 @@ export class DisplayWindowFile {
         if (!canWriteFile(fileName)) {
             return failure(`Failed to save file ${fileName}: cannot write.`);
         }
+        const question = dataType === "tdl" && !overwrite ? this.findOverwriteQuestion(fileName) : undefined;
+        if (question !== undefined) {
+            return { ...failure(""), question };
+        }
         try {
             writeFileSafely(fileName, fileContent, encoding);
         } catch (e) {
             Log.error(`Cannot save file ${fileName}`, e);
             return failure(`Failed to save file ${fileName}: failed to write`);
         }
+        this._justWrittenContent = fileContent;
+        setImmediate(() => { this._justWrittenContent = undefined; });
         return { status: true, fileName, reason: "" };
+    };
+
+    /**
+     * Two persons, or two windows, can edit the same display. The one who saves last must not erase the work of the
+     * other one unnoticed. So the file is compared with the display that this window has read or saved last.
+     *
+     * @returns what to tell the user, `undefined` if nothing would be lost
+     */
+    private findOverwriteQuestion = (fileName: string): string[] | undefined => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        if (fs.statSync(fileName, { throwIfNoEntry: false })?.isFile() !== true) {
+            return undefined;
+        }
+        if (path.resolve(fileName) !== path.resolve(displayWindowAgent.getTdlFileName())) {
+            return [`File ${fileName} already exists.`, "Its contents will be lost if you overwrite it."];
+        }
+        try {
+            const content = fs.readFileSync(fileName, "utf-8");
+            // the order of the widgets counts, white space does not
+            if (content === this._justWrittenContent || JSON.stringify(JSON.parse(content)) === JSON.stringify(displayWindowAgent.getTdl())) {
+                return undefined;
+            }
+        } catch (e) {
+            Log.error(`Cannot compare file ${fileName} with its display`, e);
+        }
+        return [`File ${fileName} was changed after it was opened or saved in this window.`, "These changes will be lost if you overwrite it."];
     };
 
     /** The TDL file beside the converted file, or only its name if that one is on a web server. */
@@ -183,10 +226,10 @@ export class DisplayWindowFile {
     };
 
     saveTdlFile = async (options: IpcDispWinToMainProc["save-tdl-file"]): Promise<void> => {
-        const { tdl, tdlFileName1, saveId } = options;
+        const { tdl, tdlFileName1, saveId, overwrite } = options;
         const displayWindowAgent = this.getDisplayWindowAgent();
         const numReplacements = this._numReplacements;
-        const { status, fileName, reason } = await this.saveFile(tdlFileName1, JSON.stringify(tdl, null, 4), "tdl");
+        const { status, fileName, reason, question } = await this.saveFile(tdlFileName1, JSON.stringify(tdl, null, 4), "tdl", "utf-8", overwrite);
 
         if (status === true && numReplacements !== this._numReplacements) {
             // while the file dialog was open another display came into this window, it keeps its own file name
@@ -201,6 +244,8 @@ export class DisplayWindowFile {
                 newTdlFileName: fileName,
                 saveId: saveId,
             });
+        } else if (question !== undefined) {
+            displayWindowAgent.sendFromMainProcess("ask-before-overwriting", { tdlFileName: fileName, messages: question, saveId });
         } else if (reason !== "") {
             this.showError([reason]);
         }

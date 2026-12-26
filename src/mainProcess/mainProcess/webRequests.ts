@@ -89,6 +89,8 @@ const webRules: { readonly [K in keyof IpcDispWinToMainProc]: type_webRule<IpcDi
     "pva-put": "harmless",
     "local-channel-put": "harmless",
     "global-channel-put": "harmless",
+    "push-button-held": "harmless",
+    "push-button-released": "harmless",
     "ca-monitor": "harmless",
     "pva-monitor": "harmless",
     "local-channel-monitor": "harmless",

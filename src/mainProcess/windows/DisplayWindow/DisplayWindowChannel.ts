@@ -26,6 +26,8 @@ export class DisplayWindowChannel {
         on("pva-put", (target, data) => target.put(PVA, data));
         on("local-channel-put", (target, data) => target.put(LOC, data));
         on("global-channel-put", (target, data) => target.put(GLB, data));
+        on("push-button-held", (target, data) => target.channels.getHeldPushButtons().hold(data));
+        on("push-button-released", (target, data) => target.channels.getHeldPushButtons().release(data.widgetKey));
 
         on("ca-monitor", (target, data) => target.monitor(CA, data.channelName));
         on("pva-monitor", (target, data) => target.monitor(PVA, data.channelName));

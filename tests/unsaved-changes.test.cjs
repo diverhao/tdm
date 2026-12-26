@@ -265,3 +265,253 @@ test("closing the window of a Data Viewer asks for its data, a display with one 
     page.click("Save");
     assert.deepEqual(answers().map(([select, dataType, contents]) => [select, dataType, JSON.parse(contents)]), [["save", "data-viewer", { a: [[1], [2]] }]]);
 });
+
+const label = (key, style) => widgetTdl("Label", key, { style: { left: 20, top: 20, width: 100, height: 40, ...style } });
+const mouse = (x, y, buttons = 1) => ({ clientX: x, clientY: y, button: 0, buttons });
+
+/** A window with a display in editing mode. The test is the main process and the user. */
+function openEditingWindow(t, options) {
+    const window = openWindow(t, options);
+    window.load([label("Label_1")], { mode: "editing" });
+    const { page, take, receive, client, get } = window;
+    return {
+        ...window,
+        edit(left) {
+            get("Label_1").getStyle().left = left;
+            client.getActionHistory().registerAction();
+        },
+        /** Save with the keyboard. The promises of the page are settled afterwards. */
+        async save() {
+            document.activeElement = document.body;
+            page.press("s", { metaKey: true });
+            page.send(document.body, "keyup", { key: "Meta" });
+            await page.settle();
+        },
+        requests: () => take("save-tdl-file").map(({ tdl, tdlFileName1, saveId, overwrite }) => ({ left: tdl.Label_1?.style.left, width: tdl.Label_1?.style.width, tdl, name: tdlFileName1, saveId, overwrite })),
+        ask: saveId => receive("ask-before-overwriting", { tdlFileName: "/displays/a.tdl", messages: ["File /displays/a.tdl was changed."], saveId }),
+        isModified: () => client.getActionHistory().getModified(),
+    };
+}
+
+for (const isDesktop of [true, false]) {
+    test(`a file that somebody else has changed is overwritten only when the user says so, in ${isDesktop ? "desktop" : "web"} mode`, async t => {
+        const { page, edit, save, requests, ask, isModified, receive, load } = openEditingWindow(t, { isDesktop });
+        edit(30);
+        await save();
+        const [first] = requests();
+        assert.deepEqual([first.left, first.name, first.overwrite], [30, "/displays/a.tdl", false]);
+
+        ask(first.saveId);
+        assert.match(page.text(), /File \/displays\/a\.tdl was changed\./);
+        page.click("Cancel");
+        await page.settle();
+        assert.deepEqual([requests(), isModified()], [[], true]);
+
+        ask(first.saveId);
+        page.click("Overwrite");
+        await page.settle();
+        const [second] = requests();
+        assert.deepEqual([second.left, second.name, second.overwrite], [30, "/displays/a.tdl", true]);
+        receive("tdl-file-saved", { newTdlFileName: "/displays/a.tdl", saveId: second.saveId });
+        assert.equal(isModified(), false);
+
+        edit(40);
+        await save();
+        ask(requests()[0].saveId);
+        page.click("Save As");
+        await page.settle();
+        if (!isDesktop) {
+            // the file name is typed in the page, the main process shows a dialog in desktop mode
+            page.type(page.all("input").at(-1), "/displays/b.tdl");
+            page.click("OK");
+            await page.settle();
+        }
+        const [third] = requests();
+        assert.deepEqual([third.left, third.name, third.overwrite], [40, isDesktop ? "" : "/displays/b.tdl", false]);
+
+        // the question belongs to a display that is not in this window any more
+        ask(third.saveId);
+        load([label("Label_2")]);
+        page.click("Overwrite");
+        await page.settle();
+        assert.deepEqual(requests(), []);
+    });
+}
+
+test("what waits for the end of saving also waits when the user is asked before the file is overwritten", async t => {
+    const { page, edit, requests, ask, receive, client } = openEditingWindow(t);
+    const done = [];
+    edit(30);
+    page.act(() => client.getDisplayWindowFile().askBeforeReplacing("Save changes first?", () => done.push("replaced")));
+    page.click("Save");
+    await page.settle();
+    ask(requests()[0].saveId);
+    page.click("Overwrite");
+    await page.settle();
+    const [{ saveId }] = requests();
+    assert.deepEqual(done, []);
+    receive("tdl-file-saved", { newTdlFileName: "/displays/a.tdl", saveId });
+    assert.deepEqual(done, ["replaced"]);
+});
+
+test("the question before overwriting a file is also asked when the window closes", t => {
+    const { page, edit, ask, receive, take } = openEditingWindow(t);
+    const answers = () => take("window-will-be-closed-user-select").map(({ select, fileName, fileContent, overwrite }) =>
+        [select, fileName, fileContent === "" ? "" : JSON.parse(fileContent).Label_1.style.left, overwrite]);
+    edit(30);
+    for (const [button, expected] of [
+        ["Overwrite", ["save", "/displays/a.tdl", 30, true]], ["Cancel", ["cancel", "", "", false]], ["Save As", ["save", "", 30, false]],
+    ]) {
+        receive("window-will-be-closed", {});
+        page.click("Save");
+        assert.deepEqual(answers(), [["save", "/displays/a.tdl", 30, false]]);
+        ask();
+        page.click(button);
+        assert.deepEqual(answers(), [expected]);
+    }
+    receive("window-will-be-closed", {});
+    page.click("Save");
+    ask();
+    page.press("Escape");
+    assert.deepEqual(answers().map(([select]) => select), ["save", "cancel"], "the window must not wait for ever");
+});
+
+test("a display that is saved while the mouse changes it is written when the mouse is ready", async t => {
+    const { page, get, save, requests, isModified, receive, tick, client, widgets } = openEditingWindow(t);
+    const send = (type, event) => page.send(document.body, type, event);
+    const finish = async () => {
+        tick(100);
+        await page.settle();
+    };
+    /** The main process has written the file: it has the present display, and undo is a change again. */
+    const checkSaved = async (key, width) => {
+        const [{ tdl, saveId }, ...others] = requests();
+        assert.deepEqual([tdl[key]?.style.width, others], [width, []]);
+        receive("tdl-file-saved", { newTdlFileName: "/displays/a.tdl", saveId });
+        assert.equal(isModified(), false);
+        assert.equal(client.getDisplayWindowFile().generateTdl()[key]?.style.width, width);
+    };
+
+    // the right side of the label
+    get("Label_1").simpleSelect(true);
+    send("mousedown", mouse(120, 40));
+    get("Label_1")._handleMouseDownOnResizer({ ...mouse(120, 40), preventDefault() {} }, "D");
+    send("mousemove", mouse(151, 40));
+    await save();
+    await finish();
+    assert.deepEqual(requests(), [], "the user still drags the side");
+    send("mousemove", mouse(161, 40));
+    send("mouseup", mouse(161, 40, 0));
+    await finish();
+    const { width } = get("Label_1").getStyle();
+    assert.ok(width > 130, width);
+    await checkSaved("Label_1", width);
+    page.act(() => client.getDisplayWindowFile().undo());
+    assert.equal(get("Label_1").getStyle().width, 100);
+    assert.equal(isModified(), true, "the file has another width");
+    page.act(() => client.getDisplayWindowFile().redo());
+    assert.equal(isModified(), false);
+
+    // a value that is dragged in the sidebar
+    send("mousedown", mouse(700, 40));
+    get("Label_1").getStyle().width = 77;
+    await save();
+    await finish();
+    assert.deepEqual(requests(), []);
+    get("Label_1").getStyle().width = 88;
+    client.getActionHistory().registerAction();
+    send("mouseup", mouse(700, 40, 0));
+    await finish();
+    await checkSaved("Label_1", 88);
+
+    // a line is drawn with several clicks, the user gives up
+    widgets().getWidgetCreator().getMouseCreator().createWidgetFromMouse("Polyline");
+    await save();
+    await finish();
+    assert.equal(requests().length, 1, "nothing is drawn yet");
+    for (const x of [200, 300]) {
+        send("mousedown", mouse(x, 200));
+        send("mouseup", mouse(x, 200, 0));
+        send("click", mouse(x, 200, 0));
+    }
+    await save();
+    await finish();
+    assert.deepEqual(requests(), []);
+    page.press("Escape");
+    await finish();
+    const [{ tdl }] = requests();
+    assert.deepEqual(Object.keys(tdl), ["Canvas", "Label_1"]);
+
+    // the button goes up where the page does not see it
+    send("mousedown", mouse(10, 10));
+    await save();
+    send("mousemove", mouse(10, 10, 0));
+    await finish();
+    assert.equal(requests().length, 1);
+
+    // Ctrl + click on a Mac opens the menu, which has an entry to save the display
+    send("mousedown", { ...mouse(10, 10), ctrlKey: true });
+    send("contextmenu", { ...mouse(10, 10), ctrlKey: true, preventDefault() {} });
+    await save();
+    await finish();
+    assert.equal(requests().length, 1);
+});
+
+test("another display that comes while the mouse is down is not saved to the file of the previous one", async t => {
+    const { page, save, requests, load, tick } = openEditingWindow(t);
+    page.send(document.body, "mousedown", mouse(10, 10));
+    await save();
+    load([label("Label_2")]);
+    page.send(document.body, "mouseup", mouse(10, 10, 0));
+    tick(100);
+    await page.settle();
+    assert.deepEqual(requests(), []);
+});
+
+/** @returns whether the web browser asks the user */
+const leave = () => {
+    let isAsked = false;
+    fire("beforeunload", { preventDefault() { isAsked = true; } });
+    return isAsked;
+};
+
+test("a web browser asks before it leaves a page with unsaved changes", async t => {
+    const { edit, save, requests, receive, client } = openEditingWindow(t, { isDesktop: false });
+    assert.equal(leave(), false);
+    edit(30);
+    assert.equal(leave(), true);
+    await save();
+    assert.equal(leave(), true, "the file is not written yet");
+    receive("tdl-file-saved", { newTdlFileName: "/displays/a.tdl", saveId: requests()[0].saveId });
+    assert.equal(leave(), false);
+
+    // a resize that is not an undo step yet, in a display that cannot be saved
+    t.mock.method(client.getDisplayWindowFile(), "registerPendingEdits", () => { throw new Error("broken"); });
+    assert.equal(leave(), true);
+});
+
+test("a web page that is closed by its button asks about the display only once", t => {
+    const { page, edit, tick, get, load } = openEditingWindow(t, { isDesktop: false });
+    const present = Object.getOwnPropertyDescriptor(window, "close");
+    t.after(() => present === undefined ? delete window.close : Object.defineProperty(window, "close", present));
+    const asked = [];
+    window.close = () => asked.push(leave());
+    const button = widgetTdl("ActionButton", "ActionButton_1", { actions: [{ type: "CloseDisplayWindow", label: "Close", quitTDM: false }] });
+    load([label("Label_1"), button], { mode: "editing" });
+    const close = answer => {
+        page.act(() => get("ActionButton_1").closeDisplayWindow(0));
+        page.click(answer);
+        return asked.splice(0);
+    };
+    edit(30);
+    assert.deepEqual(close("Cancel"), []);
+    assert.deepEqual(close("Don't Save"), [false]);
+    // the browser did not close this page
+    tick(1000);
+    assert.equal(leave(), true);
+});
+
+test("in desktop mode the main process asks, a question of the browser would keep the window open", t => {
+    openEditingWindow(t).edit(30);
+    fire("beforeunload", { preventDefault: () => assert.fail("the page must not prevent it") });
+});

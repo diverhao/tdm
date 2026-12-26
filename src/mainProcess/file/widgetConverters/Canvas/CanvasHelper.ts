@@ -109,6 +109,7 @@ export class CanvasHelper {
         ];
 
 
+        tdl["phoebus"] = true;
         tdl["style"]["width"] = 800;
         tdl["style"]["height"] = 600;
         tdl["showGrid"] = true;

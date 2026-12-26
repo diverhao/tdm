@@ -88,6 +88,11 @@ export class WidgetMouseCreator {
         }
     };
 
+    /** Whether there is an unfinished widget. */
+    isDrawing = (): boolean => {
+        return this._widget !== undefined;
+    };
+
     /** Stop listening to the mouse, restore the cursor and go back to the "editing" state. */
     private stop = () => {
         if (this._creation === undefined) {

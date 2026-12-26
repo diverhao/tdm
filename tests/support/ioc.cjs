@@ -3,7 +3,7 @@
 // epics-tca context, so what arrives here is what would be sent to the network.
 const { createMain, built } = require("./main.cjs");
 const { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE } = built("common/Epics");
-const { Channel_STATES } = built("mainProcess/epics-tca");
+const { Channel_STATES, ChannelMonitor_MASKS, TCPTransport_STATES } = built("mainProcess/epics-tca");
 
 const pvaTypes = {
     DOUBLE: "0x43", LONG: "0x22", INT: "0x21", STRING: "0x60", INT64: "0x23", INT64_ARRAY: "0x2b", DOUBLE_ARRAY: "0x4b", STRING_ARRAY: "0x68",
@@ -63,6 +63,16 @@ class Pv {
         };
     }
 
+    /** Send a sample. If the metadata is not the same as before, the monitors for it get the new one. */
+    change(fields) {
+        const properties = () => { const { value, severity, status, ...properties } = this.metadata(); return JSON.stringify(properties); };
+        const before = properties();
+        Object.assign(this, fields);
+        if (!this.online) return;
+        if (properties() !== before) for (const callback of this.channel?.propertyMonitors.values() ?? []) callback();
+        this.post();
+    }
+
     pvaType() {
         const scalar = typeIndex => ({ typeIndex }), limits = (...names) => ({ fields: Object.fromEntries(names.map(name => [name, scalar("0x43")])) });
         const isEnum = this.type === "ENUM", isTable = this.type === "TABLE";
@@ -91,17 +101,17 @@ class Pv {
     }
 
     createChannel() {
-        const pv = this, monitors = new Map(), dbrTypes = Channel_DBR_TYPE;
+        const pv = this, monitors = new Map(), propertyMonitors = new Map(), dbrTypes = Channel_DBR_TYPE;
         const isReady = () => pv.online && pv.channel === channel;
-        const listen = callback => {
+        const listen = (callback, all = monitors, source = channel) => {
             if (!isReady()) return undefined;
-            const monitor = { getChannel: () => channel, getPvaData: () => pv.sample(), destroyHard: () => monitors.delete(monitor) };
-            monitors.set(monitor, () => callback(monitor));
+            const monitor = { getChannel: () => source, getPvaData: () => pv.sample(), destroyHard: () => all.delete(monitor) };
+            all.set(monitor, () => callback(monitor));
             callback(monitor);
             return monitor;
         };
         const channel = {
-            monitors,
+            monitors, propertyMonitors,
             getState: () => isReady() ? Channel_STATES.CREATED : Channel_STATES.RESOLVED,
             getDbrType: () => dbrTypes[`DBR_${pv.type}`],
             getDbrType_TIME: () => dbrTypes[`DBR_TIME_${pv.type}`],
@@ -109,14 +119,18 @@ class Pv {
             getValueCount: () => pv.count,
             getServerCaMinorVersion: () => 13,
             getDbrData: () => pv.sample(),
-            getTcpTransport: () => ({ getServerAddress: () => "127.0.0.1", getServerPort: () => 1234 }),
+            getTcpTransport: () => ({
+                getServerAddress: () => "127.0.0.1", getServerPort: () => 1234,
+                getState: () => isReady() ? TCPTransport_STATES.GREETED : TCPTransport_STATES.DESTROYED,
+            }),
             // PV Access does not tell the client whether it may write
             getAccessRight: () => pv.isPva ? Channel_ACCESS_RIGHTS.NOT_AVAILABLE : pv.access,
             get: async (_, type) => !isReady() ? undefined : type === channel.getDbrType_CTRL() ? pv.metadata() : pv.sample(),
             getPva: async () => isReady() ? pv.sample() : undefined,
             getPvaType: () => pv.pvaType(),
             fetchPvaType: async () => isReady() ? pv.pvaType() : undefined,
-            createMonitor: async (_, callback) => listen(callback),
+            createMonitor: async (_, callback, _type, _count, mask) => mask === ChannelMonitor_MASKS.DBE_PROPERTY
+                ? listen(callback, propertyMonitors, { getDbrData: () => pv.metadata() }) : listen(callback),
             createMonitorPva: async (_, _path, callback) => listen(callback),
             async put(value) {
                 if (!isReady()) return undefined;
@@ -131,6 +145,7 @@ class Pv {
             async destroyHard() {
                 if (pv.channel === channel) pv.channel = undefined;
                 monitors.clear();
+                propertyMonitors.clear();
             },
         };
         return channel;
@@ -156,9 +171,10 @@ function createIoc(pvs) {
     return Object.assign(ioc, createMain(context), {
         /** Change the value, the severity or other fields, and send a sample. */
         set(key, fields) {
-            const pv = Object.assign(get(key), fields);
-            if (pv.online) pv.post();
+            get(key).change(fields);
         },
+        /** How many monitors for changed metadata a CA PV has */
+        countPropertyMonitors: key => get(key).channel?.propertyMonitors.size ?? 0,
         /** The IOC goes away. */
         disconnect(key) {
             const pv = get(key);

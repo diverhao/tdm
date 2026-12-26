@@ -8,7 +8,7 @@ const { DisplayWindowFile } = require("../dist/rendererProcess/windows/DisplayWi
 function createPage(t, mode = "web") {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     openDisplay([]);
-    const errors = [], sent = [], inputs = [], links = [], released = [];
+    const errors = [], messages = [], sent = [], inputs = [], links = [], released = [];
     document.body.appendChild = element => { element.isOnPage = true; };
     document.body.removeChild = element => { element.isOnPage = false; };
     document.createElement = name => {
@@ -31,11 +31,11 @@ function createPage(t, mode = "web") {
         getMainProcessMode: () => mode, getWindowId: () => "1-1", getTdlFolder: () => "/displays",
         getIpcManager: () => ({
             sendFromRendererProcess: (event, data) => sent.push({ event, data }),
-            handleDialogShowMessageBox() {},
+            handleDialogShowMessageBox: ({ info }) => messages.push(...info.humanReadableMessages),
             showError: messages => errors.push(...messages),
         }),
     });
-    return { file, errors, sent, inputs, links, released };
+    return { file, errors, messages, sent, inputs, links, released };
 }
 
 test("a local display file is opened, a wrong one is reported", async t => {
@@ -72,8 +72,9 @@ test("the text editor gets the name and the text of a local file", async t => {
 });
 
 test("downloads keep their name and release their memory", async t => {
-    const { file, links, released } = createPage(t);
-    assert.equal(await file.downloadData(new Blob(["x"]), "/displays/pump.tdl"), true);
+    const { file, messages, links, released } = createPage(t);
+    assert.equal(await file.downloadData(new Blob(["x"]), "/displays/pump.tdl"), false, "the page does not know whether the user cancels it");
+    assert.match(messages.at(-1), /download was started/);
     await file.downloadData(new Blob(["x"]), "shot.png");
     await file.downloadData(new Blob(["x"]), "");
     assert.deepEqual(links.map(link => link.download), ["pump.tdl", "shot.png", "Untitled.tdl"]);

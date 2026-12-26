@@ -10,6 +10,7 @@ import { colorMapGradient, colorMapTable } from "./ImageColorMapData";
 import { ImageConfigPage } from "./ImageConfigPage";
 import { ImageRoi } from "./ImageRoi";
 import { calcMousePosition, minMax, undoRotationOfMovement } from "../../global/PlotHelpers";
+import { WebGlStarter } from "../../global/WebGlStarter";
 
 /** Size and format of one frame, read from the NTNDArray. */
 type type_Image_dimensions = {
@@ -188,6 +189,7 @@ export class ImagePlot {
     camera: OrthographicCamera | undefined = undefined;
     /** three.js WebGLRenderer that draws the scene onto an HTML canvas element. */
     renderer: WebGLRenderer | undefined = undefined;
+    private readonly webGlStarter = new WebGlStarter(() => this.getMainWidget().forceUpdate({}));
     /** React ref to the container div where the three.js canvas is imperatively appended. */
     mountRef: React.RefObject<HTMLDivElement | null> | undefined = undefined;
 
@@ -596,6 +598,10 @@ export class ImagePlot {
 
     /** Create the canvas with its WebGL context, and an empty scene. */
     private createRenderer = () => {
+        const renderer = this.webGlStarter.create();
+        if (renderer === undefined) {
+            return;
+        }
         const three = lazyThree();
 
         this.scene = new three.Scene();
@@ -605,8 +611,8 @@ export class ImagePlot {
         this.camera.position.z = 5;
         this.camera.lookAt(0, 0, 0);
 
-        this.renderer = new three.WebGLRenderer({ alpha: true });
-        const canvas = this.renderer.domElement;
+        this.renderer = renderer;
+        const canvas = renderer.domElement;
         // Ensure the canvas sits below the ROI overlay (z-index: 0 < 1)
         canvas.style.position = "relative";
         canvas.style.zIndex = "0";
@@ -681,6 +687,7 @@ export class ImagePlot {
 
     /** Release everything on the GPU. The pixels are kept, so the image can be drawn again. */
     private disposeGl = () => {
+        this.webGlStarter.stop();
         this.disposeImagePlane();
         if (this.renderer !== undefined) {
             this.renderer.domElement.remove();

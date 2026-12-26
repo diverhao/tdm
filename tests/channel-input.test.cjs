@@ -24,14 +24,23 @@ test("a number text is understood as a whole or not at all", () => {
         ["", REFUSED], ["   ", REFUSED], ["mm", REFUSED], ["abc", REFUSED], ["0x", REFUSED], ["0xg", REFUSED], ["0b101", REFUSED], ["0o17", REFUSED],
         ["0x1fg", REFUSED], ["0x1f,2", REFUSED], ["-0x-5", REFUSED], ["1 000", REFUSED], ["1'000", REFUSED], ["1_000", REFUSED], ["1.2.3", REFUSED], ["1,5", REFUSED],
         ["NaN", REFUSED], ["Infinity", REFUSED], ["1e999", REFUSED], ["0xNaN", REFUSED],
+        // unfinished or more than one number
+        ["3e-", REFUSED], ["3E+", REFUSED], ["3e", REFUSED], ["3e -2", REFUSED], ["4-8", REFUSED], ["2+3", REFUSED], ["21;22", REFUSED], ["5 - 3", REFUSED],
+        // the number would become another one
+        ["1e-999", REFUSED], ["-0.1e-999", REFUSED], ["0e-999", 0], ["-0.00", -0], ["1e-300", 1e-300],
+        ["9007199254740991", 9007199254740991], ["9007199254740993", REFUSED], ["-9007199254740993.0", REFUSED], ["9007199254740992", 9007199254740992],
+        ["0x20000000000001", REFUSED], ["0x-20000000000001", REFUSED], ["0x20000000000002", 9007199254740994],
+        ["100000000000000000000.00", 1e20], ["1.23456789012345678901", 1.2345678901234568],
     ];
     for (const [text, expected] of numbers) {
         assert.equal(attempt(() => parseNumberText(text)), expected, JSON.stringify(text));
         assert.equal(attempt(() => parseNumberWithUnit(text, "mm")), expected, JSON.stringify(text));
     }
     const withUnit = [
-        ["0x1f mm", 31], ["5.00 mm", 5], ["5mm", 5], ["5 mm ", 5], ["5 MM", 5], ["5 V", 5], ["5 m/s2", 5], ["-1.5e3 mm", -1500], ["0bar", 0],
-        ["5 000 mm", REFUSED], ["5,3 mm", REFUSED], ["5 1/s", REFUSED],
+        ["0x1f mm", 31], ["5.00 mm", 5], ["5mm", 5], ["5 mm ", 5], ["-1.5e3 mm", -1500], ["3e-2 mm", 0.03],
+        ["5 000 mm", REFUSED], ["5,3 mm", REFUSED], ["5 1/s", REFUSED], ["3e- mm", REFUSED], ["4-8 mm", REFUSED],
+        // another unit
+        ["5 cm", REFUSED], ["5 MM", REFUSED], ["5 V", REFUSED], ["5 m", REFUSED], ["5 mm2", REFUSED], ["0bar", REFUSED],
     ];
     for (const [text, expected] of withUnit) {
         assert.equal(attempt(() => parseNumberText(text)), REFUSED, JSON.stringify(text));
@@ -66,22 +75,29 @@ test("CA input keeps the chosen value or is refused", () => {
             ["0x1f", 31], ["0x1f mm", 31], ["31.00 mm", 31], ["-5.7", -5], [5.7, 5], ["2147483648", REFUSED],
             // the bit pattern of a negative number, as the widgets show it
             ["0xffffffff", -1], ["0xFFFFFFFB mm", -5], ["0x80000000", -2147483648], ["-0x1", -1], ["0x1ffffffff", REFUSED], ["-0xffffffff", REFUSED],
-            ["5 V", 5], ["", REFUSED], ["1,2", REFUSED], ["1 000", REFUSED], [NaN, REFUSED], [Infinity, REFUSED], [[1, 2], REFUSED],
+            ["5 V", REFUSED], ["", REFUSED], ["1,2", REFUSED], ["1 000", REFUSED], [NaN, REFUSED], [Infinity, REFUSED], [[1, 2], REFUSED],
         ]],
         [channel(DBR.DBR_INT), [["32767", 32767], ["32768", REFUSED], ["-32768", -32768], [-32769, REFUSED],
             ["0xffff8000", -32768], ["0xffff7fff", REFUSED], ["0xffff", REFUSED]]],
         [channel(DBR.DBR_CHAR), [["200", 200], ["-56", -56], [255, 255], ["0xff", 255], ["0xffffffc8", -56], ["256", REFUSED], ["-129", REFUSED], ["A", REFUSED]]],
-        [channel(DBR.DBR_FLOAT), [["1.5", 1.5], ["1e39", REFUSED]]],
+        [channel(DBR.DBR_FLOAT), [["1.5", 1.5], ["1e39", REFUSED], ["1e-55", REFUSED], ["1e-45", 1e-45], ["0", 0]]],
+        // an int64 record is a DOUBLE over CA
+        [channel(DBR.DBR_DOUBLE), [["1e-55", 1e-55], ["1e-999", REFUSED], ["9007199254740991", 9007199254740991], ["9007199254740993", REFUSED], ["5 V", REFUSED]]],
         [channel(DBR.DBR_DOUBLE, { count: 3 }), [
             ["1, 2.5, 0x3", [1, 2.5, 3]], ["7", 7], [[1, 2], [1, 2]], [[4], 4], ["1,2,3,4", REFUSED], ["1,,3", REFUSED], ["", REFUSED],
             [[], REFUSED], [[1, NaN], REFUSED], ["1, x", REFUSED],
+            // one wrong element refuses all
+            ["1, 2e-, 3", REFUSED], ["21;22;23", REFUSED], ["7, 9007199254740993", REFUSED], ["1, 1e-999, 3", REFUSED],
         ]],
-        [channel(DBR.DBR_DOUBLE, { count: 3, unit: "V" }), [["1.00, 2.00 V", [1, 2]]]],
+        [channel(DBR.DBR_DOUBLE, { count: 3, unit: "V" }), [["1.00, 2.00 V", [1, 2]], ["1 V, 2 V", [1, 2]], ["1 mm, 2 V", REFUSED]]],
         [channel(DBR.DBR_STRING), [
             ["a, b", "a, b"], ["", ""], [5, "5"], [["x"], "x"], [["x", "y"], REFUSED],
-            ["x".repeat(50), "x".repeat(39)],
-            // 39 bytes, and no half character at the end
-            ["a" + "µ".repeat(30), "a" + "µ".repeat(19)], ["µ".repeat(30), "µ".repeat(19)],
+            // there is space for 39 bytes
+            ["x".repeat(39), "x".repeat(39)], ["a" + "µ".repeat(19), "a" + "µ".repeat(19)], ["x".repeat(40), REFUSED], ["µ".repeat(20), REFUSED],
+        ]],
+        // a program gets what fits, without a half character at the end
+        [channel(DBR.DBR_STRING, { mayCutText: true }), [
+            ["x".repeat(50), "x".repeat(39)], ["a" + "µ".repeat(30), "a" + "µ".repeat(19)], ["µ".repeat(30), "µ".repeat(19)],
         ]],
         // an array of strings is shown with commas, it must not become its first element
         [channel(DBR.DBR_STRING, { count: 5 }), [["one", "one"], ["one, two", REFUSED]]],
@@ -105,10 +121,10 @@ test("PVA input keeps the chosen value or is refused", () => {
         "0x25": [["65535", 65535], [65536, REFUSED]],
         "0x26": [["4294967295", 4294967295], ["4294967296", REFUSED]],
         "0x27": [["7 mm", 7], ["-1", REFUSED]],
-        "0x42": [["1.5", 1.5], ["1e39", REFUSED]],
-        "0x43": [["0x1f mm", 31], ["0xffffffff", 4294967295], ["-1.5e3", -1500], ["5 V", 5], ["1,5", REFUSED], [Infinity, REFUSED]],
+        "0x42": [["1.5", 1.5], ["1e39", REFUSED], ["1e-55", REFUSED]],
+        "0x43": [["0x1f mm", 31], ["0xffffffff", 4294967295], ["-1.5e3", -1500], ["5 V", REFUSED], ["3e-", REFUSED], ["1e-999", REFUSED], ["9007199254740993", REFUSED], ["1,5", REFUSED], [Infinity, REFUSED]],
         "0x60": [["any, text ", "any, text "], ["", ""], [5, "5"], [["a", "b"], REFUSED]],
-        "0x4b": [["1, 2.5, 0x3 mm", [1, 2.5, 3]], ["", []], [[1, 2], [1, 2]], [5, [5]], ["1,,3", REFUSED], [[1, NaN], REFUSED]],
+        "0x4b": [["1, 2.5, 0x3 mm", [1, 2.5, 3]], ["", []], [[1, 2], [1, 2]], [5, [5]], ["1,,3", REFUSED], ["1, 2e-, 3", REFUSED], [[1, NaN], REFUSED]],
         "0x2a": [["0xffffffff, 0x2", [-1, 2]]],
         "0x2b": [["1, 2 mm", [1, 2]], ["1.5", REFUSED]],
         "0x8": [["true, 0, 1", [true, false, true]], [[1, 0], [true, false]]],
@@ -141,6 +157,25 @@ test("text for loc:// and glb:// channels accepts what the widgets show", () => 
     for (const text of ["", "1.5", "4", "2 V"]) assert.throws(() => parseInternalInput(text, 0, enumeration), text);
     assert.throws(() => parseInternalInput(" ", 0, ["Off", ""]), "a state without a name");
     for (const text of ["", " ", "1 000", "abc", "1,2", "5 V"]) assert.throws(() => parseInternalInput(text, 0, []), text);
+});
+
+test("the numbers of a list in brackets are read like a single number", () => {
+    for (const [text, expected, isHexadecimal] of [
+        ["[1, 2.5, -3e2]", [1, 2.5, -300]], [" [ ] ", []], ['["1", "0x10"]', [1, 16]], ["[9007199254740992]", [9007199254740992]],
+        ["[10, 1A]", [16, 26], true], ["[1e2]", [482], true], ["10, 1e2", [16, 482], true],
+    ]) {
+        assert.deepEqual(parseInternalInput(text, [0], [], { isHexadecimal }), expected, text);
+    }
+    for (const [text, message] of [
+        ["[9007199254740993]", "9007199254740993 has too many digits, it would become 9007199254740992"],
+        ["[1, 1e-999]", "1e-999 is too small for the PV, it would become 0"], ["[3e-]", '"3e-" is not a number'],
+        ["[1, 2", '"[1" is not a number'], ["[1, [2]]", '"[2]" is not a number'], ["[1,,2]", '"" is not a number'], ["[true]", '"true" is not a number'],
+    ]) {
+        assert.throws(() => parseInternalInput(text, [0], []), { message }, text);
+    }
+    for (const text of ["[Amber]", '["Amber", 1]', '["Amber"', "{}]"]) {
+        assert.throws(() => parseInternalInput(text, ["Red"], []), { message: 'the text is not an array of texts, such as ["a", "b"]' }, text);
+    }
 });
 
 test("buttons select the state by its number over CA, PVA, loc and glb, typed text selects it by its label", async t => {
@@ -206,12 +241,12 @@ test("a write learns the type of a PV that another request has only read", async
     const n = network();
     const w = createDisplay(t, n);
     const c = w.renderer;
-    for (const name of ["ca://PV", "pva://PV"]) {
+    for (const [name, text] of [["ca://PV", "7 V"], ["pva://PV", "7 m"]]) {
         // a read that goes on, for example of the Terminal, shares the channel
         const reader = c.createChannel(name, "reader");
         assert.notEqual(await reader.get(), undefined);
         assert.equal(reader.isConnected(), true);
-        assert.equal(await c.writeOnce(name, "7 V", "button"), undefined, name);
+        assert.equal(await c.writeOnce(name, text, "button"), undefined, name);
         assert.equal(await c.writeAndReadChannel(name, "0x10", "terminal"), 16, name);
         reader.destroy("reader");
     }

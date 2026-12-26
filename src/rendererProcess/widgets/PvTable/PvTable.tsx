@@ -67,7 +67,7 @@ export class PvTable extends BaseWidget {
 
         this.setMacros(new Macros(widgetTdl.macros));
         this.setFieldNames([...widgetTdl.fieldNames]);
-        this._rows = new PvTableRows(widgetTdl.channelNames, widgetTdl.channelValues, widgetTdl.channelSelects);
+        this._rows = new PvTableRows(widgetTdl.channelNames, widgetTdl.channelValues, widgetTdl.channelSelects, widgetTdl.channelValueNames);
         this._settings = new PvTableSettings(this);
 
         this._table = new Table(this.initColumnWidths(), this);
@@ -724,7 +724,7 @@ export class PvTable extends BaseWidget {
                     }}
                     onKeyDown={(event) => {
                         if (isEnterKey(event)) {
-                            void g_widgets1.getChannelsManager().put(channelNameLevel4, typedText ?? currentText);
+                            this.putInput(channelNameLevel4, typedText ?? currentText);
                             elementRef.current?.blur();
                         }
                     }}
@@ -793,18 +793,24 @@ export class PvTable extends BaseWidget {
     // -------------------- value snapshot ----------------
 
     private takeSnapshot = () => {
-        const macros = this.getAllMacros();
-        this.getRows().takeSnapshot((name: string) => {
-            return g_widgets1.getChannelsManager().getWidgetValue(BaseWidget.channelNameLevel0to4(name, macros), true);
+        this.getRows().takeSnapshot(this.createNameExpander(), channelName => {
+            return g_widgets1.getChannelsManager().getWidgetValue(channelName, true);
         });
         this.forceUpdateTable();
     }
 
     private restoreSnapshot = () => {
-        const macros = this.getAllMacros();
-        for (const { name, value } of this.getRows().getSnapshot()) {
-            void g_widgets1.getChannelsManager().put(BaseWidget.channelNameLevel0to4(name, macros), value);
+        for (const { channelName, value } of this.getRows().getSnapshot(this.createNameExpander())) {
+            void g_widgets1.getChannelsManager().put(channelName, value);
         }
+        // a value whose line shows another PV now is gone
+        this.forceUpdateTable();
+    }
+
+    /** The function that fills the present macros into the name of a line. */
+    private createNameExpander = () => {
+        const macros = this.getAllMacros();
+        return (name: string) => BaseWidget.channelNameLevel0to4(name, macros);
     }
 
     private copyAllData = () => {
@@ -842,6 +848,10 @@ export class PvTable extends BaseWidget {
             channelNames.push(channelName);
         }
         super.processChannelNames(false);
+        // the macros count only while the display runs
+        if (!g_widgets1.isEditing()) {
+            this.getRows().dropValuesOfOtherPvs(this.createNameExpander());
+        }
     }
 
     /**
@@ -944,6 +954,10 @@ export class PvTable extends BaseWidget {
         result.channelNames = this.getRows().getNames();
         result.channelValues = this.getRows().getValues();
         result.channelSelects = this.getRows().getSelects();
+        const valueNames = this.getRows().getValueNames();
+        if (valueNames !== undefined) {
+            result.channelValueNames = valueNames;
+        }
         return result;
     };
 

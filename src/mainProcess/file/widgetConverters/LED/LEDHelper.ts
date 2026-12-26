@@ -8,6 +8,7 @@ import { v4 as uuidv4 } from "uuid";
 import { defaultLEDTdl, type_LED_tdl } from "../../../../common/types/type_widget_tdl";
 import { generateWidgetKey } from "../../../../common/GlobalMethods";
 import { stripIaDeclaration } from "../../../../common/Epics";
+import type { type_phoebusFunction } from "../../../../common/phoebusFunctions";
 
 /**
  * edm does not have LED widget, but its Button widget may come with 
@@ -342,8 +343,10 @@ export class LEDHelper extends BaseWidgetHelper {
         tdl["rules"].push(...BobPropertyConverter.convertBobWholeValue(tdl));
         if (hasOffText && offTextColor !== onTextColor) {
             const bit = tdl["text"]["bit"];
-            const value = BobExpressionParser.parse("pv0", [channelName]).text;
-            const boolExpression = bit < 0 ? `${value} == 0` : `bitAnd(${value}, ${2 ** bit}) == 0`;
+            // the decimals do not count
+            const boolExpression = bit < 0
+                ? BobExpressionParser.parse("abs(pv0) < 1", [channelName]).text
+                : `${"bitOf" satisfies type_phoebusFunction}(${BobExpressionParser.parse("pv0", [channelName]).text}, ${bit}) == 0`;
             tdl["rules"].push({ boolExpression, propertyName: "Text Color", propertyValue: offTextColor, id: uuidv4() });
         }
     };

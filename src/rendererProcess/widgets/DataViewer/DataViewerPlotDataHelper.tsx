@@ -250,6 +250,21 @@ export class DataViewerPlotDataHelper {
         }
     };
 
+    /**
+     * Live samples are exact, archived ones may be averages, so those from this time on give way to the first live sample.
+     * mapDbrDataWitNewArchiveData() does the same when the live sample arrives first.
+     */
+    private removeArchivedSamplesFrom = ({ xData, yData }: type_DataViewer_yAxis, firstLiveTime: number) => {
+        const index = xData.findIndex(time => time >= firstLiveTime);
+        if (index === -1) {
+            return;
+        }
+        // the first of these points is the end of the line before them, but the very first point of the trace is a sample
+        const size = index === 0 ? 0 : index + 1;
+        xData.splice(size);
+        yData.splice(size);
+    };
+
     // ---------------------- live data -------------------------------
 
     /**
@@ -436,6 +451,7 @@ export class DataViewerPlotDataHelper {
         const xData = yAxis["xData"];
         const yData = yAxis["yData"];
         if (!this._liveBegins.has(yAxis)) {
+            this.removeArchivedSamplesFrom(yAxis, timeStamp);
             // instead of the last point, which only extends the line
             this._liveBegins.set(yAxis, Math.max(xData.length - 1, 0));
         }
@@ -501,12 +517,18 @@ export class DataViewerPlotDataHelper {
             const y = yAxis["yData"];
             const processedX: string[] = [];
             const processedY: (number | null)[] = [];
+            const liveBegin = this._liveBegins.get(yAxis) ?? x.length;
+            // The first point of a pair is the end of the previous value. Live samples are found by their place in the pairs,
+            // because two of them can have the same time, which is in whole milliseconds for all protocols but PVA. In the
+            // archived part all points with the same time belong to one sample, for example to the average of a time bin.
+            const isSample = (index: number) => index < liveBegin
+                ? x[index] !== x[index + 1] || index === x.length - 2
+                : (index - liveBegin) % 2 === (liveBegin === 0 ? 0 : 1);
             // last data point is a patch, skip
             for (let jj = 0; jj < x.length - 1; jj++) {
                 const xVal = x[jj];
                 const yVal = y[jj];
-                // the first point of a pair is the end of the previous value
-                if (xVal !== x[jj + 1] || jj === x.length - 2) {
+                if (isSample(jj)) {
                     processedX.push(EpicsDate.fromUnixTimeMs(xVal).toString());
                     // no value, for example since the PV was disconnected
                     processedY.push(Number.isNaN(yVal) ? null : yVal);

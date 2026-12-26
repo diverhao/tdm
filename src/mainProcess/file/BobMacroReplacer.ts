@@ -1,7 +1,9 @@
+import { findClosingBracket } from "../../common/Macros";
+
 type type_json = Record<string, any>;
 
-/** What is known for a text: the macros around it, the PV of its widget, and the macro of the display whose value it is */
-type type_scope = { macros: Map<string, string>; pvName?: string; displayMacro?: string };
+/** What is known for a text: the macros around it, the PV of its widget, and whether it is the value of a macro of the display */
+type type_scope = { macros: Map<string, string>; pvName?: string; isDisplayMacro?: boolean };
 
 /** Parts of a widget that have macros for another display: the action of a button, a navigation tab, a template instance */
 const displayOpeners = ["action", "tab", "instance"];
@@ -11,11 +13,10 @@ const displayOpeners = ["action", "tab", "instance"];
  *
  * In TDM only the display and the windows, buttons and embedded displays that open it have macros. In Phoebus groups and
  * other widgets have them, too. Their values are known, so they are written into the texts of the widgets inside.
- * The macros of the display itself stay in the texts, because they can be changed when it is opened.
+ * The macros of the display itself stay in the texts, because they can use the ones from outside. So do macros that nobody
+ * knows here, with their default values: $(P=IOC1). They are filled in when the display is open, see Macros.
  */
 export class BobMacroReplacer {
-    /** The values for macros that the display does not have, from texts like $(P=IOC1) */
-    private readonly defaults = new Map<string, string>();
     private readonly displayMacroNames: Set<string>;
 
     private constructor(private readonly displayJson: type_json) {
@@ -25,14 +26,27 @@ export class BobMacroReplacer {
     /**
      * @param displayJson the content of a .bob file
      *
-     * @returns the same display, whose own macros include the default values that were found in the texts
+     * @returns the same display, only its own macros and unknown ones are still in the texts
      */
     static replaceIn = (displayJson: type_json): type_json => {
         const replacer = new BobMacroReplacer(displayJson);
         const result = Object.fromEntries(Object.entries(displayJson).map(([name, value]) => [name, replacer.replaceInValue(name, value, { macros: new Map() })]));
-        const macros = replacer.getMacros(displayJson).map(([name, value]) => [name, [replacer.replaceInText(value, { macros: new Map(), displayMacro: name })]]);
-        const defaults = [...replacer.defaults].map(([name, value]) => [name, [value]]);
-        return { ...result, macros: [Object.fromEntries([...macros, ...defaults])] };
+        const macros = replacer.getMacros(displayJson).map(([name, value]) => [name, [replacer.replaceInText(value, { macros: new Map(), isDisplayMacro: true })]]);
+        return { ...result, macros: [Object.fromEntries(macros)] };
+    };
+
+    /**
+     * The macros of a template instance together with the ones of the template itself, which can use them.
+     *
+     * The macros that are still in the values are those of the display around the template.
+     */
+    static addTemplateMacros = (instanceMacros: [string, string][], templateMacros: [string, string][]): [string, string][] => {
+        const replacer = new BobMacroReplacer({});
+        const macros = new Map(instanceMacros);
+        for (const [name, value] of templateMacros) {
+            macros.set(name, replacer.replaceInText(value, { macros }));
+        }
+        return [...macros];
     };
 
     private getMacros = (json: type_json): [string, string][] => {
@@ -101,18 +115,20 @@ export class BobMacroReplacer {
             return text;
         }
         const start = text.search(/\$[({]/);
-        const end = start === -1 ? -1 : BobMacroReplacer.findEnd(text, start + 1);
+        const end = start === -1 ? -1 : findClosingBracket(text, start + 1);
         if (end === -1) {
             return text;
         }
         const [opening, closing] = [text.slice(start, start + 2), text.charAt(end)];
         const macro = this.replaceInText(text.slice(start + 2, end), scope);
-        const [, name, defaultValue] = /^([^=]*)(?:=(.*))?$/s.exec(macro) ?? [];
-        const value = this.getValue(name, defaultValue, scope) ?? `${opening}${name}${closing}`;
+        const [name] = macro.split("=", 1);
+        // a macro of the display has a value in all texts, but not yet in the values of the macros before it
+        const needsDefault = scope.isDisplayMacro === true || !this.displayMacroNames.has(name);
+        const value = this.getValue(name, scope) ?? `${opening}${needsDefault ? macro : name}${closing}`;
         return text.slice(0, start) + value + this.replaceInText(text.slice(end + 1), scope);
     };
 
-    private getValue = (name: string, defaultValue: string | undefined, { macros, pvName, displayMacro }: type_scope): string | undefined => {
+    private getValue = (name: string, { macros, pvName }: type_scope): string | undefined => {
         if (macros.has(name)) {
             return macros.get(name);
         } else if (name === "DID") {
@@ -120,17 +136,9 @@ export class BobMacroReplacer {
             return "DP1";
         } else if (name === "DNAME") {
             return this.textOf(this.displayJson["name"]);
-        } else if (name === displayMacro) {
-            // the display is opened without this macro, otherwise nobody asks for this value
-            return defaultValue;
-        } else if (this.displayMacroNames.has(name)) {
-            return undefined;
-        } else if (name === "pv_name" && pvName) {
+        } else if (name === "pv_name" && pvName && !this.displayMacroNames.has(name)) {
             // Phoebus takes a property of the widget if there is no such macro
             return pvName;
-        }
-        if (defaultValue !== undefined && !this.defaults.has(name)) {
-            this.defaults.set(name, defaultValue);
         }
         return undefined;
     };
@@ -139,20 +147,5 @@ export class BobMacroReplacer {
         const element = Array.isArray(property) ? property[0] : undefined;
         const text = typeof element === "object" && element !== null ? element["_"] : element;
         return typeof text === "string" ? text : "";
-    };
-
-    /** @returns the index of the closing bracket for the one at `start`, -1 if there is none */
-    private static findEnd = (text: string, start: number): number => {
-        const closing = text.charAt(start) === "(" ? ")" : "}";
-        for (let index = start + 1; index < text.length; index++) {
-            const character = text.charAt(index);
-            if (character === closing) {
-                return index;
-            } else if (character === "(" || character === "{") {
-                index = this.findEnd(text, index);
-                if (index === -1) return -1;
-            }
-        }
-        return -1;
     };
 }

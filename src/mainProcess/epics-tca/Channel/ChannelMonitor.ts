@@ -282,6 +282,11 @@ export class ChannelMonitor {
         return this.promises;
     }
 
+    /** Whether it is only for changed units, limits, precision and state names. Not every CA server supports this. */
+    isForProperties(): boolean {
+        return this.mask === ChannelMonitor_MASKS.DBE_PROPERTY;
+    }
+
     getState(): ChannelMonitor_STATES {
         return this.state;
     }

@@ -213,3 +213,46 @@ test("editing and selection states suppress live values and runtime alarm colors
     assert.equal(renderer.getWidgetValue("loc://X"), 42);
     assert.equal(renderer.getWidgetSeverity("ca://offline"), ChannelSeverity.NOT_CONNECTED);
 });
+
+test("a local or global list keeps the type of its elements when it is emptied, in all windows", async t => {
+    const main = createMain();
+    const one = createDisplay(t, main, "1-1"), two = createDisplay(t, main, "2-1");
+    const flush = async () => {
+        await one.flush();
+        await two.flush();
+    };
+    for (const protocol of ["loc", "glb"]) {
+        const texts = `${protocol}://NAMES`, numbers = `${protocol}://NUMBERS`;
+        const windows = protocol === "loc" ? [one] : [one, two];
+        for (const { renderer } of windows) {
+            renderer.connectChannel(`${texts} = ["001", "007"]`, "widget");
+            renderer.connectChannel(`${numbers} = [1, 2]`, "widget");
+        }
+        await flush();
+        const writer = windows.at(-1).renderer;
+        for (let i = 0; i < 2; i++) {
+            // more than once empty
+            for (const input of ["[]", "", '["Amber", "Blue"]', "[]", '["001", "007"]']) {
+                assert.equal(await writer.put(texts, input), true, `${texts} ${input}`);
+                await flush();
+                const expected = input === "" ? [] : JSON.parse(input);
+                for (const { renderer } of windows) assert.deepEqual(renderer.getValue(texts), expected, `${texts} ${input}`);
+            }
+        }
+        // each window reads the next text in the same way, also one that connects now
+        assert.equal(await writer.put(texts, "[]"), true);
+        await flush();
+        const late = protocol === "loc" ? one : createDisplay(t, main, "3-1");
+        late.renderer.connectChannel(texts, "late widget");
+        await flush();
+        await late.flush();
+        for (const { renderer } of [...windows, late]) assert.deepEqual(renderer.findChannel(texts).parseInput("003, 005"), ["003", "005"], texts);
+
+        for (const input of ["[]", "3, 4", "[]"]) assert.equal(await writer.put(numbers, input), true, `${numbers} ${input}`);
+        await flush();
+        assert.equal(await writer.put(numbers, '["Amber"]'), false);
+        assert.equal(await writer.put(numbers, "001"), true);
+        await flush();
+        for (const { renderer } of windows) assert.deepEqual(renderer.getValue(numbers), [1]);
+    }
+});

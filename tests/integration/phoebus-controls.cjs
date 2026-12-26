@@ -84,11 +84,42 @@ runWithElectron("phoebus controls", async () => {
             await writes(`${type}, bit ${bit} of ${value}`, ["L", value], [type, properties], click(110, 120), [expected]);
         }
     }
+    // without a bit number a button still changes only the lowest bit, the others write the whole value
+    for (const [type, expected] of [["bool_button", 3], ["checkbox", 0], ["slide_button", 0]]) {
+        await writes(`${type} without a bit`, ["L", 2], [type, { ...size, bit: -1 }], click(110, 120), [expected]);
+        // the decimals do not count, this is off
+        await writes(`${type} of a fraction`, ["D", 0.25], [type, { ...size, bit: -1 }], click(110, 120), [1]);
+    }
     await writes("a toggle button of an enum", ["E2", 1], ["bool_button", { ...size, labels_from_pv: true }], () => clickText("Open"), [0]);
     await writes("a push button", ["L", 4], ["bool_button", { ...size, mode: 1, bit: 1 }], click(), [6, 4]);
     await writes("an inverted push button", ["L", 6], ["bool_button", { ...size, mode: 2, bit: 1 }], click(), [4, 6]);
     for (const type of ["bool_button", "checkbox", "slide_button"]) {
         await writes(`a disabled ${type}`, ["L", 0], [type, { ...size, enabled: false }], click(110, 120), []);
+        for (const [enabled, count] of [[true, 1], [false, 0]]) {
+            await open(type, { pv_name: "loc://R(0)", ...size, enabled });
+            await d.click(110, 120);
+            await d.settle();
+            assert.equal(d.requests.filter(({ event }) => event === "local-channel-put").length, count, `${type} of a local PV, enabled: ${enabled}`);
+        }
+    }
+
+    // Phoebus does not find a button that is not visible, or in such a group
+    const hidden = '<visible>false</visible>', put = value => `<actions>${writePv("D", value)}</actions>`;
+    const button = (value, content = "") => `<widget type="action_button" version="3.0.0">${xml({ x: 100, y: 100, ...size })}${put(value)}${content}</widget>`;
+    const above = [
+        ["button", button(9, hidden)], ["group", `<widget type="group" version="3.0.0">${xml({ x: 0, y: 0, width: 400, height: 300, style: 3 })}${hidden}${button(9)}</widget>`],
+        ["Boolean button", `<widget type="bool_button" version="2.0.0">${xml({ x: 100, y: 100, ...size, pv_name: "L" })}${hidden}</widget>`],
+    ];
+    for (const [name, widget] of above) {
+        for (const [below, expected] of [[button(3), [["ca://D", 3]]], ["", []]]) {
+            const file = join(folder, "hidden.bob");
+            writeFileSync(file, `<display version="2.0.0">${below}${widget}</display>`);
+            await d.load((await FileReader.readTdlFile(file)).tdl, { fileName: file });
+            d.ioc.writes.length = 0;
+            await d.click(110, 110);
+            await d.settle();
+            assert.deepEqual(d.ioc.writes, expected, `a hidden ${name} above ${below ? "a button" : "nothing"}`);
+        }
     }
 
     // ------------------------- choices -------------------------
@@ -101,7 +132,15 @@ runWithElectron("phoebus controls", async () => {
     }
     // Phoebus looks for the text among the states of the PV, whatever its place in the file is
     await writes("a choice with items in another order", ["E3", 1], ["choice", wide, items("High", "Low")], () => clickText("High"), [2]);
+    assert.ok(!(await d.text()).includes("Mid"), "only the items of the file are shown");
+    await writes("a choice with an unknown item", ["E3", 1], ["choice", wide, items("Highest", "Low")], () => clickText("Highest"), []);
+    await d.until("the reason", async () => (await d.text()).includes('E3: it has no state "Highest"'));
+    await clickText("OK");
     await writes("a combo box with items in another order", ["E3", 1], ["combo", wide, items("High", "Low")], () => choose("High"), [2]);
+    const options = () => d.run(() => [...document.querySelectorAll("option")].map(({ text, selected }) => selected ? `(${text})` : text));
+    await d.until("the new state", async () => (await options()).join() === ",(High),Low");
+    d.ioc.set("ca://E3", { value: 1 });
+    await d.until("a state that is not in the list", async () => (await options()).join() === "(Mid),High,Low");
     await writes("a combo box of an enum", ["E3", 0], ["combo", wide], () => choose("Mid"), [1]);
     await writes("a combo box with numbers", ["D", 5], ["combo", wide, items("2.5", "5")], () => choose("2.5"), [2.5]);
     await writes("a disabled combo box", ["E3", 0], ["combo", { ...wide, enabled: false }], () => choose("Mid"), []);
@@ -201,8 +240,7 @@ runWithElectron("phoebus controls", async () => {
         const contrast = brightness(button.color(110, 120)) + (isBrighter ? 100 : -100);
         const isText = (...rgb) => (isBrighter ? brightness(rgb) > contrast : brightness(rgb) < contrast);
         const text = button.find({ x: 130, y: 108, width: 60, height: 24 }, isText).length;
-        // without a bit number a value above 1 has no text
-        assert.equal(text > 50, bit >= 0, `the text of ${value} with the bit ${bit}: ${text}`);
+        assert.ok(text > 50, `the text of ${value} with the bit ${bit}: ${text}`);
     }
 
     // the chosen button differs from the others, also if both colors are the same

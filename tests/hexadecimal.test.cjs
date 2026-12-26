@@ -19,9 +19,9 @@ function open(type, name, connect, text = {}) {
 const caChannel = (value, type, units) => channel => {
     channel.handleGetMetaResult({ value, units }, "", type, Array.isArray(value) ? value.length : 1, Channel_ACCESS_RIGHTS.READ_WRITE);
 };
-const pvaChannel = (value, typeIndex) => channel => {
+const pvaChannel = (value, typeIndex, units) => channel => {
     channel.handlePvaGetMetaResult({ fields: { value: { typeIndex } } }, "");
-    channel.handlePvaGetResult({ value });
+    channel.handlePvaGetResult({ value, ...(units === undefined ? {} : { display: { units } }) });
 };
 
 test("a number loses its fraction, and only an integer PV shows the bits of a negative number", () => {
@@ -82,4 +82,60 @@ test("each element of an integer array is shown with its bits", () => {
     assert.equal(open("TextUpdate", "a", caChannel([-1, 16], DBR.DBR_LONG)).widget.getFormattedChannelValue(), "0xffffffff, 0x10");
     assert.equal(open("TextUpdate", "pva://a", pvaChannel([-2, 16], "0x29")).widget.getFormattedChannelValue(), "0xfffffffe, 0x10");
     assert.equal(open("TextUpdate", "a", caChannel([-1.5, 16.5], DBR.DBR_DOUBLE)).widget.getFormattedChannelValue(), "-0x1, 0x10");
+});
+
+test("a typed number is hexadecimal with and without 0x in a TextEntry or Spinner that shows hexadecimal numbers", async () => {
+    const REFUSED = [];
+    const integer = [
+        ["10", [16]], ["1A", [26]], ["1a mm", [26]], ["-10", [-16]], ["+f", [15]], ["1e3", [483]], ["0", [0]], ["ffffffff", [-1]],
+        ["0x10", [16]], ["0x1A mm", [26]], ["0x-1f", [-31]], ["-0x1f", [-31]], ["0xffffffff", [-1]],
+        ["1G", REFUSED], ["1.5", REFUSED], ["1e-3", REFUSED], ["10mm", REFUSED], ["10 cm", REFUSED], ["1 0", REFUSED], ["0x1G", REFUSED], ["", REFUSED], ["x10", REFUSED],
+        ["1ffffffff", REFUSED],
+    ];
+    const cases = [
+        ["a", caChannel(0, DBR.DBR_LONG, "mm"), integer], ["pva://a", pvaChannel(0, "0x22", "mm"), integer],
+        ["a", caChannel(0, DBR.DBR_DOUBLE), [["10", [16]], ["1A", [26]], ["ffffffff", [4294967295]], ["0x1.8", [1.5]], ["20000000000001", REFUSED], ["20000000000002", [9007199254740994]]]],
+        ["a", caChannel([1, 2], DBR.DBR_LONG), [["10, 1A", [[16, 26]]], ["0x10, 11", [[16, 17]]], ["10, 1G", REFUSED]]],
+        // a text and the name of a state stay what they are
+        ["a", caChannel("", DBR.DBR_STRING), [["10", ["10"]], ["1A", ["1A"]]]],
+        ["a", channel => caChannel(0, DBR.DBR_ENUM)(channel) ?? channel.handleGetResult({ value: 0, strings: ["Off", "AA", "10"], number_of_string_used: 3 }), [["AA", [1]], ["10", [2]], ["a", [10]]]],
+        ["loc://a", channel => channel.handleGetResult(0, 0, [], 0), [["10", [16]], ["1A", [26]], ["0x10", [16]], ["1G", REFUSED]]],
+    ];
+    const enter = async (type, name, connect, input, text) => {
+        const { widget, channels, root } = open(type, name, connect, text);
+        const sent = [], messages = [];
+        channels.request = async (_, timeout, send) => {
+            send({ sendFromRendererProcess: (event, data) => sent.push(data.dbrData?.value ?? data.value) }, 1);
+            return true;
+        };
+        root.getDisplayWindowClient().getIpcManager().handleDialogShowMessageBox = ({ info }) => messages.push(info.humanReadableMessages[0]);
+        widget.putChannelValue(widget.getChannelNames()[0], input);
+        await new Promise(setImmediate);
+        assert.equal(messages.length, sent.length === 0 ? 1 : 0, `${type} ${name} ${input}: ${messages}`);
+        return sent;
+    };
+    for (const type of ["TextEntry", "Spinner"]) {
+        for (const [name, connect, inputs] of cases) {
+            for (const [input, expected] of inputs) assert.deepEqual(await enter(type, name, connect, input), expected, `${type} ${name} ${input}`);
+        }
+        // in the other formats a number is decimal
+        for (const format of ["default", "decimal", "exponential"]) {
+            assert.deepEqual(await enter(type, "a", caChannel(0, DBR.DBR_LONG), "10", { format }), [10]);
+            assert.deepEqual(await enter(type, "a", caChannel(0, DBR.DBR_LONG), "0x10", { format }), [16]);
+            assert.deepEqual(await enter(type, "a", caChannel(0, DBR.DBR_LONG), "1A", { format }), []);
+        }
+    }
+});
+
+test("the arrows of a Spinner count in the same steps when it shows hexadecimal numbers", async () => {
+    const { widget, channels } = open("Spinner", "a", caChannel(9, DBR.DBR_LONG), { stepSize: 1 });
+    const sent = [];
+    channels.request = async (_, timeout, send) => {
+        send({ sendFromRendererProcess: (event, data) => sent.push(data.dbrData.value) }, 1);
+        return true;
+    };
+    widget.changeChannelValue("positive");
+    widget.changeChannelValue("negative");
+    await new Promise(setImmediate);
+    assert.deepEqual(sent, [10, 8]);
 });

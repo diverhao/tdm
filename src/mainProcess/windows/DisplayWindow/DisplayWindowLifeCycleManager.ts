@@ -4,6 +4,7 @@ import * as url from "url";
 import { WebSocket } from "ws";
 import { IpcDispWinToMainProc } from "../../../common/types/IpcEventArgType";
 import { DisplayWindowAgent } from "./DisplayWindowAgent";
+import type { type_saveFileResult } from "./DisplayWindowFile";
 import { Log } from "../../../common/Log";
 import { type_tdl } from "../../../common/GlobalVariables";
 import { hideOraclePassword } from "../../profile/hideOraclePassword";
@@ -606,7 +607,7 @@ export class DisplayWindowLifeCycleManager {
      * Only a modified display and the utility windows TextEditor and DataViewer have something to save.
      */
     handleWindowWillBeClosedUserSelect = async (data: IpcDispWinToMainProc["window-will-be-closed-user-select"]) => {
-        const { displayWindowId, widgetKey, select, fileName, fileContent, dataType } = data;
+        const { displayWindowId, select } = data;
 
         if (select === "cancel") {
             this.cancelClose();
@@ -619,11 +620,16 @@ export class DisplayWindowLifeCycleManager {
         }
 
         if (select === "save") {
-            const errorMessage = await this.saveBeforeClosing(widgetKey, fileName, fileContent, dataType);
-            if (errorMessage !== undefined) {
+            const { status, reason, fileName, question } = await this.saveBeforeClosing(data);
+            if (question !== undefined) {
+                // the page asks the user once more, and answers again
+                this.getDisplayWindowAgent().sendFromMainProcess("ask-before-overwriting", { tdlFileName: fileName, messages: question });
+                return;
+            }
+            if (status === false) {
                 this.cancelClose();
-                if (errorMessage !== "") {
-                    this.getDisplayWindowAgent().showError([errorMessage]);
+                if (reason !== "") {
+                    this.getDisplayWindowAgent().showError([reason]);
                 }
                 return;
             }
@@ -631,22 +637,15 @@ export class DisplayWindowLifeCycleManager {
         this.closeBrowserWindow();
     };
 
-    /**
-     * @returns undefined if the file is saved, otherwise the reason, which is empty if the user did not select a file
-     */
     private saveBeforeClosing = async (
-        widgetKey: string,
-        fileName: string,
-        fileContent: string,
-        dataType: IpcDispWinToMainProc["window-will-be-closed-user-select"]["dataType"],
-    ): Promise<string | undefined> => {
+        { widgetKey, fileName, fileContent, dataType, overwrite }: IpcDispWinToMainProc["window-will-be-closed-user-select"]
+    ): Promise<type_saveFileResult> => {
         try {
             const encoding = this.getDisplayWindowAgent().getDisplayWindowTextEditor().getEncodingForSaving(widgetKey, fileContent);
-            const result = await this.getDisplayWindowAgent().getDisplayWindowFile().saveFile(fileName, fileContent, dataType, encoding);
-            return result["status"] === true ? undefined : result["reason"];
+            return await this.getDisplayWindowAgent().getDisplayWindowFile().saveFile(fileName, fileContent, dataType, encoding, overwrite);
         } catch (e) {
             Log.error(e);
-            return `Failed to save file ${fileName}: ${e}`;
+            return { status: false, fileName, reason: `Failed to save file ${fileName}: ${e}` };
         }
     }
 

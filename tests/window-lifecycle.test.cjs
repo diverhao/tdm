@@ -70,6 +70,39 @@ test("Save closes the window only if the file is saved", async t => {
     assert.equal(readFileSync(join(tdm.folder, "a.tdl"), "utf8"), "{}");
 });
 
+test("a window that closes does not overwrite what somebody else has saved without a question", async t => {
+    const tdm = await startTdm(t);
+    const file = join(tdm.folder, "a.tdl");
+    writeFileSync(file, JSON.stringify(FileReader.getBlankWhiteTdl()));
+    const display = await tdm.open(file, (await FileReader.readTdlFile(file)).tdl);
+    const page = pageOf(display);
+    page.hasChanges = true;
+    const save = overwrite => page.send("window-will-be-closed-user-select", {
+        displayWindowId: page.id, widgetKey: "", select: "save", fileName: file, fileContent: "{}", dataType: "tdl", overwrite,
+    });
+    const questions = () => page.events("ask-before-overwriting");
+    writeFileSync(file, "other work");
+
+    page.window.close();
+    await until("the first question", () => page.isAsking);
+    save();
+    await until("the second question", () => questions().length === 1);
+    assert.deepEqual([questions()[0].tdlFileName, questions()[0].saveId], [file, undefined]);
+    page.window.close();
+    await settled();
+    assert.equal(page.window.isDestroyed(), false, "the window waits for the answer");
+    assert.equal(page.events("window-will-be-closed").length, 1);
+    page.answer("cancel");
+    await settled();
+    assert.equal(readFileSync(file, "utf8"), "other work");
+
+    page.window.close();
+    await until("the first question again", () => page.isAsking);
+    save(true);
+    await until("the window to close", () => page.window.isDestroyed());
+    assert.equal(readFileSync(file, "utf8"), "{}");
+});
+
 test("the main window waits for the decision about a profile that is being edited", async t => {
     const tdm = await startTdm(t);
     await tdm.open("/a.tdl");

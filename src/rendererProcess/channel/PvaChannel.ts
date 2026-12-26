@@ -18,6 +18,7 @@ import { EpicsDate } from "../../common/EpicsDate";
 import type { ChannelsManager } from "./ChannelsManager";
 import { parseEnumInput } from "./parseEnumInput";
 import { isWritablePvaType, parsePvaInput } from "./parsePvaInput";
+import type { type_inputOptions } from "./type_inputOptions";
 
 
 // Normative types
@@ -175,9 +176,9 @@ export class PvaChannel {
      *
      * For an enum channel a number is the index of a state, while a text is looked up in the choices first.
      */
-    put = async (input: type_IaValue): Promise<boolean> => {
+    put = async (input: type_IaValue, options: type_inputOptions = {}): Promise<boolean> => {
         try {
-            const value = this.parseInput(input);
+            const value = this.parseInput(input, options);
             return await this._channelsManager.request<boolean>(this, 1, (ipc, ioId) => {
                 ipc.sendFromRendererProcess("pva-put", {
                     channelName: this.getChannelName(), ioId, value, valuePvRequest: this.getValuePvRequest(),
@@ -189,29 +190,30 @@ export class PvaChannel {
         }
     };
 
-    private parseInput = (input: type_IaValue): type_pva_value => {
+    /** @throws when the input does not fit the channel */
+    parseInput = (input: type_IaValue, { isHexadecimal }: type_inputOptions = {}): type_pva_value => {
         // Reject writes until the channel has completed its initial connection.
         if (!this.isConnected()) {
-            throw new Error("The channel is not connected");
+            throw new Error("the PV is not connected");
         }
 
         if (this.isEnum()) {
             const choices = this.getEnumChoices();
             const [state, ...others] = [input].flat();
             if (state === undefined || others.length > 0) {
-                throw new Error("Cannot write an array to an enum");
+                throw new Error("the PV has space for one state, not for an array");
             }
-            return parseEnumInput(state, choices, choices.length);
+            return parseEnumInput(state, choices, choices.length, isHexadecimal);
         }
 
         const type = this.getPvaFieldType(this.getValuePvRequest());
         if (type === undefined) {
-            throw new Error("The type of the channel is not known");
+            throw new Error("the type of the PV is not known");
         }
         if (!this.canPut()) {
-            throw new Error("This field only describes the value of the PV");
+            throw new Error("this field only describes the value of the PV");
         }
-        return parsePvaInput(input, type, this.getUnit());
+        return parsePvaInput(input, type, this.getUnit(), isHexadecimal);
     };
 
     /** An enum_t has the fields index and choices. */

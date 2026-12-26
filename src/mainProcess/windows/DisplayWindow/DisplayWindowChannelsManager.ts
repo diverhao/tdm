@@ -5,6 +5,7 @@ import type { ChannelListener, DisplayChannelAgent } from "../../channel/Channel
 import { CaChannelAgent } from "../../channel/CaChannelAgent";
 import { PvaChannelAgent } from "../../channel/PvaChannelAgent";
 import type { DisplayWindowAgent } from "./DisplayWindowAgent";
+import { HeldPushButtons } from "./HeldPushButtons";
 import { SampleQueue } from "./SampleQueue";
 import { ScriptMonitors } from "./ScriptMonitors";
 
@@ -29,6 +30,7 @@ export class DisplayWindowChannelsManager {
     private readonly bindings = new Map<string, Binding>();
     private readonly queue: SampleQueue;
     private readonly scriptMonitors: ScriptMonitors;
+    private readonly heldPushButtons: HeldPushButtons;
     private closed = false;
 
     constructor(private readonly window: DisplayWindowAgent) {
@@ -38,6 +40,7 @@ export class DisplayWindowChannelsManager {
             getPresentSample: key => this.bindings.get(key)?.agent.getPresentSample(),
         });
         this.scriptMonitors = new ScriptMonitors(window);
+        this.heldPushButtons = new HeldPushButtons(window);
     }
 
     private get agents() {
@@ -82,6 +85,10 @@ export class DisplayWindowChannelsManager {
             onAccessRight: accessRight => {
                 if (this.bindings.get(key) !== binding) return;
                 this.window.sendFromMainProcess("channel-access-right", { channelName: key, accessRight });
+            },
+            onMetadata: metadata => {
+                if (this.bindings.get(key) !== binding) return;
+                this.window.sendFromMainProcess("ca-get-meta-result", { channelName: key, ...metadata });
             },
         };
         const binding: Binding = { agent, listener, isKept: false, pending: 0, writes: new Set(), hasLostRequests: false };
@@ -195,6 +202,7 @@ export class DisplayWindowChannelsManager {
     }
 
     handleWindowClosed() {
+        this.heldPushButtons.releaseAll();
         this.closed = true;
         this.queue.stop();
         for (const [key, binding] of this.bindings) this.release(key, binding);
@@ -203,4 +211,5 @@ export class DisplayWindowChannelsManager {
 
     getChannelAgent = (key: string) => this.bindings.get(key)?.agent;
     getScriptMonitors = () => this.scriptMonitors;
+    getHeldPushButtons = () => this.heldPushButtons;
 }

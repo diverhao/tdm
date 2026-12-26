@@ -12,6 +12,7 @@ import { EpicsDate } from "../../common/EpicsDate";
 import type { type_dbr_value, type_IaValue } from "../../common/Epics";
 import type { ChannelsManager } from "./ChannelsManager";
 import { parseCaInput } from "./parseCaInput";
+import type { type_inputOptions } from "./type_inputOptions";
 
 type LimitField = `${"upper" | "lower"}_${"display" | "ctrl" | "alarm"}_limit`;
 
@@ -124,9 +125,9 @@ export class CaChannel {
      *
      * For an enum channel a number is the index of a state, while a text is looked up in the labels first.
      */
-    put = async (input: type_IaValue): Promise<boolean> => {
+    put = async (input: type_IaValue, options: type_inputOptions = {}): Promise<boolean> => {
         try {
-            const value = this.parseInput(input);
+            const value = this.parseInput(input, options);
             return await this._channelsManager.request<boolean>(this, 1, (ipc, ioId) => {
                 ipc.sendFromRendererProcess("ca-put", {
                     channelName: this.getChannelName(), ioId, dbrData: { value },
@@ -138,16 +139,17 @@ export class CaChannel {
         }
     };
 
-    private parseInput = (input: type_IaValue): type_dbr_value => {
+    /** @throws when the input does not fit the channel */
+    parseInput = (input: type_IaValue, options: type_inputOptions = {}): type_dbr_value => {
         // Reject writes until the channel has completed its initial connection.
         if (!this.isConnected()) {
-            throw new Error("The channel is not connected");
+            throw new Error("the PV is not connected");
         }
         const type = this.getValueType();
         if (this._needsMetadata && type % 7 === Channel_DBR_TYPE.DBR_ENUM) {
-            throw new Error("The labels of the enum states are being read again");
+            throw new Error("the names of its states are being read again");
         }
-        return parseCaInput(input, { type, count: this.getValueCount(), labels: this.getUsedLabels(), unit: this.getUnit() });
+        return parseCaInput(input, { type, count: this.getValueCount(), labels: this.getUsedLabels(), unit: this.getUnit(), ...options });
     };
 
     destroy = (widgetKey: string) => {

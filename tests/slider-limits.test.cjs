@@ -16,7 +16,9 @@ function openSlider(t, value, text, pvLimits = []) {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const { root, values, get } = openDisplay([widgetTdl("ScaledSlider", "ScaledSlider_1", { channelNames: ["a"], text })], { values: { a: value } });
     const channels = root.getChannelsManager(), writes = [];
-    channels.findChannel = () => ({ isConnected: () => true, getLowerDisplayLimit: () => pvLimits[0], getUpperDisplayLimit: () => pvLimits[1] });
+    channels.findChannel = () => ({
+        isConnected: () => true, getLowerDisplayLimit: () => pvLimits[0], getUpperDisplayLimit: () => pvLimits[1], getEnumChoices: () => [],
+    });
     channels.getAccessRight = () => Channel_ACCESS_RIGHTS.READ_WRITE;
     channels.put = async (name, written) => { writes.push(written); values[name] = written; return true; };
     const widget = get("ScaledSlider_1");

@@ -22,6 +22,8 @@ function openControl(type, { text, ...fields } = {}, pv = {}) {
         getAccessRight: () => state.accessRight,
         getNumerOfStringsUsed: () => state.enums.length,
         getEnumChoices: () => state.enums,
+        // labels that are written as text
+        findInputProblem: () => undefined,
         getWidgetValue: (name, raw) => !state.connected ? undefined : raw ? state.value : state.enums[state.value] ?? state.value,
         put: (name, value) => { assert.equal(name, "X"); writes.push(value); return Promise.resolve(true); },
     });
@@ -168,14 +170,16 @@ test("a push button is released before the window tells that it can be closed", 
     assert.deepEqual(writes, [1, 0, "don't save"]);
 });
 
-test("a push button that asks for a confirmation writes only what was confirmed", () => {
-    const { widget, channels, writes, dialogs } = openControl("BooleanButton", { text: { mode: "Push", bit: -1, confirmOnWrite: true } });
-    widget.handleMouseDownOnButton(mouse);
-    fire("mouseup", mouse);
-    assert.deepEqual(dialogs.map(({ humanReadableMessages: [message] }) => message), ["You are about to change X to 1"]);
-    dialogs[0].buttons[0].handleClick();
-    channels.destroyAllChannels();
-    assert.deepEqual(writes, [1]);
+test("a push button that asks for a confirmation writes nothing and tells why", () => {
+    for (const mode of ["Push", "Push (inverted)"]) {
+        const { widget, channels, writes, dialogs } = openControl("BooleanButton", { text: { mode, confirmOnWrite: true } });
+        widget.handleMouseDownOnButton(mouse);
+        fire("mouseup", mouse);
+        channels.destroyAllChannels();
+        assert.deepEqual(writes, [], mode);
+        assert.deepEqual(dialogs.map(({ messageType, buttons }) => [messageType, buttons]), [["error", undefined]], mode);
+        assert.match(dialogs[0].humanReadableMessages[0], /^Failed to change X: a push button cannot ask for a confirmation/);
+    }
 });
 
 test("a last write that fails does not keep the channels of the display", () => {
@@ -201,7 +205,7 @@ test("a confirmed write changes the bit in the value that the PV has then", () =
     widget.handleMouseClick(mouse);
     assert.deepEqual(writes, []);
     const [{ humanReadableMessages, buttons: [yes, no] }] = dialogs;
-    assert.equal(humanReadableMessages[0], "You are about to change X to 5");
+    assert.equal(humanReadableMessages[0], "You are about to set bit 0 of X to 1");
     no.handleClick();
     assert.deepEqual(writes, []);
     state.value = 16;

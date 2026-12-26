@@ -12,7 +12,7 @@ import { calcTextAlign } from "../calcTextAlign";
 import { isHotSpot } from "../isHotSpot";
 import { deepMerge } from "../../../common/GlobalMethods";
 import { type_BooleanButton_tdl, defaultBooleanButtonTdl } from "../../../common/types/type_widget_tdl";
-import { calcToggledItem, writeItem } from "../BaseWidget/twoStateWrite";
+import { calcToggledItem, holdItem, writeItem } from "../BaseWidget/twoStateWrite";
 
 export class BooleanButton extends BaseWidget {
 
@@ -230,15 +230,21 @@ export class BooleanButton extends BaseWidget {
         }
 
         const buttonMode = this.getAllText()["mode"];
+        if (buttonMode !== "Toggle" && this.getAllText()["confirmOnWrite"] === true) {
+            // the answer comes when the button is up again, then nothing would take the write back
+            this.showWriteProblem(this.getChannelNames()[0],
+                "a push button cannot ask for a confirmation. Set its mode to Toggle or switch off the confirmation");
+            return;
+        }
         if (buttonMode === "Toggle") {
             writeItem(this, calcToggledItem(this));
             this.holdButton(undefined);
         } else if (buttonMode === "Push") {
-            writeItem(this, 1);
             this.holdButton(0);
+            writeItem(this, 1);
         } else if (buttonMode === "Push (inverted)") {
-            writeItem(this, 0);
             this.holdButton(1);
+            writeItem(this, 0);
         } else {
             return;
         }
@@ -254,9 +260,6 @@ export class BooleanButton extends BaseWidget {
      */
     private holdButton = (releaseItem: 0 | 1 | undefined) => {
         const channelsManager = g_widgets1.getChannelsManager();
-        // The question for a confirmation is answered after the mouse button is up. Until then nothing was written that
-        // could be taken back, and a second question would replace the first one.
-        const writesRelease = releaseItem !== undefined && this.getAllText()["confirmOnWrite"] !== true;
 
         const release = () => {
             window.removeEventListener("mouseup", handleMouseUp, true);
@@ -264,8 +267,9 @@ export class BooleanButton extends BaseWidget {
             window.removeEventListener("blur", release);
             window.removeEventListener("pagehide", release);
             channelsManager.setLastWrite(this.getWidgetKey(), undefined);
-            if (writesRelease) {
+            if (releaseItem !== undefined) {
                 writeItem(this, releaseItem);
+                channelsManager.releasePushButton(this.getWidgetKey());
             }
             this.forceUpdateButton({});
         };
@@ -281,6 +285,10 @@ export class BooleanButton extends BaseWidget {
         window.addEventListener("blur", release);
         window.addEventListener("pagehide", release);
         channelsManager.setLastWrite(this.getWidgetKey(), release);
+        if (releaseItem !== undefined) {
+            // before the press is written: the connection may break at any time
+            holdItem(this, releaseItem);
+        }
     };
 
     // -------------------------- tdl -------------------------------

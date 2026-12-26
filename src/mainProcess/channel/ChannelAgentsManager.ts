@@ -3,11 +3,12 @@ import { ChannelProtocol, type ChannelSample, getChannelProtocol, normalizeChann
 import { Log } from "../../common/Log";
 import type { Dbd } from "../../common/Dbd";
 import type { MainProcess } from "../mainProcess/MainProcess";
-import { CaChannelAgent } from "./CaChannelAgent";
+import { CaChannelAgent, type CaMetadata } from "./CaChannelAgent";
 import { PvaChannelAgent } from "./PvaChannelAgent";
 import { LocalChannelAgent } from "./LocalChannelAgent";
 import { GlobalChannelAgent } from "./GlobalChannelAgent";
 import { EpicsConnection } from "./EpicsConnection";
+import { PropertyMonitorQueue } from "./PropertyMonitorQueue";
 
 export type DisplayChannelAgent = CaChannelAgent | PvaChannelAgent | LocalChannelAgent | GlobalChannelAgent;
 
@@ -17,12 +18,15 @@ export interface ChannelListener {
     onDisconnect(): void;
     /** The IOC changed the permissions of a connected CA channel. */
     onAccessRight(accessRight: number): void;
+    /** The unit, the limits, the precision or the state names of a CA channel are changed. A script does not get them. */
+    onMetadata?(metadata: CaMetadata): void;
 }
 
 export class ChannelAgentsManager {
     private _context?: Context;
     private readonly agents = new Map<string, DisplayChannelAgent>();
     private readonly connections = new Map<string, EpicsConnection>();
+    private readonly propertyMonitorQueue = new PropertyMonitorQueue();
     private _dbd?: Dbd;
 
     /** The record definitions are read when they are first needed, because it delays the start. */
@@ -155,6 +159,7 @@ export class ChannelAgentsManager {
         }
     }
 
+    getPropertyMonitorQueue = () => this.propertyMonitorQueue;
     getContext = () => this._context;
     getMainProcess = () => this._mainProcess;
     getDbd = () => this._dbd ??= this.readDbd();

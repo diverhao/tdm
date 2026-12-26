@@ -9,14 +9,20 @@ export class SidebarStringChoices extends SidebarComponent {
     private readonly _label: string;
     private readonly _options: Record<string, string> | Record<string, Record<string, string>>;
     private readonly _extraStyle: Record<string, any>;
+    private readonly _onChange: ((newValue: string) => void) | undefined;
 
-    constructor(sidebar: BaseWidgetSidebar, obj: Record<string, any>, propertyName: string, label: string, options: Record<string, string> | Record<string, Record<string, string>>, extraStyle: Record<string, any> = {}) {
+    /**
+     * @param onChange called after another choice was made, for a property that depends on this one. The change of both is
+     * one undo step.
+     */
+    constructor(sidebar: BaseWidgetSidebar, obj: Record<string, any>, propertyName: string, label: string, options: Record<string, string> | Record<string, Record<string, string>>, extraStyle: Record<string, any> = {}, onChange?: (newValue: string) => void) {
         super(sidebar);
         this._obj = obj;
         this._propertyName = propertyName;
         this._label = label;
         this._options = options;
         this._extraStyle = extraStyle;
+        this._onChange = onChange;
     }
 
     _Element = () => {
@@ -76,6 +82,7 @@ export class SidebarStringChoices extends SidebarComponent {
             return;
         } else {
             this.setPropertyValue(propertyValue);
+            this._onChange?.(propertyValue);
         }
 
         commitSidebarEdit(this.getWidgetKey());

@@ -31,6 +31,8 @@ export abstract class Prompt {
     private _reactRoot: ReactDOM.Root | undefined = undefined;
     // for the present prompt
     private _onDismiss: (() => void) | undefined = undefined;
+    // what to show when there is no prompt any more
+    private _showNext: (() => void) | undefined = undefined;
 
     constructor() {
         this._elements = {
@@ -108,6 +110,19 @@ export abstract class Prompt {
         return this._reactRoot !== undefined;
     }
 
+    /** Show something when the present prompt is closed, and no other one has taken its place. */
+    setNext = (showNext: (() => void) | undefined) => {
+        this._showNext = showNext;
+    }
+
+    private showNextPrompt = () => {
+        if (!this.isOpen()) {
+            const showNext = this._showNext;
+            this._showNext = undefined;
+            showNext?.();
+        }
+    }
+
     private closeElement = () => {
         this._onDismiss = undefined;
         document.getElementById(this._id)?.remove();
@@ -116,7 +131,11 @@ export abstract class Prompt {
         this._reactRoot = undefined;
         if (reactRoot !== undefined) {
             // the button that closes the prompt belongs to this root, so its event must end first
-            setTimeout(() => reactRoot.unmount(), 0);
+            setTimeout(() => {
+                reactRoot.unmount();
+                // the button may have opened another prompt
+                this.showNextPrompt();
+            }, 0);
         }
     }
 

@@ -1,17 +1,48 @@
 import { parseHexadecimal } from "../../common/hexadecimal";
 
 /** It does not match the 0 of a wrong hexadecimal number, such as "0xg", or of a binary or octal one, "0b101" and "0o17". */
-const DECIMAL = /^[+-]?(?!0x|0b[01]|0o[0-7])(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i;
+const DECIMAL = /^([+-]?(?!0x|0b[01]|0o[0-7])(?:\d+\.?\d*|\.\d+))(?:e[+-]?\d+)?/i;
+
+export type type_numberOptions = {
+    /** Size in bits if the PV has a signed integer type, see parseHexadecimal(). */
+    integerSize?: number;
+    /** The PV holds 32-bit floating point numbers. */
+    isFloat32?: boolean;
+    /** The widget shows hexadecimal numbers, so "10" is sixteen. */
+    isHexadecimal?: boolean;
+};
 
 /** Read the number at the start of a text. NaN means that there is none. */
-function readNumber(text: string, integerSize?: number): { value: number, rest: string } {
-    const input = text.trim();
+function readNumber(text: string, { integerSize, isFloat32, isHexadecimal }: type_numberOptions): { value: number, rest: string } {
+    let input = text.trim();
+    if (isHexadecimal) input = input.replace(/^([+-]?)([0-9a-f]+)(?=\s|$)/i, (_, sign, digits) => `${sign}0x${digits}`);
     const hexadecimal = parseHexadecimal(input, integerSize);
     if (hexadecimal) {
-        return { value: hexadecimal.value, rest: input.slice(hexadecimal.length).trim() };
+        const { value, length } = hexadecimal;
+        // the bit pattern of a negative number is not rounded
+        if (integerSize === undefined) checkRounding(input.slice(0, length), value);
+        return { value, rest: input.slice(length).trim() };
     }
-    const decimal = DECIMAL.exec(input)?.[0] ?? "";
-    return { value: decimal === "" ? NaN : Number(decimal), rest: input.slice(decimal.length).trim() };
+    const [decimal, digits] = (isHexadecimal ? null : DECIMAL.exec(input)) ?? ["", ""];
+    const value = decimal === "" ? NaN : Number(decimal);
+    if ((isFloat32 ? Math.fround(value) : value) === 0 && /[1-9]/.test(digits)) {
+        throw new Error(`${decimal} is too small for the PV, it would become 0`);
+    }
+    checkRounding(decimal, value);
+    return { value, rest: input.slice(decimal.length).trim() };
+}
+
+/**
+ * A 64-bit floating point number does not hold each whole number with more than 15 digits.
+ *
+ * @throws when the text is a whole number, and the value is another one
+ */
+function checkRounding(text: string, value: number): void {
+    if (!Number.isFinite(value)) return;
+    const digits = text.replace(/[+-]|\.0*$/g, "");
+    if (/^(0x[0-9a-f]+|\d+)$/i.test(digits) && BigInt(digits) !== BigInt(Math.abs(value))) {
+        throw new Error(`${text} has too many digits, it would become ${BigInt(value)}`);
+    }
 }
 
 /**
@@ -19,24 +50,21 @@ function readNumber(text: string, integerSize?: number): { value: number, rest: 
  *
  * @throws when the text is anything else than one finite number
  */
-export function parseNumberText(text: string): number {
-    const { value, rest } = readNumber(text);
-    if (rest === "" && Number.isFinite(value)) return value;
-    throw new Error(`Cannot read "${text}" as a number`);
+export function parseNumberText(text: string, isHexadecimal = false): number {
+    return parseNumberWithUnit(text, "", { isHexadecimal });
 }
 
 /**
- * The number in a text that may end with a unit, for example "5.00 mm" as a text entry shows it.
+ * The number in a text that may end with the unit of the PV, for example "5.00 mm" as a text entry shows it.
  *
- * The unit is not checked, a person may write it in another way than the PV. But when digits, a point or a comma
- * follow, as in "1 000", "1'000" or "1.2.3", the first number is not what was meant.
+ * Anything else behind the number is refused, also another unit: "3e-" is not 3, and "75 cm" is not 75 mm.
  *
- * @param unit unit of the PV, it may itself start with a digit, for example "1/s"
- * @param integerSize size in bits if the PV has a signed integer type, see parseHexadecimal()
- * @throws when the text does not start with a finite number, or when it continues like a number
+ * @param unit unit of the PV, it may itself look like a part of a number, for example "1/s"
+ * @throws when the text is not a finite number, or when the PV would get another number than the text says
  */
-export function parseNumberWithUnit(text: string, unit: string, integerSize?: number): number {
-    const { value, rest } = readNumber(text, integerSize);
-    if (Number.isFinite(value) && (rest === unit.trim() || !/^([.,]|['’_]?\d)/.test(rest))) return value;
-    throw new Error(`Cannot read "${text}" as a number`);
+export function parseNumberWithUnit(text: string, unit: string, options: type_numberOptions = {}): number {
+    const { value, rest } = readNumber(text, options);
+    const pvUnit = unit.trim();
+    if (Number.isFinite(value) && (rest === "" || rest === pvUnit)) return value;
+    throw new Error(`"${text}" is not a ${options.isHexadecimal ? "hexadecimal " : ""}number${pvUnit === "" ? "" : ` in ${pvUnit}`}`);
 }

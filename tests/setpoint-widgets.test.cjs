@@ -16,7 +16,7 @@ function open(t, type, { value = 50, text, style, access = Channel_ACCESS_RIGHTS
     const { root, values, get } = display;
     const channels = root.getChannelsManager();
     const pv = { access, accepts: true }, writes = [], dialogs = [];
-    channels.findChannel = () => ({ isConnected: () => true, getLowerDisplayLimit() {}, getUpperDisplayLimit() {} });
+    channels.findChannel = () => ({ isConnected: () => true, getLowerDisplayLimit() {}, getUpperDisplayLimit() {}, getEnumChoices: () => [] });
     channels.getAccessRight = () => pv.access;
     channels.getPrecision = () => pv.precision;
     channels.getUnit = () => pv.unit;
@@ -281,9 +281,11 @@ for (const type of ["ScaledSlider", "Spinner"]) {
         assert.deepEqual(newWrites(), [-3.5]);
         assert.equal(stepSize(), 0.5);
 
-        // an empty field is not a number
-        changeSettings(t, widget, { value: "", stepSize: "" });
-        assert.deepEqual(newWrites(), []);
+        // an empty field is not a number, and the others would become another number
+        for (const text of ["", "1e-999", "9007199254740993"]) {
+            changeSettings(t, widget, { value: text, stepSize: text });
+            assert.deepEqual(newWrites(), [], text);
+        }
         assert.equal(stepSize(), 0.5);
 
         pv.access = Channel_ACCESS_RIGHTS.READ_ONLY;

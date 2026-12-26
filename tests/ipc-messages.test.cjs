@@ -32,7 +32,10 @@ test("a refused message names the event, the field, the expected and the receive
         '"processes-info-reply.processesInfo[0].extra": expected no additional field, got number');
     assert.throws(() => toWindow("new-archive-data", {
         displayWindowId: "1", widgetKey: "a", channelName: "A", startTime: 0, endTime: 1, archiveData: [[1, 2], [1, null]],
-    }), /"new-archive-data\.archiveData\[1\]\[1\]": expected finite number, got null/);
+    }), /"new-archive-data\.archiveData\[1\]\[1\]": expected number, got null/);
+    assert.throws(() => toWindow("new-archive-data", {
+        displayWindowId: "1", widgetKey: "a", channelName: "A", startTime: 0, endTime: 1, archiveData: [[1, NaN], [1, 2]],
+    }), /"new-archive-data\.archiveData\[0\]\[1\]": expected finite number, got number/);
 });
 
 test("every utility window type can be requested and shown", () => {

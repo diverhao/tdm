@@ -1,7 +1,8 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openDisplay, widgetTdl, editing } = require("./support/renderer.cjs");
+const { openDisplay, widgetTdl, editing, operating } = require("./support/renderer.cjs");
 const { openPage } = require("./support/browser-page.cjs");
+const { Macros } = require("../dist/common/Macros");
 const { normalizeWidgetTdl } = require("../dist/rendererProcess/widgets/WidgetTdl");
 const { splitChannelNames } = require("../dist/rendererProcess/channel/splitChannelNames");
 const { calcVisibleLines } = require("../dist/rendererProcess/helperWidgets/Table/visibleLines");
@@ -82,6 +83,67 @@ test("snapshot and restore use the macros of the table and only write numbers of
     assert.deepEqual(table.getTdlCopy().channelValues, [480, 1, undefined, NaN, undefined, undefined]);
     assert.deepEqual(table.getTdlCopy().channelNames[0], "$(P)volt");
     assert.deepEqual(restore(), { "psu1:volt": 480 });
+});
+
+test("a saved value belongs to its PV, a macro that is changed in the settings does not take it to another one", t => {
+    const values = { I: 17, J: 63 };
+    const { page, table, writes, column } = showTable(t, { macros: [["SLOT", "I"]], channelNames: ["J", "$(SLOT)"], channelSelects: [true, true] }, { values });
+    const setMacro = (oldValue, value) => {
+        page.click("Settings");
+        page.enter(page.all("input").find(input => input.value === oldValue), value);
+        page.click("OK");
+    };
+    page.click("Take value snapshot");
+    assert.deepEqual(column(3), ["63", "17"]);
+    values.J = 71;
+    setMacro("I", "J");
+    assert.deepEqual([column(3), column(4)], [["63", ""], ["71", "71"]]);
+    page.click("Restore value snapshot");
+    assert.deepEqual(writes, { J: 63 });
+    // it does not come back with the old macro either
+    setMacro("J", "I");
+    assert.deepEqual(column(3), ["63", ""]);
+});
+
+test("Restore checks the macros again", () => {
+    const { table, restore, setMode } = openTable({ macros: [["P", "x:"]], channelNames: ["$(P)a", "b"], channelSelects: [true, true] }, { values: { "x:a": 1, b: 2 } });
+    table.takeSnapshot();
+    assert.deepEqual(restore(), { "x:a": 1, b: 2 });
+    table.getMacros().getArr()[0][1] = "y:";
+    assert.deepEqual(restore(), { b: 2 });
+
+    // the macros of a display that is edited count when it runs again
+    table.takeSnapshot();
+    table.getMacros().getArr()[0][1] = "x:";
+    table.takeSnapshot();
+    setMode(editing);
+    table.getMacros().getArr()[0][1] = "y:";
+    assert.deepEqual(table.getTdlCopy().channelValues, [1, 2]);
+    setMode(operating);
+    assert.deepEqual(table.getTdlCopy().channelValues, [undefined, 2]);
+});
+
+test("a file keeps the PVs of its saved values, so that it does not write them to those of other macros", () => {
+    const names = { channelNames: ["$(P)a", "$(P)off", "b"], channelSelects: [true, true, true] };
+    const openFile = (fields, P) => openTable({ ...names, ...fields }, { externalMacros: [["P", P]], values: { "x:a": 1, b: 2 } });
+    const savedFile = table => normalizeWidgetTdl(JSON.parse(JSON.stringify(table.getTdlCopy(false))));
+
+    const { table } = openFile({}, "x:");
+    assert.equal("channelValueNames" in table.getTdlCopy(), false, "nothing is saved yet");
+    table.takeSnapshot();
+    const { channelValues, channelValueNames } = savedFile(table);
+    assert.deepEqual([channelValues, channelValueNames], [[1, undefined, 2], ["x:a", "", "b"]]);
+    assert.deepEqual(openFile({ channelValues, channelValueNames }, "x:").restore(), { "x:a": 1, b: 2 });
+    assert.deepEqual(openFile({ channelValues, channelValueNames }, "y:").restore(), { b: 2 });
+
+    // a file of an older version has only the values. They count for the macros that it is opened with, and it stays as it is.
+    for (const P of ["x:", "y:"]) {
+        const old = openFile({ channelValues }, P);
+        assert.deepEqual(old.restore(), { [`${P}a`]: 1, b: 2 });
+        assert.equal("channelValueNames" in old.table.getTdlCopy(), false);
+        old.table.setMacros(new Macros([["P", "z:"]]));
+        assert.deepEqual(old.restore(), { b: 2 });
+    }
 });
 
 test("rows without a saved value survive a saved file, and rows without a check mark are not written", () => {

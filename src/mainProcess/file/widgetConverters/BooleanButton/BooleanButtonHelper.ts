@@ -437,7 +437,7 @@ export class BooleanButtonHelper extends BaseWidgetHelper {
             }
         }
 
-        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl);
         tdl["rules"].push(...BobPropertyConverter.convertBobWholeValue(tdl));
 
         const { showLED } = tdl["text"];

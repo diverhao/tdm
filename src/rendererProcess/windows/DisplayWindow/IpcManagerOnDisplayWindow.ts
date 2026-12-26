@@ -34,6 +34,7 @@ import { Table } from "../../widgets/Table/Table";
 import { LostConnectionMessage } from "../LostConnectionMessage";
 import { loadLibrariesWhenIdle } from "../../lazy/lazyLibraries";
 import { IpcHeartbeat } from "./IpcHeartbeat";
+import type { DisplayWindowFile } from "./DisplayWindowFile";
 
 type IpcMessage = { processId: number; windowId: string; eventName: string; data: any };
 
@@ -52,6 +53,8 @@ export class IpcManagerOnDisplayWindow {
     private readonly _lostConnectionMessage = new LostConnectionMessage();
     // channels that were released while there was no connection, the main process must drop them later
     private readonly _unsentReleases: (() => void)[] = [];
+    // answers for the main process when the window is about to close and the file cannot be saved without a question
+    private _closingAnswers: Parameters<DisplayWindowFile["showOverwriteQuestion"]>[1] | undefined = undefined;
     // the number of the latest "new-tdl" message, the main process gets it back when this TDL is rendered
     private _newTdlUpdateId: number | undefined = undefined;
 
@@ -133,6 +136,7 @@ export class IpcManagerOnDisplayWindow {
                 return;
             }
 
+            this.giveUpPushButtons();
             this._lostConnectionMessage.show(
                 this.getDisplayWindowClient().getPrompt(),
                 `Window lost connection with TDM main service. ${mainProcessMode === "desktop" ? "Trying to reconnect ..." : ""}`
@@ -164,10 +168,24 @@ export class IpcManagerOnDisplayWindow {
         const action = this._heartbeat.check(websocketClient.readyState === WebSocket.OPEN);
         if (action === "reconnect") {
             websocketClient.close();
+            this.giveUpPushButtons();
             this.connectIpcServer(true);
         } else if (action === "ping") {
             this.sendPing();
         }
+    }
+
+    /**
+     * A push button that is held down while the connection is lost is released by the main process, see
+     * HeldPushButtons. So this page ends the press now, when it cannot write any more. Otherwise it would write the
+     * release value again when the mouse button goes up after a reconnection.
+     */
+    private giveUpPushButtons = () => {
+        g_widgets1?.getChannelsManager().finishLastWrites();
+    }
+
+    isConnected = (): boolean => {
+        return this.getWebSocketClient()?.readyState === WebSocket.OPEN;
     }
 
     private sendPing = () => {
@@ -192,7 +210,7 @@ export class IpcManagerOnDisplayWindow {
         const processId = this.getDisplayWindowClient().getProcessId();
         if (processId !== "") {
             const wsClient = this.getWebSocketClient();
-            if (wsClient?.readyState !== WebSocket.OPEN) {
+            if (wsClient === undefined || !this.isConnected()) {
                 Log.warn("Cannot send IPC message: WebSocket is not open", channelName);
                 if (channelName.startsWith("destroy-")) {
                     this._unsentReleases.push(() => this.sendFromRendererProcess(channelName, data));
@@ -266,6 +284,7 @@ export class IpcManagerOnDisplayWindow {
         // the display and its window
         on("new-tdl", this.handleNewTdl);
         on("tdl-file-saved", this.handleTdlFileSaved);
+        on("ask-before-overwriting", this.handleAskBeforeOverwriting);
         on("selected-profile-contents", this.handleSelectedProfileContents);
         on("local-font-names", this.handleLocalFontNames);
         on("context-menu-command", this.handleContextMenuCommand);
@@ -373,6 +392,16 @@ export class IpcManagerOnDisplayWindow {
         this.getDisplayWindowClient().getDisplayWindowFile().handleSaved(saveId);
     };
 
+    /** The file was changed by somebody else, or it is another file that exists already. */
+    handleAskBeforeOverwriting = (data: IpcMainProcToDispWin["ask-before-overwriting"]) => {
+        const displayWindowFile = this.getDisplayWindowClient().getDisplayWindowFile();
+        if (data["saveId"] !== undefined) {
+            displayWindowFile.askBeforeOverwriting(data);
+        } else if (this._closingAnswers !== undefined) {
+            displayWindowFile.showOverwriteQuestion(data["messages"], this._closingAnswers);
+        }
+    };
+
     handleSelectedProfileContents = (data: IpcMainProcToDispWin["selected-profile-contents"]) => {
         const { contents } = data;
         this.getDisplayWindowClient().setProfileContents(contents);
@@ -448,7 +477,11 @@ export class IpcManagerOnDisplayWindow {
         let canSave = true;
 
         // the main process keeps the window open until it gets an answer, so every way out of here must send one
-        const sendUserSelect = (select: IpcDispWinToMainProc["window-will-be-closed-user-select"]["select"]) => {
+        const sendUserSelect = (select: IpcDispWinToMainProc["window-will-be-closed-user-select"]["select"], overwrite: boolean = false) => {
+            if (select !== "save") {
+                // they hold the contents of the file
+                this._closingAnswers = undefined;
+            }
             this.sendFromRendererProcess("window-will-be-closed-user-select", {
                 displayWindowId,
                 widgetKey,
@@ -457,7 +490,17 @@ export class IpcManagerOnDisplayWindow {
                 fileName: select === "save" ? fileName : "",
                 fileContent: select === "save" ? fileContent : "",
                 dataType,
+                overwrite,
             });
+        };
+        this._closingAnswers = {
+            overwrite: () => sendUserSelect("save", true),
+            saveAs: () => {
+                // the main process asks for another name
+                fileName = "";
+                sendUserSelect("save");
+            },
+            cancel: () => sendUserSelect("cancel"),
         };
 
         if (g_widgets1 === undefined) {

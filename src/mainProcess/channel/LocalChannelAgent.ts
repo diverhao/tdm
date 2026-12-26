@@ -48,7 +48,7 @@ export class LocalChannelAgent {
         else if (old.enumChoices.length && typeof value === "string") value = old.enumChoices.indexOf(value);
         if (!process && value === old.value) return true;
 
-        const sample = internalChannelSample(value, old.enumChoices);
+        const sample = internalChannelSample(value, old.enumChoices, old);
         if (!sample) return false;
         this.data = sample;
         for (const subscriber of this.subscribers) subscriber.onData(sample);

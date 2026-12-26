@@ -12,11 +12,14 @@ import { BaseWidgetRules, type_rules_tdl } from "../BaseWidget/BaseWidgetRules";
 import { Log } from "../../../common/Log";
 import { getBit } from "../../../common/bits";
 import { confirmAction } from "./confirmAction";
+import { calcStateValue, isPhoebusOnOffWidget } from "./phoebusState";
+import { findListedNames, findListedStates } from "./findListedStates";
 import { formatNumber } from "../../../common/formatNumber";
-import { decodeText } from "../../channel/characterText";
+import { decodeText, findCharacterArray } from "../../channel/characterText";
+import type { type_inputOptions } from "../../channel/type_inputOptions";
 import { signedIntegerSize } from "../../channel/signedIntegerSize";
 import { lazyKatex } from "../../lazy/lazyLibraries";
-import { evaluatePvExpression, parsePvExpression, type type_pv_expression } from "./PvExpression";
+import { evaluatePvExpression, isComplexNumber, parsePvExpression, type type_pv_expression } from "./PvExpression";
 import { type_base_widget_tdl, verifyWidgetTdl } from "../../../common/types/type_widget_tdl";
 import { Macros } from "../../../common/Macros";
 import { calcResizerStyles, resizerNames, turnResizer, type type_resizer_name } from "./resizerStyles";
@@ -1037,7 +1040,9 @@ export abstract class BaseWidget {
             return new Macros([]);
         }
         // Higher priority macros appears first. The Canvas knows the order of the other two sources
-        return Macros.fromMacros(this.getMacros(), canvas.getAllMacros());
+        const macros = Macros.fromMacros(this.getMacros(), canvas.getAllMacros());
+        // the file inside of an EmbeddedDisplay can be of another type than the one of the window
+        return this.getEmbeddedDisplayWidgetKey() === "" ? macros : new Macros(macros.getArr(), this.getMacros().isFromPhoebus());
     }
 
     // ------------------------- first channel -------------------------
@@ -1118,6 +1123,8 @@ export abstract class BaseWidget {
             // the val0.SEVR is a real channel on renderer and main processes
             // but it is interpreted as val0, and the value is the dbrData["severity"]
             const result = evaluatePvExpression(formula.parts, formula.pvNames, (pvName) => channelsManager.getWidgetValue(pvName, true));
+            // no widget can use the root of a negative number
+            if (isComplexNumber(result)) return result.im === 0 ? result.re : NaN;
             // mathjs is not typed, the widgets can show any result
             return typeof result === "boolean" ? Number(result) : result as number | undefined;
         } catch (e) {
@@ -1165,7 +1172,8 @@ export abstract class BaseWidget {
 
     /**
      * What the operator may do with the PV of this widget. Without a PV of its own this is nothing, whatever the
-     * PVs of the rules allow. The result of a formula can only be read, as in Phoebus and EDM.
+     * PVs of the rules allow. The result of a formula can only be read, as in Phoebus and EDM. The same is true for a
+     * control that is disabled in the Phoebus file.
      */
     _getFirstChannelAccessRight = (): Channel_ACCESS_RIGHTS => {
         if (g_widgets1.getRendererWindowStatus() !== rendererWindowState.operating) {
@@ -1176,7 +1184,7 @@ export abstract class BaseWidget {
         }
         const channelName = this.getChannelNames()[0];
         const accessRight = g_widgets1.getChannelsManager().getAccessRight(channelName) ?? Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
-        return this._formula === undefined ? accessRight : Math.min(accessRight, Channel_ACCESS_RIGHTS.READ_ONLY);
+        return this._formula === undefined && !this.isDisabled() ? accessRight : Math.min(accessRight, Channel_ACCESS_RIGHTS.READ_ONLY);
     };
 
     /**
@@ -1230,16 +1238,18 @@ export abstract class BaseWidget {
      *
      * @param calcValue Calculates the value again when it is written. After a confirmation the PV can have another
      *                  value than at the time of the click, this matters if the widget changes only a part of it.
+     * @param change What the user is asked to confirm, if this is not a change to the value, for example "set bit 0 of X to 1".
      */
     putChannelValue = (
         channelName: string,
         value: string | number | string[] | number[] | undefined,
         calcValue: () => string | number | string[] | number[] | undefined = () => value,
+        change?: string,
     ) => {
         if (g_widgets1.isEditing() || value === undefined || typeof channelName !== "string") {
             return;
         }
-        if (!this._hasOwnPv || this._formula !== undefined) {
+        if (!this._hasOwnPv || this._formula !== undefined || this.isDisabled()) {
             return;
         }
         // An input box that was entered while the PV was away keeps this text when the PV comes back. A PV with a text
@@ -1253,19 +1263,84 @@ export abstract class BaseWidget {
             return;
         }
 
+        const problem = this.findTextProblem(channelName, value);
+        if (problem !== undefined) {
+            this.showWriteProblem(channelName, problem);
+            return;
+        }
+
         const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
-        confirmAction(ipcManager, this.getAllText(), `You are about to change ${channelName} to ${value}`, () => {
+        const stateName = this.findStateName(channelName, value);
+        const question = `You are about to ${change ?? `change ${channelName} to ${stateName ?? value}`}`;
+        confirmAction(ipcManager, this.getAllText(), question, () => {
             try {
                 const newValue = calcValue();
+                // the server can come back with other states before the user answers
+                const newStateName = this.findStateName(channelName, newValue);
+                const isConnected = channels.findChannel(channelName)?.isConnected();
+                if (isConnected && newValue !== undefined && newStateName !== stateName) {
+                    this.showWriteProblem(channelName, `this would now set it to ${newStateName ?? newValue} instead of ${stateName ?? value}`);
+                    return;
+                }
                 if (typeof newValue === "string" && this.getAllText()["format"] === "string") {
                     void this.putText(channelName, this.removeShownUnit(newValue));
                 } else if (newValue !== undefined) {
-                    void channels.put(channelName, newValue);
+                    this.putInput(channelName, newValue, this.getInputOptions());
                 }
             } catch (e) {
                 Log.error(e);
             }
         });
+    }
+
+    /** The user can never operate this control. The .bob file says so, see "Phoebus Mark" in type_widget_tdl.ts */
+    private isDisabled = () => this.getText()["disabled"] === true;
+
+    /** A text for a widget that shows hexadecimal numbers is hexadecimal, too. */
+    private getInputOptions = (): type_inputOptions | undefined => {
+        return this.getAllText()["format"] === "hexadecimal" ? { isHexadecimal: true } : undefined;
+    }
+
+    /** Why a text does not fit the PV, so that the user is not asked to confirm it. Undefined if it fits. */
+    private findTextProblem = (channelName: string, value: string | number | string[] | number[]): string | undefined => {
+        if (typeof value !== "string") {
+            return undefined;
+        }
+        const channels = g_widgets1.getChannelsManager();
+        if (this.getAllText()["format"] !== "string") {
+            return channels.findInputProblem(channelName, value, this.getInputOptions());
+        }
+        // the size of an array of characters is checked by putText(), it may have to be read first
+        const channel = channels.findChannel(channelName);
+        return channel && findCharacterArray(channel) ? undefined : channels.findInputProblem(channelName, this.removeShownUnit(value));
+    }
+
+    /** The name that the PV gives to a number, undefined if the PV has no names for its values. */
+    private findStateName = (channelName: string, value: string | number | string[] | number[] | undefined): string | undefined => {
+        const stateNames = typeof value === "number" ? g_widgets1.getChannelsManager().getEnumChoices(channelName) : undefined;
+        return stateNames?.[value as number] || undefined;
+    }
+
+    /** Tell the user why nothing was written. */
+    protected showWriteProblem = (channelName: string, problem: string) => {
+        g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().handleDialogShowMessageBox({
+            info: {
+                messageType: "error",
+                humanReadableMessages: [`Failed to change ${channelName}: ${problem}.`],
+                rawMessages: [],
+            },
+        });
+    }
+
+    /** Write a value. If it is a text that does not fit the PV, nothing is written and the user is told. */
+    putInput = (channelName: string, value: string | number | string[] | number[], options?: type_inputOptions) => {
+        const channels = g_widgets1.getChannelsManager();
+        const problem = typeof value === "string" ? channels.findInputProblem(channelName, value, options) : undefined;
+        if (problem === undefined) {
+            void channels.put(channelName, value, options);
+        } else {
+            this.showWriteProblem(channelName, problem);
+        }
     }
 
     /** The unit that the widget shows behind a text is not a part of the text. */
@@ -1285,13 +1360,7 @@ export abstract class BaseWidget {
         if (problem === undefined || channels !== g_widgets1.getChannelsManager() || g_widgets1.isEditing()) {
             return;
         }
-        g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().handleDialogShowMessageBox({
-            info: {
-                messageType: "error",
-                humanReadableMessages: [`Failed to change ${channelName}: ${problem}.`],
-                rawMessages: [],
-            },
-        });
+        this.showWriteProblem(channelName, problem);
     }
 
     // ----------------------- texts and numbers -----------------------
@@ -1453,6 +1522,8 @@ export abstract class BaseWidget {
             let value: unknown = this._getChannelValue(raw);
             if (bit >= 0) {
                 value = typeof value === "number" ? getBit(value, bit) : undefined;
+            } else {
+                value = calcStateValue(this, value, itemValues);
             }
             const index = (itemValues as unknown[]).indexOf(value);
             if (index >= 0) {
@@ -1470,12 +1541,14 @@ export abstract class BaseWidget {
      */
     calcItemValues = () => {
         const count = this.channelItemCount();
-        return count > 0 ? Array.from({ length: count }, (_, i) => i) : this.getItemValues();
+        return count > 0 ? Array.from({ length: count }, (_, i) => i) : findListedStates(this) ?? this.getItemValues();
     };
 
     private channelItemCount() {
         if (!this.getAllText()["useChannelItems"] || g_widgets1.isEditing()) return 0;
-        return g_widgets1.getChannelsManager().getNumerOfStringsUsed(this.getChannelNames()[0]) ?? 0;
+        const count = g_widgets1.getChannelsManager().getNumerOfStringsUsed(this.getChannelNames()[0]) ?? 0;
+        // as in Phoebus, the names of three or more states do not tell what on and off mean
+        return isPhoebusOnOffWidget(this) && count !== 2 ? 0 : count;
     }
 
     /**
@@ -1486,7 +1559,7 @@ export abstract class BaseWidget {
      */
     calcItemTexts = (): string[] => {
         const count = this.channelItemCount();
-        if (!count) return this.getItemNames();
+        if (!count) return findListedNames(this) ?? this.getItemNames();
         return g_widgets1.getChannelsManager().getEnumChoices(this.getChannelNames()[0])?.slice(0, count) ?? this.getItemNames();
     };
 

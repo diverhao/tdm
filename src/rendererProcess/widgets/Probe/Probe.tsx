@@ -18,6 +18,7 @@ import { type_dbd_menus, type_dbd_records } from "../../../common/types/type_dbd
 import { Table } from "../../helperWidgets/Table/Table";
 import { Dbd } from "../../../common/Dbd";
 import { decodeText } from "../../channel/characterText";
+import type { RendererChannel } from "../../channel/ChannelsManager";
 
 /** How long to wait for the record type of a connected PV, in seconds. A PV that is not a record has none. */
 const RECORD_TYPE_TIMEOUT = 10;
@@ -45,8 +46,10 @@ export class Probe extends BaseWidget {
     // the IOC of the present record sends texts also as arrays of characters
     private _hasFullTextFields: boolean = false;
     private readonly _basicInfoData: Record<string, string> = {};
-    /** goes up with each call of newProbe(), an older call must not go on */
+    /** goes up when another PV is probed and when the record type is read again, an older call must not go on */
     private probeGeneration = 0;
+    /** readRecordType() waits until the PV is connected */
+    private waitsForPv = false;
 
     _Table: Table;
     _Line: ({ children, additionalStyle, lineIndex, selectable }: any) => React.JSX.Element;
@@ -737,7 +740,7 @@ export class Probe extends BaseWidget {
                                 if (canWrite && isFullText) {
                                     void this.putText(channelName, typedText ?? valueText);
                                 } else if (canWrite) {
-                                    void g_widgets1.getChannelsManager().put(channelName, typedText ?? valueText);
+                                    this.putInput(channelName, typedText ?? valueText);
                                 }
                                 // show the value of the record again, it changes when the IOC has accepted the text
                                 setTypedText(undefined);
@@ -907,7 +910,7 @@ export class Probe extends BaseWidget {
      * record type is known, which may be much later if the IOC is not running yet.
      */
     newProbe = async (newChannelName: string) => {
-        const generation = ++this.probeGeneration;
+        this.probeGeneration++;
         const channels = g_widgets1.getChannelsManager();
         const widgetKey = this.getWidgetKey();
 
@@ -924,33 +927,56 @@ export class Probe extends BaseWidget {
             }
             const channel = name ? channels.connectChannel(name, widgetKey) : undefined;
             this.redraw();
-            const recordName = this.getRecordName();
-            if (!channel || !recordName) return;
-
-            // the channel is released when this widget is removed, for example with the tab of an Embedded Display
-            const isOutdated = () => generation !== this.probeGeneration || channels !== g_widgets1.getChannelsManager()
-                || g_widgets1.isEditing() || !channel.getWidgetKeys().has(widgetKey);
-            while (!channel.isConnected()) {
-                // the request has no time limit, but it fails when the window loses its connection to the main process
-                if (!await channel.getMeta() && !isOutdated()) {
-                    await new Promise(resolve => setTimeout(resolve, CONNECTION_RETRY_DELAY * 1000));
-                }
-                if (isOutdated()) return;
-            }
-            const caRecordName = `${channelPrefixes[ChannelProtocol.CA]}${recordName}`;
-            const type = await channels.readChannel(`${caRecordName}.RTYP`, widgetKey, RECORD_TYPE_TIMEOUT);
-            if (isOutdated() || typeof type !== "string" || type === "") return;
-            const hasFullTextFields = await channels.hasFullTextFields(caRecordName, widgetKey);
-            if (isOutdated()) return;
-            this._hasFullTextFields = hasFullTextFields;
-            this.getBasicInfoData()["Type"] = type;
-            this.processChannelNames();
-            for (const field of this._recordFields) channels.connectChannel(field.channelName, widgetKey);
-            this.redraw();
+            if (channel) await this.readRecordType(channel);
         } catch (error) {
             Log.error(`Failed to probe ${newChannelName}:`, error);
         }
     };
+
+    /** Read the record type as soon as the PV is connected, and show the fields of this type. */
+    private readRecordType = async (channel: RendererChannel) => {
+        const generation = ++this.probeGeneration;
+        const channels = g_widgets1.getChannelsManager();
+        const widgetKey = this.getWidgetKey();
+        const recordName = this.getRecordName();
+        if (!recordName) return;
+
+        // the channel is released when this widget is removed, for example with the tab of an Embedded Display
+        const isOutdated = () => generation !== this.probeGeneration || channels !== g_widgets1.getChannelsManager()
+            || g_widgets1.isEditing() || !channel.getWidgetKeys().has(widgetKey);
+        this.waitsForPv = true;
+        while (!channel.isConnected()) {
+            // the request has no time limit, but it fails when the window loses its connection to the main process
+            if (!await channel.getMeta() && !isOutdated()) {
+                await new Promise(resolve => setTimeout(resolve, CONNECTION_RETRY_DELAY * 1000));
+            }
+            if (isOutdated()) return;
+        }
+        this.waitsForPv = false;
+        const caRecordName = `${channelPrefixes[ChannelProtocol.CA]}${recordName}`;
+        const type = await channels.readChannel(`${caRecordName}.RTYP`, widgetKey, RECORD_TYPE_TIMEOUT);
+        if (isOutdated() || typeof type !== "string" || type === "" || type === this.getRtyp()) return;
+        const hasFullTextFields = await channels.hasFullTextFields(caRecordName, widgetKey);
+        if (isOutdated()) return;
+        this._hasFullTextFields = hasFullTextFields;
+        this.getBasicInfoData()["Type"] = type;
+        this.processChannelNames();
+        // the record may have had another type before
+        const fieldKeys = new Set(this._recordFields.map(field => channels.keyFor(field.channelName)));
+        for (const [key, fieldChannel] of channels.getChannels()) {
+            if (fieldChannel !== channel && !fieldKeys.has(key)) fieldChannel.destroy(widgetKey);
+        }
+        for (const field of this._recordFields) channels.connectChannel(field.channelName, widgetKey);
+        this.redraw();
+    };
+
+    /** An IOC may come back with another type of record under the same name. */
+    handleChannelDisconnected() {
+        const channel = g_widgets1.getChannelsManager().findChannel(this.getChannelNamesLevel3()[0]);
+        // the channels of the fields come here, too
+        if (this.waitsForPv || !channel || channel.isConnected()) return;
+        this.readRecordType(channel).catch(error => Log.error("Failed to read the record type again:", error));
+    }
 
     /**
      * Process channel names for the Probe widget.

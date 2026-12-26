@@ -30,7 +30,12 @@ export class BooleanButtonSidebar extends BaseWidgetSidebar {
         this._sidebarBooleanButtonUsePictures = new SidebarCheckBox(this, text, "usePictures", "Use pictures");
         this._sidebarBooleanButtonShowLED = new SidebarCheckBox(this, text, "showLED", "Show LED");
         this._sidebarLEDFallbackColor = new SidebarColor(this, text, "fallbackColor", "Fallback color");
-        this._sidebarBooleanButtonMode = new SidebarStringChoices(this, text, "mode", "Mode", {Toggle: "Toggle", Push: "Push", "Push (inverted)": "Push (inverted)"});
+        this._sidebarBooleanButtonMode = new SidebarStringChoices(this, text, "mode", "Mode", {Toggle: "Toggle", Push: "Push", "Push (inverted)": "Push (inverted)"}, {}, (newMode) => {
+            // a push button writes while it is held, it cannot wait for an answer
+            if (newMode !== "Toggle") {
+                text["confirmOnWrite"] = false;
+            }
+        });
         this._sidebarDiscreteStateItems = new SidebarDiscreteStateItems(this);
         this._sidebarLEDMultiStateFallbackText = new SidebarStringInput(this, text, "fallbackText", "Text");
     }
@@ -67,7 +72,29 @@ export class BooleanButtonSidebar extends BaseWidgetSidebar {
         return this._sidebarLEDMultiStateFallbackText;
     }
 
+    /** A push button cannot ask for a confirmation. If a file has both, the confirmation can be switched off. */
+    private canConfirm = () => {
+        const { mode, confirmOnWrite } = this.getMainWidget().getText();
+        return mode === "Toggle" || confirmOnWrite === true;
+    }
+
     // ------------------------------------- elements --------------------------------------
+    private _BlockConfirmOnWrite = () => {
+        return (
+            <>
+                <this._BlockTitle>
+                    <b>Change confirmation</b>
+                </this._BlockTitle>
+                <this._BlockBody>
+                    {this.getSidebarConfirmOnWrite().getElement()}
+                    {this.getSidebarConfirmOnWriteUsePassword().getElement()}
+                    {this.getSidebarConfirmOnWritePasword().getElement()}
+                </this._BlockBody>
+                <this._HorizontalLine />
+            </>
+        );
+    };
+
     /** Defined by useSidebarUpdates(). */
     updateFromWidget: BaseWidgetSidebar["updateFromWidget"] = () => { };
 
@@ -161,15 +188,7 @@ export class BooleanButtonSidebar extends BaseWidgetSidebar {
                 </this._BlockBody>{" "}
                 <this._HorizontalLine />
                 {/* ---------------- confirm on write -------------------- */}
-                <this._BlockTitle>
-                    <b>Change confirmation</b>
-                </this._BlockTitle>
-                <this._BlockBody>
-                    {this.getSidebarConfirmOnWrite().getElement()}
-                    {this.getSidebarConfirmOnWriteUsePassword().getElement()}
-                    {this.getSidebarConfirmOnWritePasword().getElement()}
-                </this._BlockBody>
-                <this._HorizontalLine />
+                {this.canConfirm() ? <this._BlockConfirmOnWrite /> : null}
                 {/* ------------------------- rules ---------------------------- */}
                 {this.getMainWidget().getRules()?.getElement()}
                 <this._HorizontalLine />

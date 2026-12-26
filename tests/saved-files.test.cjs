@@ -65,6 +65,8 @@ test("when a file cannot be written the old one stays, the user is told and noth
         page.events("tdl-file-saved"), page.events("update-text-editor-modified-status"), mainPage.events("log-file-name"),
     ].map(events => events.length);
     const old = Object.fromEntries(Object.keys(saves).map(name => [name, name === "profiles.json" ? fs.readFileSync(join(tdm.folder, name), "utf-8") : `old ${name}`]));
+    // the display that the window has opened, otherwise the user would be asked before it is overwritten
+    old["a.tdl"] = JSON.stringify(tdl);
     for (const [name, contents] of Object.entries(old)) fs.writeFileSync(join(tdm.folder, name), contents);
     const files = fs.readdirSync(tdm.folder), confirmed = confirmations();
 

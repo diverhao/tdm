@@ -153,6 +153,8 @@ test("samples are collected for a tenth of a second, and nothing runs while no P
     const w = createDisplay(t, n);
     w.renderer.connectChannel("ca://PV", "a");
     await w.flush();
+    // a CA PV gets a second subscription after its first value
+    t.mock.timers.tick(2000);
     w.replies.length = 0;
     const setTimeoutMock = t.mock.method(globalThis, "setTimeout");
     const { dbr, monitors } = n.connections.get("ca://PV");

@@ -170,6 +170,7 @@ export class BobPropertyConverter {
 
         const ledTdls = type === "byte_monitor" ? ByteMonitorHelper.convertBobToLeds(bobWidgetJson) : undefined;
         if (ledTdls !== undefined) {
+            ledTdls.forEach(this.markAsPhoebus);
             BobRuleConverter.addContainerRules(bobWidgetJson, ledTdls);
             return Object.fromEntries(ledTdls.map((ledTdl) => [ledTdl["widgetKey"], ledTdl]));
         }
@@ -253,7 +254,19 @@ export class BobPropertyConverter {
         } else {
             return undefined;
         }
+        this.markAsPhoebus(widgetTdl);
         return widgetTdl;
+    };
+
+    /** Buttons and LEDs that react in another way than those of TDM, see "Phoebus Mark" in type_widget_tdl.ts */
+    private static readonly markedTypes = [
+        "ActionButton", "BooleanButton", "CheckBox", "ChoiceButton", "ComboBox", "LED", "LEDMultiState", "RadioButton", "SlideButton",
+    ];
+
+    private static markAsPhoebus = (widgetTdl: Record<string, any>) => {
+        if (this.markedTypes.includes(widgetTdl["type"])) {
+            widgetTdl["text"]["phoebus"] = true;
+        }
     };
 
     // ------------------------- texts and numbers -------------------------
@@ -307,13 +320,16 @@ export class BobPropertyConverter {
      * The name of a display file. When a folder is converted, the links must point to the converted files.
      *
      * An .opi file is the older version of a .bob file with the same name. Phoebus opens the new one, and TDM can only read this one.
+     * The name can be the default value of a macro: $(FILE=pump.bob)
      */
     static convertBobFileName = (
         propertyValue: string[] | undefined,
         convertBobSuffix: boolean,
     ) => {
-        const fileName = this.convertBobString(propertyValue).replace(/\.opi$/, ".bob");
-        return convertBobSuffix ? replaceForeignDisplayExtension(fileName) : fileName;
+        const text = this.convertBobString(propertyValue);
+        const [brackets] = /\$[({][^=]*=/.test(text) ? /[)}]*$/.exec(text) ?? [""] : [""];
+        const fileName = text.slice(0, text.length - brackets.length).replace(/\.opi$/, ".bob");
+        return (convertBobSuffix ? replaceForeignDisplayExtension(fileName) : fileName) + brackets;
     };
 
     /**
@@ -937,11 +953,18 @@ export class BobPropertyConverter {
     };
 
     /**
-     * Nothing is written to a PV name in brackets, a calculation. This cannot have local PVs.
+     * Nothing is written to a PV name in brackets, a calculation. The name of a local PV has its initial value behind it,
+     * which cannot be inside of brackets, so the widget itself gets a mark.
      */
-    static protectDisabledPv = (bobWidgetJson: Record<string, any>, channelNames: string[]) => {
-        if (channelNames[0] && this.isBobDisabled(bobWidgetJson) && !/^(loc|glb):|\[/.test(channelNames[0])) {
-            channelNames[0] = `[${channelNames[0]}]`;
+    static protectDisabledPv = (bobWidgetJson: Record<string, any>, tdl: { channelNames: string[], text: { disabled?: boolean } }) => {
+        const [channelName] = tdl["channelNames"];
+        if (!channelName || !this.isBobDisabled(bobWidgetJson)) {
+            return;
+        }
+        if (/^(loc|glb):|\[/.test(channelName)) {
+            tdl["text"]["disabled"] = true;
+        } else {
+            tdl["channelNames"][0] = `[${channelName}]`;
         }
     };
 

@@ -76,8 +76,8 @@ export function registerChannelUpdates(
     }));
     const internal = (data: IpcMainProcToDispWin["ia-get-result"], meta: boolean) => reply(data, channel => {
         if (!(channel instanceof LocChannel || channel instanceof GlbChannel)) return;
-        const { secondsSinceEpoch, nanoSeconds, enumChoices, value } = data;
-        channel.handleGetResult(secondsSinceEpoch, nanoSeconds, enumChoices, value);
+        const { secondsSinceEpoch, nanoSeconds, enumChoices, value, isEmptyTextArray } = data;
+        channel.handleGetResult(secondsSinceEpoch, nanoSeconds, enumChoices, value, isEmptyTextArray);
         return meta ? true : { secondsSinceEpoch, nanoSeconds, enumChoices, value };
     });
     on("ia-get-result", data => internal(data, false));
@@ -118,7 +118,7 @@ export function registerChannelUpdates(
                     channel.handleMonitorResult(data);
                 } else if ((channel instanceof LocChannel || channel instanceof GlbChannel) && isInternalChannelData(data)) {
                     beforeReplacement();
-                    channel.handleMonitorResult(data.secondsSinceEpoch, data.nanoSeconds, data.enumChoices, data.value);
+                    channel.handleMonitorResult(data.secondsSinceEpoch, data.nanoSeconds, data.enumChoices, data.value, data.isEmptyTextArray);
                 } else if (channel instanceof PvaChannel) {
                     beforeReplacement();
                     channel.handlePvaGetResult(data);
@@ -127,6 +127,7 @@ export function registerChannelUpdates(
                     continue;
                 }
                 updated = true;
+                manager.handleNewValue(channel);
             }
             if (updated) {
                 // A sample has no limits, unit or labels, and after a reconnect these may have changed.

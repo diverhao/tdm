@@ -17,6 +17,8 @@ test("only a button that is always invisible is a hidden place to click on", () 
         for (const type of ["ActionButton", "BooleanButton"]) {
             const widget = open(type, { text: { invisibleInOperation }, rules });
             assert.equal(isHotSpot(widget), expected, `${type} ${invisibleInOperation} ${JSON.stringify(rules)}`);
+            const phoebus = open(type, { text: { invisibleInOperation, phoebus: true }, rules });
+            assert.equal(isHotSpot(phoebus), false, "Phoebus does not find an invisible button");
         }
     }
 });
@@ -32,7 +34,10 @@ test("an invisible widget is hidden from the mouse, except for a hidden place to
         assert.equal(visibility(type, invisible), "hidden", type);
         assert.equal(visibility(type), undefined, type);
     }
-    for (const type of ["ActionButton", "BooleanButton"]) assert.equal(visibility(type, invisible), undefined, type);
+    for (const type of ["ActionButton", "BooleanButton"]) {
+        assert.equal(visibility(type, invisible), undefined, type);
+        assert.equal(visibility(type, { text: { ...invisible.text, phoebus: true } }), "hidden", `${type} of a .bob file`);
+    }
 });
 
 test("a widget is at the places where it is drawn", () => {

@@ -1,0 +1,84 @@
+// The formulas and rules of .bob files give the same numbers as in Phoebus. The expected values come from its classes in
+// org.csstudio.apputil.formula: Java calculates with doubles, and with integers of 64 bits for bits.
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { openDisplay, widgetTdl } = require("./support/renderer.cjs");
+const { convertBobPvName } = require("../dist/mainProcess/file/convertBobPvName");
+const { BobExpressionParser } = require("../dist/mainProcess/file/BobExpressionParser");
+const { truthOf } = require("../dist/mainProcess/file/bobTerms");
+
+/** What a Text Update with this PV name of Phoebus shows */
+function show(formula, values = {}) {
+    const widget = openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames: [convertBobPvName(formula)] })], { values }).get("TextUpdate_1");
+    return widget.getChannelValueForMonitorWidget(true);
+}
+const check = (cases) => {
+    for (const [formula, X, Y, expected] of cases) assert.equal(show(formula, { X, Y }), expected, `${formula} with ${X}, ${Y}`);
+};
+
+test("a formula without a PV is calculated", () => {
+    check([
+        ["=1+2", , , 3], ["=cos(PI)", , , -1], ["=PI", , , Math.PI], ["=3", , , 3], ["=1==1", , , 1], ["=1>2", , , 0], ["=X || 1", 0, , 1], ["=X && 0", 5, , 0],
+        ['="On"', , , "On"], ['=1>2 ? "On" : "Off"', , , "Off"], ["=2*(1+2)?4:5", , , 4], ["=bitLeftShift(1,4)", , , 16], ["=X+2", 1, , 3],
+    ]);
+});
+
+test("round goes up at a half, also for negative numbers", () => {
+    check([[-1.5, -1], [-0.5, 0], [0.5, 1], [1.5, 2], [2.5, 3], [-1.6, -2], [-1.4, -1], [2.4999999999999996, 2], [7, 7], [NaN, NaN]].map(([x, result]) => ["=round(X)+0", x, , result]));
+});
+
+test("bits are calculated with 64 bits", () => {
+    const high = 2 ** 32;
+    check([
+        ["=bitOR(X,Y)", high, 1, high + 1], ["=bitAND(X,Y)", high + 1, high, high], ["=bitXOR(X,Y)", high + 1, 1, high], ["=bitAND(X,Y)", 2 ** 31, 2 ** 31, 2 ** 31],
+        ["=bitAND(X,Y)", -1, 255, 255], ["=bitOR(X,Y)", -8, 1, -7], ["=bitAND(X,Y)", 7, 3, 3], ["=bitOR(X, 6)", 9, , 15],
+        ["=bitLeftShift(X,Y)", 1, 63, -(2 ** 63)], ["=bitLeftShift(X,Y)", 1, 40, 2 ** 40], ["=bitLeftShift(X,Y)", 3, 2, 12], ["=bitLeftShift(X,Y)", 5, 64, 5],
+        ["=bitRightShift(X,Y)", 64, 64, 64], ["=bitRightShift(X,Y)", 4096, 12, 1], ["=bitRightShift(X,Y)", -8, 1, -4], ["=bitRightShift(X,Y)", 2 ** 40, 38, 4],
+        ["=bitAND(bitRightShift(X,6),63)", 0b101010_111111, , 0b101010],
+    ]);
+});
+
+test("a number with decimals has no bits", () => {
+    check([
+        ["=bitAND(X,Y)", 1.5, 1, NaN], ["=bitOR(X,Y)", 1, 1.5, NaN], ["=bitLeftShift(X,Y)", 3, 1.5, NaN], ["=bitRightShift(X,Y)", 3.5, 1, NaN], ["=bitAND(X,Y)", NaN, 1, NaN],
+        ["=bitAND(X,Y)", Infinity, 1, NaN], ["=bitAND(X,Y)", 2 ** 70, 1, NaN],
+    ]);
+});
+
+test("numbers that differ by one are different, however large they are", () => {
+    const large = 1e13;
+    check([
+        ["=X == Y", large, large + 1, 0], ["=X != Y", large, large + 1, 1], ["=X < Y", large, large + 1, 1], ["=X >= Y", large, large + 1, 0], ["=X <= Y", large + 1, large, 0], ["=X > Y", large + 1, large, 1],
+        ["=X == Y", large, large, 1], ["=X < Y", large, large, 0], ["=X >= Y", large, large, 1], ["=X == Y", 100, 101, 0], ["=X == 10000000000001", large, , 0], ["=X == 10000000000001", large + 1, , 1],
+        ["=X == 5", 5, , 1], ["=X == Y", Infinity, Infinity, 1], ["=X == Y", NaN, NaN, 0], ["=X != Y", NaN, 1, 1], ["=X < Y", NaN, 1, 0], ["=X == Y", 0, -0, 1],
+    ]);
+    const isTrue = (expression, ...values) => {
+        const { text } = truthOf(BobExpressionParser.parse(expression, ["X", "Y"]));
+        const rule = { id: "1", boolExpression: text, propertyName: "Invisible in Operation", propertyValue: "true" };
+        const widget = openDisplay([widgetTdl("Label", "Label_1", { rules: [rule] })], { values: { X: values[0], Y: values[1] } }).get("Label_1");
+        return widget.getAllText().invisibleInOperation;
+    };
+    for (const [expression, x, y, expected] of [
+        ["pv0 == pv1", large, large + 1, false], ["pv0 == pv1", large, large, true], ["not (pv0 == pv1)", large, large + 1, true], ["pv0 < pv1", large, large + 1, true], ["pvInt0 != pvInt1", large, large + 1, true],
+        ["pv0 == pv1", 100, 101, false], ["pv0 > 0 and pv0 >= pv1", 5, 5, true], ["pv0 == pv1", 5, undefined, false],
+    ]) assert.equal(isTrue(expression, x, y), expected, `${expression} with ${x}, ${y}`);
+});
+
+test("a function without a real result gives NaN, as in Java", () => {
+    check([
+        ["=sqrt(X)", -1, , NaN], ["=sqrt(X)", 4, , 2], ["=acos(X)", 2, , NaN], ["=acos(X)", 1, , 0], ["=asin(X)", -2, , NaN], ["=log(X)", -1, , NaN], ["=log(X)", 0, , -Infinity], ["=log10(X)", 1000, , 3],
+        ["=X^0.5", -4, , NaN], ["=pow(X, Y)", -8, 1 / 3, NaN], ["=pow(X, Y)", -8, 3, -512], ["=X^2", -3, , 9],
+        // it stays NaN in the rest of the formula
+        ["=sqrt(X) > 0", -1, , 0], ["=sqrt(X) * sqrt(X)", -1, , NaN],
+    ]);
+    // a formula of a TDL file, too
+    const own = (formula, X) => openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames: [formula] })], { values: { X } }).get("TextUpdate_1").getChannelValueForMonitorWidget(true);
+    assert.deepEqual([own("sqrt([X])", -1), own("sqrt([X])", 9), own("log([X])", -1), own("bitAnd([X], 1)", 3)], [NaN, 3, NaN, 1]);
+});
+
+test("a formula has no result while a PV has no value, or a waveform instead of a number", () => {
+    for (const formula of ["=bitAND(X,1)", "=round(X)", "=X == Y", "=sqrt(X)"]) {
+        // the name is shown instead
+        for (const X of [undefined, [1, 2]]) assert.equal(show(formula, { X, Y: 1 }), convertBobPvName(formula), `${formula} with ${X}`);
+    }
+});

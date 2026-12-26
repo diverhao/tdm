@@ -26,9 +26,14 @@ export const confirmAction = (
 
     const runConfirmedAction = () => {
         // the display may be edited since the question was asked
-        if (!g_widgets1.isEditing()) {
-            action();
+        if (g_widgets1.isEditing()) {
+            return;
         }
+        if (!ipcManager.isConnected()) {
+            ipcManager.showError(["The connection with TDM main service is lost, so nothing was done."]);
+            return;
+        }
+        action();
     };
 
     if (settings.confirmOnWriteUsePassword === true) {

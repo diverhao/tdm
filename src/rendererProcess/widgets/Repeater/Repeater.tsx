@@ -356,7 +356,9 @@ export class Repeater extends BaseWidget {
             if (rowMacros.isEmpty()) {
                 continue;
             }
-            const macros = Macros.fromMacros(rowMacros, this.getAllMacros());
+            const outerMacros = this.getAllMacros();
+            // as in EmbeddedDisplay.resolveDisplayFile()
+            const macros = Macros.fromMacros(outerMacros.isFromPhoebus() ? rowMacros.expandValues(outerMacros) : rowMacros, outerMacros);
 
             const widgetTdls = structuredClone(templateWidgetTdls);
             renewWidgetKeys(widgetTdls);

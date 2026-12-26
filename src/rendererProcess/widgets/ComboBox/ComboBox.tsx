@@ -6,6 +6,7 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ComboBoxSidebar } from "./ComboBoxSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { ComboBoxRule } from "./ComboBoxRule";
+import { findListedStates } from "../BaseWidget/findListedStates";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { deepMerge } from "../../../common/GlobalMethods";
 import { type_ComboBox_tdl, defaultComboBoxTdl } from "../../../common/types/type_widget_tdl";
@@ -96,6 +97,9 @@ export class ComboBox extends BaseWidget {
         const allStyle = this.getAllStyle();
         const itemNames = this.calcItemTexts();
         const itemIndex = this.calcItemIndex();
+        // the list of a .bob file can lack the present state, then it is shown as in Phoebus. It cannot be chosen.
+        const isOtherState = itemIndex === undefined && findListedStates(this) !== undefined;
+        const otherText = isOtherState ? `${this._getChannelValue() ?? ""}` : "";
 
         // font must be explicitly set in <select />
         const fontSize = allStyle["fontSize"];
@@ -174,7 +178,7 @@ export class ComboBox extends BaseWidget {
                         <option key={`empty-value`}
                             value={"undefined"}
                         >
-                            {""}
+                            {otherText}
                         </option>
 
                         {itemNames.map((name: string, index: number) => {
@@ -224,6 +228,11 @@ export class ComboBox extends BaseWidget {
         }
 
         const channelName = this.getChannelNames()[0];
+        if (Number.isNaN(itemValue)) {
+            // see findListedStates()
+            this.showWriteProblem(channelName, `it has no state "${this.calcItemTexts()[index]}"`);
+            return;
+        }
         this.putChannelValue(channelName, itemValue);
     };
 

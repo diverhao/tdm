@@ -39,6 +39,9 @@ function createFiles({ mode = "desktop", profile = {} } = {}) {
         showError: (messages, details) => errors.push([...messages, ...details ?? []].join(" ")),
         showInputBox: info => sent.push({ event: "dialog-show-input-box", data: info }),
         sendFromMainProcess: (event, data) => sent.push({ event, data }),
+        tdlFileName: "", tdl: {},
+        getTdlFileName: () => agent.tdlFileName,
+        getTdl: () => agent.tdl,
         setTdlFileName: name => { agent.tdlFileName = name; },
         setTdl: tdl => { agent.tdl = tdl; },
     };
@@ -99,6 +102,80 @@ test("a display is saved with one property on each line, other names than .tdl a
     }
     await files.saveTdlFile({ windowId: "1-1", tdl, tdlFileName1: join(folder, "no/such/folder/a.tdl") });
     assert.equal(errors.length, 1);
+});
+
+test("a display file with contents that this window does not know is not overwritten without a question", async t => {
+    const folder = temporaryFolder(t);
+    const file = join(folder, "a.tdl"), other = join(folder, "b.tdl");
+    const [opened, edited, foreign] = ["opened", "edited", "foreign"].map(windowName => {
+        const tdl = FileReader.getBlankWhiteTdl();
+        tdl.Canvas.windowName = windowName;
+        return tdl;
+    });
+    const contents = name => JSON.parse(readFileSync(name, "utf-8")).Canvas.windowName;
+    for (const mode of ["desktop", "web"]) {
+        const { files, agent, errors, events } = createFiles({ mode });
+        const save = (tdl, tdlFileName1 = file, overwrite) => files.saveTdlFile({ windowId: "1-1", tdl, tdlFileName1, saveId: 3, overwrite });
+        const questions = () => events("ask-before-overwriting");
+        writeFileSync(file, JSON.stringify(opened));
+        agent.tdlFileName = file;
+        agent.tdl = (await FileReader.readTdlFile(file)).tdl;
+
+        // somebody has only touched the file or changed its white space
+        writeFileSync(file, JSON.stringify(opened, null, 2));
+        await save(edited);
+        await save(opened);
+        await save(edited);
+        assert.deepEqual([contents(file), questions()], ["edited", []]);
+
+        writeFileSync(file, JSON.stringify(foreign));
+        await save(opened);
+        assert.equal(contents(file), "foreign");
+        assert.deepEqual(questions().map(({ tdlFileName, saveId }) => [tdlFileName, saveId]), [[file, 3]]);
+        assert.match(questions()[0].messages[0], /was changed after it was opened/);
+        assert.equal(events("tdl-file-saved").length, 3, "it does not count as saved");
+        await save(opened, file, true);
+        assert.equal(contents(file), "opened");
+        await save(edited);
+        assert.equal(contents(file), "edited", "the question is not repeated");
+        writeFileSync(file, "not a display any more");
+        await save(edited);
+        assert.equal(readFileSync(file, "utf-8"), "not a display any more");
+        assert.equal(questions().length, 2);
+
+        // the second request arrives before the window knows that the first one is done
+        await save(edited, file, true);
+        await Promise.all([save(opened), save(edited)]);
+        assert.deepEqual([contents(file), questions().length], ["edited", 2]);
+        await new Promise(setImmediate);
+        writeFileSync(file, JSON.stringify(foreign));
+        await save(opened);
+        assert.deepEqual([contents(file), questions().length], ["foreign", 3]);
+
+        // somebody has removed it
+        require("node:fs").rmSync(file);
+        await save(edited);
+        assert.equal(contents(file), "edited");
+
+        // another file that exists, its name was typed in a web page
+        writeFileSync(other, JSON.stringify(foreign));
+        await save(edited, other);
+        assert.equal(contents(other), "foreign");
+        assert.match(questions()[3].messages[0], /already exists/);
+        await save(edited, other, true);
+        assert.equal(contents(other), "edited");
+        assert.equal(agent.tdlFileName, other);
+        assert.deepEqual(errors, []);
+    }
+
+    // the native dialog has already asked
+    writeFileSync(other, JSON.stringify(foreign));
+    const shown = answerDialogs(t, { save: other });
+    const { files, events } = createFiles();
+    await files.saveTdlFile({ windowId: "1-1", tdl: edited, tdlFileName1: "", saveId: 1 });
+    assert.equal(contents(other), "edited");
+    assert.deepEqual(events("ask-before-overwriting"), []);
+    assert.deepEqual(shown[0].properties, ["showOverwriteConfirmation"], "on Linux it only asks if it is told to");
 });
 
 test("a cancelled dialog is not an error", async t => {

@@ -3,9 +3,28 @@
  *
  * `DisplayWindowClient` and `MainWindowClient` call these static methods during initialization.
  * It prevents native dragging of images and selected text throughout the
- * document, including images added dynamically after the window loads.
+ * document, including images added dynamically after the window loads. In a display window it also knows whether the
+ * left button is held down.
  */
 export class Mouse {
+    private static _isLeftButtonDown = false;
+
+    static followLeftButton = () => {
+        const updateButton = (event: MouseEvent) => {
+            this._isLeftButtonDown = (event.buttons & 1) !== 0;
+        };
+        // before all other listeners, which may stop the event. The movement tells it if the button went up elsewhere.
+        window.addEventListener("mousedown", updateButton, true);
+        window.addEventListener("mousemove", updateButton, true);
+        window.addEventListener("mouseup", updateButton, true);
+        // On a Mac, Ctrl and the left button open a menu, and the page does not see that the button goes up.
+        window.addEventListener("contextmenu", () => { this._isLeftButtonDown = false; }, true);
+    };
+
+    static isLeftButtonDown = (): boolean => {
+        return this._isLeftButtonDown;
+    };
+
     private static applyNoDragToImage = (image: HTMLImageElement) => {
         image.draggable = false;
     };

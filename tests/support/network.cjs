@@ -1,6 +1,6 @@
 const { createMain, built } = require("./main.cjs");
 const { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE } = built("common/Epics");
-const { Channel_STATES } = built("mainProcess/epics-tca");
+const { Channel_STATES, ChannelMonitor_MASKS, TCPTransport_STATES } = built("mainProcess/epics-tca");
 
 // Simulate epics-tca's DBR cache, of which every reader gets a copy, and independent PVA field requests.
 // The optional PVXS suite exercises the actual network library and IOC.
@@ -46,7 +46,7 @@ function network(dbd) {
                 getDbrType_TIME: () => Channel_DBR_TYPE.DBR_TIME_DOUBLE,
                 getDbrType_CTRL: () => Channel_DBR_TYPE.DBR_CTRL_DOUBLE,
                 getDbrData: () => structuredClone(dbr),
-                getTcpTransport: () => ({ getServerAddress: () => "127.0.0.1", getServerPort: () => 1234 }),
+                getTcpTransport: () => ({ getServerAddress: () => "127.0.0.1", getServerPort: () => 1234, getState: () => TCPTransport_STATES.GREETED }),
                 // PV Access does not tell the client whether it may write
                 getAccessRight: () => protocol === "ca" ? Channel_ACCESS_RIGHTS.READ_WRITE : Channel_ACCESS_RIGHTS.NOT_AVAILABLE,
                 getValueCount: () => 1,
@@ -54,7 +54,7 @@ function network(dbd) {
                 getPva: async () => structuredClone(pva),
                 getPvaType: () => pvaType,
                 fetchPvaType: async () => pvaType,
-                createMonitor: async (_, callback) => listen("", callback),
+                createMonitor: async (_, callback, _type, _count, mask) => listen(mask === ChannelMonitor_MASKS.DBE_PROPERTY ? "properties" : "", callback),
                 createMonitorPva: async (_, path, callback) => listen(path, callback),
                 async put(value, _, waitNotify) {
                     writes.push({ key, value, waitNotify });

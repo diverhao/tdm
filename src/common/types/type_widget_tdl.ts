@@ -53,6 +53,14 @@ export type type_macro_tdl = [string, string];
 export const type_macros_tdl_schema = { arrayOfTuple: ["string", "string"] } as const;
 export type type_macros_tdl = type_macro_tdl[];
 
+// ======================== Phoebus Mark ========================
+//
+// `phoebus: true` marks a display (Canvas) or a widget (text) that was converted from a .bob file, where TDM has to
+// react as Phoebus does instead of as its own displays do. It is not there for all others. There is no editor for it.
+//
+// `disabled: true` marks a control of a local PV that can never be operated in the .bob file. The name of another PV gets
+// brackets instead, which make it a calculation.
+
 // ======================== Canvas Schema ========================
 
 export const type_Canvas_style_tdl_schema = {
@@ -83,10 +91,12 @@ export const type_Canvas_tdl_schema = {
     widgetEdgeSnapSize: "number",
     showGrid: "boolean",
     isUtilityWindow: "boolean",
+    phoebus: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
-export type type_Canvas_tdl = Omit<Mutable<InferType<typeof type_Canvas_tdl_schema>>, "macros"> & {
+export type type_Canvas_tdl = Omit<Mutable<InferType<typeof type_Canvas_tdl_schema>>, "macros" | "phoebus"> & {
     macros: type_macros_tdl;
+    phoebus?: boolean;
 };
 
 export const defaultCanvasTdl: type_Canvas_tdl = {
@@ -1085,6 +1095,7 @@ export const type_Spinner_text_tdl_schema = {
     confirmOnWriteUsePassword: "boolean",
     confirmOnWritePassword: "string",
     highlightBackgroundColor: ["string", "undefined"],
+    disabled: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_Spinner_tdl_schema = {
@@ -1143,6 +1154,7 @@ export const defaultSpinnerTdl: type_Spinner_tdl = {
         confirmOnWriteUsePassword: false,
         confirmOnWritePassword: "",
         highlightBackgroundColor: undefined,
+        disabled: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -1231,6 +1243,7 @@ export const type_LED_text_tdl_schema = {
     useChannelItems: "boolean",
     fallbackColor: "string",
     fallbackText: "string",
+    phoebus: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_LED_tdl_schema = {
@@ -1288,6 +1301,7 @@ export const defaultLEDTdl: type_LED_tdl = {
         useChannelItems: true,
         fallbackColor: "rgba(255,0,255,1)",
         fallbackText: "",
+        phoebus: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -1314,6 +1328,7 @@ export const type_LEDMultiState_text_tdl_schema = {
     useChannelItems: "boolean",
     fallbackColor: "string",
     fallbackText: "string",
+    phoebus: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_LEDMultiState_tdl_schema = {
@@ -1373,6 +1388,7 @@ export const defaultLEDMultiStateTdl: type_LEDMultiState_tdl = {
         useChannelItems: false,
         fallbackColor: "rgba(255,0,255,1)",
         fallbackText: "",
+        phoebus: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -1884,6 +1900,7 @@ export const type_ScaledSlider_text_tdl_schema = {
     alarmFill: "boolean",
     alarmBackground: "boolean",
     alarmLevel: "string",
+    disabled: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_ScaledSlider_tdl_schema = {
@@ -1945,6 +1962,7 @@ export const defaultScaledSliderTdl: type_ScaledSlider_tdl = {
         alarmFill: false,
         alarmBackground: false,
         alarmLevel: "MINOR",
+        disabled: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -1973,6 +1991,8 @@ export const type_BooleanButton_text_tdl_schema = {
     useChannelItems: "boolean",
     fallbackColor: "string",
     fallbackText: "string",
+    phoebus: ["boolean", "undefined"],
+    disabled: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_BooleanButton_tdl_schema = {
@@ -2037,6 +2057,8 @@ export const defaultBooleanButtonTdl: type_BooleanButton_tdl = {
         useChannelItems: true,
         fallbackColor: "rgba(255,0,255,1)",
         fallbackText: "",
+        phoebus: undefined,
+        disabled: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -2065,6 +2087,8 @@ export const type_CheckBox_text_tdl_schema = {
     useChannelItems: "boolean",
     fallbackColor: "string",
     fallbackText: "string",
+    phoebus: ["boolean", "undefined"],
+    disabled: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_CheckBox_tdl_schema = {
@@ -2126,6 +2150,8 @@ export const defaultCheckBoxTdl: type_CheckBox_tdl = {
         useChannelItems: true,
         fallbackColor: "rgba(255,0,255,0)",
         fallbackText: "",
+        phoebus: undefined,
+        disabled: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -2153,6 +2179,8 @@ export const type_SlideButton_text_tdl_schema = {
     useChannelItems: "boolean",
     fallbackColor: "string",
     fallbackText: "string",
+    phoebus: ["boolean", "undefined"],
+    disabled: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_SlideButton_tdl_schema = {
@@ -2213,6 +2241,8 @@ export const defaultSlideButtonTdl: type_SlideButton_tdl = {
         useChannelItems: true,
         fallbackColor: "rgba(255,0,255,1)",
         fallbackText: "",
+        phoebus: undefined,
+        disabled: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -2245,6 +2275,8 @@ export const type_ChoiceButton_text_tdl_schema = {
     useChannelItems: "boolean",
     fallbackColor: "string",
     fallbackText: "string",
+    phoebus: ["boolean", "undefined"],
+    disabled: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_ChoiceButton_tdl_schema = {
@@ -2310,6 +2342,8 @@ export const defaultChoiceButtonTdl: type_ChoiceButton_tdl = {
         useChannelItems: true,
         fallbackColor: "rgba(255,0,255,1)",
         fallbackText: "",
+        phoebus: undefined,
+        disabled: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -2335,6 +2369,8 @@ export const type_ComboBox_text_tdl_schema = {
     useChannelItems: "boolean",
     fallbackColor: "string",
     fallbackText: "string",
+    phoebus: ["boolean", "undefined"],
+    disabled: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_ComboBox_tdl_schema = {
@@ -2393,6 +2429,8 @@ export const defaultComboBoxTdl: type_ComboBox_tdl = {
         useChannelItems: true,
         fallbackColor: "rgba(255,0,255,1)",
         fallbackText: "",
+        phoebus: undefined,
+        disabled: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -2422,6 +2460,8 @@ export const type_RadioButton_text_tdl_schema = {
     useChannelItems: "boolean",
     fallbackColor: "string",
     fallbackText: "string",
+    phoebus: ["boolean", "undefined"],
+    disabled: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_RadioButton_tdl_schema = {
@@ -2484,6 +2524,8 @@ export const defaultRadioButtonTdl: type_RadioButton_tdl = {
         useChannelItems: true,
         fallbackColor: "rgba(255,0,255,0)",
         fallbackText: "",
+        phoebus: undefined,
+        disabled: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -2576,6 +2618,7 @@ export const type_ActionButton_tdl_schema = {
         alarmBackground: "boolean",
         alarmText: "boolean",
         alarmLevel: "string",
+        phoebus: ["boolean", "undefined"],
     },
     channelNames: "string[]",
     groupNames: "string[]",
@@ -2632,6 +2675,7 @@ export const defaultActionButtonTdl: type_ActionButton_tdl = {
         alarmBackground: false,
         alarmText: false,
         alarmLevel: "MINOR",
+        phoebus: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -3442,11 +3486,14 @@ export const type_PvTable_tdl_schema = {
     macros: type_macros_tdl_schema,
     fieldNames: "string[]",
     channelValues: { arrayOf: ["number", "undefined"] },
+    // the PVs that the channelValues were read from, with the macros filled in, "" for a row without a value
+    channelValueNames: ["string[]", "undefined"],
     channelSelects: "boolean[]",
 } as const satisfies TypeSchema;
 
-export type type_PvTable_tdl = Omit<Mutable<InferType<typeof type_PvTable_tdl_schema>>, "macros"> & {
+export type type_PvTable_tdl = Omit<Mutable<InferType<typeof type_PvTable_tdl_schema>>, "macros" | "channelValueNames"> & {
     macros: type_macros_tdl;
+    channelValueNames?: string[];
 };
 
 export const defaultPvTableTdl: type_PvTable_tdl = {

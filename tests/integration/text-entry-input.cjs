@@ -107,9 +107,28 @@ async function testKindsOfValues() {
     await display.type("0x10");
     await display.key("Enter");
     assert.deepEqual(writes(), [["ca://STATUS", 16]]);
+    await display.click(...hexadecimal);
+    await display.type("1A");
+    await display.key("Enter");
+    assert.deepEqual(writes(), [["ca://STATUS", 26]], "also without 0x");
+    await display.settle();
 
-    const [message] = await showEntries(["MESSAGE"], { text: { format: "string" } });
-    await display.click(...message);
+    // the key that sends the text does not close the message at once
+    const message = () => display.run(() => document.getElementById("element-prompt")?.innerText);
+    for (const [text, format, problem] of [["1G", "hexadecimal", /"1G" is not a hexadecimal number/], ["3e-", "default", /"3e-" is not a number/]]) {
+        const [entry] = await showEntries(["STATUS"], { text: { format } });
+        await display.click(...entry);
+        await display.type(text);
+        await display.key("Enter");
+        await display.settle();
+        assert.match(await message(), problem);
+        assert.match(await message(), /Failed to change .*STATUS/);
+        await display.key("Escape");
+        assert.deepEqual([await message(), (await texts())[0], writes()], [undefined, format === "default" ? "26" : "0x1a", []]);
+    }
+
+    const [characters] = await showEntries(["MESSAGE"], { text: { format: "string" } });
+    await display.click(...characters);
     await display.type("hi");
     await display.key("Enter");
     assert.deepEqual(writes(), [["ca://MESSAGE", [104, 105, 0]]]);

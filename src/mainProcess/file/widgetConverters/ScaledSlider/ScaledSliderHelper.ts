@@ -351,7 +351,7 @@ export class ScaledSliderHelper extends BaseWidgetHelper {
             // then a slider moves in steps of 1, but a scroll bar not at all
             tdl["text"]["stepSize"] = type === "scaledslider" ? 1 : 0;
         }
-        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl);
 
         return tdl;
     };

@@ -241,6 +241,7 @@ test("a widget that fails and a hidden widget do not disturb the others", () => 
     let flushes = 0;
     const manager = {
         getChannel: () => channel,
+        handleNewValue() {},
         getRoot: () => ({
             getWidgetsManager: () => ({
                 getBaseWidget: key => ({ isHidden: () => key === "hidden", isChangedByNewData: () => true }),

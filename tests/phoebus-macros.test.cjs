@@ -3,10 +3,11 @@ const { test } = require("node:test");
 const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
-const { openDisplay, Log } = require("./support/renderer.cjs");
+const { openDisplay, editing, operating, Log } = require("./support/renderer.cjs");
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { convertBobPvName } = require("../dist/mainProcess/file/convertBobPvName");
 const { parseIaChannelName } = require("../dist/common/Epics");
+const { Macros } = require("../dist/common/Macros");
 
 const widget = (type, content = "") => `<widget type="${type}" version="3.0.0">${content}</widget>`;
 const macros = values => `<macros>${Object.entries(values).map(([name, value]) => `<${name}>${value}</${name}>`).join("")}</macros>`;
@@ -39,14 +40,96 @@ test("groups and other widgets hand their macros to the widgets inside", async t
     assert.deepEqual(await texts(t, content), [
         "disp disps", "disp:SUB a ab late", "disp:SUB:SUB2 inner ab disps", "disp:SUB!", "disp:SUB", "tab disp", "disp $(UNKNOWN) $5 $(P",
     ]);
-    // the macros of the display can still be changed when it is opened
-    assert.deepEqual((await texts(t, content, [["P", "X"], ["UNKNOWN", "u"]])).slice(0, 3), ["X Xs", "X:SUB a ab late", "X:SUB:SUB2 inner ab Xs"]);
+    // the display can take a macro from outside
+    const opened = await texts(t, content.replace("<P>disp</P>", "<P>$(P=disp)</P>"), [["P", "X"], ["UNKNOWN", "u"]]);
+    assert.deepEqual(opened.slice(0, 3), ["X Xs", "X:SUB a ab late", "X:SUB:SUB2 inner ab Xs"]);
 });
 
 test("default values of macros are used unless the display is opened with this macro", async t => {
     const content = `${macros({ KNOWN: "k", OWN: "$(OWN=own)" })}${label("$(A=1) $(A) $(KNOWN=x) $(OWN) ${B=$(A=2)}")}${group({ G: "g" }, label("$(G=x)"))}`;
-    assert.deepEqual(await texts(t, content), ["1 1 k own 1", "g"]);
+    assert.deepEqual(await texts(t, content), ["1 $(A) k own 2", "g"]);
     assert.deepEqual(await texts(t, content, [["A", "7"], ["OWN", "o"]]), ["7 7 k o 7", "g"]);
+});
+
+test("each place has its own default value, which other displays do not get", async t => {
+    const write = '<action type="write_pv"><pv_name>loc://$(P=E)(2)</pv_name><value>$(V=1)</value></action><action type="open_display"><file>$(F=next.opi)</file><macros><Q>$(P=G)</Q></macros></action>';
+    const rule = '<rules><rule prop_id="visible" name="r" out_exp="false"><exp bool_exp="pv0 &gt; $(LIMIT=4) &amp;&amp; pv0 != $(LIMIT=$(MAX=5))"><value>false</value></exp><pv_name>$(P=R):R</pv_name></rule></rules>';
+    const { Canvas, ...widgets } = await convert(t, [
+        widget("textentry", "<pv_name>$(P=A)</pv_name>"), widget("textentry", "<pv_name>$(P=B)</pv_name>"), widget("textentry", "<pv_name>loc://$(P=$(IOC=C))<VLong>($(N=3))</pv_name>".replace("<VLong>", "&lt;VLong&gt;")),
+        widget("action_button", `<actions>${write}</actions>`), widget("rectangle", rule),
+    ].join(""));
+    const [a, b, c, button, rectangle] = Object.values(widgets);
+    const look = (externalMacros, value) => {
+        const display = openDisplay(Object.values(widgets), { canvas: Canvas, externalMacros, values: { "R:R": value } });
+        const opened = display.get(button.widgetKey);
+        const [written, link] = opened.getActions();
+        return {
+            names: [a, b, c].map(({ widgetKey }) => display.get(widgetKey).getChannelNamesLevel3()[0]),
+            written: [opened.expandMacros(written.channelName), opened.expandMacros(written.channelValue)],
+            link: opened.resolveDisplayFile(link),
+            hidden: display.get(rectangle.widgetKey).getAllText().invisibleInOperation,
+        };
+    };
+    assert.deepEqual(look([], 6), { names: ["A", "B", "loc://C = 3"], written: ["loc://E", "1"], link: { tdlFileName: "next.bob", macros: [["Q", "G"]] }, hidden: true });
+    assert.equal(look([], 5).hidden, false);
+    assert.equal(look([], 4).hidden, false);
+    const given = [["P", "F"], ["N", "8"], ["V", "9"], ["F", "x.bob"]];
+    assert.deepEqual(look(given), { names: ["F", "F", "loc://F = 8"], written: ["loc://F", "9"], link: { tdlFileName: "x.bob", macros: [["Q", "F"], ...given] }, hidden: false });
+});
+
+test("a macro of a .bob file wins over the one of the button or embedded display that opens it", async t => {
+    const child = `${macros({ CELL: "K", P: "$(P=IOC1)", SUB: "$(P):$(R)" })}${label("$(CELL) $(P) $(SUB) $(R)")}`;
+    assert.deepEqual(await texts(t, child), ["K IOC1 IOC1:$(R) $(R)"]);
+    assert.deepEqual(await texts(t, child, [["CELL", "C"], ["P", "X"], ["SUB", "s"], ["R", "r"]]), ["K X X:r r"]);
+    // the same display in a panel, which has the macros of the widget and then the ones around it
+    const { Canvas, ...widgets } = await convert(t, macros({ R: "outer" }) + widget("embedded", `<file>child.bob</file>${macros({ CELL: "C", P: "$(P=IOC2)" })}`));
+    const tdl = await convert(t, child);
+    const show = (file, externalMacros) => {
+        const display = openDisplay(Object.values(widgets), { mode: editing, canvas: Canvas, externalMacros });
+        display.root.getDisplayWindowClient().getTdlFolder = () => "/a";
+        display.setMode(operating);
+        const { data } = display.requests.find(({ event }) => event === "read-embedded-display-tdl");
+        const embedded = display.get(data.widgetKey);
+        embedded.loadDisplayFromTdl({ ...data, tdl: structuredClone(file), fullTdlFileName: "/a/child" });
+        const inside = display.get(embedded.getChildWidgetKeys()[0]);
+        return inside.getAllMacros().apply(inside.getText().text);
+    };
+    assert.equal(show(tdl, []), "K IOC2 IOC2:outer outer");
+    assert.equal(show(tdl, [["P", "X"], ["CELL", "window"]]), "K X X:outer outer");
+    // a .tdl file keeps the values of the caller
+    const { phoebus, ...canvas } = tdl.Canvas;
+    assert.equal(phoebus, true);
+    assert.equal(show({ ...tdl, Canvas: { ...canvas, macros: [["CELL", "K"], ["P", "IOC1"]] } }, []), "C IOC2 $(SUB) outer");
+    // and knows no default values
+    assert.equal(show({ Canvas: canvas, L: { ...Object.values(tdl)[1], text: { ...Object.values(tdl)[1].text, text: "$(P=x) $(P)" } } }, []), "$(P=x) IOC2");
+});
+
+test("displays that open each other again and again do not collect macros", async t => {
+    const other = { P: "$(P)", Q: "$(MISSING)", M: "1" };
+    const { Canvas, ...widgets } = await convert(t, macros({ P: "$(P=X)", R: "$(P):r", U: "$(U)" })
+        + widget("action_button", `<actions><action type="open_display"><file>main.bob</file>${macros(other)}</action></actions>`));
+    const open = externalMacros => openDisplay(Object.values(widgets), { canvas: Canvas, externalMacros }).get(Object.keys(widgets)[0]);
+    const lists = [[["TOP", "$(T)"], ["T", "t"]]];
+    for (let count = 0; count < 5; count++) {
+        const button = open(lists.at(-1));
+        lists.push(button.resolveDisplayFile(button.getActions()[0]).macros);
+    }
+    assert.equal(lists.at(-1).length, lists.at(-3).length);
+    assert.equal(open(lists.at(-1)).getAllMacros().apply("$(P) $(Q) $(M) $(R) $(U) $(TOP)"), "X $(MISSING) 1 X:r $(U) t");
+    // in a .tdl file the P behind it is meant, the .bob file that it opens has the same Q
+    const outer = [["P", "1"], ["Q", "$(P)"], ["P", "2"]];
+    assert.equal(new Macros(outer).apply("$(P) $(Q)"), "1 2");
+    assert.equal(Macros.forPhoebusDisplay(new Macros([]), new Macros(outer)).apply("$(P) $(Q)"), "1 2");
+});
+
+test("a converted display keeps its kind when it is saved, other displays have no mark", async t => {
+    const { Canvas } = await convert(t, macros({ CELL: "K" }) + label("$(CELL)"));
+    const saved = openDisplay([], { canvas: Canvas }).root.getWidgetsManager().getWidgetsForSave().get("Canvas").getTdlCopy();
+    assert.equal(JSON.parse(JSON.stringify(saved)).phoebus, true);
+    assert.equal(openDisplay([], { canvas: saved, externalMacros: [["CELL", "C"]] }).root.getWidgetsManager().getWidget("Canvas").getAllMacros().apply("$(CELL)"), "K");
+    const own = openDisplay([], { canvas: { macros: [["CELL", "K"]] }, externalMacros: [["CELL", "C"]] }).root.getWidgetsManager().getWidget("Canvas");
+    assert.equal(own.getAllMacros().apply("$(CELL) $(CELL=x)"), "C $(CELL=x)");
+    assert.equal("phoebus" in own.getTdlCopy(), false);
 });
 
 test("macros are filled in everywhere: PVs, actions, rules, files and the macros for other displays", async t => {
@@ -65,7 +148,7 @@ test("macros are filled in everywhere: PVs, actions, rules, files and the macros
     assert.deepEqual([embedded.displays[0].tdlFileName, embedded.displays[0].macros], ["pump_IOC1.bob", [["M", "IOC1"], ["N", "2"], ["TYPE", "pump"], ["P", "IOC1:P"]]]);
     assert.equal(rectangle.rules[0].boolExpression, "[IOC1:R] == 2");
     // TDM reads a macro in brackets as a number
-    assert.equal(limited.rules[0].boolExpression, "[IOC1:R] > [$(LIMIT)]");
+    assert.equal(limited.rules[0].boolExpression, "compareNumbers([IOC1:R], [$(LIMIT)]) > 0");
     const display = openDisplay([limited], { values: { "IOC1:R": 5 }, externalMacros: [["LIMIT", "4"]] });
     assert.equal(display.get(limited.widgetKey).getAllText().invisibleInOperation, true);
     assert.equal(Canvas.macros.length, 0);
@@ -96,6 +179,28 @@ test("a display inside of a group or opened from there gets the macros of the gr
     assert.deepEqual(alone, [{}]);
 });
 
+test("a macro for another display uses the ones around the group, also if the group changes one with the same name", async t => {
+    const file = "<file>part.bob</file>", own = macros({ Q: "$(P)", R: "$(P):$(R=r)" });
+    const { Canvas, ...widgets } = await convert(t, macros({ P: "$(P=X)" }) + group({ P: "$(P):1" }, [
+        widget("embedded", file + own), widget("action_button", `<actions><action type="open_display">${file}${own}</action></actions>`),
+        widget("template", `${file}<instances><instance>${own}</instance></instances>`),
+    ].join("")), { "part.bob": `<width>90</width><height>20</height>${label("$(P) $(Q) $(R)")}` });
+    const find = type => Object.values(widgets).find(widget => widget.type === type).widgetKey;
+    const given = externalMacros => {
+        const display = openDisplay(Object.values(widgets), { mode: editing, canvas: Canvas, externalMacros });
+        display.root.getDisplayWindowClient().getTdlFolder = () => "/a";
+        display.setMode(operating);
+        const [embedded, button, repeater] = ["EmbeddedDisplay", "ActionButton", "Repeater"].map(type => display.get(find(type)));
+        const values = arr => ["P", "Q", "R"].map(name => new Macros(arr).apply(`$(${name})`)).join(" ");
+        return [
+            values(embedded.resolveDisplayFile(embedded.getDisplay(0)).macros), values(button.resolveDisplayFile(button.getActions()[0]).macros),
+            ...repeater.getDynamicWidgetKeys().map(key => display.get(key).getText().text),
+        ];
+    };
+    assert.deepEqual(given([]), Array(3).fill("X:1 X:1 X:1:r"));
+    assert.deepEqual(given([["P", "Y"], ["R", "z"]]), Array(3).fill("Y:1 Y:1 Y:1:z"));
+});
+
 test("the built-in macros of Phoebus", async t => {
     const content = `<name>The display</name>${label("$(DNAME)")}${widget("textupdate", "<pv_name>loc://x$(DID)(2)</pv_name>")}${widget("label", '<text>$(pv_name)</text>')}`;
     const { Canvas, ...widgets } = await convert(t, content);
@@ -105,11 +210,17 @@ test("the built-in macros of Phoebus", async t => {
     assert.equal(other.text.text, "$(pv_name)", "a label has no PV");
 });
 
-test("a template uses its default values after the macros of the instance", async t => {
-    const instances = `<instances><instance>${macros({ N: "1" })}</instance><instance>${macros({ N: "2", D: "two" })}</instance></instances>`;
-    const tdl = await convert(t, widget("template", `<file>t.bob</file>${instances}`), { "t.bob": `<width>200</width><height>30</height>${label("$(N) $(D=dflt)")}` });
-    const repeater = Object.values(tdl).find(({ type }) => type === "Repeater");
-    assert.deepEqual(repeater.widgetsMacros.map(row => Object.fromEntries([...row].reverse())), [{ N: "1", D: "dflt" }, { N: "2", D: "two" }]);
+test("the macros of a template: its own ones win, its default values come after the macros of the instance", async t => {
+    const instances = `<instances><instance>${macros({ N: "1", OWN: "x", P: "$(P=A):1" })}</instance><instance>${macros({ N: "2", D: "two" })}</instance></instances>`;
+    const template = `<width>200</width><height>30</height>${macros({ OWN: "own", Q: "$(Q=q)$(N)" })}${label("$(N) $(D=dflt) $(OWN) $(P=B) $(Q)")}`;
+    const { Canvas, ...widgets } = await convert(t, widget("template", `<file>t.bob</file>${instances}`), { "t.bob": template });
+    const rows = externalMacros => {
+        const display = openDisplay(Object.values(widgets), { canvas: Canvas, externalMacros });
+        const repeater = Object.values(widgets).find(({ type }) => type === "Repeater");
+        return display.get(repeater.widgetKey).getDynamicWidgetKeys().map(key => display.get(key).getText().text);
+    };
+    assert.deepEqual(rows([]), ["1 dflt own A:1 q1", "2 two own B q2"]);
+    assert.deepEqual(rows([["P", "X"], ["OWN", "o"], ["Q", "z"], ["D", "d"]]), ["1 d own X:1 z1", "2 two own X z2"]);
 });
 
 test("a file in another encoding is read with its characters", async t => {
@@ -142,7 +253,7 @@ test("a calculated PV becomes a calculation of TDM", t => {
         ["=1", "[1]"], ["=`A`+`B`", "[A] + [B]"], ["=10*'X:Y'", "10 * [X:Y]"], ["eq://X:Y*2", "[X:Y] * 2"], ["=1e6/(`$(S):R`*`B`)", "1000000 / ([$(S):R] * [B])"],
         ["=2*`A`^2", "(2 * [A]) ^ 2"], ["=`A`-(`B`-1)", "[A] - ([B] - 1)"], ["=-`A`", "-[A]"], [" =abs('A' -'B')<0.5", "abs([A] - [B]) < 0.5"],
         ["=`A`==0&&`B`==1?0:1", "[A] == 0 and [B] == 1 ? 0 : 1"], ["=!`A` | `B`", "[A] == 0 or [B] != 0"], ["='A' ? \"On\" : \"Off\"", '[A] != 0 ? "On" : "Off"'],
-        ["=bitAND(bitRightShift(`A`,6),63)", "bitAnd(floor(fix([A]) / 64), 63)"], ["=highestSeverity(`A.VAL`)", "[A.SEVR]"], ["=max(`A`, `B`, 3)", "max([A], [B], 3)"],
+        ["=bitAND(bitRightShift(`A`,6),63)", "bitAND(bitRightShift([A], 6), 63)"], ["=highestSeverity(`A.VAL`)", "[A.SEVR]"], ["=max(`A`, `B`, 3)", "max([A], [B], 3)"],
     ]) assert.equal(convertBobPvName(formula), expected, formula);
     assert.equal(warnings.mock.callCount(), 0);
     for (const formula of ["=foo(`A`)", "=`loc://a`*2", "=(`A`", "=`A` `B`", "="]) {

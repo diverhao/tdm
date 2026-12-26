@@ -400,3 +400,43 @@ test("a redraw releases the curves of the previous one and unmounting releases t
     assert.equal(live.size, 0);
     assert.deepEqual(log, ["dispose", "dispose", "dispose renderer", "release context", "remove"]);
 });
+
+test("a plot that gets no WebGL is drawn again each second, until it gets one or for half a minute", t => {
+    const { WebGlStarter } = require("../dist/rendererProcess/global/WebGlStarter");
+    let hasWebGl = false;
+    class Renderer { constructor() { if (!hasWebGl) throw new Error("no WebGL"); } }
+    const path = require.resolve("../dist/rendererProcess/lazy/three");
+    const original = require.cache[path];
+    t.after(() => { if (original) require.cache[path] = original; else delete require.cache[path]; });
+    require.cache[path] = { id: path, filename: path, loaded: true, exports: { WebGLRenderer: Renderer } };
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+
+    let numRedraws = 0;
+    const starter = new WebGlStarter(() => numRedraws++);
+    assert.equal(starter.create(), undefined);
+    // other redraws in the meantime, for example for new samples, are no attempts
+    hasWebGl = true;
+    assert.equal(starter.create(), undefined);
+    t.mock.timers.tick(999);
+    assert.equal(numRedraws, 0);
+    t.mock.timers.tick(1);
+    assert.equal(numRedraws, 1);
+    assert.ok(starter.create() instanceof Renderer);
+
+    hasWebGl = false;
+    const failing = new WebGlStarter(() => numRedraws++);
+    for (let ii = 0; ii < 30; ii++) {
+        assert.equal(failing.create(), undefined);
+        t.mock.timers.tick(1000);
+    }
+    assert.equal(numRedraws, 31);
+    // then the user must know
+    assert.throws(() => failing.create(), /no WebGL/);
+
+    // nothing is drawn when the plot is gone
+    const removed = new WebGlStarter(() => numRedraws++);
+    removed.create();
+    removed.stop();
+    t.mock.timers.tick(5000);
+    assert.equal(numRedraws, 31);
+});

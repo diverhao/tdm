@@ -70,6 +70,7 @@ export class DisplayWindowClient {
         // set log level
         Log.setLogLevel(type_log_levels.info);
         Mouse.disableImageAndTextDragging();
+        Mouse.followLeftButton();
 
         Log.debug("Start to create DisplayWindowClient object");
         this._loadCustomFonts();
@@ -121,6 +122,9 @@ export class DisplayWindowClient {
 
         this._displayWindowFile = new DisplayWindowFile(this);
         new DisplayWindowEvent(this).startToListenMouseEvents();
+        if (this.getMainProcessMode() === "web") {
+            window.addEventListener("beforeunload", this.askBeforeLeaving);
+        }
 
         Log.debug("Finished creating DisplayWindowClient object");
     }
@@ -237,6 +241,18 @@ export class DisplayWindowClient {
             this.setWindowTitleType("uuid");
         }
         this.updateWindowTitle();
+    };
+
+    /**
+     * In web mode there is no message when a page is reloaded or closed, but the web browser asks the user, with its own
+     * words, if the page wants it. In desktop mode see DisplayWindowLifeCycleManager.
+     */
+    private askBeforeLeaving = (event: BeforeUnloadEvent) => {
+        if (this.getDisplayWindowFile().hasUnsavedChanges()) {
+            event.preventDefault();
+            // for older browsers
+            event.returnValue = true;
+        }
     };
 
     getWindowTitleType = (): "file-name" | "window-name" | "uuid" => {

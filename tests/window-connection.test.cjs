@@ -45,6 +45,7 @@ function createPrompt() {
         getId: () => "element-prompt",
         createElement(name, info) { prompt.box = { name, info }; },
         removeElement() { prompt.box = null; },
+        setNext() {},
     };
     document.getElementById = id => id === "element-prompt" ? prompt.box : null;
     return prompt;

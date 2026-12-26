@@ -145,7 +145,11 @@ const sidebars = {
 };
 
 /** The points of a line are stored in pixels, so they follow the size. */
-const follows = { "Polyline Position/Width": ["pointsX.1", "pointsX.2"], "Polyline Position/Height": ["pointsY.1", "pointsY.2"] };
+const follows = {
+    "Polyline Position/Width": ["pointsX.1", "pointsX.2"], "Polyline Position/Height": ["pointsY.1", "pointsY.2"],
+    // a push button cannot ask for a confirmation
+    "BooleanButton LED Indicator/Mode": ["text.confirmOnWrite"],
+};
 
 /** The sidebar of the Slide Button has these settings, but its schema does not. */
 const missingDefaults = { SlideButton: { alarmText: false, alarmBackground: false, alarmLevel: "MINOR" } };
@@ -205,4 +209,28 @@ test("the buttons of a Choice Button keep their colors when another style is cho
     for (const { background, backgroundColor } of buttons()) assert.deepEqual([background.startsWith("linear-gradient"), backgroundColor ?? ""], [true, ""]);
     display.edit("Background/Style", "traditional");
     assert.deepEqual(buttons().map(({ background, backgroundColor }) => [background, backgroundColor]), [["", color], ["", color]]);
+});
+
+test("a push button cannot be set to ask for a confirmation, an old one that asks can be repaired", t => {
+    const names = ["LED Indicator/Mode", "Change confirmation/Confirm change"];
+    const shown = display => names.map(name => display.fields().find(field => field.name === name)).map(field => field && shownBy(field));
+    const open = text => {
+        const display = openDisplayPage(t, [widgetTdl("BooleanButton", "BooleanButton_1", { text })]);
+        display.select("BooleanButton_1");
+        return display;
+    };
+    const display = open({ mode: "Toggle", confirmOnWrite: true });
+    assert.deepEqual(shown(display), ["Toggle", true]);
+    for (const mode of ["Push", "Push (inverted)"]) {
+        display.edit(names[0], mode);
+        assert.deepEqual(shown(display), [mode, undefined]);
+    }
+    display.edit(names[0], "Toggle");
+    assert.deepEqual(shown(display), ["Toggle", false]);
+
+    const old = open({ mode: "Push", confirmOnWrite: true });
+    assert.deepEqual(shown(old), ["Push", true]);
+    old.edit(names[1]);
+    assert.deepEqual(shown(old), ["Push", undefined]);
+    assert.deepEqual(old.tdl().BooleanButton_1.text.confirmOnWrite, false);
 });

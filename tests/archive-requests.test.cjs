@@ -10,7 +10,7 @@ test("archive data is sent when it arrives, and the last archive in the list win
         quit() { },
         requestArchiveData: name => {
             names.push(name);
-            return new Promise(resolve => answers[index] = value => resolve(value && [[1000], [value]]));
+            return new Promise(resolve => answers[index] = value => resolve(value && [[1000, 2000], [value, NaN]]));
         },
     });
     tdm.main.getSql = () => archive(0);
@@ -31,4 +31,24 @@ test("archive data is sent when it arrives, and the last archive in the list win
     await until("the last data", () => values().length === 4);
     assert.deepEqual(values(), [12, 10, 12, 13]);
     assert.ok(page.events("new-archive-data").every(data => data.channelName === "pva://A:B"));
+    // the window gets the beginning of a gap as such
+    assert.deepEqual(page.events("new-archive-data")[0].archiveData, [[1000, 2000], [12, NaN]]);
+});
+
+test("only the value of a PVA channel has archive data, not its other fields", async t => {
+    const tdm = await startTdm(t);
+    const { page } = (await tdm.open("/a.tdl")).getBrowserWindow();
+    const names = [];
+    tdm.main.getSql = () => undefined;
+    tdm.main.getArchiverAppliances = () => ({ getAppliances: () => [{
+        requestArchiveData: async name => { names.push(name); return [[1000], [90]]; },
+    }] });
+    const archived = ["pva://A:B", "pva://A:B/value", "pva://A:B/value/index", "pva://A:B/value.index", "ca://A:B.SEVR"];
+    for (const channelName of ["pva://A:B/alarm/severity", "pva://A:B/display/limitHigh", "pva://A:B/value/choices", "loc://A", ...archived]) {
+        page.send("request-archive-data", { displayWindowId: page.id, widgetKey: "DataViewer_1", channelName, startTime: 0, endTime: 5000 });
+    }
+    const received = () => page.events("new-archive-data").map(data => data.channelName);
+    await until("the data", () => received().length === archived.length);
+    assert.deepEqual(received().sort(), [...archived].sort());
+    assert.deepEqual([...new Set(names)].sort(), ["A:B", "A:B.SEVR"]);
 });

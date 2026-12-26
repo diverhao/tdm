@@ -247,6 +247,18 @@ test("CA and PVXS over loopback through the renderer and main process", { timeou
     await until("PVA after CA release", () => channels.getWidgetValue(pv) === 7.125);
     channels.connectChannel(name, "test");
     await until("CA reconnected", () => channels.getWidgetValue(name) === 7.125);
+    // the metadata of connected CA PVs is changed, without a new value
+    const monitorCount = key => context.getChannel(key, "ca").getMonitors().length;
+    await until("the property monitors", () => [name, name + ":STATE", waveform].every(key => monitorCount(key) === 2));
+    for (const [field, value] of [["EGU", "kV"], ["PREC", "3"], ["HOPR", "90"], [":STATE.ONAM", "Opened"], [":WAVE.EGU", "counts"]]) {
+        await tool(pvxput, name + (field.startsWith(":") ? "" : ".") + field, value);
+    }
+    await until("changed metadata", () => channels.getUnit(name) === "kV" && channels.getPrecision(name) === 3 && channels.getUnit(waveform) === "counts"
+        && channels.findChannel(name).getUpperDisplayLimit() === 90 && channels.getWidgetValue(name + ":STATE") === "Opened");
+    assert.equal(channels.getWidgetValue(name), 7.125);
+    assert.deepEqual(channels.getWidgetValue(waveform), [42]);
+    assert.ok(await channels.put(name + ":STATE", "Closed"));
+    await until("write of a state after the change", () => channels.getWidgetValue(name + ":STATE", true) === 0);
     channels.destroyChannel(pv, "test");
     assert.ok(await channels.put(name, 3.25));
     await until("remaining field monitor", () => channels.getWidgetValue(pv + "/value") === 3.25);
@@ -267,6 +279,10 @@ test("CA and PVXS over loopback through the renderer and main process", { timeou
     late.server.handleWindowClosed();
     await tool(pvxput, name, "6.5");
     await until("updates after IOC restart", () => [name, pv + "/value"].every(key => channels.getWidgetValue(key) === 6.5));
+    await until("the metadata after IOC restart", () => channels.getUnit(name) === "V" && channels.getPrecision(name) === 2);
+    await until("the property monitor after IOC restart", () => monitorCount(name) === 2);
+    await tool(pvxput, name + ".EGU", "MV");
+    await until("a unit that is changed after IOC restart", () => channels.getUnit(name) === "MV");
     channels.destroyAllChannels();
     assert.equal(shared.agents.getChannelAgents().size, 0);
 });

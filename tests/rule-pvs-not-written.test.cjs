@@ -68,7 +68,7 @@ function open(type, channelNames, text) {
     ];
     const { root, get, setMode } = openDisplay([widgetTdl(type, `${type}_1`, { channelNames, rules, text })], { values: { a: 0, b: 1 } });
     const channels = root.getChannelsManager(), writes = [], dialogs = [];
-    channels.findChannel = name => ["a", "b"].includes(name) ? { isConnected: () => true, getSeverity: () => 0, getLowerDisplayLimit() {}, getUpperDisplayLimit() {} } : undefined;
+    channels.findChannel = name => ["a", "b"].includes(name) ? { isConnected: () => true, parseInput: input => input, getSeverity: () => 0, getLowerDisplayLimit() {}, getUpperDisplayLimit() {}, getEnumChoices: () => [] } : undefined;
     channels.getAccessRight = () => Channel_ACCESS_RIGHTS.READ_WRITE;
     channels.getUnit = channels.getPrecision = channels.getNumerOfStringsUsed = () => undefined;
     channels.put = async (name, value) => { writes.push([name, value]); return true; };
@@ -149,7 +149,7 @@ test("this holds for the rows of a Repeater and in an Embedded Display, whose ma
         Object.assign(root.getDisplayWindowClient(), { getTdlFileName: () => "/a/window.tdl", getTdlFolder: () => "/a" });
         const channels = root.getChannelsManager(), writes = [];
         channels.connectAllChannels = () => {};
-        channels.findChannel = name => ["a", "b"].includes(name) ? { isConnected: () => true } : undefined;
+        channels.findChannel = name => ["a", "b"].includes(name) ? { isConnected: () => true, getEnumChoices: () => [] } : undefined;
         channels.getAccessRight = () => Channel_ACCESS_RIGHTS.READ_WRITE;
         channels.getNumerOfStringsUsed = () => undefined;
         channels.put = async (name, value) => { writes.push([name, value]); return true; };

@@ -1,11 +1,20 @@
+import type { type_phoebusFunction } from "../../common/phoebusFunctions";
 import {
-    addTerms, andTerms, chooseTerm, combineBits, compareTerms, constantTerm, divideNumbers, functionTerm, multiplyTerms, negateNumber, notTerm,
-    numberPvTerm, orTerms, raiseTerm, shiftBits, type_comparison, type_term,
+    addTerms, andTerms, chooseTerm, compareTerms, constantTerm, divideNumbers, functionTerm, multiplyTerms, negateNumber, notTerm,
+    numberPvTerm, orTerms, raiseTerm, type_comparison, type_term,
 } from "./bobTerms";
 import { getSeverityPvName } from "./getSeverityPvName";
 
 /** Functions of one number that have the same name in mathjs */
-const sameFunctions = ["abs", "acos", "asin", "atan", "ceil", "cos", "cosh", "exp", "expm1", "floor", "log", "log10", "round", "sin", "sinh", "sqrt", "tan", "tanh"];
+const sameFunctions = ["abs", "atan", "ceil", "cos", "cosh", "exp", "expm1", "floor", "sin", "sinh", "tan", "tanh"];
+/** The same, but some numbers have no result */
+const partialFunctions = ["acos", "asin", "log", "log10", "sqrt"];
+const bitFunctions = ["bitAND", "bitOR", "bitXOR", "bitLeftShift", "bitRightShift"] satisfies type_phoebusFunction[];
+
+const phoebusTerm = (name: type_phoebusFunction, ...operands: type_term[]) => functionTerm(name, "number", ...operands);
+
+/** With a whole number as exponent the result is never complex. */
+const raiseNumber = (a: type_term, b: type_term) => (Number.isInteger(b.constant) ? raiseTerm(a, b) : phoebusTerm("realOrNaN", raiseTerm(a, b)));
 
 const tokenPattern = /\s*(`[^`]*`|'[^']*'|"(?:\\.|[^"\\])*"|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[A-Za-z_][\w:]*|&&|\|\||==|!=|<=|>=|\S)/gy;
 
@@ -32,7 +41,8 @@ export class BobFormulaParser {
         const term = parser.parseLogic();
         if (parser.position < parser.tokens.length) throw new Error(`"${parser.tokens[parser.position]}" is not expected here`);
         // a calculation in TDM must have something in brackets, which can also be a number
-        return term.constant === undefined ? term.text : `[${term.constant}]`;
+        if (term.constant !== undefined && term.type !== "text") return `[${Number(term.constant)}]`;
+        return term.text.includes("[") ? term.text : `[1] ? (${term.text}) : 0`;
     };
 
     private take = <T extends string>(...texts: T[]): T | undefined => {
@@ -75,7 +85,7 @@ export class BobFormulaParser {
     private parseComparison = () => this.parseChain<type_comparison>(this.parseSum, ["==", "!=", "<=", ">=", "<", ">"], compareTerms);
     private parseSum = () => this.parseChain(this.parseProduct, ["+", "-"], addTerms);
     private parseProduct = () => this.parseChain(this.parseSign, ["^", "*", "/"], (a, operator, b) => (
-        operator === "^" ? raiseTerm(a, b) : operator === "*" ? multiplyTerms(a, b) : divideNumbers(a, b)
+        operator === "^" ? raiseNumber(a, b) : operator === "*" ? multiplyTerms(a, b) : divideNumbers(a, b)
     ));
 
     private parseSign = (): type_term => {
@@ -120,22 +130,17 @@ export class BobFormulaParser {
 
     private callFunction = (name: string, operands: type_term[]): type_term => {
         const [first, second] = operands;
-        const [firstInteger, secondInteger] = operands.map((operand) => {
-            if (operand.type === "integer") return operand;
-            return Number.isInteger(operand.constant) ? constantTerm(Number(operand.constant)) : functionTerm("fix", "integer", operand);
-        });
-        if (operands.length === 1 && sameFunctions.includes(name)) return functionTerm(name, "number", first);
+        if (operands.length === 1) {
+            if (name === "round") return phoebusTerm("roundHalfUp", first);
+            if (sameFunctions.includes(name)) return functionTerm(name, "number", first);
+            if (partialFunctions.includes(name)) return phoebusTerm("realOrNaN", functionTerm(name, "number", first));
+        }
         if (operands.length >= 2 && ["min", "max"].includes(name.toLowerCase())) return functionTerm(name.toLowerCase(), "number", ...operands);
         if (operands.length === 2) {
-            switch (name) {
-                case "pow": return raiseTerm(first, second);
-                case "atan2": case "hypot": return functionTerm(name, "number", first, second);
-                case "bitAND": return combineBits(firstInteger, "&", secondInteger);
-                case "bitOR": return combineBits(firstInteger, "|", secondInteger);
-                case "bitXOR": return combineBits(firstInteger, "^", secondInteger);
-                case "bitLeftShift": return shiftBits(firstInteger, "<<", secondInteger);
-                case "bitRightShift": return shiftBits(firstInteger, ">>", secondInteger);
-            }
+            if (name === "pow") return raiseNumber(first, second);
+            if (name === "atan2" || name === "hypot") return functionTerm(name, "number", first, second);
+            const bitFunction = bitFunctions.find((bitName) => bitName === name);
+            if (bitFunction !== undefined) return phoebusTerm(bitFunction, first, second);
         }
         if (name === "highestSeverity" && operands.every(({ pv }) => pv !== undefined)) {
             const severities = operands.map(({ text }) => numberPvTerm(getSeverityPvName(text.slice(1, -1)) ?? "0", 0));

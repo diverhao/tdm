@@ -1,6 +1,7 @@
 import * as React from "react";
 import type { BufferGeometry, Material, Object3D, OrthographicCamera, WebGLRenderer } from "three";
 import { lazyThree } from "../lazy/lazyLibraries";
+import { WebGlStarter } from "./WebGlStarter";
 
 type type_curve = Object3D & { geometry: BufferGeometry; material: Material };
 
@@ -27,11 +28,11 @@ export class PlotCanvas {
     /**
      * @param redraw draw the plot again, for the case that the browser took the WebGL context away and gives it back
      */
-    constructor(parent: HTMLDivElement, redraw: () => void) {
+    constructor(parent: HTMLDivElement, renderer: WebGLRenderer, redraw: () => void) {
         const three = lazyThree();
         this._camera = new three.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
         this._camera.position.z = 1;
-        this._renderer = new three.WebGLRenderer({ alpha: true });
+        this._renderer = renderer;
         this._renderer.domElement.addEventListener("webglcontextrestored", () => {
             // it comes back empty, the buffers of the old curves are gone
             this._curves = [];
@@ -95,6 +96,7 @@ export const usePlotCanvas = (
 ): React.RefObject<HTMLDivElement | null> => {
     const mountRef = React.useRef<HTMLDivElement>(null);
     const canvasRef = React.useRef<PlotCanvas | undefined>(undefined);
+    const starterRef = React.useRef<WebGlStarter | undefined>(undefined);
 
     React.useEffect(() => {
         const handleResize = () => {
@@ -107,6 +109,7 @@ export const usePlotCanvas = (
             window.removeEventListener("resize", handleResize);
             canvasRef.current?.release();
             canvasRef.current = undefined;
+            starterRef.current?.stop();
         };
     }, []);
 
@@ -118,7 +121,12 @@ export const usePlotCanvas = (
             if (curves.length === 0 || mountRef.current === null) {
                 return;
             }
-            canvasRef.current = new PlotCanvas(mountRef.current, redraw);
+            starterRef.current ??= new WebGlStarter(redraw);
+            const renderer = starterRef.current.create();
+            if (renderer === undefined) {
+                return;
+            }
+            canvasRef.current = new PlotCanvas(mountRef.current, renderer, redraw);
         }
         canvasRef.current.draw(curves, plot.getPlotWidth(), plot.getPlotHeight());
     });

@@ -33,6 +33,8 @@ export class ScaledSlider extends BaseWidget {
     private _pendingDragValue: number | undefined = undefined;
     private _dragThrottleTimer: ReturnType<typeof setTimeout> | undefined = undefined;
     private _dragReleaseTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+    // the scale at the beginning of the drag, defined only while the block is dragged
+    private _dragLimits: [number, number] | undefined = undefined;
     // removes the window listeners of the drag, defined only while the block is dragged
     private _removeDragListeners: (() => void) | undefined = undefined;
 
@@ -50,6 +52,13 @@ export class ScaledSlider extends BaseWidget {
     jobsAsEditingModeBegins() {
         super.jobsAsEditingModeBegins();
         this.showSettings = false;
+    }
+
+    /** The PV may come back with another value and other limits, so the way of the mouse means nothing any more. */
+    handleChannelDisconnected() {
+        if (this._dragLimits !== undefined && !this._hasFirstChannelValue()) {
+            this.stopDrag();
+        }
     }
 
     // ------------------------------- elements -------------------------------
@@ -734,6 +743,7 @@ export class ScaledSlider extends BaseWidget {
         const channelValue0 = this.clampToScale(channelValue);
         this.stopDrag();
         this._dragValue = channelValue0;
+        this._dragLimits = this.calcPvLimits();
 
         const clientX0 = getMouseEventClientX(event);
         const clientY0 = getMouseEventClientY(event);
@@ -744,9 +754,14 @@ export class ScaledSlider extends BaseWidget {
         }
 
         const handleMouseUp = () => {
-            this.handleMouseUpOnSlider(blockRef, blockWidth, blockColor);
+            this.handleMouseUpOnSlider(blockRef, blockWidth);
         };
         const handleMouseMove = (event: MouseEvent) => {
+            if (this.isDragScaleChanged()) {
+                this.stopDrag();
+                this.placeBlock(blockRef, blockWidth);
+                return;
+            }
             if ((event.buttons & 1) === 0) {
                 // the button was released where this window could not see it
                 handleMouseUp();
@@ -760,7 +775,16 @@ export class ScaledSlider extends BaseWidget {
         this._removeDragListeners = () => {
             window.removeEventListener("mousemove", handleMouseMove);
             window.removeEventListener("mouseup", handleMouseUp);
+            if (blockRef.current !== null) {
+                blockRef.current.style["backgroundColor"] = blockColor;
+            }
         };
+    }
+
+    /** Whether the PV got other limits during the drag. The values that follow from the way of the mouse are wrong then. */
+    private isDragScaleChanged = (): boolean => {
+        const [min, max] = this.calcPvLimits();
+        return this._dragLimits !== undefined && (this._dragLimits[0] !== min || this._dragLimits[1] !== max);
     }
 
     /**
@@ -818,17 +842,18 @@ export class ScaledSlider extends BaseWidget {
      * jump back while the PV follows. Then it shows the channel value, which is another one if the
      * PV refused or limited the dropped value.
      */
-    handleMouseUpOnSlider = (blockRef: React.RefObject<HTMLDivElement | null>, blockWidth: number, blockColor: string) => {
+    handleMouseUpOnSlider = (blockRef: React.RefObject<HTMLDivElement | null>, blockWidth: number) => {
+        if (this.isDragScaleChanged()) {
+            this.stopDrag();
+            this.placeBlock(blockRef, blockWidth);
+            return;
+        }
         const droppedValue = this._dragValue;
         // put the final pending value
         if (this._pendingDragValue !== undefined) {
             this.putDragValue(this._pendingDragValue);
         }
         this.stopDrag();
-        // restore block color
-        if (blockRef.current !== null) {
-            blockRef.current.style["backgroundColor"] = blockColor;
-        }
         this._dragValue = droppedValue;
         this._dragReleaseTimer = setTimeout(() => {
             this.stopDrag();
@@ -848,6 +873,7 @@ export class ScaledSlider extends BaseWidget {
         this._dragReleaseTimer = undefined;
         this._pendingDragValue = undefined;
         this._dragValue = undefined;
+        this._dragLimits = undefined;
     };
 
     /**
@@ -856,7 +882,7 @@ export class ScaledSlider extends BaseWidget {
     private putPendingDragValue = () => {
         const value = this._pendingDragValue;
         this._pendingDragValue = undefined;
-        if (value === undefined) {
+        if (value === undefined || this.isDragScaleChanged()) {
             this._dragThrottleTimer = undefined;
             return;
         }

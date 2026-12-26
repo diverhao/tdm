@@ -48,6 +48,9 @@ export class Canvas {
 
     private _isUtilityWindow: boolean;
 
+    /** whether the display comes from a .bob file, see "Phoebus Mark" in type_widget_tdl.ts */
+    private readonly _isPhoebus: boolean;
+
     // why the Canvas in the TDL file is not used, empty if it is valid
     inputTdlVerifyResult: string = "";
 
@@ -82,6 +85,7 @@ export class Canvas {
         this._gridColor = widgetTdl["gridColor"] === undefined ? "rgba(128,128,128,0.15)" : widgetTdl["gridColor"];
         this._showGrid = widgetTdl["showGrid"] === undefined ? false : widgetTdl["showGrid"];
         this._isUtilityWindow = widgetTdl["isUtilityWindow"] === undefined ? false : widgetTdl["isUtilityWindow"];
+        this._isPhoebus = normalizedTdl["phoebus"] === true;
 
         this.startListeners();
     }
@@ -441,12 +445,14 @@ export class Canvas {
      *  - the macros that the user, or the button that opened this display, provided. They may contain the macros
      *    of the parent window
      *  - the macros of the Canvas, which are saved in the TDL file
+     * In a display from a .bob file it is the other way round, as in Phoebus.
      *
      * This is the only place that decides on this order. Everything that expands a PV name or a file name
      * uses it, otherwise a display could read one device and write to another one.
      */
     getAllMacros = () => {
-        return Macros.fromMacros(g_widgets1.getRoot().getExternalMacros(), this.getMacros());
+        const externalMacros = g_widgets1.getRoot().getExternalMacros();
+        return this._isPhoebus ? Macros.forPhoebusDisplay(this.getMacros(), externalMacros) : Macros.fromMacros(externalMacros, this.getMacros());
     };
 
     static generateDefaultTdl = (): type_Canvas_tdl => {
@@ -468,6 +474,7 @@ export class Canvas {
             showGrid: this.getShowGrid(),
             widgetEdgeSnapSize: this.getWidgetEdgeSnapSize(),
             isUtilityWindow: this.isUtilityWindow(),
+            ...(this._isPhoebus ? { phoebus: true } : {}),
         };
     };
 

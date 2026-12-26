@@ -171,7 +171,81 @@ test("the line does not go back over the gap when the clock of the server is beh
     receiveAt(11000, 3);
     receiveAt(12000, 4);
     assert.deepEqual(points().slice(2), [[5000, NaN], [-9000, NaN], [-9000, 2], [-9000, 2], [-9000, 3], [-8000, 3], [-8000, 4], [12000, 4]]);
-    assert.deepEqual(plot.prepareExportData().A.Data, [1, null, 3, 4]);
+    assert.deepEqual(plot.prepareExportData().A.Data, [1, null, 2, 3, 4]);
+});
+
+test("the line has a gap from an unusable archived sample to the next number", t => {
+    const { viewer, plot, channels, receive, now, points } = open(t, ["A"], []);
+    channels.getChannel("ca://A").handleGetMetaResult({ value: 1 }, "server", 6, 1, Channel_ACCESS_RIGHTS.READ_WRITE);
+    const archive = (times, values) => {
+        viewer.mapDbrDataWitNewArchiveData({ channelName: "A", startTime: now - 9000, endTime: now, archiveData: [times.map(time => now + time), values] });
+        plot.updatePlot();
+    };
+    archive([-8000, -6000, -2000], [11, NaN, 15]);
+    assert.deepEqual(points(), [[-8000, 11], [-6000, 11], [-6000, NaN], [-2000, NaN], [-2000, 15], [0, 15]]);
+    // two lines, each with a step at its end or its beginning, and no line in the gap
+    assert.equal(plot.mapXYsToSegmentsWebGl(0).length, 12);
+    assert.deepEqual(plot.findVisibleYValueRange(0), [11, 15]);
+    assert.deepEqual(plot.prepareExportData().A.Data, [11, null, 15]);
+
+    // it lasts until the first live sample
+    archive([-8000, -6000], [11, NaN]);
+    assert.deepEqual(plot.prepareExportData().A.Data, [11, null, 15]);
+    archive([-8000, -6000, -1000], [11, 12, NaN]);
+    receive("ca://A", 16, now - 500);
+    assert.deepEqual(points().slice(2), [[-6000, 12], [-1000, 12], [-1000, NaN], [-500, NaN], [-500, 16], [0, 16]]);
+    assert.deepEqual(plot.prepareExportData().A.Data, [11, 12, null, 16]);
+});
+
+test("the first live sample replaces the archived ones from its time on, whichever arrives first", t => {
+    const minuteAgo = -minute;
+    const cases = {
+        "the same sample with a finer time": [[-65000, minuteAgo + 0.22], [42, 90], [[-65000, 42], [minuteAgo, 42], [minuteAgo, 90], [0, 90]]],
+        "a time bin": [[-65000, minuteAgo, minuteAgo, minuteAgo], [42, 80, 99, 91], [[-65000, 42], [minuteAgo, 42], [minuteAgo, 90], [0, 90]]],
+        "a later time bin": [[-65000, -50000, -50000, -50000], [42, 80, 99, 91], [[-65000, 42], [minuteAgo, 42], [minuteAgo, 90], [0, 90]]],
+        "only later samples": [[-50000, -40000], [80, 99], [[minuteAgo, 90], [0, 90]]],
+        "only earlier samples": [[-65000, -61000], [42, 43], [[-65000, 42], [-61000, 42], [-61000, 43], [minuteAgo, 43], [minuteAgo, 90], [0, 90]]],
+    };
+    for (const [name, [times, values, expected]] of Object.entries(cases)) {
+        for (const archiveFirst of [true, false]) {
+            const { viewer, plot, channels, receive, now, points } = open(t, ["A"], []);
+            // it has no value yet
+            channels.getChannel("ca://A").handleGetMetaResult({ value: 1 }, "server", 6, 1, Channel_ACCESS_RIGHTS.READ_WRITE);
+            const arrivals = [
+                () => viewer.mapDbrDataWitNewArchiveData({ channelName: "A", startTime: now - 10 * minute, endTime: now, archiveData: [times.map(time => now + time), values] }),
+                () => receive("ca://A", 90, now + minuteAgo),
+            ];
+            (archiveFirst ? arrivals : arrivals.reverse()).forEach(arrive => arrive());
+            assert.deepEqual(points(), expected, `${name}, archive first: ${archiveFirst}`);
+            // the next live sample does not remove anything
+            receive("ca://A", 91, now - 1000);
+            assert.deepEqual(points(), [...expected.slice(0, -1), [-1000, 90], [-1000, 91], [0, 91]], name);
+            assert.deepEqual(plot.prepareExportData().A.Data.slice(-2), [90, 91], name);
+            t.mock.timers.reset();
+        }
+    }
+});
+
+test("all live samples are exported, also those with the same time", t => {
+    const { viewer, plot, receive, disconnect, now, points } = open(t, ["A"], [axis("A", { bufferSize: 4 })]);
+    const exported = () => plot.prepareExportData().A.Data;
+    // the time of a CA sample is in whole milliseconds here
+    receive("ca://A", 1, now - 9000);
+    for (const [value, nanoSeconds] of [[3, 125000], [8, 625000]]) receive("ca://A", value, now - 5000, { nanoSeconds });
+    assert.deepEqual(points().slice(2, 5), [[-5000, 3], [-5000, 3], [-5000, 8]]);
+    assert.deepEqual(exported(), [1, 3, 8]);
+    assert.equal(plot.prepareExportData().A.Time.length, 3);
+
+    // with an archived part, of which a time bin is one sample
+    viewer.mapDbrDataWitNewArchiveData({ channelName: "A", startTime: now - 20000, endTime: now - 9000, archiveData: [[now - 15000, now - 12000, now - 12000, now - 12000], [20, 21, 25, 23]] });
+    assert.deepEqual(exported(), [20, 23, 1, 3, 8]);
+    // when the buffer is full, and with gaps
+    for (const value of [4, 4, 5]) receive("ca://A", value, now - 3000);
+    assert.deepEqual(exported(), [20, 23, null, 8, 4, 4, 5]);
+    disconnect("ca://A");
+    assert.deepEqual(exported(), [20, 23, null, 8, 4, 4, 5, null]);
+    for (const value of [6, 7]) receive("ca://A", value, now);
+    assert.deepEqual(exported().slice(-3), [null, 6, 7]);
 });
 
 test("a gap stays when archived data arrives between the reconnect and the first sample", t => {

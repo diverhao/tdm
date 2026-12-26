@@ -43,6 +43,7 @@ async function run() {
     const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await once(server, "listening");
     const errors = [], received = [];
+    let hasWebGl = true;
     let socket;
     const send = (eventName, data) => {
         verifyIpcMainProcToDispWinEvent(eventName, data);
@@ -66,6 +67,7 @@ async function run() {
     });
     const page = win.webContents;
     page.on("console-message", ({ message, level }) => {
+        if (!hasWebGl && message.includes("WebGL")) return;
         if (level === "error" || message.includes("[error]") || message.includes("WebGL contexts")) errors.push(new Error(message));
     });
     const until = async (description, ready) => {
@@ -127,8 +129,25 @@ async function run() {
         await page.executeJavaScript("driver.restoreContext()");
         await until("the picture again", () => isAt(25, 50, 0));
 
+        // a display is opened while the browser has no WebGL, as in the seconds after a crash of the graphics process
+        hasWebGl = false;
+        await page.executeJavaScript(`window.getContext = HTMLCanvasElement.prototype.getContext;
+            window.numRefused = 0;
+            HTMLCanvasElement.prototype.getContext = function (type, ...options) {
+                if (!type.startsWith("webgl")) return getContext.call(this, type, ...options);
+                numRefused++;
+                return null;
+            }; 0`);
+        await load();
+        show(frame(100, 100, x => x < 50 ? 0 : 4000));
+        await until("a second attempt", () => page.executeJavaScript("numRefused > 1"));
+        assert.equal(await page.executeJavaScript("document.body.innerText.includes('internal error')"), false);
+        await page.executeJavaScript("HTMLCanvasElement.prototype.getContext = getContext; 0");
+        await until("the picture as soon as there is WebGL", async () => await isAt(25, 50, 0) && await isAt(75, 50, 255));
+        hasWebGl = true;
+
         assert.deepEqual(errors, []);
-        console.log("Image passed: orientation, new sizes, large images, zoom, release and restart of the WebGL contexts.");
+        console.log("Image passed: orientation, new sizes, large images, zoom, release, restart and late start of the WebGL contexts.");
     } catch (error) {
         console.error("Received", received.slice(-20));
         throw error;

@@ -169,7 +169,11 @@ test("an LED is on for every number but 0, and its text is visible on both color
 
     const bit = await convertOne(t, "led", { pv_name: "A", bit: 3, on_label: "On", off_label: "Off" });
     assert.deepEqual([0, 7, 8, 9].map(A => fillOf(draw(bit, { A }))), [off, off, on, on]);
-    assert.deepEqual([7, 8].map(A => textOf(draw(bit, { A }))[0]), ["rgba(255,255,255,1)", "rgba(0,0,0,1)"]);
+    assert.deepEqual([7, 7.9, 8, 8.9].map(A => textOf(draw(bit, { A }))[0]), ["rgba(255,255,255,1)", "rgba(255,255,255,1)", "rgba(0,0,0,1)", "rgba(0,0,0,1)"]);
+
+    // the bit functions of mathjs only work on 32 bits
+    const high = await convertOne(t, "led", { pv_name: "A", bit: 40, on_label: "On", off_label: "Off" });
+    assert.deepEqual([0, 2 ** 40 - 1, 2 ** 40, 3 * 2 ** 40, -1].map(A => textOf(draw(high, { A }))), [["rgba(255,255,255,1)", "Off"], ["rgba(255,255,255,1)", "Off"], ...Array(3).fill(["rgba(0,0,0,1)", "On"])]);
 
     // a color that is visible stays
     const red = await convertOne(t, "led", { pv_name: "A", on_label: "On", off_label: "Off", foreground_color: color(255, 255, 255), on_color: color(0, 0, 90) });

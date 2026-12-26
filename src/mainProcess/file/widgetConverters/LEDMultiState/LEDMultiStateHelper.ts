@@ -119,7 +119,8 @@ export class LEDMultiStateHelper extends BaseWidgetHelper {
         if (channelName === "") {
             return;
         }
-        const value = BobExpressionParser.parse("pv0", [channelName]).text;
+        // the decimals do not count
+        const value = BobExpressionParser.parse("pvInt0", [channelName]).text;
         tdl["itemValues"].forEach((itemValue, index) => {
             const stateTextColor = BobPropertyConverter.visibleTextColor(textColor, tdl["itemColors"][index]);
             if (tdl["itemNames"][index] !== "" && stateTextColor !== fallbackTextColor) {

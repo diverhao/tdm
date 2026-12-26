@@ -6,7 +6,7 @@
 // The first point is a real sample. After it the points come in pairs: the previous value at the time of
 // the next sample, then the sample itself. The last point extends the last value to the present time.
 //
-// While the PV is not connected the value is NaN, which is drawn as a gap.
+// While the PV is not connected, or its archive has no usable value, the value is NaN, which is drawn as a gap.
 
 /**
  * Put archived samples into a trace. They replace the points in the time range that they cover. All other

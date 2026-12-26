@@ -103,7 +103,7 @@ export class SpinnerHelper extends BaseWidgetHelper {
             }
         }
 
-        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl);
 
         return tdl;
     };

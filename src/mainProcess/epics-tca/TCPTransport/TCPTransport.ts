@@ -947,6 +947,12 @@ export class TCPTransport {
         const channel = monitor.getChannel();
         monitor.setState(ChannelMonitor_STATES.SUBSCRIBED);
 
+        if (ecaCode !== ECA_VALUES.ECA_NORMAL && monitor.isForProperties()) {
+            // the value has another monitor, which tells whether it can be read
+            GlobalMethods.debugLog(`Property monitor of ${channel.getName()} on server ${this.key} got an error`, ECA.decode(ecaCode));
+            monitor.getPromises().resolve("CA_PROTO_EVENT_ADD", "");
+            return;
+        }
         if (ecaCode !== ECA_VALUES.ECA_NORMAL) {
             // The data is not valid, e.g. the read access was withdrawn. The subscription is still active: the server sends
             // the value when it can be read again. Until then the last value must not look like a live one.
@@ -976,15 +982,20 @@ export class TCPTransport {
         const request = readCaHeader(message, headerSize);
         const text = message.subarray(headerSize + request.headerSize).toString().split("\0")[0];
         const channelName = this.context.getChannelByClientID(channelClientID, "ca")?.getName() ?? "unknown";
-        GlobalMethods.errorLog(`CA server ${this.key} reports an error for channel ${channelName}, request 0x${request.command.toString(16)}: ${eca.name} ${text}`);
+        const monitor = request.command === CA_COMMANDS.CA_PROTO_EVENT_ADD ? this.getMonitor(request.parameter2) : undefined;
+        const problem = `CA server ${this.key} reports an error for channel ${channelName}, request 0x${request.command.toString(16)}: ${eca.name} ${text}`;
+        if (monitor?.isForProperties()) {
+            GlobalMethods.debugLog(problem);
+        } else {
+            GlobalMethods.errorLog(problem);
+        }
 
         if (request.command === CA_COMMANDS.CA_PROTO_READ_NOTIFY || request.command === CA_COMMANDS.CA_PROTO_WRITE_NOTIFY) {
             this.context.getReadWriteIos().rejectIo(request.parameter2, eca);
-        } else if (request.command === CA_COMMANDS.CA_PROTO_EVENT_ADD) {
-            const monitor = this.getMonitor(request.parameter2);
+        } else if (monitor !== undefined) {
             // the server does not have this subscription
-            monitor?.setState(ChannelMonitor_STATES.FAILED);
-            monitor?.getPromises().reject("CA_PROTO_EVENT_ADD", eca.name);
+            monitor.setState(ChannelMonitor_STATES.FAILED);
+            monitor.getPromises().reject("CA_PROTO_EVENT_ADD", eca.name);
         }
     }
 

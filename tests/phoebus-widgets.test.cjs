@@ -130,7 +130,7 @@ const widgets = {
         tdl: {
             type: "ComboBox", channelNames, style: { ...placed, ...withFont, color: rgba(10), backgroundColor: rgba(20) },
             // an enum PV shows its own states
-            text: { ...noAlarm, ...confirm, useChannelItems: true, horizontalAlign: "flex-start" }, itemNames: ["5", "7.5", "-1"], itemValues: [5, 7.5, -1],
+            text: { ...noAlarm, ...confirm, useChannelItems: false, horizontalAlign: "flex-start" }, itemNames: ["5", "7.5", "-1"], itemValues: [5, 7.5, -1],
         },
         defaults: {
             channelNames: [], style: { ...at(100, 30), ...plain, color: black, backgroundColor: "rgba(210,210,210,1)" },
@@ -144,7 +144,7 @@ const widgets = {
         },
         tdl: {
             type: "ChoiceButton", channelNames, style: { ...placed, ...withFont, color: white },
-            text: { ...noAlarm, ...confirm, useChannelItems: true, unselectedBackgroundColor: rgba(20), selectedBackgroundColor: "rgba(26,27,28,0.2)", direction: "vertical" },
+            text: { ...noAlarm, ...confirm, useChannelItems: false, unselectedBackgroundColor: rgba(20), selectedBackgroundColor: "rgba(26,27,28,0.2)", direction: "vertical" },
             itemNames: ["Low", "Mid", "High"], itemValues: [0, 1, 2],
         },
         defaults: {

@@ -1,4 +1,5 @@
 import { Log } from "../../../../common/Log";
+import { BobMacroReplacer } from "../../BobMacroReplacer";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
 import { BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import * as GlobalMethods from "../../../../common/GlobalMethods";
@@ -110,8 +111,12 @@ export class RepeaterHelper extends BaseWidgetHelper {
         const isLine = !hasPositionRule && templateWidgetTdls.every(({ style }) => style["top"] === lineTop) && lineGap >= 0 && lineGap <= maxLineGap;
 
         if (columns.length === 1 && isLine) {
-            // the macros of the template itself, for example default values, come after the ones of the row
-            const rowsMacros = columns[0].map((macros) => [...macros, ...(Canvas["macros"] ?? [])]);
+            const templateMacros: [string, string][] = Canvas["macros"] ?? [];
+            const rowsMacros = columns[0].map((macros) => {
+                // the macros of a .bob file win over the ones of the instance, those of a .tdl file do not
+                const isUsed = ([name]: [string, string]) => Canvas["phoebus"] === true || !macros.some(([otherName]) => otherName === name);
+                return BobMacroReplacer.addTemplateMacros(macros, templateMacros.filter(isUsed));
+            });
             const tdl = this.createRepeater(templateWidgetTdls, rowsMacros, lineGap);
             for (const { style } of [tdl, ...templateWidgetTdls]) {
                 style["left"] = style["left"] + left;

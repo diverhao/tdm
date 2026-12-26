@@ -711,7 +711,7 @@ export class SeqGraph extends BaseWidget {
             const connectedNames = [...this._prevSamples.keys()].filter(connectedName => this.keyOf(connectedName) === key);
             connectedNames.forEach(connectedName => stateSet.expectNewValue(connectedName, value));
         }
-        return g_widgets1.getChannelsManager().put(name, value);
+        return g_widgets1.getChannelsManager().put(name, value, { mayCutText: true });
     }
 
     /** Can be called more than once. */

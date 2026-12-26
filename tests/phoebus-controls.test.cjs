@@ -186,8 +186,8 @@ test("choices write the index of an item, combo boxes the number that they show"
         const tdl = await convert(t, type, {}, items("A", "B", "C", "D"));
         assert.deepEqual([tdl.itemNames, tdl.itemValues, tdl.itemColors.length], [["A", "B", "C", "D"], [0, 1, 2, 3], 4], type);
         assert.ok(tdl.itemColors.every(color => typeof color === "string"));
-        // Phoebus looks for the text among the states of an enum PV, only a radio button always writes the index
-        assert.equal(tdl.text.useChannelItems, type !== "radio", type);
+        // what they write to an enum PV is in phoebus-choices.test.cjs
+        assert.equal(tdl.text.useChannelItems, false, type);
         assert.equal((await convert(t, type)).text.useChannelItems, true, type);
     }
     assert.equal(warn.mock.callCount(), 1);

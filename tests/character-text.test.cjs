@@ -94,6 +94,7 @@ test("other formats and other PVs take the input as before", async () => {
     const asNumbers = open("TextEntry", "a", caWaveform([1, 2, 3], 12), { text: { format: "default" } });
     assert.deepEqual(await asNumbers.type("1, 200"), [[1, 200]]);
     assert.deepEqual(await asNumbers.type("run2"), []);
+    assert.deepEqual(asNumbers.messages.splice(0).map(({ humanReadableMessages }) => humanReadableMessages), [[`Failed to change a: "run2" is not a number.`]]);
     const scalar = open("TextEntry", "a", caWaveform(65, 1));
     assert.deepEqual(await scalar.type("66"), [66]);
     const string = open("TextEntry", "a", caWaveform("x", 1, DBR.DBR_STRING));

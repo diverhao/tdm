@@ -44,26 +44,30 @@ export function isWritablePvaType(type: PvaFieldType | undefined): boolean {
  *
  * @throws when the input does not fit the field, so that nothing is written
  */
-export function parsePvaInput(input: type_IaValue, type: PvaFieldType, unit: string): type_pva_value {
-    if (!isWritablePvaType(type)) throw new Error(`Cannot write to a field of the PVA type ${type.typeIndex}`);
+export function parsePvaInput(input: type_IaValue, type: PvaFieldType, unit: string, isHexadecimal = false): type_pva_value {
+    if (!isWritablePvaType(type)) throw new Error(`TDM cannot write to a field of the PVA type ${type.typeIndex}`);
+    const target = { type, unit, isHexadecimal };
     const index = typeNumber(type);
     const arrayKind = index === BOUNDED_STRING ? 0 : index & PVA_ARRAY_BITS;
     if (arrayKind === 0) {
         const elements = [input].flat();
-        if (elements.length !== 1) throw new Error("Cannot write an array to a scalar field");
-        return parseElement(elements[0], index, type, unit);
+        if (elements.length !== 1) throw new Error("the PV has space for one value, not for an array");
+        return parseElement(elements[0], index, target);
     }
 
     const elements = typeof input !== "string" ? [input].flat() : input.trim() === "" ? [] : input.split(",");
     const size = type.size ?? NaN;
     if ((arrayKind === FIXED_ARRAY && elements.length !== size) || (arrayKind === BOUNDED_ARRAY && !(elements.length <= size))) {
-        throw new Error(`Cannot write ${elements.length} elements to an array field of the size ${type.size}`);
+        throw new Error(`the PV has space for ${type.size} elements, not for ${elements.length}`);
     }
     // all elements get the same type
-    return elements.map(element => parseElement(element, index & ~PVA_ARRAY_BITS, type, unit)) as number[];
+    return elements.map(element => parseElement(element, index & ~PVA_ARRAY_BITS, target)) as number[];
 }
 
-function parseElement(input: string | number, index: number, type: PvaFieldType, unit: string): number | string | boolean {
+/** The field and how the text for it is read. */
+type PvaTarget = { type: PvaFieldType, unit: string, isHexadecimal: boolean };
+
+function parseElement(input: string | number, index: number, { type, unit, isHexadecimal }: PvaTarget): number | string | boolean {
     if (index === STRING) return String(input);
     if (index === BOUNDED_STRING) return parseBoundedString(String(input), type);
     // the code of a sequencer may also pass a real boolean
@@ -71,20 +75,25 @@ function parseElement(input: string | number, index: number, type: PvaFieldType,
         return String(input).trim().toLowerCase() === "true";
     }
 
-    const value = typeof input === "number" ? input : parseNumberWithUnit(input, unit, signedPvaIntegerSize(type));
+    const value = typeof input === "number" ? input : parseNumberWithUnit(input, unit, {
+        integerSize: signedPvaIntegerSize(type), isFloat32: index === FLOAT32, isHexadecimal,
+    });
     if (index === BOOLEAN && Number.isFinite(value)) return value !== 0; // shown as 1 or 0
     if (index === FLOAT64 && Number.isFinite(value)) return value;
     if (index === FLOAT32 && Math.abs(value) <= 3.4028234663852886e38) return value;
-    const long = LONG_RANGES.get(index);
-    if (long && Number.isInteger(value) && value >= long[0] && value <= long[1]) return value;
-    const integer = INTEGER_RANGES.get(index);
-    if (integer && value >= integer[0] && value <= integer[1]) return Math.trunc(value);
-    throw new Error(`Cannot write ${input} to a field of the PVA type ${type.typeIndex}`);
+    const range = INTEGER_RANGES.get(index) ?? LONG_RANGES.get(index);
+    if (range && value >= range[0] && value <= range[1]) {
+        if (INTEGER_RANGES.has(index)) return Math.trunc(value);
+        if (Number.isInteger(value)) return value;
+        throw new Error(`${input} is not a whole number`);
+    }
+    throw new Error(`${input} is not in the range of the PV${range ? `, ${range[0]} to ${range[1]}` : ""}`);
 }
 
 function parseBoundedString(text: string, type: PvaFieldType): string {
-    if (!(new TextEncoder().encode(text).length <= (type.size ?? NaN))) {
-        throw new Error(`The text is longer than ${type.size} bytes`);
+    const size = new TextEncoder().encode(text).length;
+    if (!(size <= (type.size ?? NaN))) {
+        throw new Error(`the text has ${size} bytes, but the PV has space for ${type.size}`);
     }
     return text;
 }

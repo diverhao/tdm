@@ -71,7 +71,7 @@ function openDisplay(widgets, { values = {}, mode = operating, canvas = {}, exte
         updateWindowTitle() {},
     });
     const ipcManager = {
-        getNewTdlUpdateId: () => 0,
+        getNewTdlUpdateId: () => 0, isConnected: () => true,
         sendFromRendererProcess: (event, data) => requests.push({ event, data }),
     };
     const channelNameHint = new ChannelNameHint();

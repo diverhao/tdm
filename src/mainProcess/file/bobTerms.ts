@@ -1,3 +1,5 @@
+import type { type_phoebusFunction } from "../../common/phoebusFunctions";
+
 /**
  * The pieces of an expression that is written for mathjs, as the rules of TDM need it.
  *
@@ -200,6 +202,12 @@ const compareConstants = (a: number | string, operator: type_comparison, b: numb
 /** A choice between two PVs can also give a missing value. */
 const canBeMissing = (term: type_term) => term.pv !== undefined || term.level === level.choice;
 
+/** For mathjs two numbers are equal if only their 13th digit differs. No other integer comes that close to one of these. */
+const isShortConstant = ({ constant }: type_term) => {
+    const value = Number(constant);
+    return constant !== undefined && Math.abs(value) < 1e11 && Number(value.toPrecision(11)) === value;
+};
+
 export const compareTerms = (a: type_term, operator: type_comparison, b: type_term): type_term => {
     if (isNumeric(a) !== isNumeric(b)) {
         // a number is never equal to a text, and less than any text
@@ -208,6 +216,9 @@ export const compareTerms = (a: type_term, operator: type_comparison, b: type_te
     if (a.constant !== undefined && b.constant !== undefined) {
         const [left, right] = isNumeric(a) ? [Number(a.constant), Number(b.constant)] : [`${a.constant}`, `${b.constant}`];
         return constantTerm(compareConstants(left, operator, right));
+    }
+    if (isNumeric(a) && !isShortConstant(a) && !isShortConstant(b)) {
+        return compareTerms(functionTerm("compareNumbers" satisfies type_phoebusFunction, "integer", a, b), operator, constantTerm(0));
     }
     if (operator !== "==" && operator !== "!=") {
         const [left, right] = isNumeric(a) ? [a, b] : [{ ...functionTerm("compareText", "integer", a, b), fails: none, isFalse: none }, constantTerm(0)];

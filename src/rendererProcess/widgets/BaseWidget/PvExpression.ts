@@ -1,4 +1,5 @@
 import { isNumericText } from "../../../common/Epics";
+import { phoebusFunctions } from "../../../common/phoebusFunctions";
 import { lazyMathjs } from "../../lazy/lazyLibraries";
 
 /** A text with PV names in square brackets, for example `sin([val1]) > 99 * [val2]` */
@@ -67,7 +68,12 @@ export function appendPvValue(expression: string, value: unknown): string {
     return expression + (needsParentheses ? `(${value})` : `${value}`);
 }
 
-type type_compiled_expression = { evaluate: (scope: Record<string, number | undefined>) => unknown };
+type type_compiled_expression = { evaluate: (scope: Record<string, unknown>) => unknown };
+
+/** mathjs has complex numbers, for example as the root of -1. They are objects of its own class. */
+export const isComplexNumber = (value: unknown): value is { re: number; im: number } => {
+    return typeof value === "object" && value !== null && "isComplex" in value && value.isComplex === true;
+};
 
 /** The expressions that are parsed already, undefined for one that needs the text of its values */
 const compiledExpressions = new WeakMap<(string | number)[], type_compiled_expression | undefined>();
@@ -143,7 +149,7 @@ export function evaluatePvExpression(parts: (string | number)[], pvNames: string
         }
         const compiled = compiledExpressions.get(parts);
         if (compiled !== undefined) {
-            return compiled.evaluate(Object.fromEntries(values.map((value, index) => [`pv${index}_`, value])));
+            return compiled.evaluate({ ...phoebusFunctions, ...Object.fromEntries(values.map((value, index) => [`pv${index}_`, value])) });
         }
     }
 
@@ -151,5 +157,6 @@ export function evaluatePvExpression(parts: (string | number)[], pvNames: string
     for (const part of parts) {
         text = typeof part === "string" ? text + part : appendPvValue(text, values[part]);
     }
-    return lazyMathjs().evaluate(text);
+    // a copy, because an assignment in the expression would change it
+    return lazyMathjs().evaluate(text, { ...phoebusFunctions });
 }

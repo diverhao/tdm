@@ -295,7 +295,7 @@ export class ComboBoxHelper extends BaseWidgetHelper {
             "foreground_color",
             "background_color",
             "items",
-            "items_from_pv", // see below
+            "items_from_pv",
             "editable",  // not in tdm
             "enabled",
             "show_confirm_dialog",
@@ -308,8 +308,7 @@ export class ComboBoxHelper extends BaseWidgetHelper {
         tdl["style"]["width"] = 100;
         tdl["style"]["height"] = 30;
         tdl["itemNames"] = ["item 0"];
-        // Phoebus looks for the item among the states of an enum PV, also if the items do not come from the PV. The
-        // states can be in another order, so the widget must show them to write the right one.
+        // an item from the file is looked up among the states of the PV when it is written, see findListedStates()
         tdl["text"]["useChannelItems"] = true;
         tdl["text"]["horizontalAlign"] = "flex-start";
         Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
@@ -342,6 +341,8 @@ export class ComboBoxHelper extends BaseWidgetHelper {
                     tdl["style"]["backgroundColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "items") {
                     tdl["itemNames"] = BobPropertyConverter.convertBobStrings(propertyValue, "item");
+                } else if (propertyName === "items_from_pv") {
+                    tdl["text"]["useChannelItems"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "show_confirm_dialog") {
                     tdl["text"]["confirmOnWrite"] = BobPropertyConverter.convertBobConfirmDialog(propertyValue);
                 } else if (propertyName === "password") {
@@ -367,7 +368,7 @@ export class ComboBoxHelper extends BaseWidgetHelper {
         if (!tdl["itemNames"].every(isNumericText) && !BobPropertyConverter.convertBobBoolean(bobWidgetJson["items_from_pv"], true)) {
             Log.warn("Phoebus combo", tdl["channelNames"], "writes the text of its items, TDM writes their index if the PV is not an enum:", tdl["itemNames"]);
         }
-        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl);
 
         return tdl;
     };

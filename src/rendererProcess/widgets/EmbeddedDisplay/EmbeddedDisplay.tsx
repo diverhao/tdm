@@ -366,10 +366,12 @@ export class EmbeddedDisplay extends BaseWidget {
      */
     private resolveDisplayFile = (display: type_EmbeddedDisplay_display_tdl) => {
         const allMacros = this.getAllMacros();
+        const displayMacros = new Macros(display.macros);
 
         return {
             tdlFileName: BaseWidget.expandChannelName(display.tdlFileName, allMacros),
-            macros: Macros.fromMacros(new Macros(display.macros), allMacros).getArr(),
+            // in a display from a .bob file "P = $(P):1" and "P = $(P=IOC1)" mean the P around this widget
+            macros: Macros.fromMacros(allMacros.isFromPhoebus() ? displayMacros.expandValues(allMacros) : displayMacros, allMacros).getArr(),
             currentTdlFolder: getCurrentTdlFolder(this),
         };
     }
@@ -456,7 +458,9 @@ export class EmbeddedDisplay extends BaseWidget {
      */
     private createChildWidgets = (data: IpcMainProcToDispWin["read-embedded-display-tdl-reply"], tdl: NonNullable<typeof data.tdl>) => {
         const canvasTdl = tdl["Canvas"];
-        const allMacros = Macros.fromMacros(new Macros(data.macros), new Macros(canvasTdl.macros ?? []));
+        const [outerMacros, ownMacros] = [new Macros(data.macros), new Macros(canvasTdl.macros ?? [])];
+        // as in Canvas.getAllMacros()
+        const allMacros = canvasTdl.phoebus === true ? Macros.forPhoebusDisplay(ownMacros, outerMacros) : Macros.fromMacros(outerMacros, ownMacros);
 
         // (1)
         const place = this.calcContentPlace(canvasTdl.style);

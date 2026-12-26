@@ -6,6 +6,7 @@ import { Root } from "../../helperWidgets/Root/Root";
 import { TextEditor } from "../../widgets/TextEditor/TextEditor";
 import { DisplayWindowClient } from "./DisplayWindowClient";
 import { appendUtilityWidgetTdl } from "./appendUtilityWidgetTdl";
+import { Mouse } from "../../keyboard_mouse/Mouse";
 import { SeqGraph } from "../../widgets/SeqGraph/SeqGraph";
 import { lazyDomToImage } from "../../lazy/lazyLibraries";
 import { isDataUri, isRemotePath } from "../../../common/GlobalMethods";
@@ -15,6 +16,7 @@ import { EpicsDate } from "../../../common/EpicsDate";
 import { Macros } from "../../../common/Macros";
 import type { type_utilityWindowType } from "../../../common/types/type_utilityWindow";
 import type { type_macros_tdl } from "../../../common/types/type_widget_tdl";
+import type { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 import { isForeignDisplayFile, replaceForeignDisplayExtension } from "../../../common/types/type_Files";
 
 /** What a link to another display passes on to it. */
@@ -25,6 +27,9 @@ export class DisplayWindowFile {
     private readonly _displayWindowClient: DisplayWindowClient;
     // what to do when the file of this request is written
     private _afterSaving: { saveId: number; proceed: () => void } | undefined = undefined;
+    // how many displays the main process has sent to this window
+    private _numDisplays = 0;
+    private _isPageClosing = false;
 
     constructor(displayWindowClient: DisplayWindowClient) {
         this._displayWindowClient = displayWindowClient;
@@ -62,6 +67,7 @@ export class DisplayWindowFile {
         utilityOptions?: Record<string, any>
     ) => {
         const displayWindowClient = this.getDisplayWindowClient();
+        this._numDisplays++;
         displayWindowClient.setTdlFileName(tdlFileName);
         // (1)
         let initialMode: rendererWindowState.editing | rendererWindowState.operating =
@@ -94,6 +100,40 @@ export class DisplayWindowFile {
     registerPendingEdits = () => {
         SeqGraph.registerAllSeqContents();
         g_widgets1.getCanvasWidget().registerResize();
+    };
+
+    /**
+     * Close the page in web mode. The user has already decided what to do with the changes of the display, so the web
+     * browser must not ask again.
+     */
+    closePage = () => {
+        this._isPageClosing = true;
+        window.close();
+        // it does not close a page that the user has opened himself
+        setTimeout(() => { this._isPageClosing = false; }, 1000);
+    };
+
+    /** Whether something is lost when the page goes away: a change of the display, or of the text in a Text Editor. */
+    hasUnsavedChanges = (): boolean => {
+        if (g_widgets1 === undefined) {
+            return false;
+        }
+        if ([...g_widgets1.getWidgets2().values()].some(widget => widget instanceof TextEditor && widget.getModified())) {
+            return true;
+        }
+        const displayWindowClient = this.getDisplayWindowClient();
+        if (this._isPageClosing || displayWindowClient.getIsUtilityWindow()) {
+            // a utility window cannot be edited
+            return false;
+        }
+        try {
+            this.registerPendingEdits();
+        } catch (e) {
+            // nor can they be saved, so the user should know
+            Log.error(e);
+            return true;
+        }
+        return displayWindowClient.getActionHistory().getModified();
     };
 
     undo = () => {
@@ -175,10 +215,12 @@ export class DisplayWindowFile {
      *
      * @param {string} tdlFileName The file name that will be saved.
      *                             An empty file name "" means it is saved as. In this case, a prompt will pop up.
+     * @param overwrite the user knows that this erases what somebody else has written to the file
      * @returns the number of this request, `undefined` if nothing was sent to the main process
      */
-    saveTdl = async (tdlFileName0: string): Promise<number | undefined> => {
+    saveTdl = async (tdlFileName0: string, overwrite: boolean = false): Promise<number | undefined> => {
         let tdlFileName: string | undefined = tdlFileName0;
+        const displayNumber = this._numDisplays;
         if (this.getDisplayWindowClient().getMainProcessMode() === "web") {
             // a converted .bob, .plt, .edl or .stp display must not replace the original file
             if (tdlFileName === "" || isForeignDisplayFile(tdlFileName)) {
@@ -194,6 +236,13 @@ export class DisplayWindowFile {
                 }
             }
         }
+        if (this.isDragging()) {
+            await this.waitForEndOfDrag();
+        }
+        if (displayNumber !== this._numDisplays) {
+            Log.info(`Another display came into this window before the previous one was saved to ${tdlFileName}.`);
+            return undefined;
+        }
         const ipcManager = this.getDisplayWindowClient().getIpcManager();
         try {
             // otherwise the display would become "modified" when they are registered after it is saved
@@ -206,6 +255,7 @@ export class DisplayWindowFile {
                     tdl: tdl,
                     tdlFileName1: tdlFileName,
                     saveId: saveId,
+                    overwrite: overwrite,
                 }
             );
             return saveId;
@@ -214,6 +264,63 @@ export class DisplayWindowFile {
             ipcManager.showError(["Failed to save the display."], [`${e}`]);
             return undefined;
         }
+    };
+
+    /**
+     * The display follows the mouse while a widget is resized or drawn, or while a value is dragged in the sidebar, but
+     * only the end of it makes an undo step. What is saved before that belongs to no undo step, so the display would
+     * look unchanged although its file is different.
+     */
+    private isDragging = (): boolean => {
+        const windowState = g_widgets1.getRoot().getWindowState();
+        return Mouse.isLeftButtonDown()
+            || windowState.getStateStr().startsWith("resizingWidget")
+            // a line is drawn with several clicks
+            || g_widgets1.getWidgetCreator().getMouseCreator().isDrawing();
+    };
+
+    private waitForEndOfDrag = async () => {
+        while (this.isDragging()) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+    };
+
+    /**
+     * The main process has not written the file of a save request, because this would erase what somebody else has
+     * written to it in the meantime.
+     */
+    askBeforeOverwriting = ({ tdlFileName, messages, saveId }: IpcMainProcToDispWin["ask-before-overwriting"]) => {
+        const displayNumber = this._numDisplays;
+        const saveAgain = async (fileName: string, overwrite: boolean) => {
+            if (displayNumber !== this._numDisplays) {
+                // the question belongs to the previous display
+                return;
+            }
+            const proceed = this._afterSaving?.saveId === saveId ? this._afterSaving?.proceed : undefined;
+            const newSaveId = await this.saveTdl(fileName, overwrite);
+            if (proceed !== undefined && newSaveId !== undefined) {
+                this._afterSaving = { saveId: newSaveId, proceed };
+            }
+        };
+        this.showOverwriteQuestion(messages, {
+            overwrite: () => saveAgain(tdlFileName, true),
+            saveAs: () => saveAgain("", false),
+            cancel: () => { },
+        });
+    };
+
+    showOverwriteQuestion = (messages: string[], answers: { overwrite: () => void, saveAs: () => void, cancel: () => void }) => {
+        this.getDisplayWindowClient().getPrompt().createElement("dialog-message-box", {
+            messageType: "warning",
+            humanReadableMessages: messages,
+            rawMessages: [],
+            onDismiss: answers.cancel,
+            buttons: [
+                { text: "Overwrite", handleClick: answers.overwrite },
+                { text: "Save As", handleClick: answers.saveAs },
+                { text: "Cancel", handleClick: answers.cancel },
+            ],
+        });
     };
 
     /** The main process has written the file of this request. */
@@ -506,7 +613,7 @@ export class DisplayWindowFile {
     /**
      * Save data on the computer of the user in web mode
      *
-     * @returns true if the data was written or downloaded, false if it failed or the user canceled it
+     * @returns true if the data was written, false if it failed, if the user canceled it or if the result is not known
      */
     downloadData = async (blob: Blob, suggestedName: string, description: string = "", applicationKey: string = "application/json", applicationValue: string[] = [".tdl", ".json"]): Promise<boolean> => {
         if (this.getDisplayWindowClient().getMainProcessMode() !== "web") {
@@ -547,10 +654,12 @@ export class DisplayWindowFile {
                 this.getDisplayWindowClient().getIpcManager().handleDialogShowMessageBox({
                     info: {
                         messageType: "info",
-                        humanReadableMessages: ["You have successfully downloaded the data or file."],
+                        humanReadableMessages: ["The download was started, please check your download folder."],
                         rawMessages: [],
                     },
                 });
+                // the browser does not tell the page whether the user has cancelled or blocked it
+                return false;
             }
             return true;
         } catch (e) {

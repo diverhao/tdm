@@ -456,7 +456,8 @@ export class ActionButton extends BaseWidget {
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
         const ipcManager = displayWindowClient.getIpcManager();
         if (displayWindowClient.getMainProcessMode() === "web") {
-            displayWindowClient.getDisplayWindowFile().askBeforeReplacing("Save changes to this display before closing?", () => window.close());
+            const displayWindowFile = displayWindowClient.getDisplayWindowFile();
+            displayWindowFile.askBeforeReplacing("Save changes to this display before closing?", displayWindowFile.closePage);
         } else if (tdl["quitTDM"] === true) {
             // the main process asks first if there are modified displays
             ipcManager.sendFromRendererProcess("quit-tdm-process", { confirmToQuit: false });

@@ -22,6 +22,13 @@ const dbd = {
                 RSET: { NAME: "RSET", TYPE: "DBF_NOACCESS" },
             },
         },
+        longout: {
+            fields: {
+                NAME: { NAME: "NAME", TYPE: "DBF_STRING" },
+                HOPR: { NAME: "HOPR", TYPE: "DBF_LONG" },
+                VAL: { NAME: "VAL", TYPE: "DBF_LONG" },
+            },
+        },
     },
     menus: { menuScan: menu("Passive", "Event"), menuAlarmSevr: menu("NO_ALARM", "MINOR", "MAJOR", "INVALID") },
 };
@@ -34,7 +41,7 @@ function openProbe(channelName, { values = {}, canvas, recordType = "ai", hasFul
     const reads = [];
     channels.readChannel = async name => {
         reads.push(name);
-        if (name.endsWith(".RTYP")) return recordType;
+        if (name.endsWith(".RTYP")) return typeof recordType === "function" ? recordType() : recordType;
         return hasFullTextFields ? [97, 98, 99, 0] : undefined;
     };
     const probe = display.get("Probe_1");
@@ -83,6 +90,60 @@ test("a Probe that is removed while it waits for the PV connects no fields", asy
     await nextTurn();
     assert.deepEqual(reads, []);
     assert.deepEqual(connected(), []);
+});
+
+test("after an IOC restart the type is read again, and the fields change only with it", async t => {
+    let type = "longout";
+    const { probe, channels, reads, connect, connected, requests } = openProbe("abc", { recordType: () => type });
+    // the messages of the main process go to the widget
+    const disconnect = name => {
+        const channel = channels.getChannel("ca://" + name);
+        channel.handleDisconnected();
+        for (const key of channel.getWidgetKeys()) if (key === "Probe_1") probe.handleChannelDisconnected();
+    };
+    probe.processDbd(dbd);
+    await connect("abc");
+    const longout = ["ca://abc", "ca://abc.HOPR", "ca://abc.NAME", "ca://abc.VAL"];
+    assert.deepEqual([probe.getRtyp(), connected()], ["longout", longout]);
+
+    // the same record again. The channels of the fields are lost, too, but the type is read only once.
+    const field = channels.getChannel("ca://abc.HOPR");
+    reads.length = requests.length = 0;
+    for (const key of longout) disconnect(key.slice(5));
+    assert.equal(requests.filter(({ event }) => event === "ca-get-meta").length, 1);
+    await connect("abc");
+    assert.deepEqual([reads, connected()], [["ca://abc.RTYP"], longout]);
+    assert.equal(channels.getChannel("ca://abc.HOPR"), field);
+
+    // a field alone says nothing about the record
+    reads.length = 0;
+    disconnect("abc.HOPR");
+    await nextTurn();
+    assert.deepEqual(reads, []);
+
+    disconnect("abc");
+    type = "ai";
+    assert.equal(probe.getRtyp(), "longout", "until the new type is known");
+    await connect("abc");
+    assert.equal(probe.getRtyp(), "ai");
+    assert.deepEqual(connected(), ["ca://abc", "ca://abc.DESC", "ca://abc.INP", "ca://abc.NAME", "ca://abc.PREC", "ca://abc.SCAN", "ca://abc.VAL"]);
+    assert.deepEqual(probe._recordFields.map(({ name }) => name), ["NAME", "DESC", "SCAN", "SEVR", "INP", "PREC", "VAL"]);
+});
+
+test("a PV that is lost again while its type is read is waited for again", async () => {
+    const types = [];
+    const { probe, channels, connect } = openProbe("abc", { recordType: () => new Promise(resolve => types.push(resolve)) });
+    probe.processDbd(dbd);
+    await connect("abc");
+    channels.getChannel("ca://abc").handleDisconnected();
+    probe.handleChannelDisconnected();
+    types[0]("longout");
+    await nextTurn();
+    assert.equal(probe.getRtyp(), undefined, "this answer is from the IOC that has gone");
+    await connect("abc");
+    types[1]("ai");
+    await nextTurn();
+    assert.equal(probe.getRtyp(), "ai");
 });
 
 test("Process writes to the record of the PV, and does nothing without a PV", async () => {

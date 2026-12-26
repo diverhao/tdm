@@ -97,7 +97,7 @@ export class CheckBoxHelper extends BaseWidgetHelper {
         tdl["text"]["text"] = label;
         tdl["itemNames"] = [label, label];
         tdl["text"]["fallbackText"] = label;
-        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl);
         // the box in Phoebus grows with the font, TDM adds a border of 1 pixel
         tdl["text"]["size"] = Math.round(tdl["style"]["fontSize"] * 4 / 3) - 2;
 

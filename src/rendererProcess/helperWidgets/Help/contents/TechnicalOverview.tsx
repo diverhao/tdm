@@ -17,6 +17,7 @@ const treeStr = `
 │   ├── Log.ts
 │   ├── Macros.ts
 │   ├── mergePvaData.ts
+│   ├── phoebusFunctions.ts
 │   ├── ProfileCategoryGenerators.ts
 │   ├── resources
 │   │   ├── css
@@ -312,6 +313,8 @@ const treeStr = `
 │   │   ├── GlobalChannelAgent.ts
 │   │   ├── internalChannelSample.ts
 │   │   ├── LocalChannelAgent.ts
+│   │   ├── PropertyMonitor.ts
+│   │   ├── PropertyMonitorQueue.ts
 │   │   └── PvaChannelAgent.ts
 │   ├── epics-tca
 │   │   ├── Beacon
@@ -552,6 +555,7 @@ const treeStr = `
 │       │   ├── DisplayWindowTerminal.ts
 │       │   ├── DisplayWindowTextEditor.ts
 │       │   ├── DisplayWindowUtilities.ts
+│       │   ├── HeldPushButtons.ts
 │       │   ├── preload.ts
 │       │   ├── SampleQueue.ts
 │       │   └── ScriptMonitors.ts
@@ -591,7 +595,9 @@ const treeStr = `
 │   │   ├── PvaChannel.ts
 │   │   ├── ReadWriteIos.ts
 │   │   ├── signedIntegerSize.ts
-│   │   └── splitChannelNames.ts
+│   │   ├── splitChannelNames.ts
+│   │   ├── type_inputOptions.ts
+│   │   └── WrittenWords.ts
 │   ├── global
 │   │   ├── copyText.ts
 │   │   ├── FontsData_HelpWindow.ts
@@ -602,7 +608,8 @@ const treeStr = `
 │   │   ├── leaveInputField.ts
 │   │   ├── PlotCanvas.ts
 │   │   ├── PlotHelpers.ts
-│   │   └── snapToGrid.ts
+│   │   ├── snapToGrid.ts
+│   │   └── WebGlStarter.ts
 │   ├── helperWidgets
 │   │   ├── Canvas
 │   │   │   ├── Canvas.tsx
@@ -770,6 +777,8 @@ const treeStr = `
 │   │   │   ├── button3dStyle.ts
 │   │   │   ├── confirmAction.ts
 │   │   │   ├── currentTdlFolder.ts
+│   │   │   ├── findListedStates.ts
+│   │   │   ├── phoebusState.ts
 │   │   │   ├── PvExpression.ts
 │   │   │   ├── resizerStyles.ts
 │   │   │   ├── ruleComponentCreators.ts
@@ -1238,6 +1247,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/common/Log.ts": "log utility for all processes",
                 "/common/Macros.ts": "list of macros and their expansion",
                 "/common/mergePvaData.ts": "put a partial PVA update into the data received so far",
+                "/common/phoebusFunctions.ts": "functions for the formulas and rules of .bob files",
                 "/common/ProfileCategoryGenerators.ts": "contents of a new profile",
                 "/common/resources": "static resources",
                 "/common/resources/css": "CSS files and KaTeX fonts",
@@ -1274,6 +1284,8 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/mainProcess/channel/GlobalChannelAgent.ts": "global channels shared between windows",
                 "/mainProcess/channel/internalChannelSample.ts": "validate and timestamp local and global values",
                 "/mainProcess/channel/LocalChannelAgent.ts": "channels local to a single window",
+                "/mainProcess/channel/PropertyMonitor.ts": "tell when the unit, limits, precision or state names of a CA PV are changed",
+                "/mainProcess/channel/PropertyMonitorQueue.ts": "start these subscriptions in small groups after the values",
                 "/mainProcess/channel/PvaChannelAgent.ts": "PV Access connections and field subscriptions",
                 "/mainProcess/epics-tca": "client library for Channel Access and PV Access",
                 "/mainProcess/epics-tca/Beacon": "beacons of the Channel Access servers",
@@ -1367,6 +1379,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/mainProcess/windows/DisplayWindow/DisplayWindowTerminal.ts": "file commands of the Terminal",
                 "/mainProcess/windows/DisplayWindow/DisplayWindowTextEditor.ts": "files of the Text Editor",
                 "/mainProcess/windows/DisplayWindow/DisplayWindowUtilities.ts": "messages, zoom, printing and pictures of a display window",
+                "/mainProcess/windows/DisplayWindow/HeldPushButtons.ts": "writes the release value of a push button if the page goes away while it is held down",
                 "/mainProcess/windows/DisplayWindow/preload.ts": "gives the display window the full names of dropped files",
                 "/mainProcess/windows/DisplayWindow/SampleQueue.ts": "collect the samples of the PVs and send them together",
                 "/mainProcess/windows/DisplayWindow/ScriptMonitors.ts": "PVs that the scripts of a display monitor",
@@ -1406,6 +1419,8 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/channel/ReadWriteIos.ts": "pending channel reads and writes",
                 "/rendererProcess/channel/signedIntegerSize.ts": "number of bits of a signed integer PV",
                 "/rendererProcess/channel/splitChannelNames.ts": "split a list of channel names",
+                "/rendererProcess/channel/type_inputOptions.ts": "how the text for a PV is read",
+                "/rendererProcess/channel/WrittenWords.ts": "numbers that were written and did not come back from the PV yet",
                 "/rendererProcess/global": "shared data/methods for each renderer process",
                 "/rendererProcess/global/copyText.ts": "copy text to the clipboard",
                 "/rendererProcess/global/FontsData_HelpWindow.ts": "definitions of fonts used in Help window",
@@ -1481,6 +1496,8 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/widgets/BaseWidget/button3dStyle.ts": "3D look of the buttons",
                 "/rendererProcess/widgets/BaseWidget/confirmAction.ts": "ask before an action if the widget is set to do so",
                 "/rendererProcess/widgets/BaseWidget/currentTdlFolder.ts": "folder for the relative file names of a widget",
+                "/rendererProcess/widgets/BaseWidget/findListedStates.ts": "states of a PV that a .bob file lists for a Choice Button or Combo Box",
+                "/rendererProcess/widgets/BaseWidget/phoebusState.ts": "state of a button or an LED that was converted from a .bob file",
                 "/rendererProcess/widgets/BaseWidget/PvExpression.ts": "calculate an expression with PV names in it",
                 "/rendererProcess/widgets/BaseWidget/resizerStyles.ts": "the 8 resizers around a selected widget",
                 "/rendererProcess/widgets/BaseWidget/ruleComponentCreators.ts": "all properties that a rule can change",

@@ -181,6 +181,7 @@ const isChannelKey = (value: unknown) => typeof value === "string" && normalizeC
 const ipcKey = ipcCustom<string>("normalized channel key", isChannelKey);
 const ipcIoId = ipcCustom<number>("non-negative integer I/O ID", value =>
     typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+const ipcNumberOrNaN = ipcCustom<number>("number", value => typeof value === "number");
 const ipcTimeout = ipcCustom<number>("non-negative timeout", value =>
     typeof value === "number" && Number.isFinite(value) && value >= 0);
 const ipcCaChannel = ipcObject({ channelName: ipcCaName });
@@ -192,6 +193,7 @@ const iaRequest = { channelName: ipcIaName, ioId: ipcOptional(ipcIoId) };
 const channelReply = { channelName: ipcKey, ioId: ipcOptional(ipcIoId) };
 const ipcPvaInput = ipcCustom<type_pva_value>("PVA scalar or array", value =>
     isIaValue(value) || typeof value === "boolean" || (Array.isArray(value) && value.every(item => typeof item === "boolean")));
+const ipcPvaValueRequest = ipcLiteral("", "value", "value.index", "index");
 // PVA monitors can deliver partial structures or arrays of structures.
 // Validate the batch envelope once and let each renderer channel decode its samples.
 const ipcBatch = ipcCustom<ChannelBatch>("channel keys with arrays of samples", value =>
@@ -207,6 +209,7 @@ const ipcIaPut = ipcObject({ ...iaRequest, value: ipcIaValue, process: ipcOption
 const ipcIaResult = ipcObject({
     ...channelReply,
     value: ipcIaValue,
+    isEmptyTextArray: ipcOptional(ipcBoolean()),
     enumChoices: ipcArray(ipcString()),
     secondsSinceEpoch: ipcNumber(),
     nanoSeconds: ipcNumber(),
@@ -249,6 +252,8 @@ const IpcDispWinToMainProcSchema = {
         fileName: ipcString(),
         fileContent: ipcString(),
         dataType: ipcLiteral("tdl", "db", "data-viewer", "text", "media", "script", "file-converter", "picture"),
+        // see "ask-before-overwriting"
+        overwrite: ipcOptional(ipcBoolean()),
     }),
     "duplicate-display": ipcObject({
         options: ipcObject({
@@ -280,8 +285,10 @@ const IpcDispWinToMainProcSchema = {
         windowId: ipcString(),
         tdl: ipcTdlSchema,
         tdlFileName1: ipcString(),
-        // comes back in "tdl-file-saved"
+        // comes back in "tdl-file-saved" or "ask-before-overwriting"
         saveId: ipcNumber(),
+        // the user has answered that question
+        overwrite: ipcOptional(ipcBoolean()),
     }),
     "save-data-to-file": ipcObject({
         displayWindowId: ipcString(),
@@ -314,10 +321,23 @@ const IpcDispWinToMainProcSchema = {
     "pva-put": ipcObject({
         ...pvaRequest,
         value: ipcPvaInput,
-        valuePvRequest: ipcLiteral("", "value", "value.index", "index"),
+        valuePvRequest: ipcPvaValueRequest,
     }),
     "local-channel-put": ipcIaPut,
     "global-channel-put": ipcIaPut,
+    // A push button is held down. If the page goes away before it is released, the main process writes its release value.
+    "push-button-held": ipcObject({
+        widgetKey: ipcString(),
+        channelName: ipcKey,
+        value: ipcPvaInput,
+        valuePvRequest: ipcOptional(ipcPvaValueRequest),
+        // the value belongs to this bit of the PV, the other bits stay as they are
+        bit: ipcOptional(ipcNumber()),
+        // size of the PV in bits if it is a signed integer
+        signedSize: ipcOptional(ipcNumber()),
+    }),
+    // the page has written the release value itself
+    "push-button-released": ipcObject({ widgetKey: ipcString() }),
     "ca-monitor": ipcCaChannel,
     "pva-monitor": ipcPvaChannel,
     "local-channel-monitor": ipcIaChannel,
@@ -614,7 +634,8 @@ const IpcMainProcToDispWinSchema = {
         channelName: ipcString(),
         startTime: ipcNumber(),
         endTime: ipcNumber(),
-        archiveData: ipcTuple([ipcArray(ipcNumber()), ipcArray(ipcNumber())]),
+        // times and values, the value is NaN when a gap begins
+        archiveData: ipcTuple([ipcArray(ipcNumber()), ipcArray(ipcNumberOrNaN)]),
     }),
     "channel-disconnected": ipcObject({
         channelName: ipcKey,
@@ -676,6 +697,13 @@ const IpcMainProcToDispWinSchema = {
     "tdl-file-saved": ipcObject({
         newTdlFileName: ipcString(),
         saveId: ipcNumber(),
+    }),
+    // Nothing was written: the file has contents that this window has not read or saved, they would be lost.
+    "ask-before-overwriting": ipcObject({
+        tdlFileName: ipcString(),
+        messages: ipcArray(ipcString()),
+        // undefined if the window is about to close
+        saveId: ipcOptional(ipcNumber()),
     }),
     "select-a-file-reply": ipcObject({
         options: ipcAnyRecord(),

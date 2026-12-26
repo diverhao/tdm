@@ -274,11 +274,14 @@ export class Sql {
         }
     }
 
+    /**
+     * Read the rows as [times, values]. A row without a number, for example since the archiver was switched off or the PV was
+     * disconnected, becomes NaN: the value is not known from then on, so that the trace has a gap until the next number.
+     */
     private readCursor = async (connection: oracledb.Connection, cursor: oracledb.ResultSet<unknown[]>): Promise<[number[], number[]]> => {
         const numRows = 1000;
         const isDownSampled = cursor.metaData.length === 9;
-        const x: number[] = [];
-        const y: number[] = [];
+        const samples: [number, number][] = [];
 
         // each transmission sends 1000 rows of data
         let rows = await this.withTimeLimit(cursor.getRows(numRows), connection);
@@ -298,10 +301,13 @@ export class Sql {
                     //     3                         // # of data in this time span
                     // ]
                     const [, timeStamp, , , valMin, valMax, valAvg] = row;
-                    if (timeStamp instanceof Date && this.isSample(valMin) && this.isSample(valMax) && this.isSample(valAvg)) {
+                    if (timeStamp instanceof Date) {
                         const time = timeStamp.getTime();
-                        x.push(time, time, time);
-                        y.push(valMin, valMax, valAvg);
+                        if (this.isSample(valMin) && this.isSample(valMax) && this.isSample(valAvg)) {
+                            samples.push([time, valMin], [time, valMax], [time, valAvg]);
+                        } else {
+                            samples.push([time, NaN]);
+                        }
                     }
                 } else {
                     // full data, each row corresponds to one data
@@ -310,15 +316,19 @@ export class Sql {
                     // integer and enum channels have NUM_VAL, and FLOAT_VAL is null
                     const [timeStamp, , , numVal, floatVal] = row;
                     const val = floatVal ?? numVal;
-                    if (timeStamp instanceof Date && this.isSample(val)) {
-                        x.push(timeStamp.getTime());
-                        y.push(val);
+                    if (timeStamp instanceof Date) {
+                        samples.push([timeStamp.getTime(), this.isSample(val) ? val : NaN]);
                     }
                 }
             }
             rows = await this.withTimeLimit(cursor.getRows(numRows), connection);
         }
-        return [x, y];
+        if (samples.every(([, value]) => Number.isNaN(value))) {
+            return [[], []];
+        }
+        // the rows without a value may stand apart from the others
+        samples.sort(([time1], [time2]) => time1 - time2);
+        return [samples.map(([time]) => time), samples.map(([, value]) => value)];
     }
 
     // NaN and Infinity cannot be plotted

@@ -179,7 +179,7 @@ export class ChoiceButtonHelper extends BaseWidgetHelper {
             "background_color",
             "selected_color",
             "items",
-            "items_from_pv", // see below
+            "items_from_pv",
             "horizontal",
             "enabled",
             "show_confirm_dialog",
@@ -187,8 +187,7 @@ export class ChoiceButtonHelper extends BaseWidgetHelper {
             "password",
         ];
 
-        // Phoebus looks for the item among the states of an enum PV, also if the items do not come from the PV. The
-        // states can be in another order, so the widget must show them to write the right one.
+        // an item from the file is looked up among the states of the PV when it is written, see findListedStates()
         tdl["text"]["useChannelItems"] = true;
 
         tdl["style"]["left"] = 0;
@@ -232,6 +231,8 @@ export class ChoiceButtonHelper extends BaseWidgetHelper {
                     tdl["text"]["selectedBackgroundColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "items") {
                     tdl["itemNames"] = BobPropertyConverter.convertBobStrings(propertyValue, "item");
+                } else if (propertyName === "items_from_pv") {
+                    tdl["text"]["useChannelItems"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "horizontal") {
                     const isHorizontal = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                     tdl["text"]["direction"] = isHorizontal === true ? "horizontal" : "vertical";
@@ -261,7 +262,7 @@ export class ChoiceButtonHelper extends BaseWidgetHelper {
         if (BobPropertyConverter.isLocalTextPv(tdl["channelNames"][0])) {
             return ActionButtonHelper.generateTextMenuTdl(tdl, tdl["text"]["unselectedBackgroundColor"], BobPropertyConverter.isBobDisabled(bobWidgetJson));
         }
-        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl);
 
         return tdl;
     };

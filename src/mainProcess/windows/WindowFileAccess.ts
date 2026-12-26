@@ -71,7 +71,8 @@ export class WindowFileAccess {
      */
     selectFileToSave = async (options: Electron.SaveDialogOptions, purpose?: string): Promise<string | undefined> => {
         return this.showDialog(async () => {
-            const { canceled, filePath } = await dialog.showSaveDialog(options);
+            // on Linux the dialog does not ask by itself before it returns the name of an existing file
+            const { canceled, filePath } = await dialog.showSaveDialog({ properties: ["showOverwriteConfirmation"], ...options });
             return canceled ? undefined : filePath;
         }, purpose);
     };

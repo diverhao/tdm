@@ -228,6 +228,31 @@ runWithElectron("editing-mouse", async () => {
     assert.equal(Object.keys(await places()).length, 4);
     assert.equal(steps, 1);
 
+    // ---- the display is saved while the mouse resizes a widget ----
+    const saves = () => d.requests.filter(({ event }) => event === "save-tdl-file");
+    const title = () => d.requests.findLast(({ event }) => event === "set-window-title").data.newTitle;
+    await d.load([widget("Rectangle", "Rectangle_1", { place: [40, 40, 130, 34] })], { mode: "editing", canvas, fileName: "/displays/a.tdl" });
+    await d.click(100, 57);
+    await d.move(170, 57);
+    await d.press(170, 57);
+    await d.move(201, 57, { button: "left", buttons: 1 });
+    const numSaves = saves().length;
+    await d.key("s", { modifiers: ["meta"] });
+    await d.settle();
+    assert.equal(saves().length, numSaves, "the mouse has not finished");
+    await d.release(201, 57);
+    await d.until("the file", () => saves().length === numSaves + 1);
+    const { tdl: saved, saveId } = saves().at(-1).data;
+    d.agent.sendFromMainProcess("tdl-file-saved", { newTdlFileName: "/displays/a.tdl", saveId });
+    await d.settle();
+    const { width } = saved.Rectangle_1.style;
+    assert.ok(width > 150, `the last width: ${width}`);
+    assert.deepEqual(await places(), { Rectangle_1: box(saved.Rectangle_1) });
+    assert.doesNotMatch(title(), /Modified/);
+    await d.command("undo");
+    assert.equal((await places()).Rectangle_1[2], 130);
+    assert.match(title(), /Modified/, "the file has the other width");
+
     // ---- the list of the widgets can be scrolled to its end ----
     await edit(Array.from({ length: 60 }, (_, i) => widget("Rectangle", "Rectangle_" + i, { place: [20 + i % 10 * 60, 20 + Math.floor(i / 10) * 50, 50, 40] })));
     await d.click(...await point("h3", "Widgets"));

@@ -233,6 +233,11 @@ export class ChoiceButton extends BaseWidget {
         }
 
         const channelName = this.getChannelNames()[0];
+        if (Number.isNaN(itemValue)) {
+            // see findListedStates()
+            this.showWriteProblem(channelName, `it has no state "${this.calcItemTexts()[index]}"`);
+            return;
+        }
         this.putChannelValue(channelName, itemValue);
     };
 

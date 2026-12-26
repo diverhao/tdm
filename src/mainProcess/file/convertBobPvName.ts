@@ -2,11 +2,11 @@ import { Log } from "../../common/Log";
 import { BobFormulaParser } from "./BobFormulaParser";
 
 /** The parts of "loc://name<type>(initial value)", also with macros in the name */
-const localPvPattern = /^loc:\/\/((?:\$\([^()]*\)|\$\{[^{}]*\}|[^<($])+)(?:<([^>]*)>)?(?:\((.*)\))?$/s;
+const localPvPattern = /^loc:\/\/((?:\$\((?:[^()]|\([^()]*\))*\)|\$\{[^{}]*\}|[^<($])+)(?:<([^>]*)>)?(?:\((.*)\))?$/s;
 
 /** Split `1, "a, b", c` at the commas. Those in quotes, and those in the default value of a macro, do not count. */
 const splitInitialItems = (text: string): string[] => {
-    const items = text.match(/\s*("(\\.|[^"\\])*"|\$\([^()]*\)|\$\{[^{}]*\}|[^,"])+/g) ?? [];
+    const items = text.match(/\s*("(\\.|[^"\\])*"|\$\((?:[^()]|\([^()]*\))*\)|\$\{[^{}]*\}|[^,"])+/g) ?? [];
     return items.map((item) => item.trim());
 };
 

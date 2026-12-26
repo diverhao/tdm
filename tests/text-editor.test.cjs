@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openDisplay, widgetTdl } = require("./support/renderer.cjs");
+const { openDisplay, widgetTdl, fire } = require("./support/renderer.cjs");
 const { openWindow } = require("./support/browser-window.cjs");
 const lazyLibraries = require("../dist/rendererProcess/lazy/lazyLibraries");
 const globals = require("../dist/rendererProcess/global/GlobalVariables");
@@ -222,6 +222,32 @@ test("closing the window asks for text that is not saved", t => {
     assert.ok(page.text().includes("Save changes to the text file before closing?"));
     page.click("Save");
     assert.deepEqual(answers(), [["save", "", "new text", "text"]]);
+});
+
+test("a web page keeps asking for a text whose download may have been cancelled", async t => {
+    const { page, type, client } = openEditorWindow(t, { fileContent: "text" }, { isDesktop: false });
+    const leave = () => {
+        let isAsked = false;
+        fire("beforeunload", { preventDefault() { isAsked = true; } });
+        return isAsked;
+    };
+    assert.equal(leave(), false);
+    type("new ");
+    assert.equal(leave(), true);
+    const { createElement } = document;
+    t.mock.method(document, "createElement", name => Object.assign(createElement(name), { click() {} }));
+    page.click("Save file to this computer");
+    await page.settle();
+    assert.match(page.text(), /The download was started, please check your download folder\./);
+    assert.doesNotMatch(page.text(), /successfully/);
+    assert.match(document.title, /\[Modified\]/);
+    assert.equal(leave(), true);
+
+    // the question of the button that closes the page is only about the display
+    const present = Object.getOwnPropertyDescriptor(window, "close");
+    t.after(() => present === undefined ? delete window.close : Object.defineProperty(window, "close", present));
+    window.close = () => assert.equal(leave(), true);
+    client.getDisplayWindowFile().closePage();
 });
 
 test("a file of the server cannot be edited in a web page", t => {

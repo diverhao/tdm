@@ -12,6 +12,7 @@ built("mainProcess/global/GlobalVariables").websocketPvServerPort = 0;
 const { LocalFontsReader } = built("mainProcess/file/LocalFontsReader");
 const { MainProcess } = built("mainProcess/mainProcess/MainProcess");
 const { FileReader } = built("mainProcess/file/FileReader");
+const { parseChannelData } = built("common/Epics");
 const { verifyIpcMainProcToDispWinEvent, verifyIpcDispWinToMainProcEvent, isIpcMainProcToDispWinEventName } = built("common/types/IpcEventArgType");
 const { BrowserWindow } = electron;
 
@@ -63,7 +64,7 @@ class Page {
     connect = reconnect => new Promise(resolve => {
         this.socket = new WebSocket(`ws://127.0.0.1:${this.port}`, { origin: "file://" });
         this.socket.on("error", () => {});
-        this.socket.on("message", text => this.handle(JSON.parse(text.toString())));
+        this.socket.on("message", text => this.handle(parseChannelData(text.toString())));
         this.socket.on("open", () => {
             this.send(this.isMainWindow ? "websocket-ipc-connected-on-main-window" : "websocket-ipc-connected-on-display-window",
                 { processId: "0", windowId: this.id, reconnect });

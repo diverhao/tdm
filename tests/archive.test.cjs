@@ -15,14 +15,32 @@ test("archiver addresses keep their scheme, blank and repeated ones are left out
     assert.deepEqual(urls, ["http://a:17668/retrieval", "HTTPS://b/retrieval", "https://c"]);
 });
 
-test("archiver samples that are not numbers are skipped, single and binned samples are kept", () => {
+test("a gap begins at an archiver sample that is not a number, single and binned samples are kept", () => {
     const { convertArchiveData } = new ArchiverAppliance("a");
     assert.deepEqual(
         convertArchiveData({ data: [sample(1, 5), sample(2, "NaN"), sample(3, null), sample(4, [3, 0.1, 2, 4, 10]), sample(5, [null, 0, 1, 2, 3])] }),
-        [[1500, 4500, 4500, 4500], [5, 2, 4, 3]],
+        [[1500, 2500, 3500, 4500, 4500, 4500, 5500], [5, NaN, NaN, 2, 4, 3, NaN]],
     );
     assert.deepEqual(convertArchiveData({ data: [] }), [[], []]);
     assert.throws(() => convertArchiveData({ data: [sample(1, "text"), sample(2, "other")] }), /no sample is a number/);
+});
+
+test("the samples of an array PV with five elements are not taken for the statistics of time bins", () => {
+    const { convertArchiveData } = new ArchiverAppliance("a");
+    const convert = (...values) => convertArchiveData({ data: values.map((value, index) => sample(index, value)) });
+    const arrays = {
+        "the mean is outside": [101, 102, 103, 104, 105], "a negative deviation": [2, -1, 1, 3, 5], "a large deviation": [2, 9, 1, 3, 5],
+        "a broken count": [2, 1, 1, 3, 1.5], "no samples": [0, 0, 0, 0, 0], "the limits are exchanged": [2, 0, 3, 1, 5],
+    };
+    for (const [name, array] of Object.entries(arrays)) {
+        assert.throws(() => convert(array), /no sample is a number/, name);
+        // one of them is enough to know what the others are
+        assert.throws(() => convert([2, 0.5, 1, 3, 5], array), /no sample is a number/, name);
+        assert.deepEqual(convert(7, array)[1], [7, NaN], name);
+    }
+    // the mean is not exact, and one sample has no deviation
+    const mean = 0.1 + 0.2;
+    assert.deepEqual(convert([mean, 0, 0.3, 0.3, 9], [5, null, 5, 5, 1], [-2, 0.5, -3, -1, 4])[1], [0.3, 0.3, mean, 5, 5, 5, -3, -1, -2]);
 });
 
 test("an archiver request reads the reply and refuses what is not archive data", async t => {
@@ -39,9 +57,9 @@ test("an archiver request reads the reply and refuses what is not archive data",
     assert.equal(query.get("pv"), "optimized_3000(A:B)");
     assert.equal(query.get("to"), "1970-01-01T00:00:01.000Z");
 
-    // NaN is not JSON
+    // NaN is not JSON, and the value before it is not known any more
     body = `[{"meta":{"name":"PV"},"data":[{"secs":1,"nanos":0,"val":NaN},{"secs":2,"nanos":0,"val":7}]}]`;
-    assert.deepEqual(await request(), [[2000], [7]]);
+    assert.deepEqual(await request(), [[1000, 2000], [NaN, 7]]);
 
     for (const wrong of ["[]", "{}", `[{"error":"x"}]`, "<html>"]) {
         body = wrong;
@@ -120,13 +138,21 @@ const until = async isReady => {
     while (!isReady()) await new Promise(resolve => setTimeout(resolve, 2));
 };
 
-test("Oracle samples come from the float or the integer column, others are skipped", async t => {
-    const db = oracle(t);
-    db.rows = [[time, 1, 1, null, 5.5, null], [time, 1, 1, 7, null, null], [time, 1, 1, null, null, "text"], [time, 1, 1, null, NaN, null]];
-    assert.deepEqual(await db.request(), [[1000, 1000], [5.5, 7]]);
+test("Oracle samples come from the float or the integer column, a gap begins at the others", async t => {
+    const db = oracle(t), at = seconds => new Date(seconds * 1000);
+    db.rows = [[at(1), 1, 1, null, 5.5, null], [at(2), 1, 1, 7, null, null], [at(3), 1, 1, null, null, "Archive_Off"], [at(4), 1, 1, null, NaN, null], [at(5), 1, 1, 0, null, null]];
+    assert.deepEqual(await db.request(), [[1000, 2000, 3000, 4000, 5000], [5.5, 7, NaN, NaN, 0]]);
     db.columns = 9;
-    db.rows = [[2, time, null, null, 1, 3, 2, null, 5], [-1, time, null, null, null, null, null, null, 0]];
-    assert.deepEqual(await db.request(), [[1000, 1000, 1000], [1, 3, 2]]);
+    const off = seconds => [-1, at(seconds), 5, 9, null, null, null, "Disconnected", 1];
+    const bins = [[1, at(1), null, null, 1, 3, 2, null, 5], [2, at(3), null, null, 4, 6, 5, null, 5]];
+    const expected = [[1000, 1000, 1000, 2000, 3000, 3000, 3000], [1, 3, 2, NaN, 4, 6, 5]];
+    for (const rows of [[bins[0], off(2), bins[1]], [off(2), ...bins], [...bins, off(2)]]) {
+        db.rows = rows;
+        assert.deepEqual(await db.request(), expected);
+    }
+    // nothing to draw, and it must not replace the data of another archive
+    db.rows = [off(1), off(2)];
+    assert.deepEqual(await db.request(), [[], []]);
     assert.equal(db.openCursors, 0);
 });
 

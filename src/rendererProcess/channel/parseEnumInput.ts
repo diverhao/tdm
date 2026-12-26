@@ -10,6 +10,14 @@ function findEnumLabel(labels: string[], text: string): number {
     return exact !== -1 ? exact : labels.findIndex(label => label.trim() === text.trim());
 }
 
+function parseIndex(text: string, isHexadecimal: boolean): number {
+    try {
+        return parseNumberText(text, isHexadecimal);
+    } catch {
+        return -1;
+    }
+}
+
 /**
  * The index of the enum state that an operator chose.
  *
@@ -18,19 +26,20 @@ function findEnumLabel(labels: string[], text: string): number {
  * number 1 is the state "2", but the text "1" is the state "1".
  *
  * @param size number of states that can be written
+ * @param isHexadecimal the widget shows hexadecimal numbers, so the index "10" is sixteen
  * @throws when there is no such state
  */
-export function parseEnumInput(input: string | number, labels: string[], size: number): number {
+export function parseEnumInput(input: string | number, labels: string[], size: number, isHexadecimal = false): number {
     let index: number;
     if (typeof input === "number") {
         index = input;
     } else {
         // A state without a name has an empty label. Clearing an input box must not select it.
         index = input.trim() === "" ? -1 : findEnumLabel(labels, input);
-        if (index === -1) index = parseNumberText(input);
+        if (index === -1) index = parseIndex(input, isHexadecimal);
     }
     if (!Number.isInteger(index) || index < 0 || index >= size) {
-        throw new Error(`There is no enum state "${input}"`);
+        throw new Error(`the PV has no state "${input}"`);
     }
     return index;
 }

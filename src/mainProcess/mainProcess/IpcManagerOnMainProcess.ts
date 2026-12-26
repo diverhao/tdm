@@ -146,6 +146,7 @@ export class IpcManagerOnMainProcess {
                 // [info] Window 0-4 WebSocket closed: 127.0.0.1:56612, Error code: 1006 
                 Log.error(`Window ${windowId} WebSocket closed:`, `${clientAddress}, Error code:`, code, reason.toString());
                 delete this.getClients()[windowId];
+                this.releasePushButtons(windowId);
                 this.keepDisplayWithoutPage(windowId, disconnectedDisplayLifetimeMs);
             });
         });
@@ -280,9 +281,21 @@ export class IpcManagerOnMainProcess {
         this.getClients()[windowId] = client;
         this._disconnectedDisplays.remove(windowId);
         if (previousClient !== undefined && previousClient !== client) {
+            this.releasePushButtons(windowId);
             previousClient.terminate();
         }
     }
+
+    /**
+     * The connection of a page has ended. The page cannot release a push button any more that is held down there, and
+     * it does not try it later.
+     */
+    private releasePushButtons = (windowId: string) => {
+        const windowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(windowId);
+        if (windowAgent instanceof DisplayWindowAgent) {
+            windowAgent.getDisplayWindowChannelsManager().getHeldPushButtons().releaseAll();
+        }
+    };
 
     /**
      *

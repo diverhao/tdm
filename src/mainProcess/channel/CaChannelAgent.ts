@@ -1,18 +1,43 @@
+import { isDeepStrictEqual } from "util";
 import { Channel_ACCESS_RIGHTS, type Channel } from "../epics-tca";
-import type { type_dbrData } from "../../common/Epics";
+import { type type_dbrData, verifyDbrData } from "../../common/Epics";
 import type { ChannelAgentsManager, ChannelListener } from "./ChannelAgentsManager";
 import type { EpicsConnection } from "./EpicsConnection";
 import { EpicsMonitor } from "./EpicsMonitor";
+import { PropertyMonitor } from "./PropertyMonitor";
+
+/** What a window must know about a CA channel besides its samples */
+export interface CaMetadata {
+    serverAddr: string;
+    accessRight: Channel_ACCESS_RIGHTS;
+    dataType: number;
+    dataCount: number;
+    newDbrGrData: type_dbrData;
+}
+
+/** Unit, precision, limits and state names, as far as the type of the PV has them */
+const propertiesOf = ({ value, status, severity, padding, ...properties }: type_dbrData) => properties;
 
 /** Channel Access uses CTRL for metadata and TIME for monitor samples. */
 export class CaChannelAgent {
     private readonly windows = new Set<ChannelListener>();
+    /** The monitoring listeners that want to know about changed properties, scripts do not */
+    private readonly viewers = new Set<ChannelListener>();
     private readonly connection: EpicsConnection;
     private readonly monitor = new EpicsMonitor();
+    private readonly propertyMonitor: PropertyMonitor;
+    /** What the windows know, undefined while the PV is disconnected */
+    private properties?: ReturnType<typeof propertiesOf>;
+    /** goes up with each property event */
+    private propertyEvents = 0;
 
     constructor(private readonly manager: ChannelAgentsManager, private readonly name: string) {
         this.connection = manager.getConnection("ca", name.slice("ca://".length));
         this.connection.retain(this);
+        this.propertyMonitor = new PropertyMonitor(manager.getPropertyMonitorQueue(), (channel, data) => {
+            this.propertyEvents++;
+            this.updateProperties(channel, data);
+        });
     }
 
     getChannelName = () => this.name;
@@ -23,6 +48,8 @@ export class CaChannelAgent {
 
     detach(listener: ChannelListener) {
         this.monitor.unsubscribe(listener);
+        this.viewers.delete(listener);
+        if (!this.viewers.size) this.propertyMonitor.stop();
         if (!this.windows.delete(listener)) return;
         this.connection.cancelRequests(listener);
         if (this.windows.size) return;
@@ -38,6 +65,8 @@ export class CaChannelAgent {
 
     disconnected() {
         this.monitor.disconnected();
+        this.propertyMonitor.disconnected();
+        this.properties = undefined;
         for (const listener of this.windows) listener.onDisconnect();
     }
 
@@ -67,17 +96,38 @@ export class CaChannelAgent {
      *
      * @param listener the request ends when this listener is detached
      */
-    async getMeta(timeout: number, listener: ChannelListener) {
+    async getMeta(timeout: number, listener: ChannelListener): Promise<CaMetadata | undefined> {
         const channel = await this.connection.connect(this, timeout, true, listener);
         if (!channel) return undefined;
+        const { propertyEvents } = this;
         const data = await channel.get(timeout || undefined, channel.getDbrType_CTRL(), this.requestedCount(channel));
         if (!data) return undefined;
+        // An event that came after the request is newer than the reply, or another one follows.
+        if (propertyEvents === this.propertyEvents) this.updateProperties(channel, data);
+        return this.metadata(channel, { ...this.sample(channel, data), ...this.properties });
+    }
+
+    private metadata(channel: Channel, newDbrGrData: type_dbrData): CaMetadata {
         return {
             ...this.connection.getProperties(channel),
             dataType: channel.getDbrType(),
             dataCount: channel.getValueCount(),
-            newDbrGrData: this.sample(channel, data),
+            newDbrGrData,
         };
+    }
+
+    /** Tell the windows about changed properties. After a new connection each window reads them by itself. */
+    private updateProperties(channel: Channel, data: type_dbrData) {
+        const previous = this.properties;
+        this.properties = propertiesOf(data);
+        if (previous === undefined || isDeepStrictEqual(previous, this.properties)) return;
+        const present = this.monitor.getPresentSample();
+        const metadata = this.metadata(channel, { ...(verifyDbrData(present) ? present : this.sample(channel, data)), ...this.properties });
+        for (const listener of this.windows) listener.onMetadata?.(metadata);
+    }
+
+    private followProperties(channel: Channel) {
+        if (this.viewers.size && this.monitor.getPresentSample() !== undefined) this.propertyMonitor.request(channel);
     }
 
     /** @param listener the request ends when this listener is detached */
@@ -105,10 +155,15 @@ export class CaChannelAgent {
     async createMonitor(listener: ChannelListener) {
         const channel = await this.connection.connect(this, 0, false, listener);
         if (!channel || !this.windows.has(listener)) return false;
+        if (listener.onMetadata) this.viewers.add(listener);
+        // the PV may have been monitored for a script only
+        this.followProperties(channel);
         return this.monitor.subscribe(
             listener,
             () => channel.createMonitor(undefined, monitor => {
+                const isFirst = this.monitor.getPresentSample() === undefined;
                 this.monitor.publish(this.sample(channel, monitor.getChannel().getDbrData()));
+                if (isFirst) this.followProperties(channel);
             }, channel.getDbrType_TIME(), this.requestedCount(channel)),
             () => this.readSnapshot(channel),
         );

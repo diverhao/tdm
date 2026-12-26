@@ -10,13 +10,17 @@ type type_archiveData = [number[], number[]];
 /**
  * The archives store the PV name without protocol. A PVA field path is not part of the PV name.
  *
- * @returns undefined for a local or global channel, or an invalid name
+ * @returns undefined for a local or global channel, an invalid name, or a PVA field that is not archived
  */
 const getArchiveName = (mainProcess: MainProcess, channelName: string): string | undefined => {
     const [protocol, name] = mainProcess.getChannelAgentsManager().normalizeName(channelName)?.split("://") ?? [];
     switch (protocol) {
         case "ca": return name;
-        case "pva": return name.split("/")[0];
+        case "pva": {
+            const [pvName, ...fields] = name.split("/");
+            // the archives have the value of a PV, but for example not its limits or its severity
+            return ["", "value", "value.index"].includes(fields.join(".")) ? pvName : undefined;
+        }
         default: return undefined;
     }
 }

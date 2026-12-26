@@ -18,6 +18,12 @@ async function readCursor(display) {
 }
 const isPaused = async display => (await display.run(() => [...document.querySelectorAll("img")].some(image => image.src.endsWith("/play.svg"))));
 
+/** The height of the red line at a time, undefined if there is no line. */
+const readHeight = (picture, axes, box, minutes) => {
+    const line = picture.find({ x: axes.x.positionOf(minutes), y: box.y, width: 1, height: box.height }, isColor(red));
+    return line.length === 0 ? undefined : line.reduce((sum, [, y]) => sum + y, 0) / line.length;
+};
+
 /** The staircase of the samples is where the axes say. */
 async function testSteps(display) {
     const steps = [[-7, 8], [-5, NaN], [-3, 5], [-1, 3]];
@@ -38,12 +44,8 @@ async function testSteps(display) {
         const box = await plotBox(display), axes = await readAxes(display, box, { log });
         const picture = await display.picture();
         assert.equal((await readTexts(display)).some(({ text }) => text.replace("\u00a0", " ") === "Time from now (minute)"), true);
-        const heightAt = minutes => {
-            const line = picture.find({ x: axes.x.positionOf(minutes), y: box.y, width: 1, height: box.height }, isColor(red));
-            return line.length === 0 ? undefined : line.reduce((sum, [, y]) => sum + y, 0) / line.length;
-        };
         for (const [minutes, value] of [[-9.5, undefined], [-8, 2], [-6, 8], [-4, undefined], [-2, 5], [-0.5, 3]]) {
-            const at = heightAt(minutes);
+            const at = readHeight(picture, axes, box, minutes);
             if (value === undefined) assert.equal(at, undefined, `${name}, no line at ${minutes}`);
             else assertNear(at, axes.y.positionOf(value), 2, `${name}, value at ${minutes}`);
         }
@@ -52,6 +54,24 @@ async function testSteps(display) {
         const [first, ...others] = picture.find({ x: box.x, y: middle, width: box.width / 2, height: 1 }, isColor(red)).map(([x]) => x);
         assertNear((first + others.at(-1)) / 2, axes.x.positionOf(-7), 2.5, `${name}, time of a step`);
     }
+}
+
+/** The archive had no value from 6 to 3 minutes ago. */
+async function testArchive(display) {
+    await display.load([viewer(["NOWHERE"], [{ valMin: 0, valMax: 10 }])], { canvas });
+    const endTime = Date.now(), times = [-8, -6, -3].map(minutes => endTime + minutes * minute);
+    display.agent.sendFromMainProcess("new-archive-data", {
+        displayWindowId: display.agent.getId(), widgetKey: "DataViewer_1", channelName: "NOWHERE", startTime: endTime - 10 * minute, endTime, archiveData: [times, [8, NaN, 5]],
+    });
+    const box = await plotBox(display), axes = await readAxes(display, box);
+    const picture = await display.until("the archived data", async () => {
+        const picture = await display.picture();
+        return readHeight(picture, axes, box, -7) !== undefined && picture;
+    });
+    assertNear(readHeight(picture, axes, box, -7), axes.y.positionOf(8), 2, "the value before the gap");
+    assert.equal(readHeight(picture, axes, box, -4.5), undefined, "no line in the gap");
+    assertNear(readHeight(picture, axes, box, -2), axes.y.positionOf(5), 2, "the value after the gap");
+    assert.deepEqual(display.problems, []);
 }
 
 async function testDrawing(display) {
@@ -242,6 +262,7 @@ runWithElectron("Data Viewer", async () => {
     const time = Date.now() - 20 * minute;
     const display = await HiddenDisplay.open({ "ca://A": { value: 5, time }, "ca://B": { value: 80, time } });
     await testSteps(display);
+    await testArchive(display);
     await testDrawing(display);
     await testMouse(display);
     await testAxisKinds(display);

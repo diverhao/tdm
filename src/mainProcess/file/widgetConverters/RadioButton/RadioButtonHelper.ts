@@ -211,7 +211,7 @@ export class RadioButtonHelper extends BaseWidgetHelper {
         if (BobPropertyConverter.isLocalTextPv(tdl["channelNames"][0])) {
             return ActionButtonHelper.generateTextMenuTdl(tdl, defaultActionButtonTdl.style.backgroundColor, BobPropertyConverter.isBobDisabled(bobWidgetJson));
         }
-        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl);
 
         return tdl;
     };
