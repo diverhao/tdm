@@ -1,0 +1,183 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const http = require("node:http");
+const https = require("node:https");
+const { execFileSync, spawn } = require("node:child_process");
+const fs = require("node:fs");
+const { mkdtempSync, rmSync, writeFileSync } = fs;
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { serve } = require("./support/http.cjs");
+const { startTdm, until, built } = require("./support/tdm.cjs");
+const { FileReader } = built("mainProcess/file/FileReader");
+const { readRemoteText } = built("mainProcess/file/readRemoteText");
+
+const display = { Canvas: { widgetKey: "Canvas" }, Label_1: { widgetKey: "Label_1", text: "caf\u00e9" } };
+const strip = ["StripConfig 1.2", "Strip.Time.Timespan 300", "Strip.Curve.0.Name A:B", "Strip.Curve.0.Units V", ""].join("\n");
+
+function folder(t) {
+    const path = mkdtempSync(join(tmpdir(), "tdm-files-"));
+    t.after(() => rmSync(path, { recursive: true, force: true }));
+    return path;
+}
+
+/** The generated widget names are different each time. */
+const withoutKeys = tdl => JSON.parse(JSON.stringify(Object.values(tdl)).replace(/(DataViewer)_[\w-]+/g, "$1"));
+
+test("a display is the same from the disk and from a web server", async t => {
+    const path = folder(t);
+    const url = await serve(t, (request, response) => {
+        if (request.url === "/old/a.tdl") response.writeHead(302, { location: "../new/a.tdl" }).end();
+        else response.end(request.url.endsWith(".stp") ? strip : "\ufeff" + JSON.stringify(display));
+    });
+    writeFileSync(join(path, "a.tdl"), JSON.stringify(display));
+    writeFileSync(join(path, "a.stp"), strip);
+
+    assert.deepEqual((await FileReader.readTdlFile("a.tdl", undefined, path)).tdl, display);
+    // the server moved this file
+    assert.deepEqual(await FileReader.readTdlFile("a.tdl", undefined, url + "/old"), { tdl: display, fullTdlFileName: url + "/old/a.tdl" });
+
+    const local = await FileReader.readTdlFile(join(path, "a.stp"));
+    const remote = await FileReader.readTdlFile(url + "/a.stp");
+    assert.ok(Object.keys(remote.tdl).some(key => key.startsWith("DataViewer_")));
+    assert.deepEqual(withoutKeys(remote.tdl), withoutKeys(local.tdl));
+});
+
+test("files that are not a display are refused", async t => {
+    const path = folder(t);
+    for (const [ii, contents] of ["{}", "[]", "null", "5", `{"Canvas":null}`, `{"error":"not found"}`].entries()) {
+        const name = join(path, ii + ".tdl");
+        writeFileSync(name, contents);
+        assert.equal(await FileReader.readTdlFile(name), undefined, contents);
+    }
+    assert.equal(await FileReader.readTdlFile(join(path, "missing.tdl")), undefined);
+});
+
+test("errors tell the file and the reason", async t => {
+    const path = folder(t);
+    const broken = join(path, "broken.tdl");
+    writeFileSync(broken, `{"Canvas": {},}`);
+    await assert.rejects(FileReader.readTdlFile(broken), error => error.message.includes(broken) && /not a valid JSON file: .*JSON/.test(error.message));
+    assert.throws(() => FileReader.readJSONsync(join(path, "missing.json")), /ENOENT.*missing\.json/);
+
+    const url = await serve(t, (_, response) => response.writeHead(404).end(JSON.stringify(display)));
+    for (const name of ["a.tdl", "a.edl", "a.stp"]) {
+        await assert.rejects(FileReader.readTdlFile(`${url}/${name}`), new RegExp(`${name}: HTTP 404`));
+    }
+    for (const name of ["a.bob", "a.plt"]) {
+        await assert.rejects(FileReader.readTdlFile(`${url}/${name}`), /not supported at a web address/);
+    }
+    await assert.rejects(FileReader.readDb(`${url}/a.db`), /not supported at a web address/);
+});
+
+test("TDM goes on while a disk does not answer", { skip: process.platform === "win32" && "it has no named pipes" }, async t => {
+    const path = folder(t);
+    const label = `<widget type="label"><text>A</text></widget>`;
+    const read = { tdl: FileReader.readTdlFile, stp: FileReader.readTdlFile, bob: FileReader.readTdlFile, db: FileReader.readDb };
+    const contents = { tdl: JSON.stringify(display), stp: strip, bob: `<display version="2.0.0">${label}</display>`, db: 'record(ai, "A") {}' };
+    const checks = t.mock.method(fs, "existsSync");
+    for (const [type, text] of Object.entries(contents)) {
+        // reading a pipe waits until somebody writes, here it is this process: it must not wait, too
+        const pipe = join(path, "a." + type);
+        execFileSync("mkfifo", [pipe]);
+        const rescue = spawn("/bin/sh", ["-c", `sleep 10; echo > "$1"`, "sh", pipe], { stdio: "ignore", detached: true });
+        let isRead = false;
+        const result = read[type]("a." + type, undefined, path).finally(() => { isRead = true; });
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert.equal(isRead, false, type);
+        process.kill(-rescue.pid);
+        await fs.promises.writeFile(pipe, text);
+        const answer = await result;
+        assert.ok(type === "db" ? answer[0].NAME === "A" : Object.keys(answer.tdl).length === 2, type);
+    }
+    assert.deepEqual(checks.mock.calls.filter(({ arguments: [name] }) => String(name).startsWith(path)), []);
+});
+
+test("a file that is asked for again while it is being read opens in one window", async t => {
+    const tdm = await startTdm(t);
+    const file = join(tdm.folder, "a.tdl");
+    writeFileSync(file, JSON.stringify(FileReader.getBlankWhiteTdl()));
+    const { readFile } = fs.promises;
+    const waiting = [];
+    t.mock.method(fs.promises, "readFile", async (name, ...rest) => {
+        if (name === file) await new Promise(resolve => waiting.push(resolve));
+        return readFile(name, ...rest);
+    });
+    const open = () => tdm.windows.createDisplayWindows([file], "operating", false, [], undefined, "0");
+    const requests = [open(), open(), open()];
+    await until("the requests", () => waiting.length === 3);
+    // the disk may answer in any order
+    for (const answer of waiting.reverse()) answer();
+    await Promise.all(requests);
+    assert.equal(Object.values(tdm.windows.getAgents()).filter(agent => agent.getTdlFileName() === file).length, 1);
+    assert.equal(tdm.mainWindow().page.events("dialog-show-message-box").length, 0);
+});
+
+test("a display that was saved with the extension .json can be opened again", async t => {
+    const tdm = await startTdm(t);
+    writeFileSync(join(tdm.folder, "a.json"), JSON.stringify(FileReader.getBlankWhiteTdl()));
+    // the profiles are JSON, too, but not a display
+    await tdm.windows.createDisplayWindows([join(tdm.folder, "a.json"), tdm.settings], "operating", true, [], undefined, "0");
+    const fileNames = () => Object.values(tdm.windows.getAgents()).map(agent => agent.getTdlFileName());
+    await until("the display", () => fileNames().includes(join(tdm.folder, "a.json")));
+    assert.ok(!fileNames().includes(tdm.settings));
+    const messages = () => tdm.mainWindow().page.events("dialog-show-message-box");
+    await until("the message", () => messages().length === 1);
+    assert.deepEqual(messages()[0].info.humanReadableMessages, [`Failed to open file ${tdm.settings}`]);
+});
+
+test("a window tells that a database file at a web address is not supported", async t => {
+    const tdm = await startTdm(t);
+    const { page } = (await tdm.open("/a.tdl")).getBrowserWindow();
+    page.send("load-db-file-contents", { displayWindowId: page.id, widgetKey: "ChannelGraph_1", dbFileName: "http://127.0.0.1/a.db" });
+    await until("the message", () => page.events("dialog-show-message-box").length === 1);
+    assert.match(JSON.stringify(page.events("dialog-show-message-box")[0]), /not supported at a web address/);
+});
+
+test("reading from a web server ends when the server stalls or redirects for ever", { timeout: 5000 }, async t => {
+    const url = await serve(t, (request, response) => {
+        if (request.url === "/loop") response.writeHead(302, { location: "/loop" }).end();
+        else if (request.url === "/body") response.writeHead(200).write("{");
+    });
+    await assert.rejects(readRemoteText(url + "/headers", 50), /no complete answer within 0.05 s/);
+    await assert.rejects(readRemoteText(url + "/body", 50), /no complete answer within 0.05 s/);
+    await assert.rejects(readRemoteText(url + "/loop"), /too many redirects/);
+});
+
+test("a kept connection that the server has closed is replaced, an incomplete file is an error", async t => {
+    const sockets = new Set();
+    let requests = 0;
+    const url = await serve(t, (request, response) => {
+        requests++;
+        const isKept = sockets.has(request.socket);
+        sockets.add(request.socket);
+        if (!isKept) response.end("x");
+        else if (request.url === "/closed") request.socket.destroy();
+        else response.writeHead(200, { "content-length": 10 }).write("x", () => setImmediate(() => request.socket.resetAndDestroy()));
+    });
+    const read = async path => {
+        const text = await readRemoteText(url + path);
+        // the connection is free again after the end of the reply
+        await new Promise(setImmediate);
+        return text;
+    };
+    assert.equal(await read("/closed"), "x");
+    assert.equal(await read("/closed"), "x");
+    assert.equal(requests, 3);
+    await assert.rejects(read("/cut"), /cut: /);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    assert.equal(requests, 4);
+});
+
+test("self-signed certificates are accepted for the display file only", async t => {
+    const url = await serve(t, (_, response) => response.end(JSON.stringify(display)));
+    const requests = [];
+    t.mock.method(https, "get", (address, options, callback) => {
+        requests.push(options);
+        return http.get(address.href.replace("https:", "http:"), callback);
+    });
+    const before = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+    assert.deepEqual((await FileReader.readTdlFile(url.replace("http:", "https:") + "/a.tdl")).tdl, display);
+    assert.deepEqual(requests.map(options => options.rejectUnauthorized), [false]);
+    assert.equal(process.env.NODE_TLS_REJECT_UNAUTHORIZED, before);
+});

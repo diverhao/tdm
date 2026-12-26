@@ -1,40 +1,25 @@
 import { XYPlot } from "./XYPlot";
 import * as React from "react";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import type { type_IaValue } from "../../../common/Epics";
 import { generateRgbaColor } from "../../../common/GlobalMethods";
 import { g_widgets1, getBasePath, getMouseEventClientX, getMouseEventClientY } from "../../global/GlobalVariables";
-import { Log } from "../../../common/Log";
+import { XYPlotPlotLegend } from "./XYPlotPlotLegend";
 import { XYPlotPlotSettings } from "./XYPlotPlotSettings";
 import { XYPlotPlotWebGl } from "./XYPlotPlotWebGl";
-import { Scale } from "../../helperWidgets/SharedElements/Scale";
-import { type_XYPlot_yAxis, type_XYPlot_ticksInfo, type_XYPlot_xAxis, defaultXYPlotTicksInfo, defaultXYPlotYAxis } from "../../../common/types/type_widget_tdl";
-import { calcTickPositions, calcTicks, mapPointToXy, mapXYsToPointsWebGl } from "../../global/PlotHelpers";
+import { GridLines } from "../../helperWidgets/SharedElements/GridLines";
+import { fixedLabelSpace, Scale } from "../../helperWidgets/SharedElements/Scale";
+import { type_XYPlot_yAxis as type_yAxis, type_XYPlot_xAxis as type_xAxis, defaultXYPlotYAxis } from "../../../common/types/type_widget_tdl";
+import { calcLog10Limits, calcTickPositions, calcTicks, mapPointToXy, mapXYsToPointsWebGl, mapXYsToSegmentsWebGl, minMaxOnScale, undoRotation } from "../../global/PlotHelpers";
 
-// re-export for consumers that import from here
-export type type_yAxis = type_XYPlot_yAxis;
-export type type_ticksInfo = type_XYPlot_ticksInfo;
-export type type_xAxis = type_XYPlot_xAxis;
-
-
-const presetColors: string[] = [
-    "rgba(0, 0, 0, 1)",
-    "rgba(255, 0, 0, 1)",
-    "rgba(0, 0, 255, 1)",
-    "rgba(0, 128, 0, 1)",
-    "rgba(128, 128, 0, 1)",
-    "rgba(0, 128, 128, 1)",
-    "rgba(128, 0, 128, 1)",
-    "rgba(255, 128, 0, 1)",
-];
-
+// the colors of new traces repeat after this number
+const numTraceColors = 8;
 const yAxisLabelWidth = 30;
 const yAxisTickWidth = 30;
 const xAxisLabelHeight = 30;
 const xAxisTickHeight = 30;
-const toolbarHeight = 0;
 
 /**
- * 
  * -------------------------------------------------------------------------
  * |    |   |                                                              |
  * | E  | E |                                                              |
@@ -67,12 +52,17 @@ export class XYPlotPlot {
 
     // helper classes for extracted rendering / UI
     _settings: XYPlotPlotSettings;
+    _legend: XYPlotPlotLegend;
     _webgl: XYPlotPlotWebGl;
 
-    setCursorValue = (input: any) => { };
-    forceUpdate = (input: any) => { };
+    // where the mouse is in the window, undefined outside of the plot
+    private _cursorPoint: { clientX: number, clientY: number } | undefined = undefined;
 
-    // trace region dimensions, determined by above numbers
+    // state setters of the mounted elements
+    forceUpdateCursorValue: (value: {}) => void = () => { };
+    forceUpdate: (value: {}) => void = () => { };
+
+    // size of the plot region: what the ticks and labels leave of the widget
     _plotWidth: number = 0;
     _plotHeight: number = 0;
 
@@ -80,7 +70,6 @@ export class XYPlotPlot {
     xAxis: type_xAxis = {
         label: "x label",
         autoScale: false, // always false
-        // time since epoch, ms
         valMin: 0,
         valMax: 100,
         showGrid: true,
@@ -92,13 +81,19 @@ export class XYPlotPlot {
 
     selectedTraceIndex: number = 0;
 
+    // positions in the channel list that have got a waveform since the operating mode began,
+    // 2n is the x and 2n + 1 is the y channel of trace n
+    private readonly _channelsWithData: Set<number> = new Set();
+
+    // 0, 1, 2, ..., as long as the longest waveform that is drawn against its index
+    private readonly _indices: number[] = [];
+
     constructor(mainWidget: XYPlot) {
         this._mainWidget = mainWidget;
 
-        this.initRuntimeData();
-
         // initialize helper classes
         this._settings = new XYPlotPlotSettings(this);
+        this._legend = new XYPlotPlotLegend(this);
         this._webgl = new XYPlotPlotWebGl(this);
     }
 
@@ -107,9 +102,16 @@ export class XYPlotPlot {
     _Element = () => {
 
         this.updatePlotWidthHeight();
+        if (!g_widgets1.isEditing()) {
+            this.updateTicksInfoOfOldSize();
+        }
 
         const [, forceUpdate] = React.useState({});
         this.forceUpdate = forceUpdate;
+
+        if (!this.hasFrame()) {
+            return <this._ElementPlot></this._ElementPlot>;
+        }
 
         return (
             <div
@@ -200,12 +202,6 @@ export class XYPlotPlot {
             );
         }
 
-        const allText = this.getMainWidget().getAllText();
-        const showFrame = allText["showFramee"];
-        if (showFrame === false) {
-            return null
-        }
-
         const color = this.calcSelectedTraceColor();
 
         const yAxis = this.getSelectedYAxis();
@@ -238,7 +234,8 @@ export class XYPlotPlot {
 
     _ElementYTicks = () => {
 
-        if (g_widgets1.isEditing()) {
+        const yAxis = this.getSelectedYAxis();
+        if (g_widgets1.isEditing() || yAxis === undefined) {
             return (
                 <div
                     style={{
@@ -256,23 +253,7 @@ export class XYPlotPlot {
 
         const color = this.calcSelectedTraceColor();
 
-        const yAxis = this.getSelectedYAxis();
-        if (yAxis === undefined) {
-            return null;
-        }
-
-        const { xValMin,
-            xValMax,
-            yValMin,
-            yValMax,
-            xLength,
-            yLength,
-            numXgrid,
-            numYgrid,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions } = yAxis["ticksInfo"];
+        const { scale, yValMin, yValMax, numYgrid } = yAxis["ticksInfo"];
 
         return (
             <div
@@ -292,9 +273,12 @@ export class XYPlotPlot {
                     position={"left"}
                     show={true}
                     length={this.getPlotHeight()}
-                    scale={"Linear"}
+                    scale={scale}
                     color={color}
+                    fontSize={this.getMainWidget().getAllStyle().fontSize}
+                    labelSpace={fixedLabelSpace}
                     compact={false}
+                    fillDecade={true}
                     showTicks={false}
                     showLabels={true}
                     showAxis={false}
@@ -306,7 +290,8 @@ export class XYPlotPlot {
 
     _ElementXTicks = () => {
 
-        if (g_widgets1.isEditing()) {
+        const yAxis = this.getSelectedYAxis();
+        if (g_widgets1.isEditing() || yAxis === undefined) {
             return (
                 <div
                     style={{
@@ -322,23 +307,7 @@ export class XYPlotPlot {
             );
         }
 
-        const yAxis = this.getSelectedYAxis();
-        if (yAxis === undefined) {
-            return null
-        }
-
-        const { xValMin,
-            xValMax,
-            yValMin,
-            yValMax,
-            xLength,
-            yLength,
-            numXgrid,
-            numYgrid,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions } = yAxis["ticksInfo"];
+        const { xValMin, xValMax, numXgrid } = yAxis["ticksInfo"];
 
         const color = this.calcSelectedTraceColor();
 
@@ -363,6 +332,8 @@ export class XYPlotPlot {
                     length={this.getPlotWidth()}
                     scale={"Linear"}
                     color={color}
+                    fontSize={this.getMainWidget().getAllStyle().fontSize}
+                    labelSpace={fixedLabelSpace}
                     compact={false}
                     showTicks={false}
                     showLabels={true}
@@ -434,300 +405,40 @@ export class XYPlotPlot {
                     outline: "1px solid black",
                     position: "relative",
                 }}
-                onMouseEnter={() => {
-                    if (!g_widgets1.isEditing()) {
-                        window.addEventListener("mousemove", this.updateCursorValue);
-                    }
-                }}
+                onMouseMove={this.updateCursorValue}
                 onMouseLeave={() => {
-                    this.setCursorValue("");
-                    window.removeEventListener("mousemove", this.updateCursorValue);
+                    this._cursorPoint = undefined;
+                    this.forceUpdateCursorValue({});
                 }}
             >
                 {/* tick lines first */}
                 <this._ElementXYGridLines></this._ElementXYGridLines>
                 {/* data */}
-                <this._ElementLines></this._ElementLines>
+                <this._webgl._ElementLinesWebGl></this._webgl._ElementLinesWebGl>
                 {/* legend */}
-                <this._ElementLegends></this._ElementLegends>
+                <this._legend._Element></this._legend._Element>
             </div>
         );
     };
 
     _ElementXYGridLines = () => {
-
-
         const yAxis = this.getSelectedYAxis();
         if (yAxis === undefined) {
-            return null
-        }
-
-        const xAxis = this.xAxis;
-
-        const { xValMin,
-            xValMax,
-            yValMin,
-            yValMax,
-            xLength,
-            yLength,
-            numXgrid,
-            numYgrid,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions } = yAxis["ticksInfo"];
-        const height = this.getPlotHeight();
-        const width = this.getPlotWidth();
-
-        return (
-            <svg
-                width={`${this.getPlotWidth()}`}
-                height={`${this.getPlotHeight()}`}
-                x="0"
-                y="0"
-                style={{
-                    position: "absolute",
-                }}
-            >
-                {xTickPositions.map((tickPosition: number, index: number) => {
-
-                    if (xAxis["showGrid"] === false) {
-                        return null;
-                    }
-
-                    return (
-                        <polyline
-                            key={`x-${tickPosition}-${index}`}
-                            points={`${tickPosition} 0 ${tickPosition} ${height}`}
-                            strokeWidth="1"
-                            stroke="rgb(190,190,190)"
-                            strokeDasharray={"5, 5"}
-                            fill="none"
-                        ></polyline>
-                    );
-                })}
-                {yTickPositions.map((tickPosition: number, index: number) => {
-                    if (yAxis["showGrid"] === false) {
-                        return null;
-                    }
-                    return (
-                        <polyline
-                            key={`y-${tickPosition}-${index}`}
-                            points={`0 ${tickPosition} ${width} ${tickPosition}`}
-                            strokeWidth="1"
-                            stroke="rgb(190,190,190)"
-                            strokeDasharray={"5, 5"}
-                            fill="none"
-                        ></polyline>
-                    );
-                })}
-            </svg>
-        );
-    };
-
-    _ElementLines = () => {
-        return (
-            <this._webgl._ElementLinesWebGl></this._webgl._ElementLinesWebGl>
-        )
-    }
-
-    // -------------- legend and control elements --------------
-
-    _ElementLegends = () => {
-        const showLegend = this.getMainWidget().getText()["showLegend"];
-        if (showLegend === false) {
             return null;
         }
 
+        const { xTickPositions, yTickPositions } = yAxis["ticksInfo"];
         return (
-            <div
-                style={{
-                    position: "absolute",
-                    display: "inline-flex",
-                    justifyContent: "center",
-                    alignItems: "center",
-                    flexDirection: "column",
-                    top: 5,
-                    right: 5,
-                    padding: 3,
-                    border: "1px solid black",
-                }}
-            >
-                {this.yAxes.map((yAxis: type_yAxis, yIndex: number) => {
-                    return (
-                        <div
-                            key={`yAxis-${yAxis["label"]}-${yIndex}`}
-                            style={{
-                                padding: 0,
-                                margin: 0,
-                                display: "inline-flex",
-                                flexDirection: "row",
-                                width: "100%",
-                                position: "relative",
-                                justifyContent: "flex-start",
-                                alignItems: "center",
-                            }}
-                            onMouseDown={() => {
-                                if (g_widgets1.isEditing()) {
-                                    return;
-                                }
-                                this.selectedTraceIndex = yIndex;
-                                this.forceUpdate({});
-                            }}
-                        >
-                            <svg
-                                width={`40`}
-                                height={this.getMainWidget().getStyle()["fontSize"] + 2}
-                            >
-                                <this._ElementLegendLine svgWidth={40} svgHeight={14} yIndex={yIndex}></this._ElementLegendLine>
-                                <this._ElementLegendPoint svgWidth={40} svgHeight={14} yIndex={yIndex}></this._ElementLegendPoint>
-                            </svg>
-                            &nbsp;
-                            <div
-                                style={{
-                                    opacity: this.selectedTraceIndex === yIndex ? 1 : 0.25,
-                                }}
-                            >
-                                {this.getMainWidget().expandText(yAxis.label)}
-                            </div>
-                        </div>
-                    );
-                })}{" "}
-            </div>
+            <GridLines
+                width={this.getPlotWidth()}
+                height={this.getPlotHeight()}
+                xPositions={this.xAxis["showGrid"] === false ? [] : xTickPositions}
+                yPositions={yAxis["showGrid"] === false ? [] : yTickPositions}
+            />
         );
     };
 
-    _ElementLegendLine = ({ yIndex, svgWidth, svgHeight }: any) => {
-
-        const yAxis = this.yAxes[yIndex];
-        const color = yAxis["lineColor"];
-        const lineStyle = yAxis["lineStyle"];
-        const lineWidth = yAxis["lineWidth"];
-        const dashLength = Math.round(svgWidth * 0.2);
-        let strokeDasharray = ""; // solid
-
-        if (lineStyle === "none") {
-            return null;
-        } else if (lineStyle === "dashed") {
-            strokeDasharray = `${dashLength},${dashLength}`;
-        } else if (lineStyle === "dotted") {
-            strokeDasharray = `${lineWidth},${lineWidth}`;
-        } else if (lineStyle === "dash-dot") {
-            strokeDasharray = `${dashLength},${lineWidth},${lineWidth},${lineWidth}`;
-        } else if (lineStyle === "dash-dot-dot") {
-            strokeDasharray = `${dashLength},${lineWidth},${lineWidth},${lineWidth},${lineWidth},${lineWidth}`;
-        }
-
-        return (
-            <line
-                x1="0"
-                y1={svgHeight / 2 + (0 * lineWidth) / 2}
-                x2={svgWidth}
-                y2={svgHeight / 2 + (0 * lineWidth) / 2}
-                strokeWidth={lineWidth}
-                stroke={color}
-                strokeDasharray={strokeDasharray}
-            ></line>
-        );
-    };
-
-    _ElementLegendPoint = ({ yIndex, svgWidth, svgHeight }: any) => {
-        const yAxis = this.yAxes[yIndex];
-        const color = yAxis["lineColor"];
-        const pointType = yAxis["pointType"];
-        const pointSize = yAxis["pointSize"];
-
-        if (pointType === "none") {
-            return null;
-        } else if (pointType === "circle") {
-            const cx = svgWidth / 2;
-            const cy = svgHeight / 2;
-            const r = pointSize / 2;
-            return (
-                <>
-                    <circle cx={cx} cy={cy} r={r} fill={color}></circle>
-                </>
-            );
-        } else if (pointType === "square") {
-            const width = pointSize;
-            const height = width;
-            const x = svgWidth / 2 - width / 2;
-            const y = svgHeight / 2 - height / 2;
-            return (
-                <>
-                    <rect x={x} y={y} width={width} height={height} fill={color}></rect>
-                </>
-            );
-        } else if (pointType === "diamond") {
-            const width = pointSize;
-            const height = width;
-            const x = svgWidth / 2 - width / 2;
-            const y = svgHeight / 2 - height / 2;
-            const cx = svgWidth / 2;
-            const cy = svgHeight / 2;
-            return (
-                <>
-                    <rect transform={`rotate(45 ${cx} ${cy})`} x={x} y={y} width={width} height={height} fill={color}></rect>
-                </>
-            );
-        } else if (pointType === "x") {
-            const pointXY: number[] = [svgWidth / 2, svgHeight / 2];
-            // const pointSize = this.yAxes[this.getYIndex(index)]["pointSize"];
-            const point1X = pointXY[0] - pointSize / 2;
-            const point1Y = pointXY[1] - pointSize / 2;
-            const point2X = pointXY[0] + pointSize / 2;
-            const point2Y = pointXY[1] + pointSize / 2;
-            const point3X = pointXY[0] + pointSize / 2;
-            const point3Y = pointXY[1] - pointSize / 2;
-            const point4X = pointXY[0] - pointSize / 2;
-            const point4Y = pointXY[1] + pointSize / 2;
-            const pointsA = `${point1X},${point1Y} ${point2X},${point2Y}`;
-            const pointsB = `${point3X},${point3Y} ${point4X},${point4Y}`;
-
-            return (
-                <>
-                    <polyline points={pointsA} strokeWidth={2} stroke={color} fill="none"></polyline>
-                    <polyline points={pointsB} strokeWidth={2} stroke={color} fill="none"></polyline>
-                </>
-            );
-        } else if (pointType === "triangle") {
-            const pointXY: number[] = [svgWidth / 2, svgHeight / 2];
-            const point1X = pointXY[0];
-            const point1Y = pointXY[1] - pointSize / 1.717;
-            const point2X = pointXY[0] + pointSize / 2;
-            const point2Y = pointXY[1] + pointSize / 1.717 / 2;
-            const point3X = pointXY[0] - pointSize / 2;
-            const point3Y = pointXY[1] + pointSize / 1.717 / 2;
-            const points = `${point1X},${point1Y} ${point2X},${point2Y} ${point3X},${point3Y}`;
-            return <polyline points={points} fill={color}></polyline>;
-        } else if (pointType === "asterisk") {
-            const pointXY: number[] = [svgWidth / 2, svgHeight / 2];
-            const point1X = pointXY[0] - ((pointSize / 2) * 1.717) / 2;
-            const point1Y = pointXY[1] - ((pointSize / 2) * 1) / 2;
-            const point2X = pointXY[0] + ((pointSize / 2) * 1.717) / 2;
-            const point2Y = pointXY[1] + ((pointSize / 2) * 1) / 2;
-            const point3X = pointXY[0] + ((pointSize / 2) * 1.717) / 2;
-            const point3Y = pointXY[1] - ((pointSize / 2) * 1) / 2;
-            const point4X = pointXY[0] - ((pointSize / 2) * 1.717) / 2;
-            const point4Y = pointXY[1] + ((pointSize / 2) * 1) / 2;
-            const point5X = pointXY[0];
-            const point5Y = pointXY[1] + pointSize / 2;
-            const point6X = pointXY[0];
-            const point6Y = pointXY[1] - pointSize / 2;
-            const pointsA = `${point1X},${point1Y} ${point2X},${point2Y}`;
-            const pointsB = `${point3X},${point3Y} ${point4X},${point4Y}`;
-            const pointsC = `${point5X},${point5Y} ${point6X},${point6Y}`;
-
-            return (
-                <>
-                    <polyline points={pointsA} strokeWidth={2} stroke={color} fill="none"></polyline>
-                    <polyline points={pointsB} strokeWidth={2} stroke={color} fill="none"></polyline>
-                    <polyline points={pointsC} strokeWidth={2} stroke={color} fill="none"></polyline>
-                </>
-            );
-        }
-        return null;
-    };
+    // -------------- control elements --------------
 
     _ElementControls = () => {
 
@@ -748,9 +459,18 @@ export class XYPlotPlot {
             );
         }
 
-        const copyElementRef = React.useRef<HTMLDivElement>(null);
-        const settingsElementRef = React.useRef<HTMLDivElement>(null);
-        const showLegendRef = React.useRef<HTMLDivElement>(null);
+        const mainWidget = this.getMainWidget();
+        const fontSize = mainWidget.getAllStyle()["fontSize"];
+        const buttonStyle: React.CSSProperties = {
+            borderRadius: 2,
+            padding: 3,
+            display: "inline-flex",
+            justifyContent: "center",
+            height: "100%",
+            alignItems: "center",
+            opacity: 0.25,
+        };
+
         return (
             <div
                 style={{
@@ -762,140 +482,102 @@ export class XYPlotPlot {
                     overflow: "visible",
                 }}
             >
-                <div
-                    ref={copyElementRef}
-                    style={{
-                        marginLeft: 5,
-                        borderRadius: 2,
-                        padding: 3,
-                        display: "inline-flex",
-                        justifyContent: "center",
-                        height: "100%",
-                        alignItems: "center",
-                        opacity: 0.5,
-                    }}
-                    onMouseEnter={() => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
-                        if (copyElementRef.current !== null) {
-                            copyElementRef.current.style["cursor"] = "pointer";
-                            copyElementRef.current.style["opacity"] = "1";
-                        }
-                    }}
-                    onMouseLeave={() => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
-
-                        if (copyElementRef.current !== null) {
-                            copyElementRef.current.style["opacity"] = "0.25";
-                            copyElementRef.current.style["cursor"] = "default";
-                        }
-                    }}
+                {/* copy the data */}
+                <this._ElementControlButton
+                    icon="copy-symbol.svg"
+                    iconSize={{ height: (fontSize * 3) / 4 }}
+                    style={{ ...buttonStyle, marginLeft: 5, opacity: 0.5 }}
                     onMouseDown={() => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
-                        void g_widgets1.getChannelsManager().copyWidgetChannelValues(this.getMainWidget().getWidgetKey());
+                        void g_widgets1.getChannelsManager().copyWidgetChannelValues(mainWidget.getWidgetKey());
                     }}
-                >
-                    <img
-                        src={`${getBasePath()}/webpack/resources/webpages/copy-symbol.svg`}
-                        height={(this.getMainWidget().getAllStyle()["fontSize"] * 3) / 4}
-                    ></img>
-                </div>
-                <div
-                    ref={settingsElementRef}
-                    style={{
-                        borderRadius: 2,
-                        padding: 3,
-                        display: "inline-flex",
-                        justifyContent: "center",
-                        height: "100%",
-                        alignItems: "center",
-                        opacity: 0.25,
-                    }}
-                    onMouseEnter={() => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
-
-                        if (settingsElementRef.current !== null) {
-                            settingsElementRef.current.style["cursor"] = "pointer";
-                            settingsElementRef.current.style["opacity"] = "1";
-                        }
-                    }}
-                    onMouseLeave={() => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
-
-                        if (settingsElementRef.current !== null) {
-                            settingsElementRef.current.style["opacity"] = "0.25";
-                            settingsElementRef.current.style["cursor"] = "default";
-                        }
-                    }}
+                />
+                {/* settings page */}
+                <this._ElementControlButton
+                    icon="settings.svg"
+                    iconSize={{ height: fontSize }}
+                    style={buttonStyle}
                     onClick={() => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
-                        this.getMainWidget().showSettings = true;
-                        g_widgets1.addToForceUpdateWidgets(this.getMainWidget().getWidgetKey());
+                        this.getSettings().createComponents();
+                        mainWidget.showSettings = true;
+                        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
                         g_widgets1.addToForceUpdateWidgets("GroupSelection2");
 
                         g_flushWidgets();
                     }}
-                >
-                    <img
-                        src={`${getBasePath()}/webpack/resources/webpages/settings.svg`}
-                        height={this.getMainWidget().getAllStyle()["fontSize"]}
-                    ></img>
-                </div>
-                <div
-                    ref={showLegendRef}
-                    onMouseEnter={() => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
-                        if (showLegendRef.current !== null) {
-                            showLegendRef.current.style["cursor"] = "pointer";
-                            showLegendRef.current.style["opacity"] = "1";
-                        }
-                        this.forceUpdate({});
-                    }}
-                    onMouseLeave={() => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
-                        if (showLegendRef.current !== null) {
-                            showLegendRef.current.style["cursor"] = "default";
-                            showLegendRef.current.style["opacity"] = "0.25";
-                        }
-                        this.forceUpdate({});
-                    }}
+                />
+                {/* show or hide the legend */}
+                <this._ElementControlButton
+                    icon="legend-symbol.svg"
+                    iconSize={{ width: fontSize }}
+                    style={{ opacity: 0.25 }}
                     onMouseDown={() => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
-                        this.getMainWidget().getText()["showLegend"] = !this.getMainWidget().getText()["showLegend"];
+                        mainWidget.getText()["showLegend"] = !mainWidget.getText()["showLegend"];
                         this.forceUpdate({});
                     }}
-                    style={{
-                        opacity: 0.25,
-                    }}
-                >
-                    <img
-                        src={`${getBasePath()}/webpack/resources/webpages/legend-symbol.svg`}
-                        width={this.getMainWidget().getAllStyle()["fontSize"]}
-                    ></img>
-                </div>
+                />
             </div>
         );
     };
 
+    _ElementControlButton = ({ icon, iconSize, style, onMouseDown, onClick }: {
+        icon: string;
+        iconSize: { width?: number; height?: number };
+        style: React.CSSProperties;
+        onMouseDown?: () => void;
+        onClick?: () => void;
+    }) => {
+        const elementRef = React.useRef<HTMLDivElement>(null);
+        const setAppearance = (cursor: string, opacity: string) => {
+            if (elementRef.current !== null) {
+                elementRef.current.style["cursor"] = cursor;
+                elementRef.current.style["opacity"] = opacity;
+            }
+        };
+        const unlessEditing = (action: (() => void) | undefined) => () => {
+            if (!g_widgets1.isEditing()) {
+                action?.();
+            }
+        };
+
+        return (
+            <div
+                ref={elementRef}
+                style={style}
+                onMouseEnter={unlessEditing(() => setAppearance("pointer", "1"))}
+                onMouseLeave={unlessEditing(() => setAppearance("default", "0.25"))}
+                onMouseDown={(event) => {
+                    if (event.button === 0) {
+                        unlessEditing(onMouseDown)();
+                    }
+                }}
+                onClick={unlessEditing(onClick)}
+            >
+                <img
+                    src={`${getBasePath()}/webpack/resources/webpages/${icon}`}
+                    {...iconSize}
+                ></img>
+            </div>
+        );
+    };
+
+    /** The values under the mouse. They change also without the mouse, when another trace is selected or new data arrives. */
     _ElementCursorPosition = () => {
-        if (g_widgets1.isEditing()) {
+        const [, forceUpdate] = React.useState({});
+        this.forceUpdateCursorValue = forceUpdate;
+
+        React.useEffect(() => {
+            // the wheel scrolls the page below a mouse that does not move
+            const handleScroll = () => {
+                if (this._cursorPoint !== undefined) {
+                    forceUpdate({});
+                }
+            };
+            window.addEventListener("scroll", handleScroll);
+            return () => window.removeEventListener("scroll", handleScroll);
+        }, []);
+
+        const yAxis = this.getSelectedYAxis();
+        if (g_widgets1.isEditing() || yAxis === undefined) {
             return (
                 <div
                     style={{
@@ -910,14 +592,6 @@ export class XYPlotPlot {
             )
         }
 
-        const yAxis = this.getSelectedYAxis();
-
-        if (yAxis === undefined) {
-            return null;
-        }
-
-        const [cursorValue, setCursorValue] = React.useState(" ");
-        this.setCursorValue = setCursorValue;
         const color = yAxis["lineColor"];
         return (
             <div
@@ -929,60 +603,67 @@ export class XYPlotPlot {
                     color: color,
                 }}
             >
-                {cursorValue}
+                {this.calcCursorValue()}
             </div>
         );
     };
 
-    // ------------------- helper functions --------------
+    // ------------------- coordinates and ranges --------------
 
+    /** The points of a trace, for its markers. */
     mapXYsToPointsWebGl = (index: number): Float32Array => {
+        const { yData, ticksInfo } = this.yAxes[index];
+        const { scale, xValMin, xValMax, yValMin, yValMax } = ticksInfo;
+        return mapXYsToPointsWebGl(this.getXData(index), yData, xValMin, xValMax, yValMin, yValMax, scale);
+    };
 
-        const yAxis = this.getMainWidget().getYAxes()[index];
-        if (yAxis === undefined) {
-            return new Float32Array(0);
-        }
-
-        // x and y data are odd and even indices
-        let xData = yAxis["xData"];
-        let yData = yAxis["yData"];
-
-        // patch xData
-        if (xData.length === 0) {
-            xData = [...Array(yData.length).keys()];
-        }
-        const ticksInfo = yAxis["ticksInfo"];
-        let { xValMax, xValMin, yValMax, yValMin } = ticksInfo;
-        return mapXYsToPointsWebGl(xData, yData, xValMin, xValMax, yValMin, yValMax);
+    /** The line segments between the points of a trace. */
+    mapXYsToSegmentsWebGl = (index: number): Float32Array => {
+        const { yData, ticksInfo } = this.yAxes[index];
+        const { scale, xValMin, xValMax, yValMin, yValMax } = ticksInfo;
+        return mapXYsToSegmentsWebGl(this.getXData(index), yData, xValMin, xValMax, yValMin, yValMax, undefined, undefined, scale);
     };
 
     /**
-     * Recalculate the plot region dimensions and tick layout info.
+     * The x values of a trace. The y values are drawn against their index as long as there is no x data,
+     * and also when the x channel has one value for a whole y waveform.
+     */
+    private getXData = (index: number): number[] => {
+        const { xData, yData } = this.yAxes[index];
+        if (this._channelsWithData.has(2 * index) && !(xData.length === 1 && yData.length > 1)) {
+            return xData;
+        }
+        for (let ii = this._indices.length; ii < yData.length; ii++) {
+            this._indices.push(ii);
+        }
+        return this._indices;
+    };
+
+    /**
+     * Recalculate the ranges and ticks of one trace and store them in its `ticksInfo`, so that the grid lines,
+     * the labels, the WebGL canvas and the cursor position all use the same coordinates.
      *
-     * Called once per render. Computes `plotWidth` / `plotHeight` from the
-     * widget size and frame margins, then derives x/y tick values and pixel
-     * positions (stored in `this.ticksInfo`) so that tick lines, labels, and
-     * the WebGL canvas all share a consistent coordinate mapping.
+     * Called for new data and for new settings.
      */
     updateTicksInfo = (index: number) => {
-
         this.updatePlotWidthHeight();
 
-        const scale = "Linear";
         const yAxis = this.yAxes[index];
 
         if (yAxis === undefined) {
             return;
         }
+        // the x axis is always linear
+        const scale = yAxis.displayScale;
 
         const { xValMin, xValMax, yValMin, yValMax } = this.calcXyValMinMax(index);
         const xLength = this.getPlotWidth();
         const yLength = this.getPlotHeight();
         const numXgrid = this.xAxis["numGrids"];
         const numYgrid = yAxis["numGrids"];
-        const xTickValues = calcTicks(xValMin, xValMax, numXgrid + 1, { scale: scale });
-        const xTickPositions = calcTickPositions(xTickValues, xValMin, xValMax, xLength, { scale: scale }, "vertical");
-        const yTickValues = calcTicks(yValMin, yValMax, numYgrid + 1, { scale: scale });
+        const xTickValues = calcTicks(xValMin, xValMax, numXgrid + 1, { scale: "Linear" });
+        const xTickPositions = calcTickPositions(xTickValues, xValMin, xValMax, xLength, { scale: "Linear" }, "horizontal");
+        const yTickValues = calcTicks(yValMin, yValMax, numYgrid + 1, { scale: scale, fillDecade: true });
         const yTickPositions = calcTickPositions(yTickValues, yValMin, yValMax, yLength, { scale: scale }, "vertical");
         yAxis["ticksInfo"] = {
             scale,
@@ -1001,120 +682,105 @@ export class XYPlotPlot {
         };
     }
 
+    /** The ticks have positions in pixels. While operating, the rules of an Embedded Display can change the size of its content. */
+    private updateTicksInfoOfOldSize = () => {
+        this.yAxes.forEach(({ ticksInfo }, index) => {
+            if (ticksInfo.xLength !== this.getPlotWidth() || ticksInfo.yLength !== this.getPlotHeight()) {
+                this.updateTicksInfo(index);
+            }
+        });
+    };
+
+    /** Whether the axes and the controls are shown. Without them the plot fills the widget. */
+    private hasFrame = (): boolean => {
+        const mainWidget = this.getMainWidget();
+        return { ...mainWidget.getText(), ...mainWidget.getRulesText() }["showFrame"] === true;
+    }
+
     updatePlotWidthHeight = () => {
-        const allText = this.getMainWidget().getAllText();
-        const allStyle = this.getMainWidget().getAllStyle();
-        const width = allStyle["width"];
-        const height = allStyle["height"];
-        const showFrame = allText["showFrame"];
-        if (showFrame === true) {
-            this.setPlotWidth(width - yAxisLabelWidth - yAxisTickWidth);
-            this.setPlotHeight(height - xAxisLabelHeight - xAxisTickHeight - toolbarHeight);
+        // getAllStyle() is empty until the widget is drawn, but its first data can arrive before that
+        const mainWidget = this.getMainWidget();
+        const { width, height } = { ...mainWidget.getStyle(), ...mainWidget.getRulesStyle() };
+        if (this.hasFrame()) {
+            // a small widget has no space for the plot
+            this.setPlotWidth(Math.max(width - yAxisLabelWidth - yAxisTickWidth, 0));
+            this.setPlotHeight(Math.max(height - xAxisLabelHeight - xAxisTickHeight, 0));
         } else {
             this.setPlotWidth(width);
             this.setPlotHeight(height);
         }
     }
 
-    calcXyValMinMax = (index: number) => {
-
-        const yAxis = this.getMainWidget().getYAxes()[index];
-        if (yAxis === undefined) {
-            return {
-                xValMin: 0,
-                xValMax: 100,
-                yValMin: 0,
-                yValMax: 100,
-            }
-        }
-        const xData = yAxis["xData"];
-        const yData = yAxis["yData"];
-
-        if (yData.length === 0) {
-            return {
-                xValMin: 0,
-                xValMax: 100,
-                yValMin: 0,
-                yValMax: 100,
-            }
-        }
-
-        // x
-        let xValMin = this.xAxis["valMin"];
-        let xValMax = this.xAxis["valMax"];
-
-        // y
-        let yValMin = yAxis["valMin"];
-        let yValMax = yAxis["valMax"];
-        if (yAxis["autoScale"]) {
-            yValMin = Math.min(...yData);
-            yValMax = Math.max(...yData);
-        }
-
-        return (
-            {
-                xValMin: xValMin,
-                xValMax: xValMax,
-                yValMin: yValMin,
-                yValMax: yValMax,
-            }
-        )
+    /** The ranges of the x and y axis for one trace. */
+    private calcXyValMinMax = (index: number) => {
+        const yAxis = this.yAxes[index];
+        const [xValMin, xValMax] = this.widenEmptyRange(this.xAxis.valMin, this.xAxis.valMax);
+        // as long as there is no number in the data, use the range in the settings
+        const autoRange = yAxis.autoScale ? minMaxOnScale(yAxis.yData, yAxis.displayScale) : undefined;
+        const yRange = this.widenEmptyRange(...(autoRange ?? [yAxis.valMin, yAxis.valMax]));
+        const [yValMin, yValMax] = yAxis.displayScale === "Log10" ? calcLog10Limits(...yRange) : yRange;
+        return { xValMin, xValMax, yValMin, yValMax };
     }
 
+    /** A constant waveform has no range, but nothing can be drawn on an axis without one. */
+    private widenEmptyRange = (valMin: number, valMax: number): [number, number] => {
+        if (valMin !== valMax) {
+            return [valMin, valMax];
+        }
+        const margin = Math.abs(valMin) * 0.05 || 1;
+        return [valMin - margin, valMax + margin];
+    }
+
+    updateCursorValue = (event: React.MouseEvent) => {
+        this._cursorPoint = { clientX: event.clientX, clientY: event.clientY };
+        this.forceUpdateCursorValue({});
+    };
+
+    calcCursorValue = (): string => {
+        const yAxis = this.getSelectedYAxis();
+        if (yAxis === undefined || this._cursorPoint === undefined) {
+            return "";
+        }
+
+        // cursor location inside trace plot region
+        const { left, top, width, height, transform } = this.getMainWidget().getAllStyle();
+        const [x, y] = undoRotation(getMouseEventClientX(this._cursorPoint), getMouseEventClientY(this._cursorPoint), { left, top, width, height }, transform);
+        const pointX = x - yAxisLabelWidth - yAxisTickWidth - left;
+        const pointY = y - top;
+
+        const { scale, xValMin, xValMax, yValMin, yValMax } = yAxis["ticksInfo"];
+
+        const [valX, valY] = mapPointToXy(pointX, pointY, xValMin, xValMax, yValMin, yValMax, this.getPlotWidth(), this.getPlotHeight(), scale);
+        return `(${valX.toPrecision(4)}, ${valY.toPrecision(4)})`;
+    };
+
+    // ------------------- traces and data ---------------
 
     generateDefaultYAxis = (index: number): type_yAxis => {
-
-        const index1 = index % presetColors.length;
         return {
             ...structuredClone(defaultXYPlotYAxis),
             label: `y${index}`,
-            lineColor: generateRgbaColor(index1),
+            lineColor: generateRgbaColor(index % numTraceColors),
         }
     };
 
+    /** Forget the data of all traces: when the operating mode begins, and after a trace is added or removed. */
     initRuntimeData = () => {
         for (const yAxis of this.yAxes) {
             yAxis["xData"] = [];
             yAxis["yData"] = [];
-            yAxis["ticksInfo"] = structuredClone(defaultXYPlotTicksInfo);
         }
+        this._channelsWithData.clear();
+        this._cursorPoint = undefined;
+        // the axes are drawn also before the first data arrives
+        this.yAxes.forEach((_, index) => this.updateTicksInfo(index));
+        // the selected trace may have been removed
+        this.selectedTraceIndex = Math.max(Math.min(this.selectedTraceIndex, this.yAxes.length - 1), 0);
     };
 
     /**
-     * get the currently selected trace's color
-     */
-    calcSelectedTraceColor = () => {
-        const selectedYAxis = this.getSelectedYAxis();
-        return selectedYAxis === undefined ? "rgba(0, 0, 0, 1)" : selectedYAxis.lineColor;
-    }
-
-    updateCursorValue = (event: MouseEvent) => {
-        const pointX0 = getMouseEventClientX(event);
-        const pointY0 = getMouseEventClientY(event);
-        const allStyle = this.getMainWidget().getAllStyle();
-        const left = allStyle["left"];
-        const top = allStyle["top"];
-
-        // cursor location inside trace plot region
-        const pointX = pointX0 - yAxisLabelWidth - yAxisTickWidth - left;
-        const pointY = pointY0 - top;
-
-        const yAxis = this.getSelectedYAxis();
-        if (yAxis === undefined) {
-            return;
-        }
-        const ticksInfo = yAxis["ticksInfo"];
-        const { xValMax, xValMin, yValMax, yValMin } = ticksInfo;
-
-        const [valX, valY] = mapPointToXy(pointX, pointY, xValMin, xValMax, yValMin, yValMax, this.getPlotWidth(), this.getPlotHeight());
-        const valXStr = valX.toPrecision(4).toString();
-        const valYStr = valY.toPrecision(4).toString();
-        this.setCursorValue(`(${valXStr}, ${valYStr})`);
-    };
-
-    /**
-     * when new channel data arrives, 
-     * (1) update the corresponding yAxis["xData"], yAxis["yData"] 
+     * When new channel data arrives:
+     * (1) update the corresponding yAxis["xData"], yAxis["yData"]
      * (2) calculate the yAxis["ticksInfo"]
      */
     mapDbrDataWitNewData = (newChannelNames: string[]) => {
@@ -1122,35 +788,42 @@ export class XYPlotPlot {
             return;
         }
 
-        const channelNames = this.getMainWidget().getChannelNames();
+        const channelsManager = g_widgets1.getChannelsManager();
+        const updatedTraces: Set<number> = new Set();
 
-        for (let ii = 0; ii < channelNames.length; ii++) {
-            const channelName = channelNames[ii];
-
-            if (newChannelNames.includes(g_widgets1.getChannelsManager().keyFor(channelName) ?? "")) {
-                const newValue = g_widgets1.getChannelsManager().getWidgetValue(channelName);
-                if (Array.isArray(newValue)) {
-                    if (typeof newValue[0] === "number") {
-                        const yAxisIndex = Math.floor(ii / 2 + 0.1);
-                        const yAxis = this.getMainWidget().getYAxes()[yAxisIndex];
-                        if (yAxis === undefined) {
-                            return;
-                        }
-                        if (ii % 2 < 0.01) {
-                            yAxis["xData"] = newValue as number[];
-                        } else {
-                            yAxis["yData"] = newValue as number[];
-                        }
-
-                        // update runtime ticks, plot region width, height information, for grid lines and ticks
-                        this.updateTicksInfo(yAxisIndex);
-                    }
-                }
+        this.getMainWidget().getChannelNames().forEach((channelName, ii) => {
+            const index = Math.floor(ii / 2);
+            const yAxis = this.yAxes[index];
+            // a file that was written by hand may have more channels than axes
+            if (yAxis === undefined || !newChannelNames.includes(channelsManager.keyFor(channelName) ?? "")) {
+                return;
             }
+            const newData = this.toWaveform(channelsManager.getWidgetValue(channelName));
+            if (newData === undefined) {
+                return;
+            }
+            yAxis[ii % 2 === 0 ? "xData" : "yData"] = newData;
+            this._channelsWithData.add(ii);
+            updatedTraces.add(index);
+        });
+
+        // the x and y data of a trace mostly arrive together
+        updatedTraces.forEach(index => this.updateTicksInfo(index));
+    };
+
+    /** A waveform that has one element arrives as a plain number. The result is undefined for text or no value. */
+    private toWaveform = (value: type_IaValue | undefined): number[] | undefined => {
+        if (typeof value === "number") {
+            return [value];
         }
+        if (Array.isArray(value) && (value.length === 0 || typeof value[0] === "number")) {
+            return value as number[];
+        }
+        return undefined;
     };
 
     // ---------------------- getters and setters -------------------------------
+
     getMainWidget = () => {
         return this._mainWidget;
     };
@@ -1167,13 +840,12 @@ export class XYPlotPlot {
         return this.yAxes[this.selectedTraceIndex];
     }
 
-    getTicksInfo = (index: number) => {
-        const yAxis = this.getMainWidget().getYAxes()[index];
-        if (yAxis === undefined) {
-            return structuredClone(defaultXYPlotTicksInfo);
-        } else {
-            return yAxis["ticksInfo"];
-        }
+    /**
+     * Get the color of the selected trace
+     */
+    calcSelectedTraceColor = () => {
+        const selectedYAxis = this.getSelectedYAxis();
+        return selectedYAxis === undefined ? "rgba(0, 0, 0, 1)" : selectedYAxis.lineColor;
     }
 
     getPlotWidth = () => {

@@ -1,0 +1,426 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { editing, operating, widgetTdl, openDisplay, fire, listenerCount, Log } = require("./support/renderer.cjs");
+const { mount } = require("./support/mount.cjs");
+const { ChannelSeverity, NDArray_ColorMode } = require("../dist/common/Epics");
+const { colorMapNames, colorMapTable, colorMapGradient } = require("../dist/rendererProcess/widgets/Image/ImageColorMapData");
+
+const roi = { xPv: "ca://R:X", yPv: "ca://R:Y", widthPv: "ca://R:W", heightPv: "ca://R:H", color: "red" };
+
+/** An NTNDArray. The binning is in the order of the dimensions. */
+const frame = (sizes, value, { colorMode, binning = [], attribute = [] } = {}) => ({
+    dimension: sizes.map((size, i) => ({ size, binning: binning[i] ?? 1 })),
+    attribute: [...attribute, ...colorMode === undefined ? [] : [{ name: "ColorMode", value: { value: colorMode } }]],
+    value: { index: 6, value },
+});
+
+/** A display with one Image widget. show() delivers a frame, update() new values of other PVs. */
+function openImage({ text, style, channelNames = ["pva://IMG"], regionsOfInterest = [], ...options } = {}) {
+    const display = openDisplay([widgetTdl("Image", "Image_1", {
+        style: { width: 616, height: 596, ...style },
+        text: { autoZ: false, zMin: 0, zMax: 100, colorMap: "gray", xMax: 100, yMax: 100, ...text },
+        channelNames, regionsOfInterest,
+    })], options);
+    const widget = display.get("Image_1"), plot = widget.getPlot(), writes = [];
+    let image;
+    Object.assign(display.root.getChannelsManager(), {
+        keyFor: name => name || undefined,
+        getPvaFieldData: (name, field) => name === "pva://IMG" ? field ? image?.[field] : image : undefined,
+        getValue: name => display.values[name],
+        put: (name, value) => { writes.push([name, value]); return Promise.resolve(true); },
+    });
+    const update = values => {
+        Object.assign(display.values, values);
+        widget.mapDbrDataWitNewData(Object.keys(values));
+    };
+    const show = next => {
+        image = next;
+        widget.mapDbrDataWitNewData(["pva://IMG"]);
+    };
+    /** Red, green and blue of each pixel, one after the other. */
+    const colors = () => [...plot.textureData].filter((_, i) => i % 4 !== 3);
+    /** One color of each pixel, for a gray image this is its level. */
+    const levels = () => colors().filter((_, i) => i % 3 === 0);
+    return { ...display, widget, plot, writes, update, show, colors, levels };
+}
+
+test("the automatic range works for a mono image of any size and skips bad pixels", () => {
+    const { plot, show, levels } = openImage({ text: { autoZ: true } });
+    show(frame([1024, 1024], Array.from({ length: 1024 * 1024 }, (_, i) => i % 4096)));
+    assert.deepEqual([plot.getImageInfo().zMin, plot.getImageInfo().zMax], [0, 4095]);
+    assert.equal(plot.textureData.length, 4 * 1024 * 1024);
+    assert.deepEqual([levels()[0], levels()[4095]], [0, 255]);
+
+    show(frame([4, 1], [10, NaN, Infinity, 20]));
+    assert.deepEqual([plot.getImageInfo().zMin, plot.getImageInfo().zMax], [10, 20]);
+    assert.deepEqual(levels(), [0, 0, 255, 255]);
+    // only the pixels of the image count
+    show(frame([2, 1], [1, 2, 1000]));
+    assert.equal(plot.getImageInfo().zMax, 2);
+    // nothing to calculate a range from
+    show(frame([2, 1], [NaN, NaN]));
+    assert.equal(plot.getImageInfo().zMax, 2);
+});
+
+test("pixels outside the range have the color of the nearest end, in each color mode", () => {
+    const { show, levels, colors } = openImage();
+    show(frame([4, 1], [-5, 0, 100, 120]));
+    assert.deepEqual(levels(), [0, 0, 255, 255]);
+    const { rgb1, rgb2, rgb3 } = NDArray_ColorMode;
+    // two pixels: (120, 0, 100) and (-20, 50, NaN)
+    const expected = [255, 0, 255, 0, 128, 0];
+    show(frame([3, 2, 1], [120, 0, 100, -20, 50, NaN], { colorMode: rgb1 }));
+    assert.deepEqual(colors(), expected);
+    show(frame([2, 3, 1], [120, -20, 0, 50, 100, NaN], { colorMode: rgb2 }));
+    assert.deepEqual(colors(), expected);
+    show(frame([2, 1, 3], [120, -20, 0, 50, 100, NaN], { colorMode: rgb3 }));
+    assert.deepEqual(colors(), expected);
+});
+
+test("a uniform image has the lowest color of the color map", () => {
+    const { show, colors } = openImage({ text: { autoZ: true, colorMap: "parula" } });
+    show(frame([1, 1], [5]));
+    assert.deepEqual(colors(), [...new Uint8Array(colorMapTable("parula").buffer)].slice(0, 3));
+});
+
+test("the color maps have 256 opaque colors, and an unknown name is gray", () => {
+    assert.equal(colorMapNames.length, 14);
+    for (const name of colorMapNames) {
+        const bytes = new Uint8Array(colorMapTable(name).buffer);
+        assert.equal(bytes.length, 1024);
+        assert.ok(bytes.every((byte, i) => i % 4 !== 3 || byte === 255), name);
+        assert.equal(colorMapGradient(name).match(/rgb\(/g).length, 256);
+    }
+    assert.deepEqual(colorMapTable("unknown"), colorMapTable("gray"));
+    assert.deepEqual([...new Uint8Array(colorMapTable("jet").buffer, 0, 4)], [0, 0, 127, 255]);
+});
+
+test("the image follows a new size, a new binning, and does not start with a made-up size", () => {
+    const { plot, show, update, levels } = openImage({ regionsOfInterest: [roi] });
+    update({ "ca://R:X": 3 });
+    assert.equal(plot.hasImage(), false, "a region of interest is not an image");
+    show(frame([3, 2], [0, 100, 0, 100, 0, 100]));
+    assert.deepEqual(levels(), [0, 255, 0, 255, 0, 255]);
+    const first = plot.textureData;
+    show(frame([3, 2], [100, 100, 100, 100, 0, 100]));
+    assert.equal(plot.textureData, first, "the buffer is used again");
+    show(frame([2, 4], [0, 100, 0, 100, 0, 100, 0, 100]));
+    assert.deepEqual(levels(), [0, 255, 0, 255, 0, 255, 0, 255]);
+    const second = plot.textureData;
+    show(frame([2, 4], [0, 100, 0, 100, 0, 100, 0, 100], { binning: [2, 2] }));
+    assert.notEqual(plot.textureData, second, "the picture has another size on the detector");
+});
+
+test("the color mode and the binning belong to their attribute and dimensions", () => {
+    const { plot, show } = openImage();
+    const { mono, rgb1, rgb2, rgb3 } = NDArray_ColorMode;
+    const read = (...args) => {
+        show(frame(...args));
+        const { colorMode, imageWidth, imageHeight, xBinning, yBinning } = plot.extractImageInfo();
+        return [colorMode, imageWidth, imageHeight, xBinning, yBinning];
+    };
+    assert.deepEqual(read([4, 2], [], { attribute: [{ name: "UniqueId", value: { value: rgb1 } }] }), [mono, 4, 2, 1, 1]);
+    assert.deepEqual(read([3, 4, 2], [], { colorMode: rgb1, binning: [1, 2, 4], attribute: [{ name: "Gain", value: { value: 0 } }] }), [rgb1, 4, 2, 2, 4]);
+    assert.deepEqual(read([4, 3, 2], [], { colorMode: rgb2, binning: [2, 1, 4] }), [rgb2, 4, 2, 2, 4]);
+    assert.deepEqual(read([4, 2, 3], [], { colorMode: rgb3, binning: [2, 4, 1] }), [rgb3, 4, 2, 2, 4]);
+    // a server that does not know about binning
+    assert.deepEqual(read([4, 2], [], { binning: [0, 0] }), [mono, 4, 2, 1, 1]);
+});
+
+test("a frame that cannot be shown is reported once and keeps the picture", t => {
+    const errors = t.mock.method(Log, "error", () => {}).mock;
+    const { show, levels } = openImage();
+    show(frame([2, 1], [0, 100]));
+    const broken = [frame([2, 2], [1]), frame([2, 1], undefined), frame([0, 1], []), frame([2], [1, 2]), frame([3, 1], [1, 2, 3], { colorMode: NDArray_ColorMode.rgb1 }),
+        frame([2, 1], [1, 2], { colorMode: NDArray_ColorMode.bayer }), { value: { index: -1, value: undefined } }, 5];
+    for (const bad of broken) {
+        const before = errors.callCount();
+        for (let i = 0; i < 3; i++) show(bad);
+        assert.ok(errors.callCount() - before <= 1, JSON.stringify(bad));
+        assert.deepEqual(levels(), [0, 255]);
+    }
+    assert.ok(errors.callCount() >= 5);
+    const before = errors.callCount();
+    show(frame([2, 1], [100, 0]));
+    show(broken[0]);
+    assert.equal(errors.callCount(), before + 1, "it is reported again after a good frame");
+    assert.deepEqual(levels(), [255, 0]);
+});
+
+test("only the image PV causes work on the pixels, and none while the image is paused", t => {
+    const { plot, show, update, levels } = openImage({ regionsOfInterest: [roi] });
+    show(frame([2, 1], [0, 100]));
+    const mapping = t.mock.method(plot, "mapDbrDataWitNewData").mock;
+    update({ "ca://R:X": 3 });
+    assert.equal(mapping.callCount(), 0);
+    plot.getConfigPage().setPlaying(false);
+    show(frame([2, 1], [100, 0]));
+    assert.equal(mapping.callCount(), 0);
+    assert.deepEqual(levels(), [0, 255]);
+    plot.getConfigPage().switchColorMap("jet");
+    assert.notDeepEqual(levels(), [0, 255], "the paused image can still get other colors");
+    plot.getConfigPage().switchColorMap("gray");
+    plot.getConfigPage().setPlaying(true);
+    assert.deepEqual(levels(), [255, 0]);
+});
+
+test("the readout shows the pixel below the mouse, the first data row is at the top", () => {
+    const { plot, show } = openImage();
+    const readouts = [];
+    plot.getConfigPage().setXyzCursorValues = values => readouts.push(values);
+    // each data pixel is 10 x 20 detector pixels
+    show(frame([2, 3], [1, 2, 3, 4, 5, 6], { binning: [10, 20] }));
+    plot.showRange(0, 40, 0, 80);
+    plot.setImageInfo({ ...plot.getImageInfo(), plotRegionWidth: 400, plotRegionHeight: 800 });
+    plot.mountRef = { current: { getBoundingClientRect: () => ({ left: 100, top: 50, width: 400, height: 800 }) } };
+    plot.handleMouseMoveOnImage(150, 700);
+    assert.equal(readouts.length, 0, "there is no picture yet");
+    plot.renderer = {};
+    const at = (x, y) => {
+        plot.handleMouseMoveOnImage(100 + x * 10, 50 + (80 - y) * 10);
+        return readouts.at(-1);
+    };
+    assert.deepEqual(at(5, 59), [5, 59, 1]);
+    assert.deepEqual(at(15, 41), [15, 41, 2]);
+    assert.deepEqual(at(5, 1), [5, 1, 5]);
+    assert.deepEqual(at(25, 1), [-10000, -10000, -10000]);
+    const { rgb1, rgb2, rgb3 } = NDArray_ColorMode;
+    // 1 x 2 pixels: 1,2,3 above 4,5,6
+    for (const [sizes, value, colorMode] of [[[3, 1, 2], [1, 2, 3, 4, 5, 6], rgb1], [[1, 3, 2], [1, 2, 3, 4, 5, 6], rgb2], [[1, 2, 3], [1, 4, 2, 5, 3, 6], rgb3]]) {
+        show(frame(sizes, value, { colorMode }));
+        assert.deepEqual([plot.readPixel(0, 0), plot.readPixel(0, 1), plot.readPixel(0, 2)], ["1,2,3", "4,5,6", "–"]);
+    }
+});
+
+test("zoom keeps the point below the mouse and pan follows it", () => {
+    const { plot } = openImage();
+    const range = () => { const { xMin, xMax, yMin, yMax } = plot.getShownRange(); return [xMin, xMax, yMin, yMax].map(value => Math.round(value * 1000) / 1000); };
+    plot.zoomImage(2, 20, 60);
+    assert.deepEqual(range(), [10, 60, 30, 80]);
+    plot.panImage(10, 10);
+    assert.deepEqual(range(), [10, 60, 30, 80], "there is no picture to move");
+    plot.renderer = {};
+    const { plotRegionWidth, plotRegionHeight } = plot.getImageInfo();
+    plot.panImage(plotRegionWidth / 50, plotRegionHeight / 25);
+    assert.deepEqual(range(), [9, 59, 32, 82]);
+});
+
+test("a dragged image follows the mouse, also in a zoomed window", t => {
+    const { plot } = openImage();
+    plot.renderer = {};
+    const picture = mount(t, plot._ElementImage);
+    picture.render()[0].props.onMouseDown({ button: 0, clientX: 300, clientY: 300 });
+    const width = plot.getPlotWidth(), height = plot.getPlotHeight();
+    for (const [x, y] of [[1, 1], [2, 4], [5, 10]]) {
+        fire("mousemove", { clientX: 300 + width * x / 100, clientY: 300 + height * y / 100, movementX: 9999, movementY: 9999 });
+    }
+    assert.deepEqual(Object.values(plot.getShownRange()).map(value => Math.round(value * 1000) / 1000), [-5, 95, 10, 110]);
+    fire("mouseup");
+});
+
+test("an RGB image keeps its colors when the range is automatic", () => {
+    const { plot, show, colors } = openImage({ text: { autoZ: true, zMin: 0, zMax: 100 } });
+    const { rgb1, rgb2, rgb3 } = NDArray_ColorMode;
+    for (const [sizes, value, colorMode] of [[[3, 1, 1], [10, 128, 200], rgb1], [[1, 3, 1], [10, 128, 200], rgb2], [[1, 1, 3], [10, 128, 200], rgb3]]) {
+        show(frame(sizes, value, { colorMode }));
+        assert.deepEqual(colors(), [10, 128, 200]);
+        assert.deepEqual([plot.getImageInfo().zMin, plot.getImageInfo().zMax], [0, 255], "the color bar has the same range");
+    }
+});
+
+test("the outline shows that the image is not connected", () => {
+    const { NOT_CONNECTED, MAJOR, NO_ALARM } = ChannelSeverity;
+    const outline = (channelNames, severities, mode) => {
+        const image = openImage({ channelNames, regionsOfInterest: [roi], mode });
+        const channels = image.root.getChannelsManager(), getWidgetSeverity = channels.getWidgetSeverity.bind(channels);
+        channels.getWidgetSeverity = name => mode === editing ? getWidgetSeverity(name) : severities[name] ?? NOT_CONNECTED;
+        return image.widget._getDisconnectOutlineStyle(image.widget.getChannelNames().slice(0, 1));
+    };
+    assert.equal(outline(["pva://IMG"], {}), "dotted 1.5px rgba(200,0,200,1)", "the same as for other widgets");
+    // alarms, and the PVs of the regions of interest, are not shown
+    assert.equal(outline(["pva://IMG"], { "pva://IMG": NO_ALARM }), "none");
+    assert.equal(outline(["pva://IMG"], { "pva://IMG": MAJOR }), "none");
+    assert.equal(outline([], {}), "none");
+    assert.equal(outline(["pva://IMG"], {}, editing), "none");
+});
+
+test("the size of the plot does not depend on the arrival of data", () => {
+    for (const [width, height, expected] of [[616, 596, [500, 500]], [100, 100, [0, 0]], [400, 90, [0, 0]]]) {
+        const { plot, show } = openImage({ style: { width, height } });
+        const size = () => [plot.getPlotWidth(), plot.getPlotHeight()];
+        assert.deepEqual(size(), expected);
+        show(frame([2, 1], [0, 100]));
+        assert.deepEqual(size(), expected);
+    }
+});
+
+test("the regions of interest add their PVs to the channels once, and only the image PV is saved", () => {
+    const names = ["ca://R:X", "ca://R:Y", "ca://R:W", "ca://R:H"];
+    const { widget, setMode } = openImage({ regionsOfInterest: [roi, { ...roi, xPv: "", yPv: "", widthPv: "", heightPv: "" }] });
+    for (let i = 0; i < 3; i++) { setMode(editing); setMode(operating); }
+    assert.deepEqual(widget.getChannelNames(), ["pva://IMG", ...names]);
+    assert.deepEqual(widget.getTdlCopy(false).channelNames, ["pva://IMG"]);
+    widget.getRegionsOfInterest().length = 0;
+    setMode(editing); setMode(operating);
+    assert.deepEqual(widget.getChannelNames(), ["pva://IMG"]);
+
+    const empty = openImage({ channelNames: [], regionsOfInterest: [roi] }).widget;
+    assert.deepEqual(empty.getChannelNames(), ["", ...names]);
+    assert.deepEqual(empty.getTdlCopy(false).channelNames, []);
+    assert.deepEqual(openImage({ channelNames: [] }).widget.getChannelNames(), []);
+});
+
+/** Render the box of the first region of interest. */
+function mountRoi(t, image) {
+    const component = image.plot.getRoi()._ElementRoi;
+    const box = mount(t, component, { index: 0, roiData: image.widget.getRegionsOfInterest()[0] });
+    const press = (cursor, button = 0, index = 0) => {
+        const handled = [];
+        const handles = box.render().filter(({ props }) => props.style?.cursor === cursor);
+        handles[index].props.onMouseDown({ button, clientX: 200, clientY: 200, stopPropagation: () => handled.push("stop"), preventDefault: () => handled.push("prevent") });
+        return handled;
+    };
+    /** Move the mouse away from where it was pressed. In a zoomed window movementX and movementY are not the distance. */
+    const moveBy = (dx, dy) => fire("mousemove", { clientX: 200 + dx, clientY: 200 + dy, movementX: 9999, movementY: 9999 });
+    /** Left, top, width and height of the box in percent of the plot. */
+    const shown = () => {
+        const { left, top, width, height } = box.render()[0].props.style;
+        const plotWidth = image.plot.getPlotWidth(), plotHeight = image.plot.getPlotHeight();
+        return [left / plotWidth, top / plotHeight, width / plotWidth, height / plotHeight].map(value => Math.round(value * 100));
+    };
+    return { ...box, press, moveBy, shown };
+}
+
+test("a click on a region of interest writes nothing, a drag writes what it has changed", t => {
+    const image = openImage({ regionsOfInterest: [roi] });
+    const { press, moveBy } = mountRoi(t, image);
+    // the box is at its default position until the PVs have values
+    press("move");
+    moveBy(50, 50);
+    fire("mouseup");
+    assert.deepEqual(image.writes, []);
+
+    image.update({ "ca://R:X": 30, "ca://R:Y": 40, "ca://R:W": 10, "ca://R:H": 8 });
+    const idle = listenerCount("mousemove");
+    assert.deepEqual(press("move", 2), [], "the right button is for the context menu");
+    assert.deepEqual(press("move", 1), [], "the middle button is for the channel name");
+    assert.equal(listenerCount("mousemove"), idle);
+    assert.deepEqual(press("move"), ["stop", "prevent"]);
+    fire("mouseup");
+    assert.deepEqual(image.writes, []);
+
+    // 5 screen pixels are one image pixel
+    const { plotRegionWidth, plotRegionHeight } = image.plot.getImageInfo();
+    const x = plotRegionWidth / 100, y = plotRegionHeight / 100;
+    const drag = (cursor, index, dx, dy) => {
+        press(cursor, 0, index);
+        // in several steps
+        moveBy(dx * x / 2, dy * y / 3);
+        moveBy(dx * x, dy * y);
+        fire("mouseup");
+        return image.writes.splice(0);
+    };
+    assert.deepEqual(drag("move", 0, 0.3, -0.3), [], "the PVs have whole pixels");
+    assert.deepEqual(drag("move", 0, 7, 0), [["ca://R:X", 37]]);
+    // Y is the distance from the first row, at the top
+    assert.deepEqual(drag("move", 0, 0, 7), [["ca://R:Y", 47]]);
+    // top, bottom, left, right
+    assert.deepEqual(drag("ns-resize", 0, 0, -2), [["ca://R:Y", 38], ["ca://R:H", 10]]);
+    assert.deepEqual(drag("ns-resize", 1, 0, 2), [["ca://R:H", 10]]);
+    assert.deepEqual(drag("ns-resize", 1, 0, -50), [["ca://R:H", 1]]);
+    assert.deepEqual(drag("ew-resize", 0, -2, 0), [["ca://R:X", 28], ["ca://R:W", 12]]);
+    assert.deepEqual(drag("ew-resize", 1, 3, 0), [["ca://R:W", 13]]);
+    assert.deepEqual(drag("ew-resize", 1, -50, 0), [["ca://R:W", 1]], "the smallest region is one pixel");
+    assert.deepEqual(drag("ew-resize", 0, 50, 0), [["ca://R:X", 39], ["ca://R:W", 1]], "the other edge stays at 40");
+    assert.deepEqual(drag("ns-resize", 0, 0, 50), [["ca://R:Y", 47], ["ca://R:H", 1]]);
+    assert.deepEqual(drag("ew-resize", 0, 2.5, 0), [["ca://R:X", 33], ["ca://R:W", 7]]);
+
+    // the edge is at the mouse again after it was held by the smallest size
+    for (const [cursor, index, over, back, expected] of [
+        ["ew-resize", 0, [30, 0], [5, 0], [["ca://R:X", 35], ["ca://R:W", 5]]], ["ew-resize", 1, [-30, 0], [-5, 0], [["ca://R:W", 5]]],
+        ["ns-resize", 0, [0, 30], [0, 5], [["ca://R:Y", 45], ["ca://R:H", 3]]], ["ns-resize", 1, [0, -30], [0, -5], [["ca://R:H", 3]]],
+    ]) {
+        press(cursor, 0, index);
+        for (const part of [0.1, 0.2, 0.5, 1]) moveBy(over[0] * x * part, over[1] * y * part);
+        moveBy(back[0] * x, back[1] * y);
+        fire("mouseup");
+        assert.deepEqual(image.writes.splice(0), expected);
+    }
+    assert.equal(listenerCount("mousemove"), idle);
+    assert.equal(listenerCount("mouseup"), 0);
+
+    // the first drag has not ended because the window did not notice the release of the button
+    press("move");
+    fire("mousemove", { clientX: 5000, clientY: 5000, buttons: 0 });
+    fire("mouseup");
+    assert.deepEqual(image.writes, [], "nobody has chosen this position");
+    press("move");
+    assert.deepEqual(drag("move", 0, 7, 0), [["ca://R:X", 37]]);
+    assert.equal(listenerCount("mousemove"), idle);
+});
+
+test("a region of interest follows its PVs, its Y counts from the first row of the image", t => {
+    const image = openImage({ regionsOfInterest: [roi] });
+    const { shown } = mountRoi(t, image);
+    // without values it is near the bottom left corner, with and without an image
+    assert.deepEqual(shown(), [20, 30, 50, 50]);
+    const pixels = (width, height) => Array(width * height).fill(0);
+    image.show(frame([100, 100], pixels(100, 100)));
+    assert.deepEqual(shown(), [20, 30, 50, 50]);
+    image.update({ "ca://R:X": 30, "ca://R:Y": 40, "ca://R:W": 10, "ca://R:H": 8 });
+    assert.deepEqual(shown(), [30, 40, 10, 8]);
+    image.update({ "ca://R:X": NaN });
+    assert.deepEqual(shown(), [30, 40, 10, 8]);
+    // the first row of a smaller image is lower on the plot, also when each row has several detector pixels
+    image.show(frame([100, 60], pixels(100, 60)));
+    assert.deepEqual(shown(), [30, 80, 10, 8]);
+    image.show(frame([50, 30], pixels(50, 30), { binning: [2, 2] }));
+    assert.deepEqual(shown(), [30, 80, 10, 8]);
+    // the lower half of the image fills the plot
+    image.plot.showRange(0, 100, 0, 30);
+    image.update({ "ca://R:X": 0, "ca://R:Y": 30, "ca://R:W": 100, "ca://R:H": 30 });
+    assert.deepEqual(shown(), [0, 0, 100, 100]);
+});
+
+test("a region of interest does not miss a value that arrives while it is drawn for the first time", t => {
+    const image = openImage({ regionsOfInterest: [roi] });
+    const component = image.plot.getRoi()._ElementRoi;
+    const { render } = mount(t, props => {
+        const element = component(props);
+        // the box is registered for updates in an effect, this is before it
+        image.update({ "ca://R:X": 30, "ca://R:Y": 40, "ca://R:W": 10, "ca://R:H": 8 });
+        return element;
+    }, { index: 0, roiData: roi });
+    render();
+    assert.equal(render()[0].props.style.width, image.plot.getPlotWidth() / 10);
+});
+
+test("the PV names of a region of interest use the macros of the embedded display", t => {
+    const image = openImage({ regionsOfInterest: [{ ...roi, xPv: "ca://$(P):X", yPv: "", widthPv: "", heightPv: "" }] });
+    const { Macros } = require("../dist/common/Macros");
+    image.widget.setMacros(new Macros([["P", "CAM1"]]));
+    image.widget.processChannelNames();
+    const { press, moveBy } = mountRoi(t, image);
+    image.update({ "ca://CAM1:X": 30 });
+    press("move");
+    moveBy(image.plot.getPlotWidth() / 10, 0);
+    fire("mouseup");
+    assert.deepEqual(image.writes, [["ca://CAM1:X", 40]]);
+});
+
+test("a typed limit of the color range is used and keeps the zoom", t => {
+    const { plot, show, levels } = openImage();
+    show(frame([2, 1], [0, 100]));
+    plot.showRange(10, 20, 30, 40);
+    const inputs = mount(t, plot.getConfigPage()._ElementZrangeInputs);
+    const enter = (index, text) => {
+        const nth = () => { let i = 0; return props => props.type === "text" && i++ === index; };
+        inputs.type(text, nth());
+        inputs.render().filter(({ type }) => type === "form")[index].props.onSubmit({ preventDefault() {} });
+    };
+    enter(1, "200");
+    assert.deepEqual(levels(), [0, 128]);
+    enter(0, "-200");
+    assert.deepEqual(levels(), [128, 191]);
+    assert.deepEqual(Object.values(plot.getShownRange()), [10, 20, 30, 40]);
+});

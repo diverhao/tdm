@@ -2,15 +2,13 @@ import * as React from "react";
 import { g_widgets1, sidebarBorderWidth, calcSidebarWidth } from "../../global/GlobalVariables";
 import { defaultFontSize, defaultFontFamily } from "../../../common/GlobalVariables";
 import { BaseWidget } from "./BaseWidget";
+import { SidebarBlockBody, SidebarHorizontalLine } from "../../helperWidgets/SharedElements/SidebarBlocks";
 import { FontsData } from "../../global/FontsData";
 
-// specialized
 import { SidebarAngle } from "../../helperWidgets/SidebarComponents/SidebarAngle";
 import { SidebarChannelName } from "../../helperWidgets/SidebarComponents/SidebarChannelName";
 import { SidebarChannelNames } from "../../helperWidgets/SidebarComponents/SidebarChannelNames";
 import { SidebarLargeInput } from "./SidebarLargeInput";
-
-// generic 
 import { SidebarStringInput } from "../../helperWidgets/SidebarComponents/SidebarStringInput";
 import { SidebarStringChoices } from "../../helperWidgets/SidebarComponents/SidebarStringChoices";
 import { SidebarNumberInput } from "../../helperWidgets/SidebarComponents/SidebarNumberInput";
@@ -18,7 +16,13 @@ import { SidebarNumberChoices } from "../../helperWidgets/SidebarComponents/Side
 import { SidebarCheckBox } from "../../helperWidgets/SidebarComponents/SidebarCheckBox";
 import { SidebarColor } from "../../helperWidgets/SidebarComponents/SidebarColor";
 
+/** Holds the controls that the sidebars of many widgets use, and the styles of the sidebar. */
 export abstract class BaseWidgetSidebar {
+    _widgetKey: string;
+    _mainWidget: BaseWidget;
+    // assigned inside _Element
+    abstract updateFromWidget: (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean) => void;
+
     private _sidebarX;
     private _sidebarY;
     private _sidebarWidth;
@@ -45,17 +49,10 @@ export abstract class BaseWidgetSidebar {
     private _sidebarLineStyle;
     private _sidebarLineColor;
     private _sidebarUsePvLimits;
-    private _sidebarUseLogScale;
     private _sidebarMinPvValue;
     private _sidebarMaxPvValue;
     private _sidebarDirection;
     private _sidebarFillColor;
-    private _sidebarFillColorMajor;
-    private _sidebarFillColorMinor;
-    private _sidebarFillColorInvalid;
-    private _sidebarMajorSeverityColor;
-    private _sidebarMinorSeverityColor;
-    private _sidebarInvalidSeverityColor;
     private _sidebarShowPvValue;
     private _sidebarStepSize;
     private _sidebarText;
@@ -82,10 +79,65 @@ export abstract class BaseWidgetSidebar {
     private _sidebarConfirmOnWritePasword;
     private _sidebarLargeInput: SidebarLargeInput;
 
-    _widgetKey: string;
-    _mainWidget: BaseWidget;
-    // assigned inside _Element
-    abstract updateFromWidget: (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean) => void;
+    // ----------------------------- styles -----------------------------
+
+    _style: Record<string, any> = {
+        // inline-flex
+        display: "inline-flex",
+        justifyContent: "flex-start",
+        alignItems: "flex-start",
+        flexDirection: "column",
+        // not "absolute"
+        position: "fixed",
+        // box model
+        top: 0,
+        right: 0,
+        margin: 0,
+        padding: sidebarBorderWidth,
+        borderWidth: 0,
+        width: 100, // replaced in getStyle()
+        height: "100%",
+        overflowX: "hidden",
+        overflowY: "scroll",
+        userSelect: "none",
+        // background color
+        backgroundColor: "rgba(255,255,255,1)",
+        // separator
+        borderStyle: "solid",
+        borderLeftWidth: sidebarBorderWidth,
+        borderColor: "red",
+        boxSizing: "border-box",
+    };
+
+    _formStyle: Record<string, any> = {
+        display: "inline-flex",
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginTop: 2,
+        marginBottom: 2,
+        width: "100%",
+    };
+
+    _inputStyle: Record<string, any> = {
+        width: "70%",
+        fontFamily: defaultFontFamily,
+        fontSize: defaultFontSize,
+        outline: "none",
+        border: "none",
+        paddingLeft: 5,
+        borderRadius: 0,
+        backgroundColor: "rgba(235, 235, 235, 1)",
+    };
+
+    _selectStyle: Record<string, any> = {
+        appearance: "none",
+        WebkitAppearance: "none",
+        backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpolyline points='1,1 5,5 9,1' fill='none' stroke='%23999' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")`,
+        backgroundRepeat: "no-repeat",
+        backgroundPosition: "right 4px center",
+        ...this._inputStyle
+    };
 
     constructor(baseWidget: BaseWidget) {
         this._mainWidget = baseWidget;
@@ -94,11 +146,10 @@ export abstract class BaseWidgetSidebar {
         const style = this.getMainWidget().getStyle()
         this._sidebarX = new SidebarNumberInput(this, style, "left", "X", true);
         this._sidebarY = new SidebarNumberInput(this, style, "top", "Y", true);
-        this._sidebarWidth = new SidebarNumberInput(this, style, "width", "Width", true);
-        this._sidebarHeight = new SidebarNumberInput(this, style, "height", "Height", true);
-        // todo
+        // a widget without a size could not be found again
+        this._sidebarWidth = new SidebarNumberInput(this, style, "width", "Width", true, {}, 1);
+        this._sidebarHeight = new SidebarNumberInput(this, style, "height", "Height", true, {}, 1);
         this._sidebarAngle = new SidebarAngle(this);
-        // todo
         this._sidebarChannelName = new SidebarChannelName(this);
         this._sidebarAlarmBorder = new SidebarCheckBox(this, text, "alarmBorder", "Alarm border");
         this._sidebarShowUnit = new SidebarCheckBox(this, text, "showUnit", "Show unit");
@@ -124,7 +175,6 @@ export abstract class BaseWidgetSidebar {
         });
         this._sidebarHighlightBackgroundColor = new SidebarColor(this, text, "highlightBackgroundColor", "Highlight color");
         this._sidebarOverflowVisible = new SidebarCheckBox(this, text, "overflowVisible", "Overflow visible");
-        // todo
         this._sidebarChannelNames = new SidebarChannelNames(this);
         this._sidebarLineWidth = new SidebarNumberInput(this, text, "lineWidth", "Width");
         this._sidebarLineStyle = new SidebarStringChoices(this, text, "lineStyle", "Style", {
@@ -140,7 +190,6 @@ export abstract class BaseWidgetSidebar {
         this._sidebarLineArrowWidth = new SidebarNumberInput(this, text, "arrowWidth", "Width");
         this._sidebarLineColor = new SidebarColor(this, text, "lineColor", "Color");
         this._sidebarUsePvLimits = new SidebarCheckBox(this, text, "usePvLimits", "Use PV limits");
-        this._sidebarUseLogScale = new SidebarCheckBox(this, text, "useLogScale", "Use Log scale");
         this._sidebarMinPvValue = new SidebarNumberInput(this, text, "minPvValue", "Min");
         this._sidebarMaxPvValue = new SidebarNumberInput(this, text, "maxPvValue", "Max");
         this._sidebarDirection = new SidebarStringChoices(this, text, "direction", "Direction", {
@@ -148,14 +197,8 @@ export abstract class BaseWidgetSidebar {
             Vertical: "vertical",
         });
         this._sidebarFillColor = new SidebarColor(this, text, "fillColor", "Color");
-        this._sidebarFillColorMajor = new SidebarColor(this, text, "fillColorMajor", "Color MAJOR");
-        this._sidebarFillColorMinor = new SidebarColor(this, text, "fillColorMinor", "Color MINOR");
-        this._sidebarFillColorInvalid = new SidebarColor(this, text, "fillColorInvalid", "Color INVALID");
-        this._sidebarMajorSeverityColor = new SidebarColor(this, text, "majorSeverityColor", "MAJOR severity color");
-        this._sidebarMinorSeverityColor = new SidebarColor(this, text, "minorSeverityColor", "MINOR severity color");
-        this._sidebarInvalidSeverityColor = new SidebarColor(this, text, "invalidSeverityColor", "INVALID severity color");
         this._sidebarShowPvValue = new SidebarCheckBox(this, text, "showPvValue", "Show channel value");
-        this._sidebarStepSize = new SidebarNumberInput(this, style, "stepSize", "Step size");
+        this._sidebarStepSize = new SidebarNumberInput(this, text, "stepSize", "Step size");
         this._sidebarText = new SidebarStringInput(this, text, "text", "Text");
         this._sidebarInvisibleInOperation = new SidebarCheckBox(this, text, "invisibleInOperation", "Invisible in operation");
         this._sidebarNumberScale = new SidebarNumberInput(this, text, "scale", "Scale");
@@ -192,7 +235,7 @@ export abstract class BaseWidgetSidebar {
         this._sidebarLargeInput = new SidebarLargeInput();
     }
 
-    // ------------------------------------- elements --------------------------------------
+    // ---------------------------- elements ----------------------------
 
     abstract _Element: () => React.JSX.Element;
 
@@ -200,27 +243,9 @@ export abstract class BaseWidgetSidebar {
         return <this._Element key={this._widgetKey}></this._Element>;
     };
 
-    _HorizontalLine = () => {
-        return <div>&nbsp;</div>;
-    };
+    _HorizontalLine = SidebarHorizontalLine;
 
-    _BlockBody = ({ children }: any) => {
-        return (
-            <div
-                style={{
-                    display: "inline-flex",
-                    flexDirection: "column",
-                    justifyContent: "center",
-                    marginTop: 2,
-                    marginBottom: 2,
-                    width: "100%",
-                }}
-            >
-                {" "}
-                {children}
-            </div>
-        );
-    };
+    _BlockBody = SidebarBlockBody;
 
     _BlockTitle = ({ children }: any) => {
         return (
@@ -236,12 +261,12 @@ export abstract class BaseWidgetSidebar {
         );
     };
 
-    // ----------------------- mouse events --------------------
+    // -------------------------- mouse events --------------------------
+
     /**
      * Right click button on side bar: copy/paste/cut
      */
     handleMouseDown = (event: React.MouseEvent) => {
-
         const activeElement = document.activeElement;
 
         if (event.button === 2 && g_widgets1.isEditing() && activeElement instanceof HTMLInputElement) {
@@ -258,12 +283,7 @@ export abstract class BaseWidgetSidebar {
         }
     }
 
-
-    // ---------------------- getters --------------------------
-
-    getWidgetKey = (): string => {
-        return this._widgetKey;
-    };
+    // ---------------------------- getters ----------------------------
 
     getMainWidget = (): BaseWidget => {
         return this._mainWidget;
@@ -379,20 +399,12 @@ export abstract class BaseWidgetSidebar {
         return this._sidebarLineStyle;
     };
 
-    // getSidebarLineArrowStyle = () => {
-    //     return this._sidebarLineArrowStyle;
-    // };
-
     getSidebarLineColor = () => {
         return this._sidebarLineColor;
     };
 
     getSidebarUsePvLimits = () => {
         return this._sidebarUsePvLimits;
-    };
-
-    getSidebarUseLogScale = () => {
-        return this._sidebarUseLogScale;
     };
 
     getSidebarMinPvValue = () => {
@@ -409,30 +421,6 @@ export abstract class BaseWidgetSidebar {
 
     getSidebarFillColor = () => {
         return this._sidebarFillColor;
-    };
-
-    getSidebarFillColorMajor = () => {
-        return this._sidebarFillColorMajor;
-    };
-
-    getSidebarFillColorMinor = () => {
-        return this._sidebarFillColorMinor;
-    };
-
-    getSidebarFillColorInvalid = () => {
-        return this._sidebarFillColorInvalid;
-    };
-
-    getSidebarMajorSeverityColor = () => {
-        return this._sidebarMajorSeverityColor;
-    };
-
-    getSidebarMinorSeverityColor = () => {
-        return this._sidebarMinorSeverityColor;
-    };
-
-    getSidebarInvalidSeverityColor = () => {
-        return this._sidebarInvalidSeverityColor;
     };
 
     getSidebarShowPvValue = () => {
@@ -527,7 +515,6 @@ export abstract class BaseWidgetSidebar {
         return this._sidebarLineArrowWidth;
     }
 
-
     getSidebarConfirmOnWrite = () => {
         return this._sidebarConfirmOnWrite;
     }
@@ -539,64 +526,4 @@ export abstract class BaseWidgetSidebar {
     getSidebarConfirmOnWritePasword = () => {
         return this._sidebarConfirmOnWritePasword;
     }
-
-    // ------------------------- style -------------------------
-    _style: Record<string, any> = {
-        // inline-flex
-        display: "inline-flex",
-        justifyContent: "flex-start",
-        alignItems: "flex-start",
-        flexDirection: "column",
-        // not "absolute"
-        position: "fixed",
-        // box model
-        top: 0,
-        right: 0,
-        margin: 0,
-        padding: sidebarBorderWidth,
-        borderWidth: 0,
-        // width: sidebarWidth,
-        width: 100, // replace by calcSidebarWidth()
-        height: "100%",
-        overflowX: "hidden",
-        overflowY: "scroll",
-        userSelect: "none",
-        // background color
-        backgroundColor: "rgba(255,255,255,1)",
-        // separator
-        borderStyle: "solid",
-        borderLeftWidth: sidebarBorderWidth,
-        borderColor: "red",
-        boxSizing: "border-box",
-    };
-
-    _inputStyle: Record<string, any> = {
-        width: "70%",
-        fontFamily: defaultFontFamily,
-        fontSize: defaultFontSize,
-        outline: "none",
-        border: "none",
-        paddingLeft: 5,
-        borderRadius: 0,
-        backgroundColor: "rgba(235, 235, 235, 1)",
-    };
-
-    _selectStyle: Record<string, any> = {
-        appearance: "none",
-        WebkitAppearance: "none",
-        backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpolyline points='1,1 5,5 9,1' fill='none' stroke='%23999' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")`,
-        backgroundRepeat: "no-repeat",
-        backgroundPosition: "right 4px center",
-        ...this.getInputStyle()
-    };
-
-    _formStyle: Record<string, any> = {
-        display: "inline-flex",
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        marginTop: 2,
-        marginBottom: 2,
-        width: "100%",
-    };
 }

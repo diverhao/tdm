@@ -1,7 +1,8 @@
-import { generateRgbaColor, generateWidgetKey } from "../../../../common/GlobalMethods";
+import { generateWidgetKey } from "../../../../common/GlobalMethods";
 import { Log } from "../../../../common/Log";
 import { defaultTextSymbolTdl, type_TextSymbol_tdl } from "../../../../common/types/type_widget_tdl";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { convertBobPvName } from "../../convertBobPvName";
 import { BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 
 
@@ -16,7 +17,7 @@ export class TextSymbolHelper extends BaseWidgetHelper {
     };
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_TextSymbol_tdl => {
-        Log.info("\n------------", `Parsing text-symbol`, "------------------\n");
+        Log.debug("\n------------", `Parsing text-symbol`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -35,6 +36,7 @@ export class TextSymbolHelper extends BaseWidgetHelper {
             "pv_name",
             "border_alarm_sensitive",
             "symbols",
+            "font",
             "foreground_color",
             "background_color",
             "transparent",
@@ -46,25 +48,23 @@ export class TextSymbolHelper extends BaseWidgetHelper {
             "enabled", // not in tdm
         ];
 
-        let isTransparent = false;
+        let isTransparent = true;
 
         tdl["style"]["width"] = 32;
         tdl["style"]["height"] = 32;
         tdl["style"]["top"] = 0;
         tdl["style"]["left"] = 0;
+        tdl["style"]["backgroundColor"] = "rgba(255, 255, 255, 1)";
         tdl["text"]["horizontalAlign"] = "center";
         tdl["text"]["verticalAlign"] = "center";
         tdl["text"]["wrapWord"] = true;
-
+        tdl["itemNames"] = [];
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -72,19 +72,19 @@ export class TextSymbolHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "border_alarm_sensitive") {
-                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "symbols") {
                     tdl["itemNames"] = BobPropertyConverter.convertBobStrings(propertyValue, "symbol");
+                } else if (propertyName === "font") {
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "background_color") {
@@ -96,44 +96,32 @@ export class TextSymbolHelper extends BaseWidgetHelper {
                 } else if (propertyName === "rotation_step") {
                     tdl["style"]["transform"] = BobPropertyConverter.convertBobAngle(propertyValue);
                 } else if (propertyName === "wrap_words") {
-                    tdl["text"]["wrapWord"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["wrapWord"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "transparent") {
-                    isTransparent = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    isTransparent = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
 
 
         }
 
-        for (let ii = 0; ii < tdl["itemNames"].length; ii++) {
-            tdl["itemValues"].push(ii);
-            tdl["itemColors"].push(generateRgbaColor(ii % 50));
+        if (tdl["itemNames"].length === 0) {
+            // Phoebus shows a smiley for every value
+            tdl["itemNames"] = ["\u263A"];
+            tdl["text"]["fallbackText"] = "\u263A";
         }
+        tdl["itemValues"] = tdl["itemNames"].map((_, index) => index);
+        // Phoebus has no background color for a single symbol
+        tdl["itemColors"] = tdl["itemNames"].map(() => "rgba(0, 0, 0, 0)");
 
         if (isTransparent) {
-            const originalRgbaColor = tdl["style"]["backgroundColor"];
-            const rgbaColorArray = originalRgbaColor.split(",");
-            rgbaColorArray[3] = "0)";
-            tdl["style"]["backgroundColor"] = rgbaColorArray.join(",");
+            tdl["style"]["backgroundColor"] = BobPropertyConverter.makeTransparent(tdl["style"]["backgroundColor"]);
         }
 
-        if (tdl["style"]["transform"].includes("rotate(270deg)") || tdl["style"]["transform"].includes("rotate(90deg)")) {
-            // modify the x, y, width and height
-            const x = tdl["style"]["left"];
-            const y = tdl["style"]["top"];
-            const w = tdl["style"]["width"];
-            const h = tdl["style"]["height"];
-
-            tdl["style"]["width"] = h
-            tdl["style"]["height"] = w;
-            tdl["style"]["left"] = x + (w - h) / 2;
-            tdl["style"]["top"] = y - (w - h) / 2;
-        }
-
-
-
+        BobPropertyConverter.swapSizeForRotation(tdl["style"]);
+        BobPropertyConverter.unwrapSingleLine(tdl);
 
         return tdl;
     };

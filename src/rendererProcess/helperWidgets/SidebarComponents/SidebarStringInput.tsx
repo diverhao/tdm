@@ -1,7 +1,6 @@
 import * as React from "react";
 import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
-import { g_widgets1 } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
 
 export class SidebarStringInput extends SidebarComponent {
@@ -9,7 +8,8 @@ export class SidebarStringInput extends SidebarComponent {
     private readonly _propertyName: string;
     private readonly _label: string;
     private readonly _extraStyle: Record<string, any>;
-    setStr = (str: string) => {};
+    // show another text, assigned inside _Element
+    setStr: (str: string) => void = () => { };
 
     constructor(sidebar: BaseWidgetSidebar, obj: Record<string, any>, propertyName: string, label: string, extraStyle: Record<string, any> = {}) {
         super(sidebar);
@@ -28,7 +28,6 @@ export class SidebarStringInput extends SidebarComponent {
                 onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
                     this.updateWidget(event, str);
                 }}
-                // todo
                 style={this.getFormStyle()}
             >
                 <this._ElementInputLabel
@@ -49,7 +48,7 @@ export class SidebarStringInput extends SidebarComponent {
                         setStr(newVal);
                     }}
                     // must use enter to change the value
-                    onBlur={(event) => {
+                    onBlur={() => {
                         const orig = this.getPropertyValue();
                         if (orig !== str) {
                             setStr(orig);
@@ -75,13 +74,7 @@ export class SidebarStringInput extends SidebarComponent {
             this.setPropertyValue(propertyValue);
         }
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(this.getWidgetKey());
     };
 
     getObj = () => {

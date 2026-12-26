@@ -1,13 +1,12 @@
-import ReactDOM from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import * as React from "react";
 import { defaultFontSize } from "../../../common/GlobalVariables";
 import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor, ElementRectangleButtonHighlightBackgroundColor } from "../SharedElements/RectangleButton";
 import { DisplayWindowClient } from "../../windows/DisplayWindow/DisplayWindowClient";
 
-
 /**
  * Symbol Gallery Modal Dialog
- * 
+ *
  * Provides a gallery UI for selecting symbol/image files from organized folders.
  * Features include:
  * - Tab-based page navigation (Chrome-like tabs)
@@ -15,7 +14,7 @@ import { DisplayWindowClient } from "../../windows/DisplayWindow/DisplayWindowCl
  * - Base64-encoded image support (SVG, PNG, JPG, etc.)
  * - Image name truncation with ellipsis for long names
  * - Select/Cancel buttons for dialog control
- * 
+ *
  * Each display window has one SymbolGallery instance that manages gallery state
  * and communicates with the main process via IPC to fetch gallery data.
  */
@@ -29,9 +28,10 @@ export class SymbolGallery {
     _selectedPage: number = 0; // Currently selected page/tab index
     _selectedImageName: string = ""; // Currently selected image name
     _currentImage: string = "";
+    private _reactRoot: Root | undefined = undefined; // exists while the gallery is open
 
-    forceUpdate = (input: any) => { }; // Callback to trigger re-render of main frame
-    forceUpdateButtons = (input: any) => { }; // Callback to trigger re-render of buttons
+    forceUpdate: (input: any) => void = () => { }; // Callback to trigger re-render of main frame
+    forceUpdateButtons: (input: any) => void = () => { }; // Callback to trigger re-render of buttons
 
     constructor(displayWindowClient: DisplayWindowClient) {
         this.displayWindowClient = displayWindowClient;
@@ -43,14 +43,6 @@ export class SymbolGallery {
      */
     startEventListeners = () => {
         window.addEventListener("keydown", this.removeElementOnEscKey)
-    }
-
-    /**
-     * Stop listening to keyboard and mouse events
-     */
-    removeEventListeners = () => {
-        window.removeEventListener("mousedown", this.removeElement)
-        window.removeEventListener("keydown", this.removeElementOnEscKey)
     }
 
     /**
@@ -66,11 +58,11 @@ export class SymbolGallery {
 
         this.setCurrentImage(currentImage);
 
-        // Create full-screen transparent backdrop
+        // Create full-screen transparent backdrop, it covers what the window shows also when the page is scrolled
         const newElement = document.createElement('div');
         newElement.id = this._id;
 
-        newElement.style.position = "absolute";
+        newElement.style.position = "fixed";
         newElement.style.left = "0px";
         newElement.style.top = "0px";
         newElement.style.width = "100%";
@@ -80,7 +72,8 @@ export class SymbolGallery {
         newElement.style.justifyContent = "center";
 
         // Render the React component tree into the backdrop
-        ReactDOM.createRoot(newElement).render(
+        this._reactRoot = createRoot(newElement);
+        this._reactRoot.render(
             <this._ElementFrame
                 selectCallback={selectCallback}
             >
@@ -143,7 +136,6 @@ export class SymbolGallery {
                     alignItems: "center",
                     justifyContent: "center",
                     marginTop: 10,
-                    // gap: 40,
                     position: "relative",
                     width: "90%",
                 }}
@@ -210,6 +202,7 @@ export class SymbolGallery {
                     pageNames.map((pageName: string, index: number) => {
                         return (
                             <this._ElementPageName
+                                key={pageName}
                                 index={index}
                                 pageName={pageName}
                             >
@@ -253,7 +246,7 @@ export class SymbolGallery {
                     maxWidth: "150px",
                     flex: "0 1 auto",
                 }}
-                onMouseDown={(event) => {
+                onMouseDown={() => {
                     if (isSelected) {
                         return;
                     }
@@ -321,7 +314,6 @@ export class SymbolGallery {
                                 key={`${imageName}-${index}`}
                                 imageName={imageName}
                                 imageContent={imageContent}
-                                index={index}
                                 selected={selected}
                                 forceUpdateImages={forceUpdate}
                             ></this._ElementImage>
@@ -337,13 +329,11 @@ export class SymbolGallery {
      * Shows green checkmark when selected; border highlights on hover
      * On click: toggles selection state
      */
-    _ElementImage = ({ imageName, index, imageContent, selected, forceUpdateImages }: any) => {
+    _ElementImage = ({ imageName, imageContent, selected, forceUpdateImages }: any) => {
         const border = selected ? "2px solid green" : "2px solid rgba(0,0,0,0)";
 
         return (
-
             <div
-                key={index}
                 style={{
                     display: "inline-flex",
                     flexDirection: "column",
@@ -363,7 +353,6 @@ export class SymbolGallery {
                     maxHeight: 80,
                     minHeight: 80,
                     boxSizing: "border-box",
-
                 }}
                     onMouseDown={(event) => {
                         event.preventDefault();
@@ -417,7 +406,6 @@ export class SymbolGallery {
                         :
                         null
                     }
-
                 </div>
                 {/* Image name (truncated with ellipsis if too long) */}
                 <div style={{
@@ -436,9 +424,8 @@ export class SymbolGallery {
         )
     }
 
-
+    /** The image that the widget shows now */
     _ElementCurrentImage = () => {
-
         return (
             <div
                 style={{
@@ -452,19 +439,18 @@ export class SymbolGallery {
                     top: 0,
                 }}
             >
-                {/* Image container with checkmark overlay */}
-                <div style={{
-                    position: "relative",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    maxWidth: 80,
-                    minWidth: 80,
-                    maxHeight: 80,
-                    minHeight: 80,
-                    boxSizing: "border-box",
-
-                }}
+                <div
+                    style={{
+                        position: "relative",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        maxWidth: 80,
+                        minWidth: 80,
+                        maxHeight: 80,
+                        minHeight: 80,
+                        boxSizing: "border-box",
+                    }}
                 >
                     {/* Base64 encoded image (SVG, PNG, JPG, etc.) */}
                     <img
@@ -512,7 +498,7 @@ export class SymbolGallery {
                 <ElementRectangleButton
                     defaultBackgroundColor={defaultBackgroundColor}
                     highlightBackgroundColor={highlightBackgroundColor}
-                    handleMouseDown={(event) => {
+                    handleMouseDown={() => {
                         const symbolName = this.getSelectedImageName();
                         if (symbolName === "") {
                             return;
@@ -531,7 +517,7 @@ export class SymbolGallery {
                 {/* Close button: closes gallery without selecting */}
                 <ElementRectangleButton
                     marginLeft={20}
-                    handleMouseDown={(event) => {
+                    handleMouseDown={() => {
                         this.removeElement();
                     }}
                 >
@@ -541,13 +527,19 @@ export class SymbolGallery {
         )
     }
 
-
     // ======================== Helper Methods ========================
+
+    /** The open gallery covers the whole window */
+    isOpen = () => {
+        return this._reactRoot !== undefined;
+    }
 
     /**
      * Remove the gallery modal from DOM and reset state
      */
     removeElement = () => {
+        this._reactRoot?.unmount();
+        this._reactRoot = undefined;
         const oldElement = document.getElementById(this._id);
         if (oldElement !== null) {
             document.body.removeChild(oldElement);
@@ -556,7 +548,7 @@ export class SymbolGallery {
         this.setPageImages({});
         this.setPageNames([]);
         this.setSelectedPage(0);
-
+        this.setSelectedImageName("");
     }
 
     /**
@@ -616,9 +608,5 @@ export class SymbolGallery {
 
     setCurrentImage = (img: string) => {
         this._currentImage = img;
-    }
-
-    getId = () => {
-        return this._id;
     }
 }

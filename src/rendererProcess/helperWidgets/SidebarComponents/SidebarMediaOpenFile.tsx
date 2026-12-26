@@ -1,22 +1,15 @@
 import * as React from "react";
-import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
 import { Media } from "../../widgets/Media/Media";
 
 /**
- * Represents the X component in sidebar. <br>
- *
- * It provides: (1) the JSX element, (2) the method to udpate the widget from sidebar, and (3) the method to
- * update this sidebar component from widget.
+ * Represents the file name of a Media widget in the sidebar.
  */
 export class SidebarMediaOpenFile extends SidebarComponent {
-    constructor(sidebar: BaseWidgetSidebar) {
-        super(sidebar);
-    }
-
-    setFileName: (newName: string) => void = (newName: string) => {};
+    // show another file name, assigned inside _Element
+    setFileName: (newName: string) => void = () => { };
 
     _Element = () => {
         const [fileName, setFileName] = React.useState<string>(this.getText()["fileName"]);
@@ -26,13 +19,7 @@ export class SidebarMediaOpenFile extends SidebarComponent {
             this.getText()["fileName"] = newFileName;
             setFileName(newFileName);
 
-            const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-            history.registerAction();
-
-            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-            g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-            g_flushWidgets();
+            commitSidebarEdit(this.getWidgetKey());
         };
 
         return (
@@ -62,18 +49,18 @@ export class SidebarMediaOpenFile extends SidebarComponent {
                                     const mainWidget = this.getMainWidget();
                                     const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient()
                                     const symbolGallery = displayWindowClient.getSymbolGallery();
-                                    const fileName = mainWidget.getAllText()["fileName"];
+                                    // a relative name starts at the folder of the display
+                                    const fileName = this.getText()["fileName"];
+                                    const currentImage = fileName ? displayWindowClient.getDisplayWindowFile().resolvePath(fileName) : "";
 
                                     symbolGallery.createElement(
                                         // callback function when we click Select button
-                                        (
-                                            symbolName: string,
-                                            symbolContent: string
-                                        ) => {
+                                        (_symbolName: string, symbolContent: string) => {
                                             this.updateWidget(undefined, symbolContent);
+                                            this.setFileName(symbolContent);
                                         },
                                         mainWidget.getWidgetKey(),
-                                        fileName,
+                                        currentImage,
                                     )
                                 }}
                                 style={{
@@ -93,7 +80,6 @@ export class SidebarMediaOpenFile extends SidebarComponent {
                                 ></img>
                             </div>
 
-
                             <div
                                 onClick={() => {
                                     // to get the file name
@@ -108,9 +94,6 @@ export class SidebarMediaOpenFile extends SidebarComponent {
                                                 filterType: "media",
                                             }
                                         });
-                                }}
-                                style={{
-                                    // display: g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web" ? "none" : "",
                                 }}
                             >
                                 <img
@@ -136,11 +119,9 @@ export class SidebarMediaOpenFile extends SidebarComponent {
                             Name:
                         </this._ElementInputLabel>
                         <input
-                            // the same with as dropdown menu in SidebarLineStyle, which is an <input /> element with 70% width
                             style={{
                                 ...this.getInputStyle(),
                                 width: "65.6%",
-                                // color: g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web" ? "rgba(150,150,150,1)" : "rgba(0,0,0,1)",
                             }}
                             type="string"
                             name="fileName"
@@ -149,9 +130,8 @@ export class SidebarMediaOpenFile extends SidebarComponent {
                                 const newVal = event.target.value;
                                 setFileName(newVal);
                             }}
-                            // readOnly={g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web" ? true : false}
                             // must use enter to change the value
-                            onBlur={(event) => {
+                            onBlur={() => {
                                 if (this.getText()["fileName"] !== fileName) {
                                     setFileName(this.getText()["fileName"]);
                                 }
@@ -173,12 +153,6 @@ export class SidebarMediaOpenFile extends SidebarComponent {
             this.getText()["fileName"] = propertyValue;
         }
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(this.getWidgetKey());
     };
 }

@@ -4,7 +4,6 @@ import { BaseWidgetRule } from "../BaseWidget/BaseWidgetRule";
 export class BinaryImageRule extends BaseWidgetRule {
 	constructor(index: number, rules: BaseWidgetRules) {
 		super(index, rules);
-        
 
         this._ruleComponentTypesMap = {
 			X: "RuleX",
@@ -13,25 +12,11 @@ export class BinaryImageRule extends BaseWidgetRule {
 			Height: "RuleHeight",
 			Angle: "RuleAngle",
 			"Background Color": "RuleBackgroundColor",
-			// "Text Color": "RuleColor",
-			// "Font Size": "RuleFontSize",
 			"Border Width": "RuleBorderWidth",
 			"Border Color": "RuleBorderColor",
 			"Horizontal Align": "RuleXAlign",
 			"Vertical Align": "RuleYAlign",
-			// // "Box Width": "RuleSlideButtonBoxWidth",
-			// "Wrap Word": "RuleWrapWord",
-			// "Show Unit": "RuleShowUnit",
-            // "Highlight BG Color": "RuleHighlightBackgroundColor",
-			// // "Use Channel Items": "RuleChoiceButtonUseChannelItems",
-			// // // // "Selected BG Color": "RuleChoiceButtonSelectedBackgroundColor",
-			// // // // "Unselected BG Color": "RuleChoiceButtonUnselectedBackgroundColor",
-			// // // // // "Use Pictures": "RuleBooleanButtonUsePictures",
-			// // // // // "Show LED": "RuleBooleanButtonShowLED",
-			// // // // // Bit: "RuleLEDBit",
 			"Alarm Border": "RuleAlarmBorder",
-			// // // // "Button BG Color": "RuleProgressBarBackgroundColor",
-			// // // // // "Fallback Color": "RuleLEDFallbackColor",
 			"Invisible in Operation": "RuleInvisibleInOperation",
 		};
 

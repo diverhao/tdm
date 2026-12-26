@@ -10,13 +10,14 @@ function createMain(context, dbd = {}) {
     const profile = {
         defaultProtocol: "CA", disablePut: "No",
         getDisablePut: () => profile.disablePut,
+        getSearchPaths: () => undefined,
         getEntry: (_, entry) => entry === "Default Protocol" ? profile.defaultProtocol : undefined,
     };
     const main = {
         getProfiles: () => ({ getSelectedProfile: () => profile }),
         getChannelAgentsManager: () => agents,
     };
-    const agents = new ChannelAgentsManager(main, dbd);
+    const agents = new ChannelAgentsManager(main, () => dbd);
     if (context) agents.getContext = () => context;
     return { main, agents, profile };
 }

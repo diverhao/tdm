@@ -1,18 +1,18 @@
 import { Log } from "../../../common/Log";
-import { calcSidebarWidth, getWindowVerticalScrollBarWidth } from "../../global/GlobalVariables";
 import type { Root } from "../../helperWidgets/Root/Root";
 import { BaseWidget } from "../../widgets/BaseWidget/BaseWidget";
 import { rendererWindowState } from "./WindowState";
 
 type DisplayMode = rendererWindowState.operating | rendererWindowState.editing;
 
+/** Switches the display between editing and operating mode. */
 export class WindowModeController {
+    private _onRendered?: () => void;
+    private _transition = 0;
+
     constructor(private readonly _root: Root) {}
 
     getRoot = () => this._root;
-
-    private _onRendered?: () => void;
-    private _transition = 0;
 
     rendered = () => {
         this._onRendered?.();
@@ -41,20 +41,24 @@ export class WindowModeController {
         const root = this.getRoot();
         const widgets = root.getWidgetsManager();
         const state = root.getWindowState();
-        const previous = state.getState();
-        if (mode === previous && !flush) {
+        if (mode === state.getState() && !flush) {
             return;
         }
         this.cancel();
         const transition = this._transition;
+        // give up what the mouse has begun: a widget that is being drawn, or a selection rectangle
+        widgets.getWidgetCreator().getMouseCreator().cancel(false);
+        widgets.removeMouseSelectionRegion();
         widgets.deselectAllWidgets(false);
+        widgets.getCanvasWidget().registerResize();
         if (releaseChannels) {
             root.getChannelsManager().destroyAllChannels();
         }
+        if (mode === rendererWindowState.operating) {
+            widgets.refreshRepeaters();
+        }
         state.setState(mode);
-        const { width, height } = widgets.getCanvasWidget().getStyle();
-        const sidebar = state.isEditing() ? calcSidebarWidth() + getWindowVerticalScrollBarWidth() : 0;
-        window.resizeTo(width + sidebar + window.outerWidth - window.innerWidth, height + window.outerHeight - window.innerHeight);
+        widgets.getCanvasWidget().fitWindow();
 
         if (!state.isEditing() && flush && this.shouldWaitForPaint()) {
             const painted = new Promise<void>(resolve => { this._onRendered = resolve; });
@@ -69,13 +73,16 @@ export class WindowModeController {
         for (const key of widgets.getWidgets().keys()) {
             try {
                 const widget = widgets.getWidget(key, true);
+                if (widget === undefined) {
+                    // for example a row that its Repeater has just removed, nobody would take its redraw mark away
+                    continue;
+                }
                 if (widget instanceof BaseWidget) {
                     if (mode === rendererWindowState.operating) {
                         widget.jobsAsOperatingModeBegins();
                     } else {
                         widget.jobsAsEditingModeBegins();
                     }
-                    widget.setMode(mode, previous);
                 }
                 widgets.markForRedraw(key);
             } catch (error) {

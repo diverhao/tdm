@@ -1,167 +1,62 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../../common/GlobalVariables";
 import * as React from "react";
-import { g_widgets1, getMouseEventClientY } from "../../global/GlobalVariables";
+import { g_widgets1, lastSecondCountChannelName } from "../../global/GlobalVariables";
+import { copyText } from "../../global/copyText";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { PacketBuffer } from "../../helperWidgets/PacketBuffer/PacketBuffer";
 import { Table } from "../../helperWidgets/Table/Table";
-import { v4 as uuidv4 } from "uuid";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
-import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor } from "../../helperWidgets/SharedElements/RectangleButton";
 import { Log } from "../../../common/Log";
-import { DataViewer } from "../DataViewer/DataViewer";
+import { drawInputLine, drawPlotArea, drawViewButtons, movePlotIntoTool, resizePlot } from "../CaSnooper/packetTool";
 import { defaultCaswTdl, type_Casw_tdl } from "../../../common/types/type_widget_tdl";
+import { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 import { EpicsDate } from "../../../common/EpicsDate";
 
-export type type_CaProtoRsrvIsUpData = {
+type type_CaProtoRsrvIsUpData = {
     msSinceEpoch: number,
     channelName: string,
     ip: string, // source IP address
     port: number, // source port
 }
 
+type type_Casw_view = "raw-data" | "stats" | "counts-src-ip" | "counts-tcp-client";
+
+/** The views below the settings and the titles of their buttons. */
+const views: [type_Casw_view, string][] = [
+    ["raw-data", "Data"],
+    ["stats", "Plot"],
+    ["counts-src-ip", "Source IP counts"],
+    ["counts-tcp-client", "TCP client counts"],
+];
+
 export class Casw extends BaseWidget {
-    // -------------------------------------------
 
     _table: Table;
-
+    _packets = new PacketBuffer<type_CaProtoRsrvIsUpData>();
+    // packets that are not in the buffer yet, they are added and shown together
+    _newPackets: type_CaProtoRsrvIsUpData[] = [];
+    _newPacketsTimer: ReturnType<typeof setTimeout> | undefined = undefined;
     bufferSize: number = 10000;
     readonly maxBufferSize: number = 100000;
+
     statsNsec: number = 10; // counts in last N seconds
-    statsInLastNSeconds: {
-        srcIps: Record<string, number>,
-        tcpClients: Record<string, number>,
-    } = {
-            srcIps: {},
-            tcpClients: {},
-        };
 
-    bottomView: "raw-data" | "stats" | "counts-src-ip" | "counts-tcp-client" = "raw-data";
-
-
-    _CaProtoRsrvIsUpData: type_CaProtoRsrvIsUpData[] = [];
-    getCaProtoRsrvIsUpData = () => {
-        return this._CaProtoRsrvIsUpData;
-    }
-    clearCaProtoRsrvIsUpData = () => {
-        this.getCaProtoRsrvIsUpData().length = 0;
-    }
-
+    bottomView: type_Casw_view = "raw-data";
 
     lastSecondCount = 0;
-
-    memoId: string = "";
-
-    forceUpdateTable: any = undefined;
 
     _ElementTableCell: ({ children, columnIndex, additionalStyle }: any) => React.JSX.Element;
     _ElementTableLine: ({ children, additionalStyle, lineIndex }: any) => React.JSX.Element;
     _ElementTableHeaderResizer: ({ columnIndex }: any) => React.JSX.Element;
-    _ElementTableLineMemo: React.MemoExoticComponent<(input: any) => React.JSX.Element>;
 
-    startCaswServer = () => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const ipcManager = displayWindowClient.getIpcManager();
-        ipcManager.sendFromRendererProcess("ca-sw-command", {
-            command: "start",
-            displayWindowId: displayWindowClient.getWindowId(),
-            widgetKey: this.getWidgetKey(),
-        })
-    }
+    tableRef: React.RefObject<HTMLDivElement | null> | undefined = undefined;
 
-    dataProcessingIndex = 0;
-    histogramDataX: number[] = [];
-    histogramDataY: number[] = [];
+    filteredPort = "";
+    filteredIp = "";
 
-
-    processData = () => {
-
-        const timeNow = Date.now();
-        let currentIndex = 0;
-
-        this.statsInLastNSeconds = {
-            srcIps: {},
-            tcpClients: {},
-        };
-
-        if (this.getCaProtoRsrvIsUpData().length > 0) {
-            // histogram data for plot
-            const timeOldest = this.getCaProtoRsrvIsUpData()[0]["msSinceEpoch"];
-            const oldexIndex = Math.ceil((timeOldest - timeNow) / 1000);
-
-            const resultX = [];
-            const resultY = [];
-            for (let ii = oldexIndex; ii <= 0; ii++) {
-                resultX.push(ii);
-                resultY.push(0);
-            }
-
-            for (let ii = 0; ii < this.getCaProtoRsrvIsUpData().length; ii++) {
-
-                // counts during last N seconds
-                const data = this.getCaProtoRsrvIsUpData()[ii];
-                const time = data["msSinceEpoch"];
-                const filtered = this.getFilteredProtoSearchData()[ii];
-
-                if (timeNow - time < this.statsNsec * 1000 && filtered) {
-                    const srcIp = data["ip"];
-                    const tcpClient = data["ip"] + ":" + `${data["port"]}`;
-                    if (this.statsInLastNSeconds["srcIps"][srcIp] === undefined) {
-                        this.statsInLastNSeconds["srcIps"][srcIp] = 1;
-                    } else {
-                        this.statsInLastNSeconds["srcIps"][srcIp] = this.statsInLastNSeconds["srcIps"][srcIp] + 1;
-                    }
-                    if (this.statsInLastNSeconds["tcpClients"][tcpClient] === undefined) {
-                        this.statsInLastNSeconds["tcpClients"][tcpClient] = 1;
-                    } else {
-                        this.statsInLastNSeconds["tcpClients"][tcpClient] = this.statsInLastNSeconds["tcpClients"][tcpClient] + 1;
-                    }
-                }
-
-                // histogram
-                if (!filtered) {
-                    continue;
-                } else {
-                    currentIndex = resultY.length + Math.ceil((time - timeNow) / 1000) - 1;
-                    resultY[currentIndex] = resultY[currentIndex] + 1;
-                }
-            }
-
-            this.histogramDataX = resultX;
-            this.histogramDataY = resultY;
-        }
-    }
-
-
-    stopCaswServer = () => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const ipcManager = displayWindowClient.getIpcManager();
-        ipcManager.sendFromRendererProcess("ca-sw-command", {
-            command: "stop",
-            displayWindowId: displayWindowClient.getWindowId(),
-            widgetKey: this.getWidgetKey(),
-        })
-    }
-
-    handleNewData = (newData: any) => {
-        this.getCaProtoRsrvIsUpData().push(...newData);
-        // buffer size
-        if (this.getCaProtoRsrvIsUpData().length > this.bufferSize) {
-            this.getCaProtoRsrvIsUpData().splice(0, this.getCaProtoRsrvIsUpData().length - this.bufferSize);
-        }
-        this.filterData(newData);
-
-        this.lastSecondCount = this.lastSecondCount + newData.length;
-
-        this.forceUpdateTable();
-
-        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-        g_flushWidgets();
-    }
-
-    getTable = () => {
-        return this._table;
-    }
+    DataViewerMoved: boolean = false;
 
     constructor(widgetTdl: type_Casw_tdl) {
         super(widgetTdl);
@@ -169,88 +64,17 @@ export class Casw extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
-        // columns: ms since epoch, channel name, ip, port
+        // columns: index, ms since epoch, ip, port
         this._table = new Table([defaultFontSize * 4, defaultFontSize * 16, defaultFontSize * 20, defaultFontSize * 10], this);
         this._ElementTableCell = this.getTable().getElementTableCell();
         this._ElementTableLine = this.getTable().getElementTableLine();
-        this._ElementTableLineMemo = this.getTable().getElementTableLineMemo();
         this._ElementTableHeaderResizer = this.getTable().getElementTableHeaderResizer();
-        // no sidebar
-        // this._sidebar = new PvTableSidebar(this);
 
-        setInterval(async () => {
-            this.processData();
-            const lastSecondCount = this.lastSecondCount;
-            this.lastSecondCount = 0;
-            try {
-                const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                for (const widget of g_widgets1.getWidgets().values()) {
-                    if (widget instanceof DataViewer) {
-                        const channelName = widget.getChannelNames()[0];
-                        if (channelName !== undefined) {
-                            void g_widgets1.getChannelsManager().put(channelName, lastSecondCount);
-                        } else {
-                            throw new Error("There is no channel name defined");
-                        }
-                        break;
-                    }
-                }
-            } catch (e) {
-                Log.error(e);
-            }
-        }, 1000)
-
-        window.addEventListener("resize", () => {
-            this.resizeDataViewer();
-        })
+        this.addSchedule(setInterval(this.handleSecondPassed, 1000));
     }
-
-    _filteredCaProtoSearchData: boolean[] = [];
-
-    getFilteredProtoSearchData = () => {
-        return this._filteredCaProtoSearchData;
-    }
-
-    resetFilteredProtoSearchData = () => {
-        this.getFilteredProtoSearchData().length = 0;
-        this.filterData(this.getCaProtoRsrvIsUpData());
-    }
-
-
-    filterData = (newData: type_CaProtoRsrvIsUpData[]) => {
-        for (let ii = 0; ii < newData.length; ii++) {
-            const element = newData[ii];
-            // const channelFiltered = element["channelName"] === this.filteredChannelName || this.filteredChannelName === "";
-            // this.filteredChannelName can be separated by spaces for multiple match
-            let channelFiltered = false;
-            if (this.filteredChannelName.trim() === "") {
-                channelFiltered = true;
-            } else {
-                const filteredChannelNames = this.filteredChannelName.trim().split(/\s+/);
-                for (let filteredChannelName of filteredChannelNames) {
-                    if (element["channelName"].toLocaleLowerCase().includes(filteredChannelName)) {
-                        channelFiltered = true;
-                        break;
-                    }
-                }
-            }
-
-            const ipFiltered = element["ip"] === this.filteredIp || this.filteredIp === "";
-            const portFiltered = `${element["port"]}` === this.filteredPort || this.filteredPort === "";
-            if (channelFiltered && ipFiltered && portFiltered) {
-                this.getFilteredProtoSearchData().push(true);
-            } else {
-                this.getFilteredProtoSearchData().push(false);
-            }
-        }
-    }
-
-    filterTimeRange: [number, number] = [0, 0];
-    filteredPort = "";
-    filteredIp = "";
-    filteredChannelName = "";
 
     // ------------------------------ elements ---------------------------------
+
     _ElementRaw = () => {
         // guard the widget from double rendering
         this.widgetBeingRendered = true;
@@ -275,15 +99,12 @@ export class Casw extends BaseWidget {
         return (
             <div style={{ ...this.getElementBodyRawStyle() }}>
                 <this._ElementArea></this._ElementArea>
-                {/* <this._BulkAddChannelsPage></this._BulkAddChannelsPage> */}
-                {/* <this._ElementSettings></this._ElementSettings> */}
                 {this.showResizers() ? <this._ElementResizer /> : null}
             </div>
         );
     };
 
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
+    _ElementAreaRaw = (): React.JSX.Element => {
         return (
             <div
                 style={{
@@ -293,19 +114,8 @@ export class Casw extends BaseWidget {
                     left: 0,
                     width: "100%",
                     height: "100%",
-                    // userSelect: "none",
-                    // different from regular widget
-                    // overflow: this.getText().overflowVisible ? "visible" : "hidden",
-                    // overflow: "scroll",
-                    // overflow: "scroll",
-                    // overflow: "scroll",
                     flexDirection: "column",
-                    // fontSize: "30px",
-                    // fontFamily: this.getText().fontFamily,
                     fontSize: `${this.getStyle().fontSize}px`,
-                    // fontStyle: this.getText().fontStyle,
-                    // contentVisibility: "hidden"
-                    // padding: "20px",
                 }}
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
@@ -315,25 +125,28 @@ export class Casw extends BaseWidget {
         );
     };
 
-    DataViewerMoved: boolean = false;
-
-
+    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
+    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
+    _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
 
     _ElementCasw = () => {
-        const [, forceUpdate] = React.useState({});
-        this.forceUpdateTable = () => { forceUpdate({}) };
-
         React.useEffect(() => {
             if (this.DataViewerMoved === false) {
-                const ElementDataViewer = document.getElementById("DataViewer");
-                const ElementDataViewerWrapper = document.getElementById("DataViewerWrapper");
-                if (ElementDataViewer !== null && ElementDataViewerWrapper !== null) {
-                    ElementDataViewerWrapper.appendChild(ElementDataViewer);
-                    this.resizeDataViewer()
-                    this.DataViewerMoved = true;
-                }
+                this.DataViewerMoved = movePlotIntoTool();
             }
+            window.addEventListener("resize", this.resizeDataViewer);
+            return () => {
+                window.removeEventListener("resize", this.resizeDataViewer);
+                clearTimeout(this._newPacketsTimer);
+                this._newPacketsTimer = undefined;
+            };
         }, [])
+
+        // the new view must be in the page before its size is measured
+        React.useEffect(() => {
+            this.resizeDataViewer();
+        }, [this.bottomView])
+
         return <div
             style={{
                 display: "inline-flex",
@@ -342,37 +155,11 @@ export class Casw extends BaseWidget {
                 flexDirection: "column",
                 userSelect: "none",
             }}>
-            {/* <this._ElementHeader></this._ElementHeader>
-            <this._ElementFilters></this._ElementFilters>
-            <this._ElementDataTable></this._ElementDataTable>
-            <this._ElementDataViewerWrapper></this._ElementDataViewerWrapper> */}
-
             <this._ElementHeader></this._ElementHeader>
             <this._ElementSettings></this._ElementSettings>
-            {
-                this.bottomView === "counts-src-ip" ?
-                    <this._ElementCounts data={this.statsInLastNSeconds["srcIps"]}></this._ElementCounts>
-                    : this.bottomView === "counts-tcp-client" ?
-                        <this._ElementCounts data={this.statsInLastNSeconds["tcpClients"]}></this._ElementCounts>
-                        : null
-            }
+            {this.isCountsView() ? <this._ElementCounts></this._ElementCounts> : null}
             <this._ElementDataTable></this._ElementDataTable>
-            <this._ElementDataViewerWrapper></this._ElementDataViewerWrapper>
-
-        </div>
-    }
-
-    _ElementDataViewerWrapper = () => {
-        return <div
-            id="DataViewerWrapper"
-            style={{
-                position: "relative",
-                width: "100%",
-                height: "100%",
-                display: this.bottomView === "stats" ? "inline-flex" : "none",
-            }}
-        >
-
+            {drawPlotArea(this.bottomView === "stats")}
         </div>
     }
 
@@ -409,11 +196,9 @@ export class Casw extends BaseWidget {
         )
     }
 
-
     _ElementSettings = () => {
         const [bufferSize, setBufferSize] = React.useState(`${this.bufferSize}`);
         const [statsNsec, setStatsNsec] = React.useState(`${this.statsNsec}`);
-
 
         return (
             <div style={{
@@ -424,231 +209,48 @@ export class Casw extends BaseWidget {
                 paddingBottom: 0,
                 paddingTop: 5,
             }}>
-
-                <div style={{
-                    display: "inline-flex",
-                    flexDirection: "row",
-                    width: "100%",
-                    paddingBottom: 5,
-                }}>
-                    <div style={{
-                        display: "inline-flex",
-                        width: defaultFontSize * 10,
-                    }}>
-                        Number of entries:
-                    </div>
-                    <form onSubmit={(event) => {
-                        event.preventDefault();
+                {drawInputLine({
+                    label: "Number of entries:",
+                    value: bufferSize,
+                    setValue: setBufferSize,
+                    applyValue: () => {
                         const bufferSizeInt = parseInt(bufferSize);
-                        if (!isNaN(bufferSizeInt) && bufferSizeInt > 10 && bufferSizeInt < this.maxBufferSize) {
+                        if (!isNaN(bufferSizeInt) && bufferSizeInt > 10 && bufferSizeInt <= this.maxBufferSize) {
                             this.bufferSize = bufferSizeInt;
-                            setBufferSize(`${parseInt(bufferSize)}`);
-                        } else {
-                            setBufferSize(`${this.bufferSize}`);
                         }
-                    }}>
-                        <input
-                            value={`${bufferSize}`}
-                            onChange={(event) => {
-                                event.preventDefault();
-                                const value = event.target.value;
-                                setBufferSize(value);
-                            }}
-                            style={{
-                                borderRadius: 0,
-                                border: "solid 1px rgba(80, 80, 80, 1)",
-                                outline: "none",
-                            }}
-                        >
-                        </input>
-                    </form>
-                    <div style={{ color: "rgba(100, 100, 100, 1)" }}>&nbsp;(Maximum 100,000)</div>
-                </div>
-
-
-                <div style={{
-                    display: "inline-flex",
-                    flexDirection: "row",
-                    width: "100%",
-                    paddingBottom: 5,
-                }}>
-                    <div style={{
-                        display: "inline-flex",
-                        width: defaultFontSize * 10,
-                    }}>
-                        Count last N seconds:
-                    </div>
-                    <form onSubmit={(event) => {
-                        event.preventDefault();
+                        setBufferSize(`${this.bufferSize}`);
+                    },
+                    note: "\u00A0(Maximum 100,000)",
+                })}
+                {drawInputLine({
+                    label: "Count last N seconds:",
+                    value: statsNsec,
+                    setValue: setStatsNsec,
+                    applyValue: () => {
                         const statsNsecInt = parseInt(statsNsec);
                         if (!isNaN(statsNsecInt) && statsNsecInt > 1) {
                             this.statsNsec = statsNsecInt;
-                            setStatsNsec(`${statsNsecInt}`);
-                        } else {
-                            setStatsNsec(`${this.statsNsec}`);
                         }
-                        this.processData();
-                        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                        g_flushWidgets();
-
-                    }}>
-                        <input
-                            value={`${statsNsec}`}
-                            onChange={(event) => {
-                                event.preventDefault();
-                                const value = event.target.value;
-                                setStatsNsec(value);
-                            }}
-                            style={{
-                                borderRadius: 0,
-                                border: "solid 1px rgba(80, 80, 80, 1)",
-                                outline: "none",
-                            }}
-                        >
-                        </input>
-                    </form>
-                    <div style={{ color: "rgba(100, 100, 100, 1)" }}>&nbsp;seconds</div>
-                </div>
+                        setStatsNsec(`${this.statsNsec}`);
+                        this.redraw();
+                    },
+                    note: "\u00A0seconds",
+                })}
 
                 {/* filters for table */}
                 <this._ElementFilters></this._ElementFilters>
 
-
-
-                <div style={{
-                    display: "inline-flex",
-                    flexDirection: "row",
-                    marginTop: 10,
-                    marginBottom: 10,
-                }}
-                >
-                    {/* show data table */}
-                    <ElementRectangleButton
-                        defaultBackgroundColor={this.bottomView === "raw-data" ? ElementRectangleButtonDefaultBackgroundColor : "grey"}
-                        marginLeft={0}
-                        handleMouseDown={() => {
-                            this.bottomView = "raw-data";
-                            this.resizeDataViewer()
-                            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                            g_flushWidgets();
-
-                        }}
-                    >
-                        Data
-                    </ElementRectangleButton>
-                    {/* show plot */}
-                    <ElementRectangleButton
-                        defaultBackgroundColor={this.bottomView === "stats" ? ElementRectangleButtonDefaultBackgroundColor : "grey"}
-                        marginLeft={10}
-                        handleMouseDown={() => {
-                            this.bottomView = "stats";
-                            this.resizeDataViewer()
-                            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                            g_flushWidgets();
-
-                        }}
-                    >
-                        Plot
-                    </ElementRectangleButton>
-                    {/* show counts */}
-                    <ElementRectangleButton
-                        defaultBackgroundColor={this.bottomView === "counts-src-ip" ? ElementRectangleButtonDefaultBackgroundColor : "grey"}
-                        marginLeft={10}
-                        handleMouseDown={() => {
-                            this.bottomView = "counts-src-ip";
-                            this.resizeDataViewer()
-                            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                            g_flushWidgets();
-
-                        }}
-                    >
-                        Source IP counts
-                    </ElementRectangleButton>
-                    <ElementRectangleButton
-                        defaultBackgroundColor={this.bottomView === "counts-tcp-client" ? ElementRectangleButtonDefaultBackgroundColor : "grey"}
-                        marginLeft={10}
-                        handleMouseDown={() => {
-                            this.bottomView = "counts-tcp-client";
-                            this.resizeDataViewer()
-                            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                            g_flushWidgets();
-
-                        }}
-                    >
-                        TCP client counts
-                    </ElementRectangleButton>
-                </div>
+                {drawViewButtons(views, this.bottomView, (view) => {
+                    this.bottomView = view;
+                    this.redraw();
+                })}
             </div >
         )
     }
 
-
-
-    _ElementCounts = ({ data }: { data: Record<string, any> }) => {
-
-        const elementRef = React.useRef<HTMLDivElement>(null);
-        // this.countsRef = elementRef;
-
-        const style = {
-            width: "100%",
-            userSelect: "text",
-            overflowX: "hidden",
-            overflowY: "scroll",
-        } as React.CSSProperties;
-
-        return (<div
-            ref={elementRef}
-            style={
-                style
-            }
-        >
-            <table
-                style={{
-                    width: "100%",
-                }}
-            >
-                <col style={{ width: "50%" }}></col>
-                <col style={{ width: "50%" }}></col>
-                <tr
-                    style={{
-                        backgroundColor: "rgba(230, 230, 230, 1)",
-                    }}
-                >
-                    <th style={{ textAlign: "left" }}>
-                        {this.bottomView === "counts-src-ip" ? "Source IP" : "Source IP and TCP port"}
-                    </th>
-                    <th style={{ textAlign: "left" }}>
-                        Count
-                    </th>
-                </tr>
-                {Object.entries(data).map(([prop, count]: [string, number], index: number) => {
-                    return (
-                        <tr
-                            key={prop + "-" + `${index}`}
-                            style={{
-                                backgroundColor: index % 2 === 0 ? "rgba(255,255,255,1)" : "rgba(230, 230, 230, 1)",
-                            }}
-                        >
-                            {
-                                <td>
-                                    {prop}
-                                </td>
-                            }
-                            <td>
-                                {count}
-                            </td>
-                        </tr>
-                    )
-                })}
-            </table>
-        </div>)
-    }
-
-
     _ElementFilters = () => {
         const [filteredIp, setFilteredIp] = React.useState(this.filteredIp);
         const [filteredPort, setFilteredPort] = React.useState(this.filteredPort);
-        const [bufferSize, setBufferSize] = React.useState(`${this.bufferSize}`);
         return (
             <div style={{
                 display: "inline-flex",
@@ -657,7 +259,6 @@ export class Casw extends BaseWidget {
                 boxSizing: "border-box",
                 paddingBottom: 10,
             }}>
-
                 <div style={{
                     display: "inline-flex",
                     flexDirection: "row",
@@ -667,124 +268,82 @@ export class Casw extends BaseWidget {
                 }}>
                     <b>Filters:</b>
                 </div>
-                <div style={{
-                    display: "inline-flex",
-                    flexDirection: "row",
-                    width: "100%",
-                    paddingBottom: 5,
-                }}>
-                    <div style={{
-                        display: "inline-flex",
-                        width: defaultFontSize * 10,
-                    }}>
-                        IP:
-                    </div>
-                    <form onSubmit={(event) => {
-                        event.preventDefault();
+                {drawInputLine({
+                    label: "IP:",
+                    value: filteredIp,
+                    setValue: setFilteredIp,
+                    applyValue: () => {
                         this.filteredIp = filteredIp;
-                        // apply the new filter
-                        this.resetFilteredProtoSearchData();
-                        this.processData();
-                        this.memoId = uuidv4();
-                        // this.forceUpdateTable();
-                        this.processData();
-                        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                        g_flushWidgets();
-                    }}>
-                        <input
-                            value={filteredIp}
-                            onChange={(event) => {
-                                event.preventDefault();
-                                setFilteredIp(event.target.value);
-                            }}
-                            style={{
-                                borderRadius: 0,
-                                border: "solid 1px rgba(80, 80, 80, 1)",
-                                outline: "none",
-                            }}
-
-                        >
-                        </input>
-                    </form>
-                </div>
-                <div style={{
-                    display: "inline-flex",
-                    flexDirection: "row",
-                    width: "100%",
-                    paddingBottom: 5,
-                }}>
-                    <div style={{
-                        display: "inline-flex",
-                        width: defaultFontSize * 10,
-                    }}>
-                        Port:
-                    </div>
-
-                    <form onSubmit={(event) => {
-                        event.preventDefault();
+                        this.applyFilter();
+                    },
+                })}
+                {drawInputLine({
+                    label: "Port:",
+                    value: filteredPort,
+                    setValue: setFilteredPort,
+                    applyValue: () => {
                         this.filteredPort = filteredPort;
-                        // apply the new filter
-                        this.resetFilteredProtoSearchData();
-                        this.memoId = uuidv4();
-                        // this.forceUpdateTable();
-                        this.processData();
-                        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                        g_flushWidgets();
-                    }}>
-                        <input
-                            value={filteredPort}
-                            onChange={(event) => {
-                                event.preventDefault();
-                                setFilteredPort(event.target.value);
-                            }}
-                            style={{
-                                borderRadius: 0,
-                                border: "solid 1px rgba(80, 80, 80, 1)",
-                                outline: "none",
-                            }}
-                        >
-                        </input>
-                    </form>
-                </div>
-
+                        this.applyFilter();
+                    },
+                })}
             </div >
         )
     }
 
-    tableRef: React.RefObject<HTMLDivElement | null> | undefined = undefined;
+    _ElementCounts = () => {
+        const style = {
+            width: "100%",
+            userSelect: "text",
+            overflowX: "hidden",
+            overflowY: "scroll",
+        } as React.CSSProperties;
 
-
-    resizeDataViewer = () => {
-        // get Table size
-        let width = 0;
-        let height = 0;
-        if (this.tableRef !== undefined && this.tableRef.current !== null) {
-            width = this.tableRef.current.offsetWidth;
-            height = this.tableRef.current.offsetHeight;
-        }
-
-        if (width === 0 || height === 0) {
-            const ElementDataViewerWrapper = document.getElementById("DataViewerWrapper");
-            if (ElementDataViewerWrapper !== null) {
-                width = ElementDataViewerWrapper.offsetWidth;
-                height = ElementDataViewerWrapper.offsetHeight;
-            }
-        }
-        if (width !== 0 && height !== 0) {
-            for (let widget of g_widgets1.getWidgets2().values()) {
-                if (widget instanceof DataViewer) {
-                    const widgetKey = widget.getWidgetKey();
-                    widget.getStyle()["width"] = width;
-                    widget.getStyle()["height"] = height;
-                    g_widgets1.addToForceUpdateWidgets(widgetKey);
-                    g_flushWidgets()
-                }
-            }
-        }
+        return (<div
+            style={style}
+        >
+            <table
+                style={{
+                    width: "100%",
+                }}
+            >
+                <colgroup>
+                    <col style={{ width: "50%" }}></col>
+                    <col style={{ width: "50%" }}></col>
+                </colgroup>
+                <tbody>
+                    <tr
+                        style={{
+                            backgroundColor: "rgba(230, 230, 230, 1)",
+                        }}
+                    >
+                        <th style={{ textAlign: "left" }}>
+                            {this.bottomView === "counts-src-ip" ? "Source IP" : "Source IP and TCP port"}
+                        </th>
+                        <th style={{ textAlign: "left" }}>
+                            Count
+                        </th>
+                    </tr>
+                    {[...this.getCounts()].map(([name, count], index) => {
+                        return (
+                            <tr
+                                key={name}
+                                style={{
+                                    backgroundColor: index % 2 === 0 ? "rgba(255,255,255,1)" : "rgba(230, 230, 230, 1)",
+                                }}
+                            >
+                                <td>
+                                    {name}
+                                </td>
+                                <td>
+                                    {count}
+                                </td>
+                            </tr>
+                        )
+                    })}
+                </tbody>
+            </table>
+        </div>)
     }
-
-
-
 
     _ElementDataTable = () => {
         const tableRef = React.useRef<HTMLDivElement>(null);
@@ -792,26 +351,8 @@ export class Casw extends BaseWidget {
         this.tableRef = tableRef;
 
         const [, forceUpdate] = React.useState({});
-        // this.forceUpdateTable = () => { forceUpdate({}) };
-        this.getTable().updateForceUpdateTableFunc(this.forceUpdateTable);
-
-
-        const scrollToBottom = () => {
-            if (tableRef.current !== null) {
-                tableRef.current.scrollTop = tableRef.current.scrollHeight;
-            }
-        };
-
-        let isScrolledToBottom = false;
-        if (tableRef.current !== null) {
-            isScrolledToBottom = tableRef.current.scrollHeight - tableRef.current.scrollTop - tableRef.current.clientHeight < 5;
-        }
-        React.useEffect(() => {
-            // Automatically scroll to bottom on component mount and updates
-            if (isScrolledToBottom) {
-                scrollToBottom(); // Scroll to bottom only if it was already at the bottom
-            }
-        });
+        this.getTable().updateForceUpdateTableFunc(() => { forceUpdate({}) });
+        const ElementLinesInView = this.getTable().getElementLinesInView();
 
         return (<div
             ref={tableRef}
@@ -827,9 +368,10 @@ export class Casw extends BaseWidget {
                 flexWrap: "nowrap",
                 justifyContent: "flex-start",
                 alignItems: 'center',
-                // overflowY: "scroll",
                 overflow: "auto",
                 border: "solid 1px rgba(0,0,0,1)",
+                // do not scroll by itself when the oldest lines are dropped
+                overflowAnchor: "none",
             }}>
             {/* header */}
             <this._ElementTableLine key={`table-header`}>
@@ -856,37 +398,128 @@ export class Casw extends BaseWidget {
             </this._ElementTableLine>
 
             {/* data lines */}
-            {this.getCaProtoRsrvIsUpData().map((data: type_CaProtoRsrvIsUpData, index: number) => {
-                if (this.getFilteredProtoSearchData()[index] === false) {
-                    return null
-                } else {
-                    return (
-                        <this._ElementTableLine key={`${data["msSinceEpoch"]}-${data["channelName"]}-${this.memoId}-${index}`} lineIndex={index}>
-                            <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between" }}>
-                                {index}
-                            </this._ElementTableCell>
-                            <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between" }}>
-                                { EpicsDate.fromUnixTimeMs(data["msSinceEpoch"]).toString() }
-                            </this._ElementTableCell>
-                            <this._ElementTableCell columnIndex={2} additionalStyle={{ justifyContent: "space-between" }}>
-                                {data["ip"]}
-                            </this._ElementTableCell>
-                            <this._ElementTableCell columnIndex={3} additionalStyle={{ justifyContent: "space-between" }}>
-                                {data["port"]}
-                            </this._ElementTableCell>
-                        </this._ElementTableLine>
-
-                    )
-                }
-            })}
+            <ElementLinesInView
+                scrollRef={tableRef}
+                lineCount={this.bottomView === "raw-data" ? this.getPackets().getShownCount() : 0}
+                drawLine={this._drawPacketLine}
+            ></ElementLinesInView>
         </div>
         )
     }
 
-    mouseEventInsideTable = (ponterX: number, pointerY: number) => {
-        return true;
+    _drawPacketLine = (line: number) => {
+        const index = this.getPackets().getShownIndex(line);
+        const data = this.getCaProtoRsrvIsUpData()[index];
+        return (
+            <this._ElementTableLine key={this.getPackets().getRunningNumber(index)} lineIndex={index}>
+                <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between" }}>
+                    {index}
+                </this._ElementTableCell>
+                <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between" }}>
+                    {EpicsDate.fromUnixTimeMs(data["msSinceEpoch"]).toString()}
+                </this._ElementTableCell>
+                <this._ElementTableCell columnIndex={2} additionalStyle={{ justifyContent: "space-between" }}>
+                    {data["ip"]}
+                </this._ElementTableCell>
+                <this._ElementTableCell columnIndex={3} additionalStyle={{ justifyContent: "space-between" }}>
+                    {data["port"]}
+                </this._ElementTableCell>
+            </this._ElementTableLine>
+        );
     }
 
+    // -------------------- packets ----------------
+
+    startCaswServer = () => {
+        this.sendCaswCommand("start");
+    }
+
+    stopCaswServer = () => {
+        this.sendCaswCommand("stop");
+    }
+
+    sendCaswCommand = (command: "start" | "stop") => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        displayWindowClient.getIpcManager().sendFromRendererProcess("ca-sw-command", {
+            command: command,
+            displayWindowId: displayWindowClient.getWindowId(),
+            widgetKey: this.getWidgetKey(),
+        })
+    }
+
+    /**
+     * Many servers can send their beacons at the same time. The packets are collected and
+     * shown together, at most every 100 ms.
+     */
+    handleNewData = (newData: IpcMainProcToDispWin["ca-sw-data"]["data"]) => {
+        if (newData.length === 0) {
+            return;
+        }
+        this.lastSecondCount = this.lastSecondCount + newData.length;
+        this._newPackets.push(...newData);
+        if (this._newPacketsTimer === undefined) {
+            this._newPacketsTimer = setTimeout(this.showNewPackets, 100);
+        }
+    }
+
+    showNewPackets = () => {
+        this._newPacketsTimer = undefined;
+        const droppedCount = this.getPackets().add(this._newPackets, this.bufferSize);
+        this._newPackets = [];
+        if (droppedCount > 0) {
+            this.getTable().dropOldestLines(droppedCount);
+        }
+        if (this.bottomView === "raw-data") {
+            this.getTable().forceUpdateTable?.();
+        }
+    }
+
+    /**
+     * Once per second: send the number of packets to the plot and update the counts
+     */
+    handleSecondPassed = () => {
+        const lastSecondCount = this.lastSecondCount;
+        this.lastSecondCount = 0;
+        try {
+            void g_widgets1.getChannelsManager().put(lastSecondCountChannelName, lastSecondCount);
+        } catch (e) {
+            Log.error(e);
+        }
+        if (this.isCountsView()) {
+            this.redraw();
+        }
+    }
+
+    isCountsView = () => {
+        return this.bottomView.startsWith("counts-");
+    }
+
+    /**
+     * How often each source IP or TCP address, depending on the view, was seen in the last
+     * N seconds. Only the packets that pass the filter are counted.
+     */
+    getCounts = (): Map<string, number> => {
+        const counts = new Map<string, number>();
+        for (const packet of this.getPackets().getShownPacketsAfter(Date.now() - this.statsNsec * 1000)) {
+            const name = this.bottomView === "counts-src-ip" ? packet["ip"] : `${packet["ip"]}:${packet["port"]}`;
+            counts.set(name, (counts.get(name) ?? 0) + 1);
+        }
+        return counts;
+    }
+
+    /**
+     * Show only the packets that match the inputs
+     */
+    applyFilter = () => {
+        const ip = this.filteredIp;
+        const port = this.filteredPort;
+        this.getPackets().setFilter(packet => {
+            return (ip === "" || packet["ip"] === ip) && (port === "" || `${packet["port"]}` === port);
+        });
+        this.redraw();
+    }
+
+    // -------------------- context menu ----------------
 
     mouseRightButtonDownContextMenuActions: {
         "Copy selected data": any,
@@ -897,89 +530,82 @@ export class Casw extends BaseWidget {
         "Clear data": any,
     } = {
             "Copy selected data": () => {
-                const result: type_CaProtoRsrvIsUpData[] = [];
-                for (let index of this.getTable().selectedLines) {
-                    const data = this.getCaProtoRsrvIsUpData()[index];
-                    result.push(data)
-                }
-                navigator.clipboard.writeText(JSON.stringify(result, null, 4));
-
+                void copyText(JSON.stringify(this.getSelectedData(), null, 4));
             },
             "Copy all data": () => {
-                navigator.clipboard.writeText(JSON.stringify(this.getCaProtoRsrvIsUpData(), null, 4));
-
+                void copyText(JSON.stringify(this.getCaProtoRsrvIsUpData(), null, 4));
             },
             "Save selected data": () => {
-                const result: type_CaProtoRsrvIsUpData[] = [];
-                for (let index of this.getTable().selectedLines) {
-                    const data = this.getCaProtoRsrvIsUpData()[index];
-                    result.push(data)
+                const result = this.getSelectedData();
+                if (result.length > 0) {
+                    this.saveData(result);
                 }
-                if (result.length < 1) {
-                    return;
-                }
-                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                const ipcManager = displayWindowClient.getIpcManager();
-                const displayWindowId = displayWindowClient.getWindowId();
-                ipcManager.sendFromRendererProcess("save-data-to-file",
-                    {
-                        displayWindowId: displayWindowId,
-                        data: result,
-                        preferredFileTypes: ["json"],
-                        fileName: "",
-                    }
-                )
-
             },
             "Save all data": () => {
-                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                const ipcManager = displayWindowClient.getIpcManager();
-                const displayWindowId = displayWindowClient.getWindowId();
-                ipcManager.sendFromRendererProcess("save-data-to-file",
-                    {
-                        displayWindowId: displayWindowId,
-                        data: this.getCaProtoRsrvIsUpData(),
-                        preferredFileTypes: ["json"],
-                        fileName: "",
-                    }
-                )
+                this.saveData(this.getCaProtoRsrvIsUpData());
             },
             "Unselect data": () => {
-                this.getTable().selectedLines.length = 0;
-                g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                g_flushWidgets();
+                this.getTable().clearSelectedLines();
+                this.redraw();
             },
             "Clear data": () => {
                 this.clearCaProtoRsrvIsUpData();
-                g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                g_flushWidgets();
+                this.redraw();
             },
         };
 
+    /**
+     * The selected packets, without the ones that the filter hides
+     */
+    getSelectedData = () => {
+        return this.getPackets().getShownPacketsAt(this.getTable().selectedLines);
+    }
 
-    // override
-    getTdlCopy = (newKey: boolean = true): Record<string, any> => {
-        const result = super.getTdlCopy(newKey);
-        result.channelNames = structuredClone(this.getChannelNamesLevel0());
-        return result;
-    };
+    saveData = (data: type_CaProtoRsrvIsUpData[]) => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        displayWindowClient.getIpcManager().sendFromRendererProcess("save-data-to-file",
+            {
+                displayWindowId: displayWindowClient.getWindowId(),
+                data: data,
+                preferredFileTypes: ["json"],
+                fileName: "",
+            }
+        )
+    }
 
-    // concretize abstract method
-    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
-    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
-    _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
+    clearCaProtoRsrvIsUpData = () => {
+        this._newPackets = [];
+        this.getPackets().clear();
+        this.getTable().clearSelectedLines();
+    }
+
+    mouseEventInsideTable = (_pointerX: number, _pointerY: number) => {
+        return true;
+    }
 
     // -------------------- helper functions ----------------
 
-    _getChannelValue = () => {
-        return this._getFirstChannelValue();
-    };
-    _getChannelSeverity = () => {
-        return this._getFirstChannelSeverity();
-    };
-    _getChannelUnit = () => {
-        return this._getFirstChannelUnit();
-    };
+    getTable = () => {
+        return this._table;
+    }
+
+    getPackets = () => {
+        return this._packets;
+    }
+
+    getCaProtoRsrvIsUpData = () => {
+        return this.getPackets().getPackets();
+    }
+
+    redraw = () => {
+        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
+        g_flushWidgets();
+    }
+
+    /** The table and the plot take the same place. */
+    resizeDataViewer = () => {
+        resizePlot(this.tableRef?.current);
+    }
 
     // -------------------------- tdl -------------------------------
 
@@ -993,7 +619,7 @@ export class Casw extends BaseWidget {
 
     generateDefaultTdl: () => any = Casw.generateDefaultTdl;
 
-    // static method for generating a widget tdl with external PV name
+    /** The TDL for a utility window. */
     static generateWidgetTdl = (utilityOptions: Record<string, any>): type_Casw_tdl => {
         const result = this.generateDefaultTdl();
         result["text"]["EPICS_CA_REPEATER_PORT"] = utilityOptions["EPICS_CA_REPEATER_PORT"];
@@ -1001,15 +627,17 @@ export class Casw extends BaseWidget {
     };
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
-        // if (this._sidebar === undefined) {
-        //     this._sidebar = new PvTableSidebar(this);
-        // }
     }
+
+    // -------------------- editing and operating mode ----------------
+
     jobsAsEditingModeBegins() {
         super.jobsAsEditingModeBegins();
         this.stopCaswServer();
     }
+
     jobsAsOperatingModeBegins() {
         super.jobsAsOperatingModeBegins();
         this.startCaswServer();

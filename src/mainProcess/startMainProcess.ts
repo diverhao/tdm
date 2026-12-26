@@ -16,6 +16,8 @@
  *    try to attach to an existing TDM instance whose listening port is 9527
  *    if this instance does not exist, create a new instance with this listening port
  *    if this listening port is already used by other applications, quit this TDM
+ *  - `--attach` without a file
+ *    only bring the main window of the existing TDM instance to the front
  *  - Double click the tdl file in GUI file manager
  *    same as `--attach -2` 
  *  - Drop a file to any TDM window
@@ -45,9 +47,8 @@ import path from "path";
  */
 import { site } from "../../package.json";
 import { type_input_args } from "../common/types/IpcEventArgType";
-import { openTdlInFirstExistingInstance, openTdlInNewInstance, openTdlInSpecificExistingInstance, processArgsAttach } from "./global/GlobalMethods";
+import { openTdlInFirstExistingInstance, openTdlInNewInstance, openTdlInSpecificExistingInstance, processArgsAttach } from "./global/tdmInstances";
 import { defaultWebsocketOpenerServerPort } from "./global/GlobalVariables";
-// import { type_sshServerConfig } from "./mainProcesses/SshClient";
 
 /**
  * load command line arguments
@@ -60,20 +61,17 @@ if (process.platform === "linux") {
     app.commandLine.appendSwitch("gtk-version", "3");
 }
 
-/**
- * Print TDM banner in command line. 
- * 
- * It includes version number, build date, and the commit hash of the current version. It also provides a
- * help on how to use TDM.
- */
-ArgParser.printTdmBanner();
+// Each plot of a display has a WebGL context of its own. The browser allows only 16 of them in a page, the plots
+// before the last 16 would be blank.
+app.commandLine.appendSwitch("max-active-webgl-contexts", "100");
 
-/**
- * `true` for the first TDM instance 
- * 
- * `false` for the later TDM instances
- */
-app.requestSingleInstanceLock();
+// When the graphics process is lost twice within two minutes, the browser does not allow WebGL for any page any more.
+// All plots would stay blank until TDM is started again.
+app.disableDomainBlockingFor3DAPIs();
+
+// The plots need WebGL. Without a usable graphics card, for example in a virtual machine, on a remote desktop, or after
+// the graphics process has crashed several times, the browser only draws them in software if it is told so.
+app.commandLine.appendSwitch("enable-unsafe-swiftshader");
 
 /**
  * Print TDM banner in command line. 
@@ -87,8 +85,12 @@ ArgParser.printTdmBanner();
  * `true` for the first TDM instance 
  * 
  * `false` for the later TDM instances
+ *
+ * The web server does not count, it cannot open the files from the file manager.
  */
-app.requestSingleInstanceLock();
+if (args["mainProcessMode"] === "desktop") {
+    app.requestSingleInstanceLock();
+}
 
 /**
  * Here is the site-specific profile file
@@ -105,7 +107,6 @@ Log.info('-1', "Input arguments:", args);
 processArgsAttach(args);
 
 if (args["attach"] === -1) {
-    // "ssh-server" mode will run this
     // `--attach`'s role ends, use a real port
     args["attach"] = defaultWebsocketOpenerServerPort;
     openTdlInNewInstance(args);

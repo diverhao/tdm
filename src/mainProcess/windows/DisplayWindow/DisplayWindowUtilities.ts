@@ -1,19 +1,23 @@
-import { BrowserWindow, Menu, dialog, clipboard, screen, desktopCapturer } from "electron";
+import { app, BrowserWindow, Menu, clipboard, screen, desktopCapturer } from "electron";
 import * as fs from "fs";
 import * as path from "path";
 import { homedir } from "os";
-import pidusage from "pidusage";
+import type { type_processUsage } from "../../mainProcess/processUsage";
 import { generateAboutInfo, getCurrentDateTimeStr } from "../../global/GlobalMethods";
+import { withTimeLimit } from "../../global/withTimeLimit";
 import { Log } from "../../../common/Log";
 import { ContextMenuDesktop } from "./ContextMenuDesktop";
 import { DisplayWindowAgent } from "./DisplayWindowAgent";
-import { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
+import { IpcMainProcToDispWin, type_process_info } from "../../../common/types/IpcEventArgType";
 import { v4 as uuidv4 } from "uuid";
 import { type_macros_tdl } from "../../../common/types/type_widget_tdl";
 
 type type_DialogShowMessageBoxInfo = IpcMainProcToDispWin["dialog-show-message-box"]["info"];
-type type_DialogShowMessageBoxExtraInfo = Omit<Partial<type_DialogShowMessageBoxInfo>, "messageType" | "humanReadableMessages" | "rawMessages">;
 type type_DialogShowInputBoxInfo = IpcMainProcToDispWin["dialog-show-input-box"]["info"];
+
+const PDF_TIME_LIMIT_MS = 30000;
+const THUMBNAIL_INTERVAL_MS = 5000;
+const THUMBNAIL_SIZE = 100;
 
 export class DisplayWindowUtilities {
 
@@ -21,17 +25,34 @@ export class DisplayWindowUtilities {
     private readonly _contextMenu: ContextMenuDesktop;
     private _takeThumbnailInterval: NodeJS.Timeout | undefined = undefined;
     private _thumbnail = "";
+    private _thumbnailTime = 0;
 
     constructor(displayWindowAgent: DisplayWindowAgent) {
         this._displayWindowAgent = displayWindowAgent;
         this._contextMenu = new ContextMenuDesktop(displayWindowAgent);
     }
 
-    // ---------------------- IPC ----------------------
+    // ------------------------- messages -------------------------
 
-    showNotification = (info: type_DialogShowMessageBoxInfo): void => {
+    private showNotification = (info: type_DialogShowMessageBoxInfo): void => {
         this.getDisplayWindowAgent().sendFromMainProcess("dialog-show-message-box", {
             info: info,
+        });
+    };
+
+    showError = (humanReadableMessages: string[], rawMessages: string[] = []): void => {
+        this.showNotification({
+            messageType: "error",
+            humanReadableMessages,
+            rawMessages,
+        });
+    };
+
+    showInfo = (humanReadableMessages: string[]): void => {
+        this.showNotification({
+            messageType: "info",
+            humanReadableMessages,
+            rawMessages: [],
         });
     };
 
@@ -41,100 +62,55 @@ export class DisplayWindowUtilities {
         });
     };
 
-    showError = (
-        humanReadableMessages: string[],
-        rawMessages: string[] = [],
-        extraInfo: type_DialogShowMessageBoxExtraInfo = {},
-    ): void => {
-        this.showNotification({
-            ...extraInfo,
-            messageType: "error",
-            humanReadableMessages,
-            rawMessages,
-        });
+    showAboutTdm = () => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        if (displayWindowAgent.getWindowAgentsManager().getMainProcess().getMainProcessMode() === "desktop") {
+            displayWindowAgent.sendFromMainProcess("show-about-tdm",
+                {
+                    info: generateAboutInfo()
+                }
+            );
+        }
     };
 
-    showInfo = (
-        humanReadableMessages: string[],
-        rawMessages: string[] = [],
-        extraInfo: type_DialogShowMessageBoxExtraInfo = {},
-    ): void => {
-        this.showNotification({
-            ...extraInfo,
-            messageType: "info",
-            humanReadableMessages,
-            rawMessages,
-        });
-    };
-
-    showWarning = (
-        humanReadableMessages: string[],
-        rawMessages: string[] = [],
-        extraInfo: type_DialogShowMessageBoxExtraInfo = {},
-    ): void => {
-        this.showNotification({
-            ...extraInfo,
-            messageType: "warning",
-            humanReadableMessages,
-            rawMessages,
-        });
-    };
-
-    // --------------------- context menu --------------
+    // ----------------------- context menu -----------------------
 
     showContextMenu = (mode: string, widgetKeys: string[], options: Record<string, any>) => {
-        const contextMenuTemplate = this.getContextMenu().getTemplate(mode, widgetKeys, options);
-        if (contextMenuTemplate !== undefined) {
-            const menu = Menu.buildFromTemplate(contextMenuTemplate);
-            menu.popup();
-        } else {
-            Log.error("Cannot show context menu");
-        }
+        Menu.buildFromTemplate(this._contextMenu.getTemplate(mode, widgetKeys, options)).popup();
     };
 
-    showContextMenuSidebar = (mode: string, widgetKeys: string[], options: Record<string, any>) => {
+    showContextMenuSidebar = (options: Record<string, any>) => {
         const hasSelection = options["hasSelection"];
-        let contextMenuTemplate = [
-            {
-                label: "Copy",
-                accelerator: "CmdOrCtrl+c",
-                role: "copy" as any,
-                enabled: hasSelection,
-            },
-            {
-                label: "Cut",
-                accelerator: "CmdOrCtrl+x",
-                role: "cut" as any,
-                enabled: hasSelection,
-            },
-            {
-                label: "Paste",
-                accelerator: "CmdOrCtrl+v",
-                role: "paste" as any,
-            },
+        const contextMenuTemplate: Electron.MenuItemConstructorOptions[] = [
+            { label: "Paste", accelerator: "CmdOrCtrl+v", role: "paste" },
         ];
-        if (process.platform === "darwin" && !hasSelection) {
-            contextMenuTemplate = [
-                {
-                    label: "Paste",
-                    accelerator: "CmdOrCtrl+v",
-                    role: "paste" as any,
-                },
-            ];
+        if (process.platform !== "darwin" || hasSelection) {
+            contextMenuTemplate.unshift(
+                { label: "Copy", accelerator: "CmdOrCtrl+c", role: "copy", enabled: hasSelection },
+                { label: "Cut", accelerator: "CmdOrCtrl+x", role: "cut", enabled: hasSelection },
+            );
         }
-        if (contextMenuTemplate !== undefined) {
-            const menu = Menu.buildFromTemplate(contextMenuTemplate);
-            menu.popup();
-        } else {
-            Log.error("Cannot show context menu");
+        Menu.buildFromTemplate(contextMenuTemplate).popup();
+    };
+
+    // --------------------------- zoom ---------------------------
+
+    getZoomFactor = (): number => {
+        const browserWindow = this.getDisplayWindowAgent().getBrowserWindow();
+        if (browserWindow instanceof BrowserWindow) {
+            return browserWindow.webContents.getZoomFactor();
+        }
+        return 1;
+    };
+
+    setZoomFactor = (level: number) => {
+        const browserWindow = this.getDisplayWindowAgent().getBrowserWindow();
+        if (browserWindow instanceof BrowserWindow) {
+            browserWindow.webContents.setZoomFactor(level);
         }
     };
 
-    getContextMenu = () => {
-        return this._contextMenu;
-    };
-
-    // --------------------- utilities ----------------
+    // -------------------------- print --------------------------
 
     printToPdf = async () => {
         const displayWindowAgent = this.getDisplayWindowAgent();
@@ -144,28 +120,19 @@ export class DisplayWindowUtilities {
         }
 
         try {
-            const timeoutPromise = new Promise((_, reject) => {
-                setTimeout(() => {
-                    reject("time out after 1 s");
-                }, 1000);
+            const pdfContents = await withTimeLimit(
+                browserWindow.webContents.printToPDF({ printBackground: true, pageSize: "Letter" }), PDF_TIME_LIMIT_MS, "Printing to PDF"
+            );
+            const pdfFileName = await displayWindowAgent.getDisplayWindowFile().getFileAccess().selectFileToSave({
+                title: "save pdf file",
+                filters: [{ name: "pdf", extensions: ["pdf"] }],
             });
-            const pdfContentsBufferPromise = browserWindow.webContents.printToPDF({ printBackground: true, pageSize: "Letter" });
-            const pdfContentsBuffer = await Promise.race([timeoutPromise, pdfContentsBufferPromise]);
-
-            if (pdfContentsBuffer instanceof Buffer) {
-                const pdfFileName = dialog.showSaveDialogSync({ title: "save pdf file", filters: [{ name: "pdf", extensions: ["pdf"] }] });
-                if (pdfFileName === undefined) {
-                    Log.debug("pdf file not selected.");
-                    return;
-                }
-                fs.writeFile(pdfFileName, pdfContentsBuffer as Uint8Array, (err) => {
-                    if (err) {
-                        this.showError([`Failed saving pdf as ${pdfFileName}`], [err.toString()]);
-                    }
-                });
+            if (pdfFileName !== undefined) {
+                this.writeBinaryFile(pdfFileName, pdfContents, `Failed saving pdf as ${pdfFileName}`);
             }
         } catch (e) {
             Log.error(e);
+            this.showError(["Failed to create the PDF file"], [`${e}`]);
         }
     };
 
@@ -181,187 +148,216 @@ export class DisplayWindowUtilities {
         });
     };
 
-    showAboutTdm = () => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        if (displayWindowAgent.getWindowAgentsManager().getMainProcess().getMainProcessMode() === "desktop") {
-            displayWindowAgent.sendFromMainProcess("show-about-tdm",
-                {
-                    info: generateAboutInfo()
-                }
-            );
-        }
-    };
-
-    getZoomFactor = (): number => {
-        const browserWindow = this.getDisplayWindowAgent().getBrowserWindow();
-        if (browserWindow instanceof BrowserWindow) {
-            return browserWindow.webContents.getZoomFactor();
-        }
-        return 1;
-    };
-
-    setZoomFactor = (level: number) => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const browserWindow = displayWindowAgent.getBrowserWindow();
-        if (browserWindow instanceof BrowserWindow) {
-            Log.debug(displayWindowAgent.getId());
-            browserWindow.webContents.setZoomFactor(level);
-        }
-    };
+    // ------------------- screenshot and video -------------------
 
     takeScreenshot = () => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const browserWindow = displayWindowAgent.getBrowserWindow();
-        if (browserWindow === undefined) {
-            Log.error("Browser window does not exist");
-            return;
-        }
-        const webContents = browserWindow.webContents;
-        webContents.capturePage().then((image: Electron.NativeImage) => {
-            const imageFileName = dialog.showSaveDialogSync({
+        return this.withScreenshot("Failed taking screenshot", async image => {
+            const imageFileName = await this.getDisplayWindowAgent().getDisplayWindowFile().getFileAccess().selectFileToSave({
                 title: "save image",
                 filters: [{ name: "Image Files", extensions: ["png"] }],
             });
-            if (imageFileName === undefined) {
-                Log.debug("Image file not selected, image not saved");
-                return;
+            if (imageFileName !== undefined) {
+                this.writeBinaryFile(imageFileName, image.toPNG(), `Failed saving screenshot to folder ${imageFileName}`);
             }
-            fs.writeFile(imageFileName, image.toPNG() as Uint8Array, (err) => {
-                if (err) {
-                    this.showError([`Failed saving screenshot to folder ${imageFileName}`], [err.toString()]);
-                }
-            });
         });
     };
 
     takeScreenshotToFolder = () => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const browserWindow = displayWindowAgent.getBrowserWindow();
-        if (browserWindow === undefined) {
-            Log.error("Browser window does not exist");
-            return;
-        }
-        let saveFolder = homedir();
-        const webContents = browserWindow.webContents;
-        webContents.capturePage().then((image: Electron.NativeImage) => {
-            const selectedProfile = displayWindowAgent.getWindowAgentsManager().getMainProcess().getProfiles().getSelectedProfile();
-            if (selectedProfile !== undefined) {
-                try {
-                    const saveFolderTmp = selectedProfile.getEntry("EPICS Custom Environment", "Video Saving Folder");
-                    if (saveFolderTmp === undefined) {
-                        throw new Error("Cannot find Video Saving Folder setting");
-                    }
-                    if (fs.existsSync(saveFolderTmp)) {
-                        fs.accessSync(saveFolderTmp, fs.constants.W_OK);
-                        saveFolder = saveFolderTmp;
-                    }
-                } catch (e) {
-                    Log.error(e);
-                }
-            }
-
+        const saveFolder = this.getSavingFolder("Image Saving Folder");
+        const errorMessage = `Failed saving screenshot to folder ${saveFolder}`;
+        return this.withScreenshot(errorMessage, image => {
             const imageFileName = path.join(saveFolder, "TDM-screenshot-" + getCurrentDateTimeStr(true) + ".png");
-            fs.writeFile(imageFileName, image.toPNG() as Uint8Array, (err) => {
-                if (err) {
-                    this.showError([`Failed saving screenshot to folder ${saveFolder}`], [err.toString()]);
-                } else {
-                    Log.info("Save screenshot to", imageFileName);
-                }
-            });
-        }).catch((err: any) => {
-            Log.error(err);
-            this.showError([`Failed saving screenshot to folder ${saveFolder}`], [err.toString()]);
+            this.writeBinaryFile(imageFileName, image.toPNG(), errorMessage);
         });
     };
 
     takeScreenshotToClipboard = () => {
+        return this.withScreenshot("Failed copying screenshot to clipboard", image => {
+            clipboard.writeImage(image);
+        });
+    };
+
+    /**
+     * Take a picture of the window and hand it over. The user is told if this fails.
+     */
+    private withScreenshot = async (errorMessage: string, useImage: (image: Electron.NativeImage) => void | Promise<void>): Promise<void> => {
         const browserWindow = this.getDisplayWindowAgent().getBrowserWindow();
         if (browserWindow === undefined) {
             Log.error("Browser window does not exist");
             return;
         }
-        browserWindow.webContents.capturePage().then((image: Electron.NativeImage) => {
-            clipboard.writeImage(image);
+        try {
+            await useImage(await browserWindow.webContents.capturePage());
+        } catch (e) {
+            Log.error(e);
+            this.showError([errorMessage], [`${e}`]);
+        }
+    };
+
+    startRecordVideo = async () => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const browserWindow = displayWindowAgent.getBrowserWindow();
+        if (!(browserWindow instanceof BrowserWindow)) {
+            return;
+        }
+        try {
+            // "window:<system window ID>:<...>", the title is not unique
+            const getWindowId = (sourceId: string) => sourceId.split(":")[1];
+            const windowId = getWindowId(browserWindow.getMediaSourceId());
+            const sources = await desktopCapturer.getSources({ types: ["window"], thumbnailSize: { width: 0, height: 0 } });
+            const source = sources.find(({ id }) => getWindowId(id) === windowId);
+            if (source === undefined) {
+                throw new Error("The window is not among the windows that can be recorded.");
+            }
+            displayWindowAgent.sendFromMainProcess("start-record-video", {
+                sourceId: source.id,
+                folder: this.getSavingFolder("Video Saving Folder"),
+            });
+        } catch (e) {
+            Log.error(e);
+            this.showError(["Cannot record this window"], [`${e}`]);
+        }
+    };
+
+    /** The folder defined in the profile, or the home folder if that one is blank or cannot be written. */
+    private getSavingFolder = (entryName: "Image Saving Folder" | "Video Saving Folder"): string => {
+        const selectedProfile = this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess().getProfiles().getSelectedProfile();
+        const folder: unknown = selectedProfile?.getEntry("EPICS Custom Environment", entryName);
+        if (typeof folder !== "string" || folder.trim() === "") {
+            return homedir();
+        }
+        try {
+            fs.accessSync(folder, fs.constants.W_OK);
+            return folder;
+        } catch (e) {
+            Log.error(`Cannot use the ${entryName}`, e);
+            return homedir();
+        }
+    };
+
+    private writeBinaryFile = (fileName: string, contents: Buffer, errorMessage: string) => {
+        fs.writeFile(fileName, contents as Uint8Array, (err) => {
+            if (err) {
+                this.showError([errorMessage], [err.toString()]);
+            } else {
+                Log.info("Saved", fileName);
+            }
         });
     };
 
-    startRecordVideo = () => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        let saveFolder = homedir();
-        const selectedProfile = displayWindowAgent.getWindowAgentsManager().getMainProcess().getProfiles().getSelectedProfile();
-        if (selectedProfile !== undefined) {
-            try {
-                const saveFolderTmp = selectedProfile.getEntry("EPICS Custom Environment", "Video Saving Folder");
-                if (saveFolderTmp === undefined) {
-                    throw new Error("Cannot find Video Saving Folder setting");
-                }
-                if (fs.existsSync(saveFolderTmp)) {
-                    fs.accessSync(saveFolderTmp, fs.constants.W_OK);
-                    saveFolder = saveFolderTmp;
-                }
-            } catch (e) {
-                Log.error(e);
-            }
-        }
+    // ------------------------ thumbnail ------------------------
 
-        const browserWindow = displayWindowAgent.getBrowserWindow();
-        if (browserWindow instanceof BrowserWindow) {
-            const windowTitle = browserWindow.getTitle();
-            desktopCapturer.getSources({ types: ["window"] }).then(async (sources: Electron.DesktopCapturerSource[]) => {
-                for (const source of sources) {
-                    Log.debug(source.name);
-                    if (source.name === windowTitle) {
-                        displayWindowAgent.sendFromMainProcess("start-record-video",
-                            {
-                                sourceId: source.id,
-                                folder: saveFolder
-                            }
-                        );
-                        break;
-                    }
-                }
-            });
+    startThumbnailInterval = () => {
+        this.stopThumbnailInterval();
+        this._takeThumbnailInterval = setInterval(this.refreshThumbnail, THUMBNAIL_INTERVAL_MS);
+    };
+
+    stopThumbnailInterval = () => {
+        clearInterval(this._takeThumbnailInterval);
+        this._takeThumbnailInterval = undefined;
+    };
+
+    /**
+     * Keep the gallery of the main window up to date. A main window that was opened later gets its pictures and
+     * names only from here.
+     */
+    private refreshThumbnail = async () => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        if (displayWindowAgent.getWindowAgentsManager().getMainWindowAgent() === undefined) {
+            // nobody shows the picture, the process list asks for a new one
+            return;
+        }
+        const windowName = displayWindowAgent.getWindowName();
+        const tdlFileName = displayWindowAgent.getTdlFileName();
+        if (this.isOnScreen()) {
+            await this.takeThumbnail(windowName, tdlFileName);
+        } else if (this._thumbnail !== "") {
+            this.updateThumbnail(this._thumbnail, windowName, tdlFileName);
         }
     };
 
-    getProcessInfo = async (withThumbnail: boolean) => {
+    /**
+     * The picture of a minimized or hidden window does not change. A window that is covered by other windows
+     * still needs new pictures, and isVisible() may be false for it on macOS.
+     */
+    private isOnScreen = (): boolean => {
         const displayWindowAgent = this.getDisplayWindowAgent();
-        const visible = (displayWindowAgent.getWindowAgentsManager().preloadedDisplayWindowAgent === displayWindowAgent) ? "No" : "Yes";
+        const isAppHidden = process.platform === "darwin" && app.isHidden();
+        return displayWindowAgent.getBrowserWindow()?.isMinimized() === false && !displayWindowAgent.hiddenWindow && !isAppHidden;
+    };
 
-        const webContents = displayWindowAgent.getWebContents();
-        let pid = -1;
-        if (webContents !== undefined) {
-            pid = webContents.getOSProcessId();
+    takeThumbnail = async (windowName: string | undefined = undefined, tdlFileName: string | undefined = undefined) => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const image = await this.captureImage(THUMBNAIL_SIZE);
+        if (image !== undefined && displayWindowAgent.getDisplayWindowLifeCycleManager().isReadyToClose() === false) {
+            this._thumbnailTime = Date.now();
+            this.updateThumbnail(image, windowName, tdlFileName);
         }
+    };
 
-        let usage = {
-            "CPU usage [%]": -1,
-            "Memory usage [MB]": -1,
-            "Uptime [s]": -1,
-        };
-        if (pid !== -1) {
-            usage = await new Promise<{
-                "CPU usage [%]": number,
-                "Memory usage [MB]": number,
-                "Uptime [s]": number,
-            }>((resolve) => {
-                pidusage(pid, (err: any, stats: any) => {
-                    if (err) {
-                        resolve({
-                            "CPU usage [%]": -1,
-                            "Memory usage [MB]": -1,
-                            "Uptime [s]": -1,
-                        });
-                    } else {
-                        resolve({
-                            "CPU usage [%]": stats["cpu"],
-                            "Memory usage [MB]": Math.round(stats["memory"] / 1024 / 1024),
-                            "Uptime [s]": Math.round(stats["elapsed"] / 1000),
-                        });
-                    }
-                });
-            });
+    /**
+     * Take a picture of the window that is not wider or higher than `maxSize`.
+     *
+     * @returns the picture as a data URI, or `undefined` if the window cannot be captured
+     */
+    captureImage = async (maxSize: number): Promise<string | undefined> => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const browserWindow = displayWindowAgent.getBrowserWindow();
+        if (!(browserWindow instanceof BrowserWindow)) {
+            return undefined;
         }
+        try {
+            let image: Electron.NativeImage = await browserWindow.webContents.capturePage();
+            const { width, height } = image.getSize();
+
+            if (displayWindowAgent.hiddenWindow === true) {
+                // the preview window is in editing mode, cut off the sidebar
+                const { scaleFactor } = screen.getDisplayMatching(browserWindow.getBounds());
+                image = image.crop({ x: 0, y: 0, width: width - 200 * scaleFactor, height: height });
+            }
+
+            if (height > maxSize || width > maxSize) {
+                image = image.resize(height > width ? { height: maxSize } : { width: maxSize });
+            }
+            return `data:image/png;base64,${image.toPNG().toString("base64")}`;
+        } catch (e) {
+            Log.error(e);
+            return undefined;
+        }
+    };
+
+    /**
+     * Store the picture, and show it in the gallery of the main window.
+     *
+     * @param image data URI, `undefined` removes the picture
+     */
+    private updateThumbnail = (image: string | undefined, windowName?: string, tdlFileName?: string) => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const mainWindowAgent = displayWindowAgent.getWindowAgentsManager().getMainWindowAgent();
+
+        this._thumbnail = image ?? "";
+        if (mainWindowAgent === undefined || displayWindowAgent.hiddenWindow) {
+            return;
+        }
+        // JSON leaves out the names that are not given, the main window then keeps the old ones
+        mainWindowAgent.sendFromMainProcess("new-thumbnail", {
+            data: { [displayWindowAgent.getId()]: image === undefined ? null : { image, windowName, tdlFileName } },
+        });
+    };
+
+    getThumbnail = () => {
+        return this._thumbnail;
+    };
+
+    // ----------------------- process info -----------------------
+
+    getProcessInfo = async (withThumbnail: boolean, pid: number, usage: type_processUsage): Promise<type_process_info> => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        if (withThumbnail && this.isOnScreen() && Date.now() - this._thumbnailTime > THUMBNAIL_INTERVAL_MS) {
+            await this.takeThumbnail();
+        }
+        const visible = displayWindowAgent.getWindowAgentsManager().isRegularWindow(displayWindowAgent) ? "Yes" : "No";
+        const attachedScript = displayWindowAgent.getDisplayWindowAttachedScript();
 
         return {
             "Type": "Display Window",
@@ -374,135 +370,26 @@ export class DisplayWindowUtilities {
             "Process ID": pid,
             "CPU usage [%]": usage["CPU usage [%]"],
             "Memory usage [MB]": usage["Memory usage [MB]"],
-            "Thumbnail": withThumbnail ? displayWindowAgent.getThumbnail() : "",
-            "Script": displayWindowAgent.getDisplayWindowAttachedScript().getWindowAttachedScriptName(),
-            "Script PID": displayWindowAgent.getDisplayWindowAttachedScript().getWindowAttachedScriptPid() === undefined ? "N/A" : `${displayWindowAgent.getDisplayWindowAttachedScript().getWindowAttachedScriptPid()}`,
+            "Thumbnail": withThumbnail ? this.getThumbnail() : "",
+            "Script": attachedScript.getWindowAttachedScriptName(),
+            "Script PID": `${attachedScript.getWindowAttachedScriptPid() ?? "N/A"}`,
         };
     };
 
-    // --------------------- window lifecycle ---------
+    // --------------------- window lifecycle ---------------------
 
     handleWindowClosed = () => {
         this.stopThumbnailInterval();
-        this.removeThumbnail(this.getDisplayWindowAgent().getId());
+        this.updateThumbnail(undefined);
     };
 
-    // --------------------- thumbnail ----------------
-
-    updateThumbnail = (
-        displayWindowId: string,
-        imageBase64: string | undefined,
-        windowName: string | undefined = undefined,
-        tdlFileName: string | undefined = undefined
-    ) => {
-
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const mainWindowAgent = displayWindowAgent.getWindowAgentsManager().getMainWindowAgent();
-        const result: Record<string, { image: string; windowName?: string; tdlFileName?: string; } | null> = {};
-
-        if (imageBase64 !== undefined) {
-            this._thumbnail = imageBase64;
-            const data: { image: string; windowName?: string; tdlFileName?: string; } = { image: imageBase64 };
-            result[displayWindowId] = data;
-            if (windowName !== undefined) {
-                data["windowName"] = windowName;
-            }
-            if (windowName !== undefined) {
-                data["tdlFileName"] = tdlFileName;
-            }
-        } else {
-            this._thumbnail = "";
-            result[displayWindowId] = null;
-        }
-
-        if (mainWindowAgent !== undefined && displayWindowAgent.hiddenWindow === false) {
-            // for periodic thumbnail polling of each display window
-            // the results are shown in main dinwo
-            mainWindowAgent.sendFromMainProcess("new-thumbnail",
-                {
-                    data: result
-                }
-            );
-        } else {
-            // this thumbnail is for FileBrowser window
-        }
-    };
-
-    removeThumbnail = (displayWindowId: string) => {
-        this.updateThumbnail(displayWindowId, undefined);
-    };
-
-    getThumbnail = () => {
-        return this._thumbnail;
-    };
-
-    takeThumbnail = async (windowName: string | undefined = undefined, tdlFileName: string | undefined = undefined) => {
-        try {
-            const displayWindowAgent = this.getDisplayWindowAgent();
-            const browserWindow = displayWindowAgent.getBrowserWindow();
-            if (browserWindow instanceof BrowserWindow) {
-                const webContents = browserWindow.webContents;
-                const image: Electron.NativeImage = await webContents.capturePage();
-                const size = image.getSize();
-                let resizedImage: Electron.NativeImage = image;
-
-                if (displayWindowAgent.hiddenWindow === true) {
-                    const bounds = browserWindow.getBounds();
-                    const display = screen.getDisplayMatching(bounds);
-                    const factor = display.scaleFactor;
-
-                    resizedImage = resizedImage.crop({
-                        x: 0,
-                        y: 0,
-                        width: size.width - 200 * factor,
-                        height: size.height,
-                    });
-                }
-
-                const maxSize = displayWindowAgent.getForFileBrowserWindowId() === "" ? 100 : 800;
-                if (size.height > maxSize || size.width > maxSize) {
-                    if (size.height > size.width) {
-                        resizedImage = resizedImage.resize({
-                            height: maxSize
-                        });
-                    } else {
-                        resizedImage = resizedImage.resize({
-                            width: maxSize,
-                        });
-                    }
-                }
-                const imageBuffer = resizedImage.toPNG();
-                const imageBase64 = imageBuffer.toString("base64");
-                const displayWindowId = displayWindowAgent.getId();
-                if (displayWindowAgent.getDisplayWindowLifeCycleManager().isReadyToClose() === false) {
-                    this.updateThumbnail(displayWindowId, `data:image/png;base64,${imageBase64}`, windowName, tdlFileName);
-                }
-            }
-        } catch (e) {
-            Log.error(e);
-        }
-    };
-
-    startThumbnailInterval = () => {
-        this.stopThumbnailInterval();
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        this._takeThumbnailInterval = setInterval(() => {
-            displayWindowAgent.takeThumbnail();
-        }, 5000);
-    };
-
-    stopThumbnailInterval = () => {
-        clearInterval(this._takeThumbnailInterval);
-        this._takeThumbnailInterval = undefined;
-    };
-
-    // --------------------- managers ------------------
+    // ------------------------- getters -------------------------
 
     getDisplayWindowAgent = () => {
         return this._displayWindowAgent;
     };
 
-    // --------------------- hash ----------------------
+    // --------------------------- hash ---------------------------
 
     /**
      * Calculate hash for a display window based on file name and macros.<br>
@@ -518,5 +405,4 @@ export class DisplayWindowUtilities {
             return fullTdlFileName + JSON.stringify(macros);
         }
     };
-
 }

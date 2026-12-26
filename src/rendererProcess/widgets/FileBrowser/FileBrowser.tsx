@@ -4,13 +4,14 @@ import { FileBrowserSidebar } from "./FileBrowserSidebar";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary"
-import path from "path";
-import { ElementRectangleButton } from "../Talhk/client/RectangleButton";
-import { IpcMainProcToDispWin, type_folder_content, type_single_file_folder } from "../../../common/types/IpcEventArgType";
+import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
+import { IpcDispWinToMainProc, IpcMainProcToDispWin, type_folder_content, type_single_file_folder } from "../../../common/types/IpcEventArgType";
 import { defaultFontSize, defaultFontFamily } from "../../../common/GlobalVariables";
 import { defaultFileBrowserTdl, type_FileBrowser_tdl } from "../../../common/types/type_widget_tdl";
 import { EpicsDate } from "../../../common/EpicsDate";
-
+import { getParentFolder, joinFilePath } from "../../../common/filePath";
+import { findStartFolder } from "./findStartFolder";
+import { compareNames, getFileKind, getFreeName, isDisplayFile } from "./folderItems";
 
 enum type_sorting_method {
     time_ascending,
@@ -21,39 +22,50 @@ enum type_sorting_method {
     size_decending,
 }
 
+/** Takes the place of the folder path while the bookmarks are listed. */
+const BOOKMARKS_PATH = "bookmarks-ABCD";
+
+const NO_ITEM: type_single_file_folder = {
+    name: "", // only the name
+    type: "file",
+    size: -1,
+    timeModified: -1,
+};
+
+/** The preview shows a picture for these files only. */
+const hasPreview = (item: type_single_file_folder) => {
+    return item["type"] === "file" && (item["name"].endsWith(".tdl") || item["name"].endsWith(".bob"));
+};
+
 export class FileBrowser extends BaseWidget {
 
-    _folderContent: type_folder_content = [];
-    readonly _modal: boolean;
+    /**
+     * The folder that the user has asked for, or `BOOKMARKS_PATH`. The path in the TDL is only the folder
+     * to start with. It does not follow the user, otherwise browsing would change the saved display.
+     */
+    private _folderPath: string;
+    /** The folder that the list belongs to. It stays the old one while another folder is being read. */
+    private _listedFolderPath: string = "";
 
-    forceUpdate = (input: any) => { };
-    forceUpdateButtons = (input: any) => { };
-    onlyShowTdmFiles: boolean = true;
-    setThumbnail: (input: any) => void = (input) => { };
-    setFolderPathInput: (input: any) => void = (input) => { };
-    oldFolderPath: string = "";
-    filterText: string = "";
+    _folderContent: type_folder_content = [];
+
+    _selectedItem: type_single_file_folder = NO_ITEM;
+
+    private _itemNameBeingEdited: boolean = false;
 
     private _sortingMethod: type_sorting_method = type_sorting_method.name_ascending;
+    filterText: string = "";
+    onlyShowTdmFiles: boolean = true;
+    /** The file whose picture was asked for last. Pictures of other files come too late and are not shown. */
+    private _thumbnailFileName: string = "";
+    readonly _modal: boolean;
 
-    _selectedItem: type_single_file_folder = {
-        name: "", // only the name
-        type: "file",
-        size: -1,
-        timeModified: -1,
-    };
-
-    getSelectedItem = () => { return this._selectedItem };
-
-    setSelectedItem = (newItem: type_single_file_folder) => { this._selectedItem = newItem };
-
-    getSortingMethod = () => {
-        return this._sortingMethod;
-    }
-
-    setSortingMethod = (newMethod: type_sorting_method) => {
-        this._sortingMethod = newMethod;
-    }
+    forceUpdate = (_input: {}) => { };
+    forceUpdateTable = (_input: {}) => { };
+    forceUpdateButtons = (_input: {}) => { };
+    setThumbnail = (_image: string) => { };
+    setFolderPathInput = (_folderPath: string) => { };
+    setFilterText = (_filterText: string) => { };
 
     constructor(widgetTdl: type_FileBrowser_tdl) {
         super(widgetTdl);
@@ -61,26 +73,8 @@ export class FileBrowser extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("read");
 
-
         this._modal = widgetTdl["text"]["modal"];
-
-        window.addEventListener('keydown', (event) => {
-            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                event.preventDefault();
-            }
-        }, { passive: false });
-
-        window.addEventListener("mousedown", (event) => {
-
-            const renameButton = document.getElementById("element-rename-item");
-            if (event.target === renameButton) {
-                return;
-            }
-            if (this.getItemNameBeingEdited() === true) {
-                this.setItemNameBeingEdited(false);
-                this.forceUpdate({});
-            }
-        })
+        this._folderPath = this.getText()["path"];
     }
 
     // ------------------------------ elements ---------------------------------
@@ -105,17 +99,8 @@ export class FileBrowser extends BaseWidget {
         );
     };
 
-
-
-    getElementFallbackFunction = () => {
-        return this._ElementFallback;
-    }
-
-    // Text area and resizers
     _ElementBodyRaw = (): React.JSX.Element => {
         return (
-            // always update the div below no matter the TextUpdateBody is .memo or not
-            // TextUpdateResizer does not update if it is .memo
             <div style={{ ...this.getElementBodyRawStyle(), overflow: "hidden", }}>
                 <this._ElementArea></this._ElementArea>
                 {this.showResizers() ? <this._ElementResizer /> : null}
@@ -123,20 +108,14 @@ export class FileBrowser extends BaseWidget {
         );
     };
 
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
-        const allStyle = this.getAllStyle();
-        const allText = this.getAllText();
-        let style: React.CSSProperties = {};
-
-        style = {
+    _ElementAreaRaw = (): React.JSX.Element => {
+        const style: React.CSSProperties = {
             display: "inline-flex",
             top: 0,
             left: 0,
             width: "100%",
             height: "100%",
             userSelect: "none",
-            // overflow: "show",
             whiteSpace: this.getAllText().wrapWord ? "normal" : "pre",
             justifyContent: this.getAllText().horizontalAlign,
             alignItems: this.getAllText().verticalAlign,
@@ -146,7 +125,6 @@ export class FileBrowser extends BaseWidget {
             fontWeight: this.getAllStyle().fontWeight,
             outline: this._getElementAreaRawOutlineStyle(),
             color: this._getElementAreaRawTextStyle(),
-            // backgroundColor: this.getAllText()["invisibleInOperation"] ? "rgba(0,0,0,0)" : this._getElementAreaRawBackgroundStyle(),
             backgroundColor: "rgba(255, 0, 0, 0)",
             overflow: "hidden",
             pointerEvents: "auto",
@@ -163,39 +141,33 @@ export class FileBrowser extends BaseWidget {
         );
     };
 
-
-
+    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
+    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
+    _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
 
     _ElementFileBrowser = () => {
         const [, forceUpdate] = React.useState({});
-        const elementRef = React.useRef<HTMLDivElement>(null);
 
         this.forceUpdate = forceUpdate;
-        React.useEffect(() => {
-            if (g_widgets1.isEditing()) {
-                return;
-            } else {
-                const bookmarks = this.getBookmarks();
-                if (bookmarks.length === 0) {
-                    // if bookmarks is empty, use the path of first default tdl file
-                    // if there is no default tdl file, use the HOME folder
-                    this.fetchFolderContent();
-                } else {
-                    // bookmarks is not empty
-                    this.updateFolderContent(bookmarks);
-                    this.getText()["path"] = "bookmarks-ABCD";
-                    this.setFolderPath("bookmarks-ABCD"); // magic word
-                }
-            }
-        }, [])
 
+        const isEditing = g_widgets1.isEditing();
+        React.useEffect(() => {
+            if (!isEditing) {
+                this.openStartFolder();
+            }
+        }, [isEditing]);
+
+        React.useEffect(() => {
+            window.addEventListener("mousedown", this.endRenameOnMouseDown);
+            return () => {
+                window.removeEventListener("mousedown", this.endRenameOnMouseDown);
+            };
+        }, []);
 
         return (
             <div
-                ref={elementRef}
                 style={{
                     backgroundColor: "rgba(255, 255, 255, 1)",
-                    // overflow: "scroll",
                     width: "100%",
                     height: "100%",
                     paddingTop: 30,
@@ -216,7 +188,6 @@ export class FileBrowser extends BaseWidget {
                     flexShrink: 1,
                     overflow: "hidden",
                     maxHeight: "100%",
-                    // overflowY: "scroll",
                 }}>
                     <this._ElementHeader></this._ElementHeader>
                     <div style={{
@@ -224,301 +195,16 @@ export class FileBrowser extends BaseWidget {
                         flexDirection: "row",
                         width: "100%",
                         flexShrink: 1,
-                        // overflow: "auto",
                         maxHeight: "100%",
                         overflowY: "auto",
                         overflowX: "hidden",
                     }}>
                         <this._ElementTable></this._ElementTable>
-                        <this._ElementThumbnail parentElementRef={elementRef}></this._ElementThumbnail>
+                        <this._ElementThumbnail></this._ElementThumbnail>
                     </div>
                 </div>
                 <this._ElementWindowOperations></this._ElementWindowOperations>
             </div>
-        )
-    }
-
-    _ElementTable = () => {
-
-        const [, forceUpdate] = React.useState({});
-
-        this.sortFolderContent();
-
-        return (
-            <div style={{
-                overflow: "auto",
-                // maxHeight: "100%",
-                width: "65%",
-                backgroundColor: "rgba(0, 200, 200, 0)",
-            }}>
-                <table
-                    tabIndex={0} // Make the table focusable
-                    style={{
-                        borderCollapse: "collapse",
-                        tableLayout: "fixed",
-                        marginBottom: 50,
-                        outline: "none",
-                    }}
-                    onKeyDown={(event: React.KeyboardEvent) => {
-                        if (event.key !== "ArrowUp" && event.key !== "ArrowDown" && event.key !== "Enter") {
-                            return;
-                        }
-
-                        let toBeSelectedItemIndex = -1;
-
-                        let selectedItemIndex = -1;
-                        for (let ii = 0; ii < this.getFolderContent().length; ii++) {
-                            const element = this.getFolderContent()[ii];
-                            const name = element["name"];
-                            if (name === this.getSelectedItem()["name"]) {
-                                selectedItemIndex = ii;
-                                break;
-                            }
-                        }
-
-                        if (event.key === "Enter" && this.getItemNameBeingEdited() === false) {
-                            // same as double click on table row
-                            const element = this.getFolderContent()[selectedItemIndex];
-                            this.handleDoubleClickOnItem(element);
-                            return;
-                        } else if (event.key === "ArrowDown") {
-                            for (let ii = selectedItemIndex + 1; ii < this.getFolderContent().length; ii++) {
-                                const nextElement = this.getFolderContent()[ii];
-                                const name = nextElement["name"];
-                                // the element is a tdl file or a folder
-                                if (this.onlyShowTdmFiles === true) {
-                                    if (name.endsWith(".tdl") || name.endsWith(".bob") || nextElement["type"] === "folder") {
-                                        if (name.toLowerCase().includes(this.filterText.toLowerCase())) {
-                                            toBeSelectedItemIndex = ii;
-                                            break;
-                                        }
-                                    } else {
-                                        // skip
-                                    }
-                                } else {
-                                    if (name.toLowerCase().includes(this.filterText.toLowerCase())) {
-                                        toBeSelectedItemIndex = ii;
-                                        break;
-                                    }
-                                }
-                            }
-                        } else if (event.key === "ArrowUp") {
-                            if (event.altKey === true || event.metaKey === true) {
-                                // go up one level, same as the go to parent folder
-                                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                                const ipcManager = displayWindowClient.getIpcManager();
-                                const displayWindowId = displayWindowClient.getWindowId();
-                                const newFolderPath = path.dirname(this.getFolderPath());
-                                this.setFolderPath(newFolderPath);
-                                this.fetchFolderContent();
-                                this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
-                                return;
-                            } else {
-                                for (let ii = selectedItemIndex - 1; ii >= 0; ii--) {
-                                    const prevElement = this.getFolderContent()[ii];
-                                    const name = prevElement["name"];
-                                    // the element is a tdl file or a folder
-                                    if (this.onlyShowTdmFiles === true) {
-                                        if (name.endsWith(".tdl") || name.endsWith(".bob") || prevElement["type"] === "folder") {
-                                            if (name.toLowerCase().includes(this.filterText.toLowerCase())) {
-                                                toBeSelectedItemIndex = ii;
-                                                break;
-                                            }
-                                        } else {
-                                            // skip
-                                        }
-                                    } else {
-                                        if (name.toLowerCase().includes(this.filterText.toLowerCase())) {
-                                            toBeSelectedItemIndex = ii;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-
-                        if (toBeSelectedItemIndex > this.getFolderContent().length - 1 || toBeSelectedItemIndex < 0) {
-                            return;
-                        } else {
-                            // same as onMouseDown for table row
-                            const element = this.getFolderContent()[toBeSelectedItemIndex];
-                            this.setSelectedItem(element);
-                            forceUpdate({});
-                            this.forceUpdateButtons({});
-                            if (element["name"].endsWith(".tdl") || element["name"].endsWith(".bob")) {
-                                // wait for the new thumbnail
-                                this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
-                                this.fetchThumbnail(element["name"]);
-                            } else if (element["type"] === "folder") {
-                                this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
-                                // this.setThumbnail("../../resources/webpages/open-file-symbol.svg");
-                            } else {
-                                this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
-                                // this.setThumbnail("../../resources/webpages/copy-symbol.svg");
-                            }
-
-                        }
-
-                    }}
-
-                >
-                    <thead>
-                        <tr style={{ textAlign: "left", backgroundColor: "rgba(220, 220, 220, 1)" }}>
-                            <th style={{
-                                paddingTop: 3,
-                                paddingBottom: 3,
-                                paddingLeft: 4,
-                                paddingRight: 4,
-                                maxWidth: '50em',
-                                display: "inline-flex",
-                                justifyContent: 'center',
-                                alignItems: "center",
-                            }}
-                                onMouseDown={(event) => {
-                                    event.preventDefault();
-                                    if (this.getSortingMethod() === type_sorting_method.name_ascending) {
-                                        this.setSortingMethod(type_sorting_method.name_decending);
-                                    } else {
-                                        this.setSortingMethod(type_sorting_method.name_ascending);
-                                    }
-                                    this.forceUpdate({});
-                                }}
-                            >
-                                Name &nbsp;
-                                {this.getSortingMethod() === type_sorting_method.name_ascending ?
-                                    <img src={`${getBasePath()}/webpack/resources/webpages/arrowUp-thin.svg`} style={{ width: defaultFontSize * 0.6 }}></img>
-                                    :
-                                    this.getSortingMethod() === type_sorting_method.name_decending ?
-                                        <img src={`${getBasePath()}/webpack/resources/webpages/arrowDown-thin.svg`} style={{ width: defaultFontSize * 0.6 }}></img>
-                                        :
-                                        null
-                                }
-                            </th>
-                            {this.getFolderPath() === "bookmarks-ABCD" ? null :
-                                <>
-                                    <th style={{
-                                        paddingTop: 3,
-                                        paddingBottom: 3,
-                                        paddingLeft: 4,
-                                        paddingRight: 4,
-                                    }}
-                                        onMouseDown={(event) => {
-                                            event.preventDefault();
-                                            if (this.getSortingMethod() === type_sorting_method.time_ascending) {
-                                                this.setSortingMethod(type_sorting_method.time_decending);
-                                            } else {
-                                                this.setSortingMethod(type_sorting_method.time_ascending);
-                                            }
-                                            this.forceUpdate({});
-                                        }}
-
-                                    >
-                                        Date Modified &nbsp;
-                                        {this.getSortingMethod() === type_sorting_method.time_ascending ?
-                                            <img src={`${getBasePath()}/webpack/resources/webpages/arrowUp-thin.svg`} style={{ width: defaultFontSize * 0.6 }}></img>
-                                            :
-                                            this.getSortingMethod() === type_sorting_method.time_decending ?
-                                                <img src={`${getBasePath()}/webpack/resources/webpages/arrowDown-thin.svg`} style={{ width: defaultFontSize * 0.6 }}></img>
-                                                :
-                                                null
-                                        }
-                                    </th>
-                                    <th style={{
-                                        paddingTop: 3,
-                                        paddingBottom: 3,
-                                        paddingLeft: 4,
-                                        paddingRight: 4,
-                                    }}
-                                        onMouseDown={(event) => {
-                                            event.preventDefault();
-                                            if (this.getSortingMethod() === type_sorting_method.size_ascending) {
-                                                this.setSortingMethod(type_sorting_method.size_decending);
-                                            } else {
-                                                this.setSortingMethod(type_sorting_method.size_ascending);
-                                            }
-                                            this.forceUpdate({});
-                                        }}
-                                    >
-                                        Size &nbsp;
-                                        {this.getSortingMethod() === type_sorting_method.size_ascending ?
-                                            <img src={`${getBasePath()}/webpack/resources/webpages/arrowUp-thin.svg`} style={{ width: defaultFontSize * 0.6 }}></img>
-                                            :
-                                            this.getSortingMethod() === type_sorting_method.size_decending ?
-                                                <img src={`${getBasePath()}/webpack/resources/webpages/arrowDown-thin.svg`} style={{ width: defaultFontSize * 0.6 }}></img>
-                                                :
-                                                null
-                                        }
-                                    </th>
-                                    <th style={{
-                                        paddingTop: 3,
-                                        paddingBottom: 3,
-                                        paddingLeft: 4,
-                                        paddingRight: 4,
-                                    }}>
-                                        Kind
-                                    </th>
-                                </>
-                            }
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {this.getFolderContent().map((element: type_single_file_folder, index: number) => {
-                            const fileType = this.getFileType(element["name"], element["type"]);
-                            if (fileType === "File" && this.onlyShowTdmFiles === true) {
-                                return null;
-                            } else if (!element["name"].toLowerCase().includes(this.filterText.toLowerCase())) {
-                                return null;
-                            } else {
-                                const isSelected = this.getSelectedItem()["name"] === element["name"] ? true : false;
-                                return (
-                                    <this._ElementTableRow
-                                        element={element}
-                                        key={element["name"]}
-                                        isSelected={isSelected}
-                                        forceUpdateTable={forceUpdate}
-                                        index={index}
-                                    >
-                                    </this._ElementTableRow>
-                                )
-                            }
-                        })}
-                    </tbody>
-                </table>
-            </div>
-        )
-    }
-
-    setFilterText = (input: any) => { }
-
-    _ElementFilter = () => {
-        const [filterText, setFilterText] = React.useState("");
-
-        this.setFilterText = setFilterText;
-
-        return (
-            <form onSubmit={(event) => { event.preventDefault() }}
-                style={{
-                    marginRight: 15,
-                }}
-            >
-                Filter: &nbsp;
-                <input
-                    type="text"
-                    value={filterText}
-                    onChange={(event) => {
-                        setFilterText(event.target.value);
-                        this.filterText = event.target.value;
-                        this.forceUpdate({});
-                    }}
-                    style={{
-                        outline: "none",
-                        borderRadius: 0,
-                        border: "solid 1px rgba(100, 100, 100, 1)",
-                    }}
-                >
-                </input>
-            </form>
         )
     }
 
@@ -555,11 +241,6 @@ export class FileBrowser extends BaseWidget {
                 }}>
                     <this._ElementFilter></this._ElementFilter>
                     <this._ElementBookmarks></this._ElementBookmarks>
-                    {/* <this._ElementRefreshFolder></this._ElementRefreshFolder> */}
-                    {/* <this._ElementGoToParentFolder></this._ElementGoToParentFolder> */}
-                    {/* <this._ElementRenameItem></this._ElementRenameItem> */}
-                    {/* <this._ElementCreateTdlFile></this._ElementCreateTdlFile> */}
-                    {/* <this._ElementCreateFolder></this._ElementCreateFolder> */}
                     <this._ElementOnlyShowTdmFiles></this._ElementOnlyShowTdmFiles>
                 </div>
                 <div style={{
@@ -570,70 +251,14 @@ export class FileBrowser extends BaseWidget {
                     marginBottom: 5,
                     width: "100%",
                 }}>
-                    {/* <this._ElementFilter></this._ElementFilter> */}
-                    {/* <this._ElementBookmarks></this._ElementBookmarks> */}
                     <this._ElementRefreshFolder></this._ElementRefreshFolder>
                     <this._ElementGoToParentFolder></this._ElementGoToParentFolder>
                     <this._ElementRenameItem></this._ElementRenameItem>
                     <this._ElementCreateTdlFile></this._ElementCreateTdlFile>
                     <this._ElementCreateFolder></this._ElementCreateFolder>
-                    {/* <this._ElementOnlyShowTdmFiles></this._ElementOnlyShowTdmFiles> */}
                 </div>
             </div>
         )
-    }
-
-    _ElementWindowOperations = () => {
-        const [, forceUpdate] = React.useState({});
-        this.forceUpdateButtons = forceUpdate;
-
-        if (this.getModal() === true) {
-            return (
-                <div style={{
-                    bottom: 10,
-                    maxHeight: "100%",
-                    flexShrink: 0,
-                    boxSizing: "border-box",
-                    overflow: "auto",
-                    // marginBottom: 50,
-                }}>
-                    {/* close the modal window */}
-                    <ElementRectangleButton
-                        handleMouseDown={() => {
-                            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                            const ipcManager = displayWindowClient.getIpcManager();
-                            const displayWindowId = displayWindowClient.getWindowId();
-                            ipcManager.sendFromRendererProcess("close-window", {
-                                displayWindowId: displayWindowId
-                            });
-                        }}
-                    >
-                        Cancel
-                    </ElementRectangleButton>
-
-                    &nbsp;&nbsp;
-
-                    {/* open button */}
-                    <ElementRectangleButton
-                        defaultBackgroundColor={this.getSelectedItem()["name"] === "" ? "rgba(180, 180, 180, 1)" : "rgba(65, 115, 183, 1)"}
-                        highlightBackgroundColor={this.getSelectedItem()["name"] === "" ? "rgba(180, 180, 180, 1)" : "rgba(65, 115, 183, 0.8)"}
-                        handleMouseDown={() => {
-                            const selectedItem = this.getSelectedItem();
-                            if (selectedItem["name"] !== "") { // one item is selected
-                                // open file or folder
-                                this.handleDoubleClickOnItem(selectedItem);
-                            } else {
-                                // do nothing
-                            }
-                        }}
-                    >
-                        Open
-                    </ElementRectangleButton>
-                </div>
-            )
-        } else {
-            return null;
-        }
     }
 
     _ElementFolderPath = () => {
@@ -644,10 +269,9 @@ export class FileBrowser extends BaseWidget {
             <form
                 onSubmit={(event) => {
                     event.preventDefault();
-                    // like refresh, force fetch
-                    this.setFolderPath(folderPath);
-                    this.fetchFolderContent();
-                    this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
+                    if (folderPath !== BOOKMARKS_PATH && !g_widgets1.isEditing()) {
+                        this.goToFolder(folderPath);
+                    }
                 }}
                 style={{
                     width: "100%",
@@ -663,7 +287,7 @@ export class FileBrowser extends BaseWidget {
                         border: "none",
                     }}
                     type={"text"}
-                    value={folderPath.replace("-ABCD", "")}
+                    value={folderPath === BOOKMARKS_PATH ? "bookmarks" : folderPath}
                     onChange={(event) => {
                         event.preventDefault();
                         setFolderPath(event.target.value);
@@ -696,594 +320,35 @@ export class FileBrowser extends BaseWidget {
         )
     }
 
-    _ElementHeaderTemplate = ({ onMouseDown, text, id }: { onMouseDown: (event: React.MouseEvent<HTMLDivElement>) => void, text: string, id: string }) => {
-        const elementRef = React.useRef<HTMLDivElement>(null);
+    _ElementFilter = () => {
+        const [filterText, setFilterText] = React.useState("");
+
+        this.setFilterText = setFilterText;
+
         return (
-            <div
-                ref={elementRef}
-                onMouseDown={onMouseDown}
+            <form onSubmit={(event) => { event.preventDefault() }}
                 style={{
-                    fontSize: defaultFontSize * 1,
-                    cursor: this.getFolderPath() === "bookmarks-ABCD" ? "default" : "pointer",
-                    marginRight: 10,
-                    opacity: this.getFolderPath() === "bookmarks-ABCD" ? 0 : 1,
-                    backgroundColor: "rgba(200, 200, 200, 0)",
-                    padding: 5,
-                    paddingLeft: 8,
-                    paddingRight: 8,
-                    borderRadius: 4,
-                }}
-                id={id}
-                onMouseEnter={() => {
-                    if (elementRef.current !== null && this.getFolderPath() !== "bookmarks-ABCD") {
-                        elementRef.current.style["opacity"] = "0.8";
-                        elementRef.current.style.backgroundColor = "rgba(200, 200, 200, 1)";
-                    }
-                }}
-                onMouseLeave={() => {
-                    if (elementRef.current !== null && this.getFolderPath() !== "bookmarks-ABCD") {
-                        elementRef.current.style["opacity"] = "1";
-                        elementRef.current.style.backgroundColor = "rgba(200, 200, 200, 0)";
-                    }
+                    marginRight: 15,
                 }}
             >
-                {text}
-            </div>
-        )
-    }
-
-
-    _ElementGoToParentFolder = () => {
-        return (
-            <this._ElementHeaderTemplate
-                onMouseDown={
-                    () => {
-                        if (this.getFolderPath() === "bookmarks-ABCD") {
-                            return;
-                        } else {
-                            // in web mode, if the path 
-                            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                            const ipcManager = displayWindowClient.getIpcManager();
-                            const displayWindowId = displayWindowClient.getWindowId();
-                            const newFolderPath = path.dirname(this.getFolderPath());
-                            this.setFolderPath(newFolderPath);
-                            this.setSelectedItem({
-                                "name": "",
-                                "size": -1,
-                                "timeModified": -1,
-                                "type": "file",
-                            })
-                            this.forceUpdateButtons({});
-                            this.fetchFolderContent();
-                            this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
-                        }
-                    }
-                }
-                text={"Up"}
-                id={"Up"}
-            ></this._ElementHeaderTemplate>
-        )
-    }
-
-    _ElementRenameItem = () => {
-        return (
-            <this._ElementHeaderTemplate
-                onMouseDown={
-                    () => {
-                        if (this.getFolderPath() === "bookmarks-ABCD") {
-                            return;
-                        } else {
-                            // changes the item name to an input box
-                            this.changeSelectedItemName();
-                        }
-                    }
-                }
-                text={"Rename"}
-                id={"element-rename-item"}
-            ></this._ElementHeaderTemplate>
-        )
-    }
-
-    _ElementCreateTdlFile = () => {
-        return (
-            <this._ElementHeaderTemplate
-                onMouseDown={
-                    () => {
-                        if (this.getFolderPath() === "bookmarks-ABCD") {
-                            return;
-                        } else {
-                            this.createTdlFile();
-                        }
+                Filter: &nbsp;
+                <input
+                    type="text"
+                    value={filterText}
+                    onChange={(event) => {
+                        setFilterText(event.target.value);
+                        this.filterText = event.target.value;
+                        this.forceUpdate({});
                     }}
-                text={"Create TDL File"}
-                id={"Create TDL File"}
-            ></this._ElementHeaderTemplate>
-        )
-    }
-
-    _ElementCreateFolder = () => {
-        return (
-            <this._ElementHeaderTemplate
-                onMouseDown={
-                    () => {
-                        if (this.getFolderPath() === "bookmarks-ABCD") {
-                            return;
-                        } else {
-                            this.createFolder();
-                        }
-                    }
-                }
-                text={"Create Folder"}
-                id={"Create Folder"}
-            ></this._ElementHeaderTemplate>
-        )
-    }
-
-
-    _ElementRefreshFolder = () => {
-        return (
-            <this._ElementHeaderTemplate
-                onMouseDown={
-                    () => {
-                        if (this.getFolderPath() === "bookmarks-ABCD") {
-                            // do nothing
-                        } else {
-                            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                            this.setFolderPath(this.getFolderPath());
-                            this.fetchFolderContent();
-                            this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
-                        }
-                    }
-                }
-                text={"Refresh"}
-                id={"Refresh"}
-            ></this._ElementHeaderTemplate>
-        )
-    }
-
-    _ElementBookmarks = () => {
-        return (
-            <this._ElementHeaderTemplate
-                onMouseDown={
-                    () => {
-                        const bookmarks = this.getBookmarks();
-                        this.updateFolderContent(bookmarks);
-                        this.getText()["path"] = "bookmarks-ABCD";
-                        this.setFolderPath("bookmarks-ABCD"); // magic word
-                        this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
-                    }
-                }
-                text={"Bookmarks"}
-                id={"Bookmarks"}
-            ></this._ElementHeaderTemplate>
-        )
-    }
-
-
-
-    _ElementTableRow = ({ element, index, isSelected, forceUpdateTable }: { element: type_single_file_folder, index: number, isSelected: boolean, forceUpdateTable: any }) => {
-        const elementRef = React.useRef<HTMLTableRowElement>(null);
-
-        return (
-            <tr
-                ref={elementRef}
-                style={{
-                    backgroundColor: isSelected === true ? "rgba(200, 200, 200, 1)" : index % 2 === 1 ? "rgba(220, 220, 220, 0)" : "rgba(220, 220, 220, 0)",
-                    // border: "solid 1px red",
-                    // borderRadius: 5,
-                }}
-                onMouseEnter={() => {
-                    if (elementRef.current !== null) {
-                        elementRef.current.style["backgroundColor"] = "rgba(200, 200, 200, 1)";
-                    }
-                }}
-                onMouseLeave={() => {
-                    if (elementRef.current !== null) {
-                        elementRef.current.style["backgroundColor"] = isSelected === true ? "rgba(200, 200, 200, 1)" : index % 2 === 1 ? "rgba(220, 220, 220, 0)" : "rgba(220, 220, 220, 0)";
-                    }
-                }}
-
-                onMouseDown={() => {
-                    if (element["name"] !== this.getSelectedItem()["name"]) {
-                        this.setSelectedItem(element);
-                        this.forceUpdateButtons({});
-                        forceUpdateTable({});
-                        if (element["name"].endsWith(".tdl") || element["name"].endsWith(".bob")) {
-                            // wait for the new thumbnail
-                            this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
-                            this.fetchThumbnail(element["name"]);
-                        } else if (element["type"] === "folder") {
-                            this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
-                            // this.setThumbnail("../../resources/webpages/open-file-symbol.svg");
-                        } else {
-                            this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
-                            // this.setThumbnail("../../resources/webpages/copy-symbol.svg");
-                        }
-                    }
-                }}
-
-                onDoubleClick={() => {
-                    this.handleDoubleClickOnItem(element);
-                }}
-            >
-                <td style={{
-                    color: "rgba(0,0,0,1)",
-                    paddingTop: 3,
-                    paddingBottom: 3,
-                    paddingLeft: 4,
-                    paddingRight: 15,
-                    maxWidth: '50em',
-                    borderTopLeftRadius: 3,
-                    borderBottomLeftRadius: 3,
-                    opacity: this.getFileType(element["name"], element["type"]) === "File" ? 0.5 : 1,
-                    // textOverflow: "ellipsis",
-                }}>
-
-                    {element["type"] === "folder" ?
-                        <div style={{
-                            display: "inline-flex",
-                            justifyContent: "flex-start",
-                            alignItems: "center",
-                            padding: 0,
-                            textOverflow: "ellipsis",
-                            maxWidth: "100%",
-                            overflow: "hidden",
-                        }}>
-                            <img src={`${getBasePath()}/webpack/resources/webpages/folder-symbol.svg`}
-                                style={{ width: defaultFontSize, height: defaultFontSize, opacity: 1, }}
-                            >
-                            </img>
-                            &nbsp;
-                            {/* {element["name"]} */}
-                            <this._ElementItemName name={element["name"]} ></this._ElementItemName>
-                        </div>
-                        :
-                        element["name"].endsWith(".tdl") || element["name"].endsWith(".bob") ?
-                            <div style={{
-                                display: "inline-flex",
-                                justifyContent: "flex-start",
-                                alignItems: "center",
-                                padding: 0,
-                                textOverflow: "ellipsis",
-                                maxWidth: "100%",
-                                overflow: "hidden",
-                            }}>
-                                <img src={`${getBasePath()}/webpack/resources/webpages/icon-macos.png`}
-                                    style={{ width: defaultFontSize, height: defaultFontSize }}
-                                >
-                                </img>
-                                &nbsp;
-                                <this._ElementItemName name={element["name"]} ></this._ElementItemName>
-                                {/* {element["name"]} */}
-                            </div>
-                            :
-                            <div style={{
-                                display: "inline-flex",
-                                justifyContent: "flex-start",
-                                alignItems: "center",
-                                padding: 0,
-                                textOverflow: "ellipsis",
-                                maxWidth: "100%",
-                                overflow: "hidden",
-                            }}>
-                                <img src={`${getBasePath()}/webpack/resources/webpages/document-symbol.svg`}
-                                    style={{ width: defaultFontSize, height: defaultFontSize }}
-                                >
-                                </img>
-                                &nbsp;
-                                {/* {element["name"]} */}
-                                <this._ElementItemName name={element["name"]}></this._ElementItemName>
-                            </div>
-                    }
-                    {/* {element["name"]} */}
-                </td>
-                {this.getFolderPath() === "bookmarks-ABCD" ? null :
-                    <>
-                        <td style={{
-                            paddingTop: 3,
-                            paddingBottom: 3,
-                            paddingLeft: 4,
-                            paddingRight: 15,
-                        }}>
-                            {EpicsDate.fromUnixTimeMs(element["timeModified"]).toString()}
-                        </td>
-                        <td style={{
-                            paddingTop: 3,
-                            paddingBottom: 3,
-                            paddingLeft: 4,
-                            paddingRight: 15,
-                        }}>
-                            {this.getFileSize(element["size"])}
-                        </td>
-                        <td style={{
-                            paddingTop: 3,
-                            paddingBottom: 3,
-                            paddingLeft: 4,
-                            paddingRight: 4,
-                            borderTopRightRadius: 3,
-                            borderBottomRightRadius: 3,
-                        }}>
-                            {this.getFileType(element["name"], element["type"])}
-                        </td>
-                    </>
-                }
-            </tr>
-        )
-    }
-
-    _ElementItemName = ({ name }: { name: string }) => {
-        const editing = this.getItemNameBeingEdited() === true && this.getSelectedItem()["name"] === name;
-        const [name1, setName1] = React.useState(name);
-        if (name === "Untitled-1.tdl") {
-        }
-        if (editing === true) {
-            return (
-                <form
                     style={{
-                        width: "100%",
-                    }}
-                    onSubmit={(event) => {
-                        event.stopPropagation();
-                        event.preventDefault();
-                        if (name !== name1) {
-                            this.setItemNameBeingEdited(false);
-                            // tell main process this change
-                            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                            const ipcManager = displayWindowClient.getIpcManager();
-                            ipcManager.sendFromRendererProcess("file-browser-command", {
-                                displayWindowId: displayWindowClient.getWindowId(),
-                                widgetKey: this.getWidgetKey(),
-                                command: "change-item-name",
-                                folder: this.getFolderPath(),
-                                oldName: name,
-                                newName: name1,
-                            })
-                        }
-
-
-                    }}
-                    onMouseDown={(event) => {
-                        // do not let the window capture this event, it will set the editing name to false
-                        event.stopPropagation();
-                    }}
-                    onDoubleClick={(event) => {
-                        event.stopPropagation();
+                        outline: "none",
+                        borderRadius: 0,
+                        border: "solid 1px rgba(100, 100, 100, 1)",
                     }}
                 >
-                    <input
-                        style={{
-                            outline: "none",
-                            border: "none",
-                            padding: 0,
-                            fontSize: defaultFontSize,
-                            fontFamily: defaultFontFamily,
-                            width: "100%",
-                        }}
-                        spellCheck={false}
-                        value={name1}
-                        onChange={(event) => {
-                            setName1(event.target.value);
-                        }}
-                    >
-                    </input>
-                </form>
-            )
-        }
-        return (
-            <div style={{
-                display: "inline-flex",
-                justifyContent: "center",
-                alignItems: "center",
-                width: "100%",
-            }}>
-                {name}
-            </div>
+                </input>
+            </form>
         )
-    }
-
-    private _itemNameBeingEdited: boolean = false;
-
-    getItemNameBeingEdited = () => {
-        return this._itemNameBeingEdited;
-    }
-
-    setItemNameBeingEdited = (state: boolean) => {
-        this._itemNameBeingEdited = state;
-    }
-
-    changeSelectedItemName = () => {
-        const selectedItem = this.getSelectedItem();
-        if (selectedItem !== undefined && selectedItem.name !== "") {
-            // modify text in renderer process
-            this.setItemNameBeingEdited(true);
-            this.forceUpdate({});
-            // send command to main process after confirming the change, i.e. hit Enter key
-            // in main process: try to change name, if succeeded, send OK message, nothing need to be done on client; 
-            //                                      if failed, send NOT_OK message and re-read folder, client change things back;
-        }
-    }
-
-    handleFileBrowserCommand = (message: IpcMainProcToDispWin["file-browser-command-reply"]) => {
-        const handlers: Record<IpcMainProcToDispWin["file-browser-command-reply"]["command"], (message: IpcMainProcToDispWin["file-browser-command-reply"]) => void> = {
-            "change-item-name": this._handleChangeItemNameCommand,
-            "create-tdl-file": this._handleCreateTdlFileCommand,
-            "create-folder": this._handleCreateFolderCommand,
-        };
-
-        handlers[message["command"]](message);
-    }
-
-    private _handleChangeItemNameCommand = (message: IpcMainProcToDispWin["file-browser-command-reply"]) => {
-        if (message["success"] === true) {
-            this.setItemNameBeingEdited(false);
-            const folder = message["folder"];
-            const oldName = message["oldName"];
-            const newName = message["newName"];
-            if (folder === undefined || oldName === undefined || newName === undefined) {
-                return;
-            }
-
-            const folderContent = this.getFolderContent();
-            for (const item of folderContent) {
-                if (item["name"] === oldName) {
-                    item["name"] = newName;
-                    break;
-                }
-            }
-            this.forceUpdate({});
-        } else {
-            this.forceUpdate({});
-        }
-    }
-
-    private _handleCreateTdlFileCommand = (message: IpcMainProcToDispWin["file-browser-command-reply"]) => {
-        if (message["success"] === true) {
-            this.fetchFolderContent();
-        }
-    }
-
-    private _handleCreateFolderCommand = (message: IpcMainProcToDispWin["file-browser-command-reply"]) => {
-        if (message["success"] === true) {
-            this.fetchFolderContent();
-        }
-    }
-
-    createTdlFile = () => {
-        // go over the files/folders, find a non-existing Untitled file name
-        let fileName = "Untitled-1.tdl";
-        const existingIndices: number[] = [];
-        for (const item of this.getFolderContent()) {
-            if (item.name.startsWith("Untitled-") && item.name.endsWith(".tdl")) {
-                const indexStr = item.name.replace("Untitled-", "").replace(".tdl", "");
-                const index = parseInt(indexStr);
-                if (typeof index === "number") {
-                    existingIndices.push(index);
-                }
-            }
-        }
-
-        for (let index = 1; index < existingIndices.length + 2; index++) {
-            if (!existingIndices.includes(index)) {
-                fileName = `Untitled-${index}.tdl`;
-                break;
-            }
-        }
-        // tell main process to create this file
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const ipcManager = displayWindowClient.getIpcManager();
-        ipcManager.sendFromRendererProcess("file-browser-command", {
-            displayWindowId: displayWindowClient.getWindowId(),
-            widgetKey: this.getWidgetKey(),
-            command: "create-tdl-file",
-            fullFileName: path.join(this.getFolderPath(), fileName),
-        })
-        // after the file is successfully created, main process tell renderer process
-        // renderer process 
-    }
-
-
-    createFolder = () => {
-        // go over the files/folders, find a non-existing Untitled file name
-        let folderName = "Untitled-Folder-1";
-        const existingIndices: number[] = [];
-        for (const item of this.getFolderContent()) {
-            if (item.name.startsWith("Untitled-Folder-")) {
-                const indexStr = item.name.replace("Untitled-Folder-", "");
-                const index = parseInt(indexStr);
-                if (typeof index === "number") {
-                    existingIndices.push(index);
-                }
-            }
-        }
-
-        for (let index = 1; index < existingIndices.length + 2; index++) {
-            if (!existingIndices.includes(index)) {
-                folderName = `Untitled-Folder-${index}`;
-                break;
-            }
-        }
-        // tell main process to create this file
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const ipcManager = displayWindowClient.getIpcManager();
-        ipcManager.sendFromRendererProcess("file-browser-command", {
-            displayWindowId: displayWindowClient.getWindowId(),
-            widgetKey: this.getWidgetKey(),
-            command: "create-folder",
-            fullFolderName: path.join(this.getFolderPath(), folderName),
-        })
-        // after the file is successfully created, main process tell renderer process
-        // renderer process 
-    }
-
-
-    handleDoubleClickOnItem = (element: type_single_file_folder) => {
-        if (element["type"] === "folder") {
-            let newFolderPath = path.join(this.getFolderPath(), element["name"]);
-            if (path.isAbsolute(element['name'])) {
-                newFolderPath = element["name"];
-            }
-            this.setFolderPath(newFolderPath);
-            this.setSelectedItem({ name: "", timeModified: -1, size: -1, type: "file" });
-            this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`)
-            // clear filter
-            this.setFilterText("");
-            this.filterText = "";
-            this.fetchFolderContent();
-        } else if (element["type"] = "file") {
-            let fullTdlFileName = path.join(this.getFolderPath(), element["name"]);
-            if (path.isAbsolute(element['name'])) {
-                fullTdlFileName = element["name"];
-            }
-            if (fullTdlFileName.endsWith(".tdl") || fullTdlFileName.endsWith(".bob") || fullTdlFileName.endsWith(".edl") || fullTdlFileName.endsWith(".db") || fullTdlFileName.endsWith(".template")) {
-                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                const ipcManager = displayWindowClient.getIpcManager();
-                const displayWindowId = displayWindowClient.getWindowId();
-                const editableRaw = displayWindowClient.getProfileEntry("EPICS Custom Environment", "Manually Opened TDL Editable");
-
-                let editable = true;
-                if (editableRaw === undefined) {
-                    editable = false;
-                } else if (typeof editableRaw === "string" && editableRaw.toLowerCase() === "no") {
-                    editable = false;
-                } else if (typeof editableRaw === "string" && editableRaw.toLowerCase() === "yes") {
-                    editable = true;
-                } else {
-                    editable = false;
-                }
-                const modeRaw = displayWindowClient.getProfileEntry("EPICS Custom Environment", "Manually Opened TDL Mode");
-                let mode = "operating";
-                if (modeRaw === undefined) {
-                    mode = "operating";
-                } else if (typeof modeRaw === "string" && modeRaw.toLowerCase() === "operating") {
-                    mode = "operating";
-                } else if (typeof modeRaw === "string" && modeRaw.toLowerCase() === "editing") {
-                    mode = "editing"
-                } else {
-                    mode = "operating";
-                }
-
-                ipcManager.sendFromRendererProcess("open-tdl-file", {
-                    tdlFileNames: [fullTdlFileName],
-                    mode: mode as "operating" | "editing",
-                    editable: editable,
-                    macros: [],
-                    replaceMacros: false,
-                    currentTdlFolder: this.getFolderPath(),
-                    windowId: displayWindowId,
-                })
-
-
-                // close the modal window
-                if (this.getModal() === true) {
-                    const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                    const ipcManager = displayWindowClient.getIpcManager();
-                    const displayWindowId = displayWindowClient.getWindowId();
-                    ipcManager.sendFromRendererProcess("close-window", {
-                        displayWindowId: displayWindowId
-                    });
-                }
-            }
-        }
     }
 
     _ElementOnlyShowTdmFiles = () => {
@@ -1315,14 +380,418 @@ export class FileBrowser extends BaseWidget {
         )
     }
 
-    _ElementThumbnail = ({ parentElementRef }: any) => {
-        const [thumbnail, setThumbnail] = React.useState(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
+    /** A button in the header. The buttons are not shown together with the bookmarks. */
+    _ElementHeaderButton = ({ onMouseDown, text, id }: { onMouseDown: () => void, text: string, id: string }) => {
+        const [isHovered, setIsHovered] = React.useState(false);
+        const isShown = this.getFolderPath() !== BOOKMARKS_PATH;
+        return (
+            <div
+                onMouseDown={(event) => {
+                    // while the display is being edited, a click only selects the widget
+                    if (event.button === 0 && isShown && !g_widgets1.isEditing()) {
+                        onMouseDown();
+                    }
+                }}
+                style={{
+                    fontSize: defaultFontSize,
+                    cursor: isShown ? "pointer" : "default",
+                    marginRight: 10,
+                    opacity: !isShown ? 0 : isHovered ? 0.8 : 1,
+                    backgroundColor: isShown && isHovered ? "rgba(200, 200, 200, 1)" : "rgba(200, 200, 200, 0)",
+                    padding: 5,
+                    paddingLeft: 8,
+                    paddingRight: 8,
+                    borderRadius: 4,
+                }}
+                id={id}
+                onMouseEnter={() => { setIsHovered(true); }}
+                onMouseLeave={() => { setIsHovered(false); }}
+            >
+                {text}
+            </div>
+        )
+    }
+
+    _ElementBookmarks = () => {
+        return (
+            <this._ElementHeaderButton
+                onMouseDown={this.goToBookmarks}
+                text={"Bookmarks"}
+                id={"Bookmarks"}
+            ></this._ElementHeaderButton>
+        )
+    }
+
+    _ElementRefreshFolder = () => {
+        return (
+            <this._ElementHeaderButton
+                onMouseDown={() => {
+                    // the path box may contain a path that was not entered
+                    this.setFolderPath(this.getFolderPath());
+                    this.clearThumbnail();
+                    this.fetchFolderContent();
+                }}
+                text={"Refresh"}
+                id={"Refresh"}
+            ></this._ElementHeaderButton>
+        )
+    }
+
+    _ElementGoToParentFolder = () => {
+        return (
+            <this._ElementHeaderButton
+                onMouseDown={this.goToParentFolder}
+                text={"Up"}
+                id={"Up"}
+            ></this._ElementHeaderButton>
+        )
+    }
+
+    _ElementRenameItem = () => {
+        return (
+            <this._ElementHeaderButton
+                onMouseDown={this.changeSelectedItemName}
+                text={"Rename"}
+                id={this.getRenameButtonId()}
+            ></this._ElementHeaderButton>
+        )
+    }
+
+    _ElementCreateTdlFile = () => {
+        return (
+            <this._ElementHeaderButton
+                onMouseDown={this.createTdlFile}
+                text={"Create TDL File"}
+                id={"Create TDL File"}
+            ></this._ElementHeaderButton>
+        )
+    }
+
+    _ElementCreateFolder = () => {
+        return (
+            <this._ElementHeaderButton
+                onMouseDown={this.createFolder}
+                text={"Create Folder"}
+                id={"Create Folder"}
+            ></this._ElementHeaderButton>
+        )
+    }
+
+    _ElementTable = () => {
+        const [, forceUpdate] = React.useState({});
+        this.forceUpdateTable = forceUpdate;
+
+        this.sortFolderContent();
+        const isBookmarks = this._listedFolderPath === BOOKMARKS_PATH;
+
+        return (
+            <div style={{
+                overflow: "auto",
+                width: "65%",
+                backgroundColor: "rgba(0, 200, 200, 0)",
+            }}>
+                <table
+                    tabIndex={0} // Make the table focusable
+                    style={{
+                        borderCollapse: "collapse",
+                        tableLayout: "fixed",
+                        marginBottom: 50,
+                        outline: "none",
+                    }}
+                    onKeyDown={this.handleKeyDownOnTable}
+                >
+                    <thead>
+                        <tr style={{ textAlign: "left", backgroundColor: "rgba(220, 220, 220, 1)" }}>
+                            <th style={{
+                                paddingTop: 3,
+                                paddingBottom: 3,
+                                paddingLeft: 4,
+                                paddingRight: 4,
+                                maxWidth: '50em',
+                                display: "inline-flex",
+                                justifyContent: 'center',
+                                alignItems: "center",
+                            }}
+                                onMouseDown={(event) => {
+                                    event.preventDefault();
+                                    if (event.button !== 0) {
+                                        return;
+                                    }
+                                    if (this.getSortingMethod() === type_sorting_method.name_ascending) {
+                                        this.setSortingMethod(type_sorting_method.name_decending);
+                                    } else {
+                                        this.setSortingMethod(type_sorting_method.name_ascending);
+                                    }
+                                    this.forceUpdate({});
+                                }}
+                            >
+                                Name &nbsp;
+                                {this.getSortingMethod() === type_sorting_method.name_ascending ?
+                                    <img src={`${getBasePath()}/webpack/resources/webpages/arrowUp-thin.svg`} style={{ width: defaultFontSize * 0.6 }}></img>
+                                    :
+                                    this.getSortingMethod() === type_sorting_method.name_decending ?
+                                        <img src={`${getBasePath()}/webpack/resources/webpages/arrowDown-thin.svg`} style={{ width: defaultFontSize * 0.6 }}></img>
+                                        :
+                                        null
+                                }
+                            </th>
+                            {isBookmarks ? null :
+                                <>
+                                    <th style={{
+                                        paddingTop: 3,
+                                        paddingBottom: 3,
+                                        paddingLeft: 4,
+                                        paddingRight: 4,
+                                    }}
+                                        onMouseDown={(event) => {
+                                            event.preventDefault();
+                                            if (event.button !== 0) {
+                                                return;
+                                            }
+                                            if (this.getSortingMethod() === type_sorting_method.time_ascending) {
+                                                this.setSortingMethod(type_sorting_method.time_decending);
+                                            } else {
+                                                this.setSortingMethod(type_sorting_method.time_ascending);
+                                            }
+                                            this.forceUpdate({});
+                                        }}
+
+                                    >
+                                        Date Modified &nbsp;
+                                        {this.getSortingMethod() === type_sorting_method.time_ascending ?
+                                            <img src={`${getBasePath()}/webpack/resources/webpages/arrowUp-thin.svg`} style={{ width: defaultFontSize * 0.6 }}></img>
+                                            :
+                                            this.getSortingMethod() === type_sorting_method.time_decending ?
+                                                <img src={`${getBasePath()}/webpack/resources/webpages/arrowDown-thin.svg`} style={{ width: defaultFontSize * 0.6 }}></img>
+                                                :
+                                                null
+                                        }
+                                    </th>
+                                    <th style={{
+                                        paddingTop: 3,
+                                        paddingBottom: 3,
+                                        paddingLeft: 4,
+                                        paddingRight: 4,
+                                    }}
+                                        onMouseDown={(event) => {
+                                            event.preventDefault();
+                                            if (event.button !== 0) {
+                                                return;
+                                            }
+                                            if (this.getSortingMethod() === type_sorting_method.size_ascending) {
+                                                this.setSortingMethod(type_sorting_method.size_decending);
+                                            } else {
+                                                this.setSortingMethod(type_sorting_method.size_ascending);
+                                            }
+                                            this.forceUpdate({});
+                                        }}
+                                    >
+                                        Size &nbsp;
+                                        {this.getSortingMethod() === type_sorting_method.size_ascending ?
+                                            <img src={`${getBasePath()}/webpack/resources/webpages/arrowUp-thin.svg`} style={{ width: defaultFontSize * 0.6 }}></img>
+                                            :
+                                            this.getSortingMethod() === type_sorting_method.size_decending ?
+                                                <img src={`${getBasePath()}/webpack/resources/webpages/arrowDown-thin.svg`} style={{ width: defaultFontSize * 0.6 }}></img>
+                                                :
+                                                null
+                                        }
+                                    </th>
+                                    <th style={{
+                                        paddingTop: 3,
+                                        paddingBottom: 3,
+                                        paddingLeft: 4,
+                                        paddingRight: 4,
+                                    }}>
+                                        Kind
+                                    </th>
+                                </>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {this.getFolderContent().filter(this.isRowVisible).map((element: type_single_file_folder) => {
+                            const isSelected = this.getSelectedItem()["name"] === element["name"];
+                            return (
+                                <this._ElementTableRow
+                                    key={element["name"]}
+                                    element={element}
+                                    isSelected={isSelected}
+                                    isBeingRenamed={isSelected && this.getItemNameBeingEdited()}
+                                    isBookmarks={isBookmarks}
+                                >
+                                </this._ElementTableRow>
+                            )
+                        })}
+                    </tbody>
+                </table>
+            </div>
+        )
+    }
+
+    // a folder can have thousands of rows, only those that change are drawn again
+    _ElementTableRowRaw = ({ element, isSelected, isBeingRenamed, isBookmarks }: { element: type_single_file_folder, isSelected: boolean, isBeingRenamed: boolean, isBookmarks: boolean }) => {
+        const elementRef = React.useRef<HTMLTableRowElement>(null);
+        const backgroundColor = isSelected ? "rgba(200, 200, 200, 1)" : "rgba(220, 220, 220, 0)";
+        const fileKind = getFileKind(element["name"], element["type"]);
+        const symbol = element["type"] === "folder" ? "folder-symbol.svg" : hasPreview(element) ? "icon-macos.png" : "document-symbol.svg";
+
+        return (
+            <tr
+                ref={elementRef}
+                style={{
+                    backgroundColor: backgroundColor,
+                }}
+                onMouseEnter={() => {
+                    if (elementRef.current !== null) {
+                        elementRef.current.style["backgroundColor"] = "rgba(200, 200, 200, 1)";
+                    }
+                }}
+                onMouseLeave={() => {
+                    if (elementRef.current !== null) {
+                        elementRef.current.style["backgroundColor"] = backgroundColor;
+                    }
+                }}
+
+                onMouseDown={() => {
+                    if (!g_widgets1.isEditing() && element["name"] !== this.getSelectedItem()["name"]) {
+                        this.selectItem(element);
+                    }
+                }}
+
+                onDoubleClick={() => {
+                    this.openItem(element);
+                }}
+            >
+                <td style={{
+                    color: "rgba(0,0,0,1)",
+                    paddingTop: 3,
+                    paddingBottom: 3,
+                    paddingLeft: 4,
+                    paddingRight: 15,
+                    maxWidth: '50em',
+                    borderTopLeftRadius: 3,
+                    borderBottomLeftRadius: 3,
+                    opacity: fileKind === "File" ? 0.5 : 1,
+                }}>
+                    <div style={{
+                        display: "inline-flex",
+                        justifyContent: "flex-start",
+                        alignItems: "center",
+                        padding: 0,
+                        textOverflow: "ellipsis",
+                        maxWidth: "100%",
+                        overflow: "hidden",
+                    }}>
+                        <img src={`${getBasePath()}/webpack/resources/webpages/${symbol}`}
+                            style={{ width: defaultFontSize, height: defaultFontSize }}
+                        >
+                        </img>
+                        &nbsp;
+                        {isBeingRenamed ?
+                            <this._ElementRenameBox name={element["name"]}></this._ElementRenameBox>
+                            :
+                            <div style={{
+                                display: "inline-flex",
+                                justifyContent: "center",
+                                alignItems: "center",
+                                width: "100%",
+                            }}>
+                                {element["name"]}
+                            </div>
+                        }
+                    </div>
+                </td>
+                {isBookmarks ? null :
+                    <>
+                        <td style={{
+                            paddingTop: 3,
+                            paddingBottom: 3,
+                            paddingLeft: 4,
+                            paddingRight: 15,
+                        }}>
+                            {EpicsDate.fromUnixTimeMs(element["timeModified"]).toString()}
+                        </td>
+                        <td style={{
+                            paddingTop: 3,
+                            paddingBottom: 3,
+                            paddingLeft: 4,
+                            paddingRight: 15,
+                        }}>
+                            {this.getFileSize(element["size"])}
+                        </td>
+                        <td style={{
+                            paddingTop: 3,
+                            paddingBottom: 3,
+                            paddingLeft: 4,
+                            paddingRight: 4,
+                            borderTopRightRadius: 3,
+                            borderBottomRightRadius: 3,
+                        }}>
+                            {fileKind}
+                        </td>
+                    </>
+                }
+            </tr>
+        )
+    }
+
+    _ElementTableRow = React.memo(this._ElementTableRowRaw);
+
+    /** It exists only while the name is being edited, so it always starts with the present name. */
+    _ElementRenameBox = ({ name }: { name: string }) => {
+        const [newName, setNewName] = React.useState(name);
+        return (
+            <form
+                style={{
+                    width: "100%",
+                }}
+                onSubmit={(event) => {
+                    event.stopPropagation();
+                    event.preventDefault();
+                    this.setItemNameBeingEdited(false);
+                    this.forceUpdate({});
+                    if (newName !== name) {
+                        // The name in the list changes when the main process confirms it.
+                        this.sendFileBrowserCommand({
+                            command: "change-item-name",
+                            folder: this._listedFolderPath,
+                            oldName: name,
+                            newName: newName,
+                        });
+                    }
+                }}
+                onDoubleClick={(event) => {
+                    event.stopPropagation();
+                }}
+            >
+                <input
+                    style={{
+                        outline: "none",
+                        border: "none",
+                        padding: 0,
+                        fontSize: defaultFontSize,
+                        fontFamily: defaultFontFamily,
+                        width: "100%",
+                    }}
+                    id={this.getRenameBoxId()}
+                    spellCheck={false}
+                    value={newName}
+                    onChange={(event) => {
+                        setNewName(event.target.value);
+                    }}
+                >
+                </input>
+            </form>
+        )
+    }
+
+    _ElementThumbnail = () => {
+        const blankImage = `${getBasePath()}/webpack/resources/webpages/blank.svg`;
+        const [thumbnail, setThumbnail] = React.useState(blankImage);
         this.setThumbnail = setThumbnail;
-        const elementRef = React.useRef<HTMLDivElement>(null);
 
         return (
             <div
-                ref={elementRef}
                 style={{
                     display: "inline-flex",
                     justifyContent: "center",
@@ -1332,13 +801,13 @@ export class FileBrowser extends BaseWidget {
                     backgroundColor: "rgba(200, 200, 0, 0)",
                 }}>
                 <img src={thumbnail} style={{
-                    width: "atuo",
+                    width: "auto",
                     height: "auto",
                     maxWidth: "95%",
                     maxHeight: "95%",
                     objectFit: "contain",
                     borderRadius: 5,
-                    border: thumbnail === `${getBasePath()}/webpack/resources/webpages/blank.svg` ? "none" : "solid 1px rgba(150, 150, 150, 1)",
+                    border: thumbnail === blankImage ? "none" : "solid 1px rgba(150, 150, 150, 1)",
                 }}
                 >
                 </img>
@@ -1346,110 +815,213 @@ export class FileBrowser extends BaseWidget {
         )
     }
 
+    _ElementWindowOperations = () => {
+        const [, forceUpdate] = React.useState({});
+        this.forceUpdateButtons = forceUpdate;
 
-    updateThumbnail = (data: {
-        widgetKey: string,
-        tdlFileName: string,
-        image: string,
-    }) => {
-        this.setThumbnail(data["image"]);
+        if (this.getModal() === true) {
+            return (
+                <div style={{
+                    bottom: 10,
+                    maxHeight: "100%",
+                    flexShrink: 0,
+                    boxSizing: "border-box",
+                    overflow: "auto",
+                }}>
+                    {/* close the modal window */}
+                    <ElementRectangleButton
+                        handleMouseDown={this.closeWindow}
+                    >
+                        Cancel
+                    </ElementRectangleButton>
+
+                    &nbsp;&nbsp;
+
+                    {/* open button */}
+                    <ElementRectangleButton
+                        defaultBackgroundColor={this.getSelectedItem()["name"] === "" ? "rgba(180, 180, 180, 1)" : "rgba(65, 115, 183, 1)"}
+                        highlightBackgroundColor={this.getSelectedItem()["name"] === "" ? "rgba(180, 180, 180, 1)" : "rgba(65, 115, 183, 0.8)"}
+                        handleMouseDown={() => {
+                            this.openItem(this.getSelectedItem());
+                        }}
+                    >
+                        Open
+                    </ElementRectangleButton>
+                </div>
+            )
+        } else {
+            return null;
+        }
     }
 
-    fetchFolderContent = () => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const displayWindowId = displayWindowClient.getWindowId();
-        const ipcManager = displayWindowClient.getIpcManager();
+    // -------------------- folder ----------------
 
-        // if in web mode, only the folders and its sub-folders that are explicited defined
-        // in bookmarks can be fetched
-        if (displayWindowClient.getMainProcessMode() === "web") {
-            let allowToVisit = false;
-            const folderPath = this.getFolderPath();
-            const bookmarks = this.getBookmarks();
-            for (const bookmark of bookmarks) {
-                const bookmarkFolder = bookmark["name"];
-                if (typeof folderPath === "string" && folderPath.includes(bookmarkFolder)) {
-                    allowToVisit = true;
-                    break;
-                }
-            }
-            if (allowToVisit === false) {
-                displayWindowClient.getIpcManager().handleDialogShowMessageBox({
-                        info: {
-                            messageType: "error", // | "warning" | "info";
-                            humanReadableMessages: [`You are not allowed to visit ${folderPath}.`],
-                            rawMessages: [],
-                            buttons: [],
-                        }
-                    }
-                );
-                // change folderPath back
-                this.setFolderPath(this.oldFolderPath)
-                return;
-            }
+    /** Show the bookmarks. If there are none, show the folder in the TDL. If it is not set, find one. */
+    private openStartFolder = () => {
+        if (this.getBookmarks().length > 0) {
+            this.goToBookmarks();
+            return;
         }
+        const startFolder = this.getText()["path"];
+        // the internal name of the bookmarks is in some old files
+        const isFolderSet = startFolder !== "" && startFolder !== BOOKMARKS_PATH;
+        this.goToFolder(isFolderSet ? startFolder : findStartFolder(g_widgets1.getRoot().getDisplayWindowClient()));
+    }
 
-        ipcManager.sendFromRendererProcess("fetch-folder-content", {
-            displayWindowId: displayWindowId,
+    private goToFolder = (folderPath: string) => {
+        this.setFolderPath(folderPath);
+        this.clearSelection();
+        this.fetchFolderContent();
+    }
+
+    private goToBookmarks = () => {
+        this.setFolderPath(BOOKMARKS_PATH);
+        this.clearSelection();
+        this.updateFolderContent(this.getBookmarks());
+    }
+
+    private goToParentFolder = () => {
+        if (this.getFolderPath() !== BOOKMARKS_PATH) {
+            this.goToFolder(getParentFolder(this.getFolderPath()));
+        }
+    }
+
+    /** In web mode the main process allows only the bookmarks and the folders with displays. */
+    private fetchFolderContent = () => {
+        if (this.getFolderPath() === BOOKMARKS_PATH) {
+            return;
+        }
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        displayWindowClient.getIpcManager().sendFromRendererProcess("fetch-folder-content", {
+            displayWindowId: displayWindowClient.getWindowId(),
             widgetKey: this.getWidgetKey(),
             folderPath: this.getFolderPath(),
-        })
-
+        });
     }
 
-    fetchThumbnail = (fileName: string) => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        if (displayWindowClient.getMainProcessMode() === "web") {
+    handleFetchFolderContentReply = (message: IpcMainProcToDispWin["fetch-folder-content-reply"]) => {
+        if (message["folderPath"] !== this.getFolderPath()) {
+            // the user has gone on to another folder
             return;
-        } else {
-            if (fileName.endsWith(".tdl") || fileName.endsWith(".bob")) {
-                let tdlFileName = path.join(this.getFolderPath(), fileName);
-                if (this.getFolderPath() === "bookmarks-ABCD" || path.isAbsolute(fileName)) {
-                    tdlFileName = fileName;
-                }
-
-                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                const displayWindowId = displayWindowClient.getWindowId();
-                const ipcManager = displayWindowClient.getIpcManager();
-                ipcManager.sendFromRendererProcess("fetch-thumbnail", {
-                    displayWindowId: displayWindowId,
-                    widgetKey: this.getWidgetKey(),
-                    tdlFileName: tdlFileName,
-                })
-            }
         }
+        if (message["success"] === false) {
+            // Go back to the folder that is still listed. The path box keeps its text, so that it can be corrected.
+            if (this._listedFolderPath !== "") {
+                this._folderPath = this._listedFolderPath;
+            }
+            this.forceUpdate({});
+            return;
+        }
+        const resolvedFolderPath = message["resolvedFolderPath"];
+        // the user may be typing in the path box, it only gets a path that is new
+        if (resolvedFolderPath !== undefined && resolvedFolderPath !== this.getFolderPath()) {
+            this.setFolderPath(resolvedFolderPath);
+        }
+        this.updateFolderContent(message["folderContent"]);
     }
 
-    updateFolderContent = (folderContent: type_folder_content) => {
+    /** The content of the present folder */
+    private updateFolderContent = (folderContent: type_folder_content) => {
+        this._listedFolderPath = this.getFolderPath();
         this.setFolderContent(folderContent);
         this.forceUpdate({});
     }
 
-    handleFetchFolderContentFailed = () => {
-        // set the folder path back
-        this.setFolderPath(this.oldFolderPath, false);
+    sortFolderContent = () => {
+        const folderContent = this.getFolderContent();
+
+        if (this.getSortingMethod() === type_sorting_method.name_ascending) {
+            folderContent.sort((a, b) => { return compareNames(a.name, b.name) })
+        } else if (this.getSortingMethod() === type_sorting_method.name_decending) {
+            folderContent.sort((a, b) => { return compareNames(b.name, a.name) })
+        } else if (this.getSortingMethod() === type_sorting_method.time_ascending) {
+            folderContent.sort((a, b) => { return a.timeModified - b.timeModified })
+        } else if (this.getSortingMethod() === type_sorting_method.time_decending) {
+            folderContent.sort((a, b) => { return -a.timeModified + b.timeModified })
+        } else if (this.getSortingMethod() === type_sorting_method.size_ascending) {
+            folderContent.sort((a, b) => { return a.size - b.size })
+        } else if (this.getSortingMethod() === type_sorting_method.size_decending) {
+            folderContent.sort((a, b) => { return b.size - a.size })
+        }
     }
 
-    getFileType = (fileName: string, rawType: "file" | "folder") => {
-        if (rawType === "folder") {
-            return "Folder";
-        } else {
-            if (fileName.endsWith(".tdl")) {
-                return "TDM Display File";
-            } else if (fileName.endsWith(".bob")) {
-                return "CSS Phoebus Display File";
-            } else if (fileName.endsWith(".db")) {
-                return "EPICS Database File";
-            } else if (fileName.endsWith(".template")) {
-                return "EPICS Template File";
-            } else if (fileName.endsWith(".edl")) {
-                return "EDM Display File";
-            } else if (fileName.endsWith("stp")) {
-                return "StripTool File";
-            } else {
-                return "File";
+    getBookmarks = (): type_single_file_folder[] => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        const bookmarks = displayWindowClient.getProfileEntry("EPICS Custom Environment", "File Browser Bookmarks");
+        if (!Array.isArray(bookmarks)) {
+            return [];
+        }
+
+        const result: type_single_file_folder[] = [];
+        for (const [bookmarkPath] of bookmarks) {
+            // a new row in the profile editor is blank
+            if (typeof bookmarkPath === "string" && bookmarkPath.trim() !== "") {
+                result.push({
+                    name: bookmarkPath,
+                    // a folder can also have a dot in its name
+                    type: isDisplayFile(bookmarkPath) ? "file" : "folder",
+                    size: 0,
+                    timeModified: 0,
+                });
             }
         }
+        return result;
+    }
+
+    // -------------------- rows and selection ----------------
+
+    /** The table and the arrow keys must agree on this, otherwise the keys skip rows. */
+    private isRowVisible = (item: type_single_file_folder) => {
+        const isShownKind = this.onlyShowTdmFiles === false || item["type"] === "folder" || isDisplayFile(item["name"]);
+        return isShownKind && item["name"].toLowerCase().includes(this.filterText.toLowerCase());
+    }
+
+    private handleKeyDownOnTable = (event: React.KeyboardEvent) => {
+        // the rename box is inside the table
+        if (g_widgets1.isEditing() || this.getItemNameBeingEdited()) {
+            return;
+        }
+
+        if (event.key === "Enter") {
+            // same as double click on table row
+            this.openItem(this.getSelectedItem());
+        } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+            // move the selection, do not scroll
+            event.preventDefault();
+            if (event.key === "ArrowDown") {
+                this.moveSelection(1);
+            } else if (event.altKey === true || event.metaKey === true) {
+                this.goToParentFolder();
+            } else {
+                this.moveSelection(-1);
+            }
+        }
+    }
+
+    private moveSelection = (step: 1 | -1) => {
+        const folderContent = this.getFolderContent();
+        const selectedItemIndex = folderContent.findIndex(item => item["name"] === this.getSelectedItem()["name"]);
+        for (let index = selectedItemIndex + step; index >= 0 && index < folderContent.length; index += step) {
+            if (this.isRowVisible(folderContent[index])) {
+                this.selectItem(folderContent[index]);
+                return;
+            }
+        }
+    }
+
+    private selectItem = (item: type_single_file_folder) => {
+        this.setSelectedItem(item);
+        this.forceUpdateTable({});
+        this.forceUpdateButtons({});
+        this.clearThumbnail();
+        this.fetchThumbnail(item);
+    }
+
+    private clearSelection = () => {
+        this.setSelectedItem(NO_ITEM);
+        this.setItemNameBeingEdited(false);
+        this.forceUpdateButtons({});
+        this.clearThumbnail();
     }
 
     getFileSize = (rawSize: number) => {
@@ -1466,130 +1038,200 @@ export class FileBrowser extends BaseWidget {
         }
     }
 
-    /**
-     * Nomrally we can display the channel value as `${this._getChannelValue()}`
-     * However, for string type data, this produces a lot of "," if the data is an array
-     */
-    getChannelValueStrRepresentation = () => {
-        const rawChannelValue = this._getChannelValue(false);
+    // -------------------- open a folder or a file ----------------
 
-        if (Array.isArray(rawChannelValue)) {
-            return '[' + rawChannelValue.join(",") + ']';
+    /** Go into the folder, or open the file if TDM can do that. */
+    private openItem = (item: type_single_file_folder) => {
+        if (g_widgets1.isEditing() || item["name"] === "") {
+            return;
         }
-        return rawChannelValue;
+        const fullName = this.getFullName(item);
+        if (item["type"] === "folder") {
+            // clear filter
+            this.setFilterText("");
+            this.filterText = "";
+            this.goToFolder(fullName);
+        } else if (isDisplayFile(fullName)) {
+            this.openFile(fullName);
+        }
     }
 
+    private openFile = (fullFileName: string) => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        const editable = displayWindowClient.getProfileEntry("EPICS Custom Environment", "Manually Opened TDL Editable");
+        const mode = displayWindowClient.getProfileEntry("EPICS Custom Environment", "Manually Opened TDL Mode");
 
-    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
-    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
-    _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
+        displayWindowClient.getIpcManager().sendFromRendererProcess("open-tdl-file", {
+            tdlFileNames: [fullFileName],
+            mode: typeof mode === "string" && mode.toLowerCase() === "editing" ? "editing" : "operating",
+            editable: typeof editable === "string" && editable.toLowerCase() === "yes",
+            macros: [],
+            currentTdlFolder: this.getFolderPath(),
+            windowId: displayWindowClient.getWindowId(),
+        });
 
-    // defined in super class
-    // getElement()
-    // getSidebarElement()
-    // _ElementResizerRaw
-    // _ElementResizer
-
-    // -------------------- helper functions ----------------
-
-    // defined in super class
-    // showSidebar()
-    // showResizers()
-    // _useMemoedElement()
-    // hasChannel()
-    // isInGroup()
-    // isSelected()
-    // _getElementAreaRawOutlineStyle()
-
-    // only for TextUpdate and TextEntry
-    // they are suitable to display array data in various formats,
-    // other types of widgets, such as Meter, Spinner, Tanks, ProgressBar, Thermometer, ScaledSlider are not for array data
-    _getChannelValue = (raw: boolean = false) => {
-        return 0;
-    };
-
-    _getChannelSeverity = () => {
-        return this._getFirstChannelSeverity();
-    };
-
-    _getChannelUnit = () => {
-        const unit = this._getFirstChannelUnit();
-        if (unit === undefined) {
-            return "";
-        } else {
-            return unit;
+        // close the modal window
+        if (this.getModal() === true) {
+            this.closeWindow();
         }
-    };
+    }
+
+    /** The bookmarks are full paths already. */
+    private getFullName = (item: type_single_file_folder) => {
+        return this._listedFolderPath === BOOKMARKS_PATH ? item["name"] : joinFilePath(this._listedFolderPath, item["name"]);
+    }
+
+    private closeWindow = () => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        displayWindowClient.getIpcManager().sendFromRendererProcess("close-window", {
+            displayWindowId: displayWindowClient.getWindowId()
+        });
+    }
+
+    // -------------------- rename and create ----------------
+
+    changeSelectedItemName = () => {
+        if (this.getSelectedItem()["name"] !== "") {
+            // show an input box in place of the name, the name is changed after the Enter key
+            this.setItemNameBeingEdited(true);
+            this.forceUpdate({});
+        }
+    }
+
+    /** A click outside of the rename box ends the renaming. */
+    private endRenameOnMouseDown = (event: MouseEvent) => {
+        const isOn = (elementId: string) => event.target === document.getElementById(elementId);
+        if (this.getItemNameBeingEdited() === false || isOn(this.getRenameButtonId()) || isOn(this.getRenameBoxId())) {
+            return;
+        }
+        this.setItemNameBeingEdited(false);
+        this.forceUpdate({});
+    }
+
+    /** Several File Browsers can be in one display. */
+    private getRenameButtonId = () => {
+        return `element-rename-item-${this.getWidgetKey()}`;
+    }
+
+    private getRenameBoxId = () => {
+        return `element-rename-box-${this.getWidgetKey()}`;
+    }
+
+    createTdlFile = () => {
+        const names = this.getFolderContent().map(item => item["name"]);
+        this.sendFileBrowserCommand({
+            command: "create-tdl-file",
+            fullFileName: joinFilePath(this.getFolderPath(), getFreeName(names, "Untitled-", ".tdl")),
+        });
+    }
+
+    createFolder = () => {
+        const names = this.getFolderContent().map(item => item["name"]);
+        this.sendFileBrowserCommand({
+            command: "create-folder",
+            fullFolderName: joinFilePath(this.getFolderPath(), getFreeName(names, "Untitled-Folder-", "")),
+        });
+    }
+
+    private sendFileBrowserCommand = (command: Omit<IpcDispWinToMainProc["file-browser-command"], "displayWindowId" | "widgetKey">) => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        displayWindowClient.getIpcManager().sendFromRendererProcess("file-browser-command", {
+            displayWindowId: displayWindowClient.getWindowId(),
+            widgetKey: this.getWidgetKey(),
+            ...command,
+        });
+    }
+
+    /** The main process has shown the error message, if there was one. */
+    handleFileBrowserCommand = (message: IpcMainProcToDispWin["file-browser-command-reply"]) => {
+        if (message["command"] === "change-item-name") {
+            this.handleItemNameChanged(message);
+        } else {
+            // read the folder also after a failure: the name may have been used since the folder was read
+            this.fetchFolderContent();
+        }
+    }
+
+    private handleItemNameChanged = ({ success, folder, oldName, newName }: IpcMainProcToDispWin["file-browser-command-reply"]) => {
+        if (success === false || newName === undefined || folder !== this._listedFolderPath) {
+            return;
+        }
+        // The row is only drawn again for a new object.
+        this.setFolderContent(this.getFolderContent().map(item => item["name"] === oldName ? { ...item, name: newName } : item));
+        const selectedItem = this.getSelectedItem();
+        if (selectedItem["name"] === oldName) {
+            this.setSelectedItem({ ...selectedItem, name: newName });
+        }
+        this.forceUpdate({});
+    }
+
+    // -------------------- thumbnail ----------------
+
+    private fetchThumbnail = (item: type_single_file_folder) => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        if (displayWindowClient.getMainProcessMode() === "web" || !hasPreview(item)) {
+            return;
+        }
+        this._thumbnailFileName = this.getFullName(item);
+        displayWindowClient.getIpcManager().sendFromRendererProcess("fetch-thumbnail", {
+            displayWindowId: displayWindowClient.getWindowId(),
+            widgetKey: this.getWidgetKey(),
+            tdlFileName: this._thumbnailFileName,
+        });
+    }
+
+    updateThumbnail = (data: IpcMainProcToDispWin["fetch-thumbnail-reply"]) => {
+        if (data["tdlFileName"] === this._thumbnailFileName) {
+            this.setThumbnail(data["image"]);
+        }
+    }
+
+    private clearThumbnail = () => {
+        this._thumbnailFileName = "";
+        this.setThumbnail(`${getBasePath()}/webpack/resources/webpages/blank.svg`);
+    }
+
+    // --------------------- getters and setters -------------------------
 
     getFolderPath = () => {
-        return this.getText()["path"];
+        return this._folderPath;
+    }
+
+    private setFolderPath = (newPath: string) => {
+        this._folderPath = newPath;
+        this.setFolderPathInput(newPath);
     }
 
     getFolderContent = () => {
         return this._folderContent;
     }
 
-    setFolderPath = (newPath: string, updateInput: boolean = true) => {
-        this.oldFolderPath = this.getFolderPath();
-        this.getText()["path"] = newPath;
-        if (updateInput === true) {
-            this.setFolderPathInput(newPath);
-        }
-    }
-
     setFolderContent = (newContent: type_folder_content) => {
         this._folderContent = newContent;
     }
 
+    getSelectedItem = () => { return this._selectedItem };
+
+    setSelectedItem = (newItem: type_single_file_folder) => { this._selectedItem = newItem };
+
+    getItemNameBeingEdited = () => {
+        return this._itemNameBeingEdited;
+    }
+
+    setItemNameBeingEdited = (state: boolean) => {
+        this._itemNameBeingEdited = state;
+    }
+
+    getSortingMethod = () => {
+        return this._sortingMethod;
+    }
+
+    setSortingMethod = (newMethod: type_sorting_method) => {
+        this._sortingMethod = newMethod;
+    }
+
     getModal = () => {
         return this._modal;
-    }
-
-    getBookmarks = (): type_single_file_folder[] => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        let bookmarks = displayWindowClient.getProfileEntry("EPICS Custom Environment", "File Browser Bookmarks");
-
-        if (Array.isArray(bookmarks)) {
-            const result: type_single_file_folder[] = [];
-            for (const [path, writePermission] of bookmarks) {
-                let type: "folder" | "file" = "folder";
-                if (path.includes(".")) {
-                    type = "file";
-                }
-                result.push(
-                    {
-                        name: path,
-                        type: type,
-                        size: 0,
-                        timeModified: 0
-                    }
-                )
-            }
-            return result;
-        } else {
-            return [];
-        }
-
-    }
-
-    sortFolderContent = () => {
-        const folderContent = this.getFolderContent();
-
-        if (this.getSortingMethod() === type_sorting_method.name_ascending) {
-            folderContent.sort((a, b) => { return a.name.toLowerCase() > b.name.toLowerCase() ? 1 : -1 })
-        } else if (this.getSortingMethod() === type_sorting_method.name_decending) {
-            folderContent.sort((a, b) => { return a.name.toLowerCase() > b.name.toLowerCase() ? -1 : 1 })
-        } else if (this.getSortingMethod() === type_sorting_method.time_ascending) {
-            folderContent.sort((a, b) => { return a.timeModified - b.timeModified })
-        } else if (this.getSortingMethod() === type_sorting_method.time_decending) {
-            folderContent.sort((a, b) => { return -a.timeModified + b.timeModified })
-        } else if (this.getSortingMethod() === type_sorting_method.size_ascending) {
-            folderContent.sort((a, b) => { return a.size - b.size })
-        } else if (this.getSortingMethod() === type_sorting_method.size_decending) {
-            folderContent.sort((a, b) => { return b.size - a.size })
-        } else {
-            // do nothing
-        }
     }
 
     // -------------------------- tdl -------------------------------
@@ -1604,10 +1246,9 @@ export class FileBrowser extends BaseWidget {
 
     generateDefaultTdl: () => any = FileBrowser.generateDefaultTdl;
 
-    // static method for generating a widget tdl with external PV name
+    /** The TDL for a utility window. */
     static generateWidgetTdl = (utilityOptions: Record<string, any>): type_FileBrowser_tdl => {
         const result = this.generateDefaultTdl();
-        // result.channelNames = utilityOptions.channelNames as string[];
         result["style"]["left"] = 0;
         result["style"]["top"] = 0;
         result["text"]["path"] = utilityOptions['path'];
@@ -1616,15 +1257,11 @@ export class FileBrowser extends BaseWidget {
         return result;
     };
 
-    // --------------------- sidebar --------------------------
+    // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new FileBrowserSidebar(this);
         }
     }
-    jobsAsOperatingModeBegins() {
-        super.jobsAsOperatingModeBegins();
-        // this.fetchFolderContent();
-    }
-
 }

@@ -6,13 +6,26 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { ThermometerRule } from "./ThermometerRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { Log } from "../../../common/Log";
 import { defaultThermometerTdl, type_Thermometer_tdl } from "../../../common/types/type_widget_tdl";
-import { calcTicks, refineTicks } from "../../global/PlotHelpers";
+import { calcScaleFraction } from "../../global/PlotHelpers";
+import { ThermometerScale } from "./ThermometerScale";
+
+/**
+ * The round bulb overlaps the straight tube. Calculate the height of the part of the bulb that is inside the tube.
+ */
+const calcBulbAdjustment = (bulbRadius: number, tubeWidth: number): number => {
+    if (bulbRadius <= 0) {
+        return 0;
+    }
+    // the tube may be wider than the bulb
+    const halfWidth = Math.min(Math.abs(tubeWidth) / 2, bulbRadius);
+    return bulbRadius - Math.sqrt(bulbRadius * bulbRadius - halfWidth * halfWidth);
+};
 
 export class Thermometer extends BaseWidget {
-
     _rules: BaseWidgetRules;
+
+    readonly containerWallThickness = 1;
 
     constructor(widgetTdl: type_Thermometer_tdl) {
         super(widgetTdl);
@@ -46,11 +59,9 @@ export class Thermometer extends BaseWidget {
         );
     };
 
-    // Text area and resizers
+    // Thermometer area and resizers
     _ElementBodyRaw = (): React.JSX.Element => {
         return (
-            // always update the div below no matter the TextUpdateBody is .memo or not
-            // TextUpdateResizer does not update if it is .memo
             <div style={this.getElementBodyRawStyle()}>
                 <this._ElementArea></this._ElementArea>
                 {this.showResizers() ? <this._ElementResizer /> : null}
@@ -58,10 +69,8 @@ export class Thermometer extends BaseWidget {
         );
     };
 
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
     _ElementAreaRaw = ({ }: any): React.JSX.Element => {
         return (
-            // <div
             <div
                 style={{
                     display: "inline-flex",
@@ -70,10 +79,7 @@ export class Thermometer extends BaseWidget {
                     width: "100%",
                     height: "100%",
                     userSelect: "none",
-                    // overflow: "show",
                     whiteSpace: this.getAllText().wrapWord ? "normal" : "pre",
-                    // justifyContent: this.getAllText().horizontalAlign,
-                    // alignItems: this.getAllText().verticalAlign,
                     fontFamily: this.getAllStyle().fontFamily,
                     fontSize: this.getAllStyle().fontSize,
                     fontStyle: this.getAllStyle().fontStyle,
@@ -82,7 +88,6 @@ export class Thermometer extends BaseWidget {
                     color: this._getElementAreaRawTextStyle(),
                     backgroundColor: this.getAllText()["invisibleInOperation"] ? "rgba(0,0,0,0)" : this._getElementAreaRawBackgroundStyle(),
                 }}
-                // title={"tooltip"}
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
             >
@@ -117,12 +122,10 @@ export class Thermometer extends BaseWidget {
     };
 
     _ElementMercuryContainer = () => {
-        const rBulb = this.getAllText()["bulbDiameter"] / 2;
+        const rBulb = this.calcBulbRadius();
         const widthTube = this.getAllText()["tubeWidth"];
-        const calcHeight = () => {
-            const adjustment = rBulb - rBulb * Math.cos(Math.asin(widthTube / 2 / rBulb));
-            return this.getAllStyle()["height"] - rBulb * 2 + adjustment;
-        };
+        // where the tube meets the bulb
+        const height = this.calcTubeLength();
 
         return (
             <svg
@@ -135,11 +138,8 @@ export class Thermometer extends BaseWidget {
             >
                 <path
                     d={`M 0 ${widthTube / 2} A ${widthTube / 2} ${widthTube / 2} 0 0 1 ${widthTube} ${widthTube / 2
-                        } L ${widthTube} ${calcHeight()} A ${rBulb} ${rBulb} 0 1 1 0 ${calcHeight()} z`}
-                    // strokeWidth={`${this.getAllText()["wallThickness"]}`}
+                        } L ${widthTube} ${height} A ${rBulb} ${rBulb} 0 1 1 0 ${height} z`}
                     strokeWidth={`${this.containerWallThickness}`}
-                    // stroke={this.getAllText()["wallColor"]}
-                    // stroke={"rgba(0,0,0,1)"}
                     stroke={this._getElementAreaRawContainerStyle()}
                     fill={this._getElementAreaRawContainerStyle()}
                 ></path>
@@ -147,23 +147,30 @@ export class Thermometer extends BaseWidget {
         );
     };
 
-    containerWallThickness = 1;
-
     _ElementMercury = () => {
-
-        const rBulb = this.getAllText()["bulbDiameter"] / 2;
+        const rBulb = this.calcBulbRadius();
         const widthTube = this.getAllText()["tubeWidth"];
-        // const wallThickness = this.getAllText()["wallThickness"];
         const wallThickness = this.containerWallThickness;
-        // const distance = Math.max((0.4 * widthTube) / 2, 2);
         const distance = 2;
-        const rMercury = rBulb - distance - wallThickness / 2;
-        const widthMercury = widthTube - 2 * distance - wallThickness;
-        const calcFullHeight = () => {
-            const adjustment = rMercury - rMercury * Math.cos(Math.asin(widthMercury / 2 / rMercury));
-            const fullHeight = this.getAllStyle()["height"] - rBulb - rMercury + adjustment;
-            return fullHeight;
-        };
+        // a narrow tube has only a thin column
+        const widthMercury = Math.max(widthTube - 2 * distance - wallThickness, 1);
+        const rMercury = Math.max(rBulb - distance - wallThickness / 2, widthMercury / 2);
+        const left = (widthTube - widthMercury) / 2;
+        const bulbCenter = this.getAllStyle()["height"] - rBulb;
+        // where the column meets the bulb
+        const fullHeight = bulbCenter - rMercury + calcBulbAdjustment(rMercury, widthMercury);
+        // The end of the column is round, its highest point is at the tick of the value.
+        const rTop = widthMercury / 2;
+        const tickPosition = this.calcTubeLength() * (1 - this.calcMercuryLevel() / 100);
+        const top = Math.min(tickPosition + rTop, bulbCenter);
+
+        const path = top <= fullHeight
+            ? `M ${left} ${top} A ${rTop} ${rTop} 0 0 1 ${widthMercury + left} ${top} `
+            + `L ${widthMercury + left} ${fullHeight} A ${rMercury} ${rMercury} 0 1 1 ${left} ${fullHeight} z`
+            // the round end is partly inside the bulb: draw both as circles
+            : `M ${left} ${top} a ${rTop} ${rTop} 0 1 1 ${widthMercury} 0 a ${rTop} ${rTop} 0 1 1 ${-widthMercury} 0 z `
+            + `M ${widthTube / 2 - rMercury} ${bulbCenter} a ${rMercury} ${rMercury} 0 1 1 ${2 * rMercury} 0 `
+            + `a ${rMercury} ${rMercury} 0 1 1 ${-2 * rMercury} 0 z`;
 
         return (
             <svg
@@ -175,10 +182,7 @@ export class Thermometer extends BaseWidget {
                 }}
             >
                 <path
-                    d={`M ${distance + wallThickness / 2} ${widthTube / 2 + (calcFullHeight() - widthTube / 2) * (1 - this.calcMercuryLevel() / 100)
-                        } A ${widthMercury / 2} ${widthMercury / 2} 0 0 1 ${widthMercury + distance + wallThickness / 2} ${widthTube / 2 + (calcFullHeight() - widthTube / 2) * (1 - this.calcMercuryLevel() / 100)
-                        } L ${widthMercury + distance + wallThickness / 2} ${calcFullHeight()} A ${rMercury} ${rMercury} 0 1 1 ${distance + wallThickness / 2
-                        } ${calcFullHeight()} z`}
+                    d={path}
                     fill={this._getElementAreaRawFillStyle()}
                 ></path>
             </svg>
@@ -189,267 +193,62 @@ export class Thermometer extends BaseWidget {
      * Line, ticks, and values
      */
     _ElementScale = () => {
-        const elementRef = React.useRef<HTMLDivElement>(null);
-
-        const scaleTickSize = 10;
-
-        const rBulb = this.getAllText()["bulbDiameter"] / 2;
-        const widthTube = this.getAllText()["tubeWidth"];
-        const adjustment = rBulb - rBulb * Math.cos(Math.asin(widthTube / 2 / rBulb));
-        const fullSize = this.getAllStyle()["height"] - 2 * rBulb + adjustment;
-
-        const numTickIntervals = this.getAllText()["numTickIntervals"];
-
-        const calcTickValues = () => {
-            const result: number[] = [];
-            const [valueMin, valueMax] = this.calcPvLimits();
-            // const dValue = (valueMax - valueMin) / numTickIntervals;
-            // for (let ii = 0; ii <= numTickIntervals; ii++) {
-            //     result.push(valueMin + dValue * ii);
-            // }
-            // return result;
-            return calcTicks(valueMin, valueMax, numTickIntervals + 1, {scale: "Linear"});
-        };
-
-        /**
-         * Calculate tick position in unit of pixel
-         *
-         * Small tick value has larger position value, the position has larger value on the bottom
-         */
-        const calcTickPositions = (): number[] => {
-
-            let useLog10Scale = this.getAllText()["displayScale"] === "Log10" ? true : false;
-            const result: number[] = [];
-
-            if (useLog10Scale) {
-                const tickValues = calcTickValues();
-                let [minPvValue, maxPvValue] = this.calcPvLimits();
-                minPvValue = Math.log10(minPvValue);
-                maxPvValue = Math.log10(maxPvValue);
-                for (let tickValue of tickValues) {
-                    tickValue = Math.log10(tickValue);
-                    if (minPvValue === Infinity || minPvValue === -Infinity || isNaN(minPvValue)) {
-                        minPvValue = 0
-                    }
-                    if (maxPvValue === Infinity || maxPvValue === -Infinity || isNaN(maxPvValue)) {
-                        maxPvValue = 0
-                    }
-                    if (tickValue === Infinity || tickValue === -Infinity || isNaN(tickValue)) {
-                        tickValue = 0
-                    }
-                    result.push((1 - ((tickValue - minPvValue) / (maxPvValue - minPvValue))) * fullSize);
-                }
-            } else {
-                const d = fullSize / numTickIntervals;
-                for (let ii = 0; ii <= numTickIntervals; ii++) {
-                    result.push(fullSize - ii * d);
-                }
-            }
-            return result;
-        };
-
-        const height = elementRef.current?.offsetHeight;
-        const refinedTicks = refineTicks(calcTickValues(), this.getAllStyle()["fontSize"] * 0.5, height ?? 0, "vertical");
+        const allText = this.getAllText();
+        const allStyle = this.getAllStyle();
+        const widthTube = allText["tubeWidth"];
+        const [minPvValue, maxPvValue] = this.calcPvLimits();
 
         return (
-            <div
-                ref={elementRef}
-                style={{
-                    height: "100%",
-                    // scale height, it is used in calculating the tank container height
-                    width: this.getAllStyle()["width"] / 2 - (this.getAllText()["tubeWidth"] / 2 + 2),
-                    position: "absolute",
-                    overflow: "visible",
-                    left: this.getAllStyle()["width"] / 2 + this.getAllText()["tubeWidth"] / 2 + 2,
-                    top: 0,
-                }}
-            >
-                <div
-                    style={{
-                        height: "100%",
-                        // scale height, it is used in calculating the tank container height
-                        width: this.getAllStyle()["fontSize"] + scaleTickSize,
-                        position: "relative",
-                        display: "inline-flex",
-                        flexDirection: "column",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                    }}
-                >
-                    {/* ticks and line */}
-                    <svg
-                        width="100%"
-                        height="100%"
-                        x="0"
-                        y="0"
-                        style={{
-                            position: "absolute",
-                            overflow: "visible",
-                        }}
-                    >
-                        {/* line, 2px gap above */}
-                        <path
-                            d={`M 2 0 L 2 ${fullSize}`}
-                            strokeWidth="2"
-                            stroke={this._getElementAreaRawTextStyle()}
-                            fill="none">
-
-                        </path>
-
-                        {/* ticks */}
-                        {calcTickPositions().map((position: number, index: number) => {
-                            if (this.getAllText()["compactScale"]) {
-                                if (!(index === 0 || index === this.getAllText()["numTickIntervals"])) {
-                                    return null;
-                                }
-                            }
-
-                            return (
-                                <path
-                                    key={index}
-                                    d={`M 2 ${position} L ${scaleTickSize} ${position}`}
-                                    strokeWidth="2"
-                                    stroke={this._getElementAreaRawTextStyle()}
-                                    fill="none"
-                                />
-                            );
-                        })}
-                    </svg>
-                    {/* labels */}
-                    {calcTickPositions().map((value: number, index: number) => {
-                        if (this.getAllText()["compactScale"]) {
-                            if (!(index === 0 || index === this.getAllText()["numTickIntervals"])) {
-                                return null;
-                            }
-                        }
-
-                        return (
-                            <div
-                                key={index}
-                                style={{
-                                    position: "absolute",
-                                    transform: "rotate(270deg)",
-                                    top: value,
-                                    left: scaleTickSize,
-                                    width: 0,
-                                    height: 0,
-                                    display: "inline-flex",
-                                    alignItems: "flex-start",
-                                    justifyContent:
-                                        index === 0 ? "flex-start" : index === this.getAllText()["numTickIntervals"] ? "flex-end" : "center",
-                                    color: this._getElementAreaRawTextStyle(),
-
-                                }}
-                            >
-                                {/* {calcTickValues()[index]} */}
-                                {refinedTicks[index]}
-                            </div>
-                        );
-                    })}
-                    {(() => {
-                        if (this.getAllText()["compactScale"]) {
-                            return (
-                                <div
-                                    style={{
-                                        position: "absolute",
-                                        transform: "rotate(270deg)",
-                                        top: fullSize / 2,
-                                        left: scaleTickSize,
-                                        width: 0,
-                                        height: 0,
-                                        display: "inline-flex",
-                                        alignItems: "flex-start",
-                                        justifyContent: "center",
-                                        // color: this.getAllStyle()["color"],
-                                        color: this._getElementAreaRawTextStyle()
-                                    }}
-                                >
-                                    {`${this._getChannelValue()}`}
-                                </div>
-                            );
-                        } else {
-                            return null;
-                        }
-                    })()}
-                </div>
-            </div>
+            <ThermometerScale
+                left={allStyle["width"] / 2 + widthTube / 2 + 2}
+                width={allStyle["width"] / 2 - (widthTube / 2 + 2)}
+                length={this.calcTubeLength()}
+                minPvValue={minPvValue}
+                maxPvValue={maxPvValue}
+                numTickIntervals={allText["numTickIntervals"]}
+                displayScale={allText["displayScale"]}
+                fontSize={allStyle["fontSize"]}
+                color={this._getElementAreaRawTextStyle()}
+                compactText={allText["compactScale"] ? this.getFormattedChannelValue() : undefined}
+            />
         );
     };
 
-    // -------------------------- Meter stuff ----------------------
-
-    // defined in super class
-    // getElement()
-    // getSidebarElement()
-    // _ElementResizerRaw
-    // _ElementResizer
-
-    // ------------------ element helper functions -----------
+    // ------------------ calculations -----------
 
     /**
-     * Calculate mercury level, return percentage <br>
-     *
-     * Same as ScaledSlider.calcSliderBlockPosition() and Tank.calcWaterLevel <br>
+     * The bulb is at least as wide as the tube, and not higher than the widget.
+     */
+    calcBulbRadius = (): number => {
+        const { bulbDiameter, tubeWidth } = this.getAllText();
+        return Math.min(Math.max(bulbDiameter, tubeWidth), this.getAllStyle()["height"]) / 2;
+    };
+
+    /**
+     * Length of the tube above the bulb, in pixel. The scale has the same length.
+     */
+    calcTubeLength = (): number => {
+        const rBulb = this.calcBulbRadius();
+        return this.getAllStyle()["height"] - 2 * rBulb + calcBulbAdjustment(rBulb, this.getAllText()["tubeWidth"]);
+    };
+
+    /**
+     * Calculate mercury level, return percentage
      */
     calcMercuryLevel = (): number => {
         if (g_widgets1.isEditing()) {
-            // return this.getAllStyle()["height"] * 0.33;
             return 33;
         }
-        let useLog10Scale = this.getAllText()["displayScale"] === "Log10" ? true : false;
 
-        let result: number = 0;
-        const rBulb = this.getAllText()["bulbDiameter"] / 2;
-        const widthTube = this.getAllText()["tubeWidth"];
-        const wallThickness = this.containerWallThickness;
-        const distance = 2;
-        const rMercury = rBulb - distance - wallThickness / 2;
-        const widthMercury = widthTube - 2 * distance - wallThickness;
-        const adjustment = rMercury - rMercury * Math.cos(Math.asin(widthMercury / 2 / rMercury));
-        const fullSize = this.getAllStyle()["height"] - rBulb - rMercury + adjustment;
-
-        let channelValue = this._getChannelValue(true);
-
-        if (typeof channelValue === "number") {
-            let [minPvValue, maxPvValue] = this.calcPvLimits();
-            if (useLog10Scale) {
-                minPvValue = Math.log10(minPvValue);
-                maxPvValue = Math.log10(maxPvValue);
-                channelValue = Math.log10(channelValue);
-            }
-            if (useLog10Scale) {
-                if (minPvValue === Infinity || minPvValue === -Infinity || isNaN(minPvValue)) {
-                    minPvValue = 0
-                }
-                if (maxPvValue === Infinity || maxPvValue === -Infinity || isNaN(maxPvValue)) {
-                    maxPvValue = 0
-                }
-                if (channelValue === Infinity || channelValue === -Infinity || isNaN(channelValue)) {
-                    channelValue = 0
-                }
-            }
-
-            result = ((channelValue - minPvValue) / (maxPvValue - minPvValue)) * fullSize;
+        const channelValue = this._getChannelValue(true);
+        if (typeof channelValue !== "number") {
+            return 0;
         }
-        result = Math.min(Math.max(result, 0), fullSize);
-
-        return (result / fullSize) * 100;
+        const [minPvValue, maxPvValue] = this.calcPvLimits();
+        return calcScaleFraction(channelValue, minPvValue, maxPvValue, this.getAllText()["displayScale"]) * 100;
     };
 
-    // -------------------- helper functions ----------------
-
-    // defined in super class
-    // showSidebar()
-    // showResizers()
-    // _useMemoedElement()
-    // hasChannel()
-    // isInGroup()
-    // isSelected()
-    // _getElementAreaRawOutlineStyle()
-
-    // _getChannelValue = (raw: boolean = false) => {
-    //     return this.getChannelValueForMonitorWidget(raw);
-    // };
+    // -------------------- channel ----------------
 
     _getChannelValue = (raw: boolean = false) => {
         const value = this._getFirstChannelValue(raw);
@@ -459,27 +258,6 @@ export class Thermometer extends BaseWidget {
             return value;
         }
     };
-
-    _getChannelSeverity = () => {
-        return this._getFirstChannelSeverity();
-    };
-
-    _getChannelUnit = () => {
-        const unit = this._getFirstChannelUnit();
-        if (unit === undefined) {
-            return "";
-        } else {
-            return unit;
-        }
-    };
-
-    // ----------------------- styles -----------------------
-
-    // defined in super class
-    // _resizerStyle
-    // _resizerStyles
-    // StyledToolTipText
-    // StyledToolTip
 
     // -------------------------- tdl -------------------------------
 

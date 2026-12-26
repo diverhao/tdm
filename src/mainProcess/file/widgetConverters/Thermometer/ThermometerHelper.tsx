@@ -1,30 +1,11 @@
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { convertBobPvName } from "../../convertBobPvName";
 import { Log } from "../../../../common/Log";
-import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
-import * as GlobalMethods from "../../../../common/GlobalMethods";
-import { rgbaArrayToRgbaStr, rgbaStrToRgbaArray } from "../../../../common/GlobalMethods";
-import { EdlConverter } from "../../EdlConverter";
-import { v4 as uuidv4 } from "uuid";
+import { type_BaseWidget_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../../../common/GlobalVariables";
 
-
-export type type_Thermometer_tdl = {
-    type: string;
-    widgetKey: string;
-    key: string;
-    style: Record<string, any>;
-    text: Record<string, any>;
-    channelNames: string[];
-    groupNames: string[];
-    rules: type_rules_tdl;
-};
-
-
 export class ThermometerHelper extends BaseWidgetHelper {
-
-    // properties when we create a new TextUpdate
-    // the level 1 properties all have corresponding public or private variable in the widget
-    static _defaultTdl: type_Thermometer_tdl = {
+    static _defaultTdl: type_BaseWidget_tdl = {
         type: "Thermometer",
         widgetKey: "", // "key" is a reserved keyword
         key: "",
@@ -62,9 +43,6 @@ export class ThermometerHelper extends BaseWidgetHelper {
             maxPvValue: 100,
             useLogScale: false,
             fillColor: "rgba(60,255,60,1)",
-            // fillColorMinor: "rgba(255, 150, 100, 1)",
-            // fillColorMajor: "rgba(255,0,0,1)",
-            // fillColorInvalid: "rgba(200,0,200,1)",
             containerColor: "rgba(210,210,210,1)",
             showLabels: true,
             bulbDiameter: 30,
@@ -89,19 +67,18 @@ export class ThermometerHelper extends BaseWidgetHelper {
         rules: [],
     };
 
-    // not getDefaultTdl(), always generate a new key
-    static generateDefaultTdl = (type: string): type_Thermometer_tdl => {
-        const result = super.generateDefaultTdl(type);
+    static generateDefaultTdl = (): type_BaseWidget_tdl => {
+        const result = super.generateDefaultTdl("Thermometer") as type_BaseWidget_tdl;
         result.style = structuredClone(this._defaultTdl.style);
         result.text = structuredClone(this._defaultTdl.text);
         result.channelNames = structuredClone(this._defaultTdl.channelNames);
         result.groupNames = structuredClone(this._defaultTdl.groupNames);
-        return result as type_Thermometer_tdl;
+        return result;
     };
 
-    static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_Thermometer_tdl => {
-        Log.info("\n------------", `Parsing "thermometer"`, "------------------\n");
-        const tdl = this.generateDefaultTdl("Thermometer");
+    static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_BaseWidget_tdl => {
+        Log.debug("\n------------", `Parsing "thermometer"`, "------------------\n");
+        const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
             "type", // not in tdm
@@ -128,16 +105,13 @@ export class ThermometerHelper extends BaseWidgetHelper {
         tdl["style"]["left"] = 0;
         tdl["style"]["width"] = 40;
         tdl["style"]["height"] = 160;
+        tdl["style"]["backgroundColor"] = "rgba(240, 240, 240, 0)";
         tdl["text"]["usePvLimits"] = true;
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -145,28 +119,31 @@ export class ThermometerHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "fill_color") {
                     tdl["text"]["fillColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "limits_from_pv") {
-                    tdl["text"]["usePvLimits"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["usePvLimits"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "minimum") {
                     tdl["text"]["minPvValue"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "maximum") {
-                    tdl["text"]["minPvValue"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["text"]["maxPvValue"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["maxPvValue"]);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
+
+        // the bulb is as wide as the widget, but not wider than 40 pixels, the tube is half as wide
+        const { width, height } = tdl["style"];
+        tdl["text"]["bulbDiameter"] = Math.min(width, 40, height);
+        tdl["text"]["tubeWidth"] = Math.min(width / 2, 20);
 
         return tdl;
     };

@@ -1,4 +1,4 @@
-import { Context, type_log_levels } from "epics-tca";
+import { Context, type_log_levels } from "../epics-tca";
 import { ChannelProtocol, type ChannelSample, getChannelProtocol, normalizeChannelName } from "../../common/Epics";
 import { Log } from "../../common/Log";
 import type { Dbd } from "../../common/Dbd";
@@ -11,54 +11,22 @@ import { EpicsConnection } from "./EpicsConnection";
 
 export type DisplayChannelAgent = CaChannelAgent | PvaChannelAgent | LocalChannelAgent | GlobalChannelAgent;
 
+/** A window or a script. A sample is shared by all listeners, so nobody may change it. */
 export interface ChannelListener {
     onData(data: ChannelSample): void;
     onDisconnect(): void;
-}
-
-type SearchAddress = [port: number, host: string];
-
-/**
- * epics-tca 1.1.33 validates hosts before its UDP transport can parse
- * host:port. Let it validate the hosts and discover automatic broadcasts,
- * then restore the explicit ports for those hosts only.
- */
-export function searchAddressList(value: unknown) {
-    if (typeof value !== "string" || !value.includes(":")) return undefined;
-    const ports = new Map<string, Set<number | undefined>>();
-    for (const address of value.trim().split(/[\s,]+/)) {
-        const match = /^([^:]+)(?::(\d+))?$/.exec(address);
-        if (!match) return undefined;
-        const [, host, portText] = match;
-        const port = portText === undefined ? undefined : Number(portText);
-        if (port !== undefined && (port < 1 || port > 65535)) return undefined;
-        const choices = ports.get(host) ?? new Set<number | undefined>();
-        choices.add(port);
-        ports.set(host, choices);
-    }
-    return {
-        hosts: [...ports.keys()].join(" "),
-        withPorts(addresses: SearchAddress[]) {
-            const result: SearchAddress[] = [];
-            for (const [port, host] of addresses) {
-                const choices = ports.get(host);
-                if (!choices) result.push([port, host]);
-                else {
-                    const unique = new Set([...choices].map(choice => choice ?? port));
-                    for (const target of unique) result.push([target, host]);
-                }
-            }
-            return result;
-        },
-    };
+    /** The IOC changed the permissions of a connected CA channel. */
+    onAccessRight(accessRight: number): void;
 }
 
 export class ChannelAgentsManager {
     private _context?: Context;
     private readonly agents = new Map<string, DisplayChannelAgent>();
     private readonly connections = new Map<string, EpicsConnection>();
+    private _dbd?: Dbd;
 
-    constructor(private readonly _mainProcess: MainProcess, private readonly _dbd: Dbd) {}
+    /** The record definitions are read when they are first needed, because it delays the start. */
+    constructor(private readonly _mainProcess: MainProcess, private readonly readDbd: () => Dbd) {}
 
     /**
      * Create and initialize the epics-tca context.
@@ -78,20 +46,19 @@ export class ChannelAgentsManager {
                 epicsLogLevel = type_log_levels[epicsLogLevelEntryValue as keyof typeof type_log_levels];
             }
             const settings = selectedProfile.convertToTcaInput();
-            const env = {
+            this._context = new Context({
                 ...settings["EPICS CA Settings"],
                 ...settings["EPICS PVA Settings"],
                 ...settings["epics-tca Settings"],
-            };
-            const ca = searchAddressList(env.EPICS_CA_ADDR_LIST);
-            const pva = searchAddressList(env.EPICS_PVA_ADDR_LIST);
-            if (ca) env.EPICS_CA_ADDR_LIST = ca.hosts;
-            if (pva) env.EPICS_PVA_ADDR_LIST = pva.hosts;
-            this._context = new Context(env, epicsLogLevel);
-            const udp = this._context.getUdpTransport();
-            if (ca) udp.setCaBroadcastAddresses(ca.withPorts(udp.getCaBroadcastAddresses()));
-            if (pva) udp.setPvaBroadcastAddresses(pva.withPorts(udp.getPvaBroadcastAddresses()));
-            await this._context.initialize();
+            }, epicsLogLevel);
+            try {
+                await this._context.initialize();
+            } catch (e) {
+                // the user can select a profile again, it needs a new context
+                this._context.destroyHard();
+                this._context = undefined;
+                throw e;
+            }
         } else {
             Log.info("EPICS context already exists");
         }
@@ -160,7 +127,7 @@ export class ChannelAgentsManager {
     }
 
     /**
-     * @returns {address: array of channel names}
+     * Traffic of the UDP sockets and the TCP connections, with the names of the channels for each address
      */
     generateEpicsStats = (): Record<string, any> => {
         const context = this.getContext();
@@ -173,7 +140,7 @@ export class ChannelAgentsManager {
 
             const tcpTransports = context.getTcpTransports();
             for (let [address, tcpTransport] of Object.entries(tcpTransports.getTcpTransports())) {
-                const channelNames = Object.keys(tcpTransport.getChannels());
+                const channelNames = tcpTransport.getChannelNames();
                 if (result["tcp"][address] !== undefined) {
                     result["tcp"][address]["channels"] = channelNames;
                 }
@@ -190,5 +157,5 @@ export class ChannelAgentsManager {
 
     getContext = () => this._context;
     getMainProcess = () => this._mainProcess;
-    getDbd = () => this._dbd;
+    getDbd = () => this._dbd ??= this.readDbd();
 }

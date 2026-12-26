@@ -2,60 +2,43 @@ import { SidebarEmbeddedDisplayItems } from "./SidebarEmbeddedDisplayItems";
 import * as React from "react";
 import { EmbeddedDisplay } from "../../widgets/EmbeddedDisplay/EmbeddedDisplay";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../Root/Root";
-import { ElementButton, ElementMacrosTable } from "../SharedElements/MacrosTable";
+import { commitSidebarEdit } from "./commitSidebarEdit";
+import { ElementButton } from "../SharedElements/MacrosTable";
+import { SidebarBlockBody } from "../SharedElements/SidebarBlocks";
+import { moveEntry } from "./moveEntry";
+import { SidebarItemButtons } from "./SidebarItemButtons";
+import { SidebarItemMacros } from "./SidebarItemMacros";
+import { SidebarItemTextInput } from "./SidebarItemTextInput";
 
 export class SidebarEmbeddedDisplayItem {
     _items: SidebarEmbeddedDisplayItems;
     _index: number;
-    StyledButton = ElementButton;
-    _BlockBody: any;
-    ElementInputLabel: any;
-    _updateFromWidget = (newTdlFileName: string) => { };
+    // show the file that the user selected in the dialog, assigned inside _Element
+    _updateFromWidget: (newTdlFileName: string) => void = () => { };
+
     constructor(items: SidebarEmbeddedDisplayItems, index: number) {
         this._items = items;
         this._index = index;
-        // this.StyledButton = this.getItems().StyledButton;
-        this._BlockBody = this.getItems()._BlockBody;
-        this.ElementInputLabel = this.getItems()._ElementInputLabel
     }
 
-    getMainWidget = () => {
-        return this.getItems().getMainWidget() as EmbeddedDisplay;
-    };
-
-    getDisplay = () => {
-        return this.getMainWidget().getDisplay(this.getIndex());
-    };
-
     _Element = () => {
-        const mainWidget = this.getMainWidget();
         const currentDisplay = this.getDisplay();
         const [itemName, setItemName] = React.useState(currentDisplay?.name ?? "");
         const [tdlFileName, setTdlFileName] = React.useState(`${currentDisplay?.tdlFileName ?? ""}`);
-        // const [macro, setMacro] = React.useState(`${mainWidget.getMacros()[this.getIndex()]}`);
 
         this._updateFromWidget = (newTdlFileName: string) => {
             const display = this.getDisplay();
             if (display === undefined) {
                 return;
             }
-            // for runtime
             display.tdlFileName = newTdlFileName;
             setTdlFileName(newTdlFileName);
 
-            const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-            history.registerAction();
-
-            g_widgets1.addToForceUpdateWidgets(this.getMainWidget().getWidgetKey());
-            g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-            g_flushWidgets();
+            commitSidebarEdit(this.getMainWidget().getWidgetKey());
         };
 
-
         return (
-            <this._BlockBody>
+            <SidebarBlockBody>
                 <div
                     style={{
                         display: "inline-flex",
@@ -71,10 +54,9 @@ export class SidebarEmbeddedDisplayItem {
                         justifyContent: "center",
                         alignItems: "center",
                     }}>
-
-                        {this.isValidDisplayFile(tdlFileName) === false ? null :
-                            <this.StyledButton
-                                onClick={(event) => {
+                        {!this.isValidDisplayFile(tdlFileName) ? null :
+                            <ElementButton
+                                onClick={() => {
                                     const mainWidget = this.getMainWidget();
                                     mainWidget.openChildTdlFile(this.getIndex());
                                 }}
@@ -86,11 +68,11 @@ export class SidebarEmbeddedDisplayItem {
                                         height: "75%",
                                     }}
                                 ></img>
-                            </this.StyledButton>
+                            </ElementButton>
                         }
 
-                        <this.StyledButton
-                            onClick={(event) => {
+                        <ElementButton
+                            onClick={() => {
                                 const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
                                 const displayWindowId = displayWindowClient.getWindowId();
                                 displayWindowClient.getIpcManager().sendFromRendererProcess("select-a-file", {
@@ -110,166 +92,44 @@ export class SidebarEmbeddedDisplayItem {
                                     height: "75%",
                                 }}
                             ></img>
-                        </this.StyledButton>
+                        </ElementButton>
 
-                        <this.StyledButton
-                            onClick={(event) => {
-                                this.updateWidgetMoveUpItem(event);
-                            }}
-                        >
-                            &#8593;{" "}
-                        </this.StyledButton>
-                        <this.StyledButton
-                            onClick={(event) => {
-                                this.updateWidgetMoveDownItem(event);
-                            }}
-                        >
-                            &#8595;{" "}
-                        </this.StyledButton>
-                        <this.StyledButton
-                            onClick={(event) => {
-                                this.updateWidgetRemoveItem(event);
-                            }}
-                        >
-                            <img
-                                src={`${getBasePath()}/webpack/resources/webpages/delete-symbol.svg`}
-                                style={{
-                                    width: "50%",
-                                    height: "50%",
-                                }}
-                            ></img>
-                        </this.StyledButton>
+                        <SidebarItemButtons
+                            onMoveUp={this.updateWidgetMoveUpItem}
+                            onMoveDown={this.updateWidgetMoveDownItem}
+                            onRemove={this.updateWidgetRemoveItem}
+                        />
                     </div>
                 </div>
-                <div
-                    style={{
-                        display: "inline-flex",
-                        flexDirection: "row",
-                        width: "100%",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                    }}
-                >
-                    <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                            this.updateWidgetName(event, itemName);
-                        }}
-                        style={{ ...this.getFormStyle(), width: "100%" }}
-                    >
-                        <this.ElementInputLabel
-                            value={itemName}
-                            setValue={setItemName}
-                            readableText={"Embedded Display name"}
-                            updater={(newValue: string) => { this.updateWidgetName(undefined, newValue) }}
-                        >
-                            Name:
-                        </this.ElementInputLabel>
-                        <input
-                            style={{ ...this.getInputStyle() }}
-                            type="string"
-                            name="item-name"
-                            value={itemName}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                                const newVal = event.target.value;
-                                setItemName(newVal);
-                            }}
-                            // must use enter to change the value
-                            onBlur={(event) => {
-                                const orig = this.getDisplay()?.name ?? "";
-                                if (orig !== itemName) {
-                                    setItemName(orig);
-                                }
-                            }}
-                        />
-                    </form>
-                </div>
-                <div
-                    style={{
-                        display: "inline-flex",
-                        flexDirection: "row",
-                        width: "100%",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                    }}
-                >
-                    <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                            this.updateWidgetTdlFileName(event, tdlFileName);
-                        }}
-                        style={{ ...this.getFormStyle(), width: "100%" }}
-                    >
-                        <this.ElementInputLabel
-                            value={tdlFileName}
-                            setValue={setTdlFileName}
-                            readableText={"Embedded Display file"}
-                            updater={(newValue: string) => { this.updateWidgetTdlFileName(undefined, newValue) }}
-                        >
-                            File:
-                        </this.ElementInputLabel>
-                        <input
-                            style={{ ...this.getInputStyle() }}
-                            type="string"
-                            name="tdl-file-name"
-                            value={tdlFileName}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                                const newVal = event.target.value;
-                                setTdlFileName(newVal);
-                            }}
-                            // must use enter to change the value
-                            onBlur={(event) => {
-                                const orig = `${this.getDisplay()?.tdlFileName ?? ""}`;
-                                if (orig !== tdlFileName) {
-                                    setTdlFileName(orig);
-                                }
-                            }}
-                        />
-                    </form>
-                </div>
-                {this.getDisplay()?.isWebpage === true ? null : <this._ElementMacros></this._ElementMacros>}
+                <SidebarItemTextInput
+                    items={this.getItems()}
+                    title="Name:"
+                    readableText="Embedded Display name"
+                    name="item-name"
+                    value={itemName}
+                    setValue={setItemName}
+                    getStoredValue={() => this.getDisplay()?.name ?? ""}
+                    updateValue={this.updateWidgetName}
+                />
+                <SidebarItemTextInput
+                    items={this.getItems()}
+                    title="File:"
+                    readableText="Embedded Display file"
+                    name="tdl-file-name"
+                    value={tdlFileName}
+                    setValue={setTdlFileName}
+                    getStoredValue={() => `${this.getDisplay()?.tdlFileName ?? ""}`}
+                    updateValue={this.updateWidgetTdlFileName}
+                />
+                {this.getDisplay()?.isWebpage === true ? null : <SidebarItemMacros macros={this.getDisplay()?.macros ?? []} />}
                 <div>&nbsp;</div>
-            </this._BlockBody>
-        );
-    };
-
-    private _ElementMacros = () => {
-        return (
-            <>
-                <div style={this._macroLineStyle}>
-                    <div>Macros</div>
-                </div>
-                <div>
-                    <ElementMacrosTable
-                        headlineName1={"Name"}
-                        headlineName2={"Value"}
-                        macrosData={this.getDisplay()?.macros ?? []}
-                        addRowCallback={() => { }} // () => void
-                        deleteRowCallback={(index: number) => { }}
-                        modifyCellCallback={(rowIndex: number, columnIndex: number, value: string) => { }}
-                    >
-                    </ElementMacrosTable>
-                </div>
-            </>
+            </SidebarBlockBody>
         );
     };
 
     isValidDisplayFile = (tdlFileName: string) => {
-        if (tdlFileName.endsWith(".edl") || tdlFileName.endsWith(".tdl") || tdlFileName.endsWith(".bob")) {
-            return true;
-        } else {
-            return false;
-        }
+        return tdlFileName.endsWith(".edl") || tdlFileName.endsWith(".tdl") || tdlFileName.endsWith(".bob");
     }
-
-    private _macroLineStyle: Record<string, any> = {
-        display: "inline-flex",
-        position: "relative",
-        flexDirection: "Row",
-        width: "100%",
-        justifyContent: "space-between",
-        alignItems: "center",
-        marginTop: 2,
-        marginBottom: 2,
-    };
 
     updateWidgetName = (event: React.SyntheticEvent | null | undefined, propertyValue: string | number | boolean | number[] | string[] | undefined) => {
         if (event) {
@@ -288,13 +148,7 @@ export class SidebarEmbeddedDisplayItem {
             display.name = `${propertyValue}`;
         }
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(mainWidget.getWidgetKey());
     };
 
     updateWidgetTdlFileName = (event: React.SyntheticEvent | null | undefined, propertyValue: string | number | boolean | number[] | string[] | undefined) => {
@@ -314,111 +168,44 @@ export class SidebarEmbeddedDisplayItem {
             display.tdlFileName = `${propertyValue}`;
         }
 
-        // if (this.getDisplay()?.isWebpage === true) {
-        // 	mainWidget.updateEmbeddedDisplayUrl(this.getIndex());
-        // } else {
-        // 	mainWidget.updateEmbeddedDisplayTdlFileName(this.getIndex());
-        // }
-
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
-    };
-
-    updateWidgetMoveDownItem = (event: React.SyntheticEvent | null | undefined) => {
-        if (event) {
-            event.preventDefault();
-        }
-        const mainWidget = this.getMainWidget();
-
-        if (this.getIndex() >= mainWidget.getDisplays().length - 1) {
-            return;
-        }
-
-        const thisIndex = this.getIndex();
-
-        const display = mainWidget.getDisplays()[thisIndex];
-        mainWidget.getDisplays().splice(thisIndex, 1);
-        mainWidget.getDisplays().splice(thisIndex + 1, 0, display);
-
-        const member = this.getItems().getMembers()[thisIndex];
-        const member2 = this.getItems().getMembers()[thisIndex + 1];
-
-        member.setIndex(thisIndex + 1);
-        member2.setIndex(thisIndex);
-
-        this.getItems().getMembers().splice(thisIndex, 1);
-        this.getItems()
-            .getMembers()
-            .splice(thisIndex + 1, 0, member);
-
-        // mainWidget.updateEmbeddedDisplayIndices([thisIndex, thisIndex + 1], [thisIndex + 1, thisIndex]);
-
-        if (thisIndex === mainWidget.getSelectedTab()) {
-            mainWidget.setSelectedTab(thisIndex + 1);
-        } else if (thisIndex + 1 === mainWidget.getSelectedTab()) {
-            mainWidget.setSelectedTab(thisIndex);
-        }
-
-        this.getItems()._forceUpdate();
-
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(mainWidget.getWidgetKey());
     };
 
     updateWidgetMoveUpItem = (event: React.SyntheticEvent | null | undefined) => {
-        if (event) {
-            event.preventDefault();
+        event?.preventDefault();
+        if (this.getIndex() > 0) {
+            this.moveItem(this.getIndex() - 1);
         }
+    };
+
+    updateWidgetMoveDownItem = (event: React.SyntheticEvent | null | undefined) => {
+        event?.preventDefault();
+        if (this.getIndex() < this.getMainWidget().getDisplays().length - 1) {
+            this.moveItem(this.getIndex() + 1);
+        }
+    };
+
+    /** Change places with the item above or below. */
+    private moveItem = (newIndex: number) => {
         const mainWidget = this.getMainWidget();
-
-        if (this.getIndex() === 0) {
-            return;
-        }
-
         const thisIndex = this.getIndex();
 
-        const display = mainWidget.getDisplays()[thisIndex];
-        mainWidget.getDisplays().splice(thisIndex, 1);
-        mainWidget.getDisplays().splice(thisIndex - 1, 0, display);
+        moveEntry(mainWidget.getDisplays(), thisIndex, newIndex);
 
-        const member = this.getItems().getMembers()[thisIndex];
-        const member2 = this.getItems().getMembers()[thisIndex - 1];
-
-        member.setIndex(thisIndex - 1);
-        member2.setIndex(thisIndex);
-
-        this.getItems().getMembers().splice(thisIndex, 1);
-        this.getItems()
-            .getMembers()
-            .splice(thisIndex - 1, 0, member);
-
-        // mainWidget.updateEmbeddedDisplayIndices([thisIndex, thisIndex - 1], [thisIndex - 1, thisIndex]);
+        const members = this.getItems().getMembers();
+        members[thisIndex].setIndex(newIndex);
+        members[newIndex].setIndex(thisIndex);
+        moveEntry(members, thisIndex, newIndex);
 
         if (thisIndex === mainWidget.getSelectedTab()) {
-            mainWidget.setSelectedTab(thisIndex - 1);
-        } else if (thisIndex - 1 === mainWidget.getSelectedTab()) {
+            mainWidget.setSelectedTab(newIndex);
+        } else if (newIndex === mainWidget.getSelectedTab()) {
             mainWidget.setSelectedTab(thisIndex);
         }
 
         this.getItems()._forceUpdate();
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(mainWidget.getWidgetKey());
     };
 
     updateWidgetRemoveItem = (event: React.SyntheticEvent | null | undefined) => {
@@ -435,10 +222,6 @@ export class SidebarEmbeddedDisplayItem {
         mainWidget.getDisplays().splice(thisIndex, 1);
         this.getItems().getMembers().splice(thisIndex, 1);
 
-        // mainWidget.updateEmbeddedDisplayRemoveTab(thisIndex);
-
-        // the indices are updatd in main process in above "remove-tab" event
-        // the tab #0 is selected in main process, without using the "select-tab" event
         for (let ii = thisIndex; ii < mainWidget.getDisplays().length; ii++) {
             const item = this.getItems().getMembers()[ii];
             item.setIndex(ii);
@@ -448,13 +231,7 @@ export class SidebarEmbeddedDisplayItem {
 
         this.getItems()._forceUpdate();
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(mainWidget.getWidgetKey());
     };
 
     // --------------------------- getters -----------------------------
@@ -462,6 +239,14 @@ export class SidebarEmbeddedDisplayItem {
     getElement = () => {
         const mainWidget = this.getMainWidget();
         return <this._Element key={`${mainWidget.getDisplay(this.getIndex())?.name ?? ""}-${this.getIndex()}`}></this._Element>;
+    };
+
+    getMainWidget = () => {
+        return this.getItems().getMainWidget() as EmbeddedDisplay;
+    };
+
+    getDisplay = () => {
+        return this.getMainWidget().getDisplay(this.getIndex());
     };
 
     getIndex = () => {
@@ -475,12 +260,4 @@ export class SidebarEmbeddedDisplayItem {
     setIndex = (newIndex: number) => {
         this._index = newIndex;
     };
-
-    getFormStyle = () => {
-        return this.getItems().getFormStyle();
-    };
-    getInputStyle = () => {
-        return this.getItems().getInputStyle();
-    };
-
 }

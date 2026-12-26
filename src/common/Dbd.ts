@@ -38,16 +38,7 @@ export class Dbd {
      * if the record type is not found or has no input-link fields.
      */
     getRecordInLinkFieldNames = (recordName: string): string[] => {
-        const result: string[] = [];
-        const data = this.getRecords()[recordName];
-        if (data !== undefined) {
-            for (let field of Object.values(data["fields"])) {
-                if (field["TYPE"] === "DBF_INLINK") {
-                    result.push(field["NAME"]);
-                }
-            }
-        }
-        return result;
+        return this.getFieldNamesOfType(recordName, "DBF_INLINK");
     }
 
     /**
@@ -58,16 +49,7 @@ export class Dbd {
      * if the record type is not found or has no output-link fields.
      */
     getRecordOutLinkFieldNames = (recordName: string): string[] => {
-        const result: string[] = [];
-        const data = this.getRecords()[recordName];
-        if (data !== undefined) {
-            for (let field of Object.values(data["fields"])) {
-                if (field["TYPE"] === "DBF_OUTLINK") {
-                    result.push(field["NAME"]);
-                }
-            }
-        }
-        return result;
+        return this.getFieldNamesOfType(recordName, "DBF_OUTLINK");
     }
 
     /**
@@ -78,18 +60,13 @@ export class Dbd {
      * if the record type is not found or has no forward-link fields.
      */
     getRecordFwdLinkFieldNames = (recordName: string): string[] => {
-        const result: string[] = [];
-        const data = this.getRecords()[recordName];
-        if (data !== undefined) {
-            for (let field of Object.values(data["fields"])) {
-                if (field["TYPE"] === "DBF_FWDLINK") {
-                    result.push(field["NAME"]);
-                }
-            }
-        }
-        return result;
+        return this.getFieldNamesOfType(recordName, "DBF_FWDLINK");
     }
 
+    private getFieldNamesOfType = (recordName: string, fieldType: string): string[] => {
+        const fields = Object.values(this.getRecord(recordName)?.["fields"] ?? {});
+        return fields.filter(field => field["TYPE"] === fieldType).map(field => field["NAME"]);
+    }
 
     // ------------------ record getters -------------------
 
@@ -178,39 +155,40 @@ export class Dbd {
     }
 
     /**
-     * Returns the default value used when creating a record field value.
+     * Returns the value that a record field has when the database does not set it.
+     *
+     * The DBD property `initial(...)` gives the default. Without it, a menu starts
+     * with its first choice, a number with 0, and any other field is empty.
      *
      * @param recordName The record type name, such as `ai` or `bo`.
      * @param fieldName The field name, such as `VAL` or `ZNAM`.
-     * @returns The first menu choice for a `DBF_MENU` field; otherwise, an empty string.
+     * @returns A number for numeric fields; otherwise, a string. A menu whose initial
+     * index has no choice, such as 65535 for `SSCN`, returns that index.
      */
-    getFieldDefaultValue = (recordName: string, fieldName: string) => {
+    getFieldDefaultValue = (recordName: string, fieldName: string): string | number => {
         const field = this.getField(recordName, fieldName);
         if (field === undefined) {
             return "";
         }
-        const fieldType = field["TYPE"];
-        if (fieldType === "DBF_MENU") {
-            const menuName = field["menu"];
-            if (menuName !== undefined) {
-                const choices = this.getMenuChoices(menuName);
-                if (choices.length > 0) {
-                    return choices[0];
-                } else {
-                    return "";
+        const initial = field["initial"];
+        switch (field["TYPE"]) {
+            case "DBF_MENU": {
+                const choices = this.getFieldMenu(recordName, fieldName);
+                if (initial === undefined) {
+                    return choices[0] ?? "";
                 }
-            } else {
-                return "";
+                // the DBD file names either the choice or its index
+                return choices.includes(initial) ? initial : choices[Number(initial)] ?? Number(initial);
             }
-        } else if (["DBF_FWDLINK", "DBF_INLINK", "DBF_OUTLINK", "DBF_DEVICE", "DBF_STRING"].includes(fieldType)) {
-            // string
-            return "";
-        } else if (fieldType === "DBF_NOACCESS") {
-            // do nothing
-            return ""
-        } else {
-            // number
-            return "";
+            case "DBF_FWDLINK":
+            case "DBF_INLINK":
+            case "DBF_OUTLINK":
+            case "DBF_DEVICE":
+            case "DBF_STRING":
+            case "DBF_NOACCESS":
+                return initial ?? "";
+            default:
+                return Number(initial ?? 0);
         }
     }
 
@@ -226,14 +204,9 @@ export class Dbd {
         if (field === undefined) {
             return false;
         }
-        const fieldType = field["TYPE"];
-        if (["DBF_FWDLINK", "DBF_INLINK", "DBF_OUTLINK"].includes(fieldType)) {
-            // string
-            return true;
-        } else {
-            return false;
-        }
+        return ["DBF_FWDLINK", "DBF_INLINK", "DBF_OUTLINK"].includes(field["TYPE"]);
     }
+
     // ---------------- menu getters -------------------
 
     /**
@@ -256,19 +229,10 @@ export class Dbd {
 
     // ----------------- getters ----------------------
 
-    // getters and setters
     getRecords = () => {
         return this._records;
     };
     getMenus = () => {
         return this._menus;
     };
-
-    setRecords = (newTypes: type_dbd_records) => {
-        this._records = newTypes;
-    };
-    setMenus = (newMenus: type_dbd_menus) => {
-        this._menus = newMenus;
-    };
-    
 }

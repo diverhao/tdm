@@ -1,0 +1,256 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { openDisplay, widgetTdl, listenerCount } = require("./support/renderer.cjs");
+const { mount } = require("./support/mount.cjs");
+const { openPage } = require("./support/browser-page.cjs");
+const { lastSecondCountChannelName } = require("../dist/rendererProcess/global/GlobalVariables");
+
+// the plot of the tools looks for this class when it is closed
+globalThis.MouseEvent ??= class {};
+
+// CA Snooper and Casw show the packets in the same way, only the names of the data differ
+const tools = {
+    CaSnooper: tool => tool.getCaProtoSearchData(),
+    Casw: tool => tool.getCaProtoRsrvIsUpData(),
+};
+
+function openTool(t, type) {
+    t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"], now: 1e12 });
+    const plot = widgetTdl("DataViewer", "DataViewer_1", { channelNames: [`${lastSecondCountChannelName}=0`] });
+    const display = openDisplay([widgetTdl(type, `${type}_1`), plot]);
+    display.root.getDisplayWindowClient().getIsUtilityWindow = () => true;
+    // the timers belong to the clock of this test
+    t.after(() => display.root.dispose());
+    const tool = display.get(`${type}_1`);
+    const puts = [], redraws = [], copied = [];
+    display.root.getChannelsManager().put = (name, value) => { puts.push([name, value]); return Promise.resolve(true); };
+    tool.getTable().updateForceUpdateTableFunc(() => redraws.push("table"));
+    t.mock.method(tool, "redraw", () => redraws.push("tool"));
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: async text => { copied.push(text); } } } });
+    let count = 0;
+    /** One packet per name; the source address changes with the name in Casw, where a beacon has no channel name. */
+    const receive = (...names) => tool.handleNewData(names.map(name => ({
+        msSinceEpoch: Date.now(), channelName: type === "Casw" ? "" : name, ip: type === "Casw" ? name : "10.0.0.1", port: 5000 + count++ % 2,
+    })));
+    const nameOf = packet => type === "Casw" ? packet.ip : packet.channelName;
+    const names = () => tools[type](tool).map(nameOf);
+    const shown = () => {
+        const buffer = tool.getPackets();
+        return Array.from({ length: buffer.getShownCount() }, (_, line) => names()[buffer.getShownIndex(line)]);
+    };
+    const act = action => tool.mouseRightButtonDownContextMenuActions[action]();
+    const saves = () => display.requests.filter(request => request.event === "save-data-to-file").map(request => request.data.data.map(nameOf));
+    return { ...display, tool, puts, redraws, copied, receive, names, shown, act, saves, nameOf, tick: ms => t.mock.timers.tick(ms) };
+}
+
+/** The tool on a page */
+function showTool(t, type) {
+    const window = openTool(t, type);
+    window.tool.redraw.mock.restore();
+    const page = openPage(t, window.root.getElement());
+    /** The third column of the packets: the channel name, or the address in Casw. The first one is a number. */
+    const rows = () => page.all().filter(({ childNodes: cells }) => cells.length >= 4 && /^\d+$/.test(page.text(cells[0])))
+        .map(({ childNodes: cells }) => page.text(cells[2]));
+    return {
+        ...window, page, rows,
+        receive: (...names) => page.act(() => { window.receive(...names); window.tick(100); }),
+        /** The table of a counts view */
+        counts: () => page.all("tr").slice(1).map(row => row.childNodes.map(cell => page.text(cell))),
+        titles: () => page.all("th").map(title => page.text(title)),
+    };
+}
+
+for (const type of Object.keys(tools)) {
+    test(`${type} shows many packets with one redraw, and none while another view is shown`, t => {
+        const { tool, redraws, receive, names, tick } = openTool(t, type);
+        for (let i = 0; i < 50; i++) receive(`p${i}`);
+        receive();
+        tick(99);
+        assert.equal(redraws.length, 0);
+        tick(1);
+        assert.equal(redraws.length, 1);
+        assert.equal(names().length, 50);
+        tick(500);
+        assert.equal(redraws.length, 1);
+        tool.bottomView = "stats";
+        receive("later");
+        tick(100);
+        assert.equal(redraws.length, 1);
+        assert.equal(names().at(-1), "later");
+    });
+
+    test(`${type} moves the selection with the data when the buffer is full, and clears it with the data`, t => {
+        const { tool, receive, act, saves, copied, nameOf, tick } = openTool(t, type);
+        tool.bufferSize = 4;
+        receive("a", "b", "c", "d");
+        tick(100);
+        tool.getTable().selectedLines.push(0, 1, 3);
+        receive("e");
+        tick(100);
+        act("Save selected data");
+        act("Copy selected data");
+        assert.deepEqual(saves(), [["b", "d"]]);
+        assert.deepEqual(JSON.parse(copied[0]).map(nameOf), ["b", "d"]);
+        receive("not shown yet");
+        act("Clear data");
+        act("Save selected data");
+        assert.equal(saves().length, 1);
+        tick(100);
+        assert.deepEqual(tool.getTable().selectedLines, []);
+        assert.equal(tool.getPackets().getPackets().length, 0);
+    });
+
+    test(`${type} writes the packet rate only to its own local channel, also when the plot shows another PV first`, t => {
+        const { puts, receive, get, tick } = openTool(t, type);
+        get("DataViewer_1").getChannelNamesLevel0()[0] = "ca://SR:C03:SETPOINT";
+        get("DataViewer_1").getChannelNames = () => ["ca://SR:C03:SETPOINT"];
+        receive("a", "b");
+        receive("c");
+        tick(2000);
+        assert.deepEqual(puts, [[lastSecondCountChannelName, 3], [lastSecondCountChannelName, 0]]);
+    });
+
+    test(`${type} keeps the counts of the last seconds up to date without new packets`, t => {
+        const { tool, redraws, receive, tick } = openTool(t, type);
+        tool.statsNsec = 2;
+        receive("a", "constructor", "__proto__", "a");
+        tick(1000);
+        assert.deepEqual(redraws, ["table"]);
+        tool.bottomView = type === "Casw" ? "counts-src-ip" : "counts-channel-name";
+        assert.deepEqual([...tool.getCounts()], [["a", 2], ["constructor", 1], ["__proto__", 1]]);
+        tick(1000);
+        assert.deepEqual(redraws, ["table", "tool"]);
+        assert.deepEqual([...tool.getCounts()], []);
+    });
+
+    test(`${type} gives the plot the size of the table, or of the area of the plot when the table is hidden`, t => {
+        const { tool, get, root } = openTool(t, type);
+        const style = get("DataViewer_1").getStyle();
+        const table = { offsetWidth: 1012, offsetHeight: 421 };
+        const plot = { style: { display: "inline-flex" } };
+        // the old plot is larger than the window, so the page has scroll bars while it is shown
+        const area = {
+            shown: false,
+            get offsetWidth() { return !this.shown ? 0 : plot.style.display === "none" ? 960 : 945; },
+            get offsetHeight() { return !this.shown ? 0 : plot.style.display === "none" ? 289 : 274; },
+        };
+        t.mock.method(document, "getElementById", id => ({ DataViewer: plot, DataViewerWrapper: area })[id] ?? null);
+        tool.tableRef = { current: table };
+        tool.resizeDataViewer();
+        assert.deepEqual([style.width, style.height], [1012, 421]);
+
+        // a counts view shows neither of them
+        Object.assign(table, { offsetWidth: 0, offsetHeight: 0 });
+        tool.resizeDataViewer();
+        assert.deepEqual([style.width, style.height], [1012, 421]);
+        area.shown = true;
+        tool.resizeDataViewer();
+        assert.deepEqual([style.width, style.height], [962, 289]);
+        assert.equal(plot.style.display, "inline-flex");
+
+        // a tool in an ordinary display is beside plots that do not belong to it
+        root.getDisplayWindowClient().getIsUtilityWindow = () => false;
+        Object.assign(table, { offsetWidth: 500, offsetHeight: 300 });
+        tool.resizeDataViewer();
+        assert.deepEqual([style.width, style.height], [962, 289]);
+    });
+
+    test(`${type} accepts the maximum buffer size and releases its timers and the resize listener`, t => {
+        const { tool, puts, receive, root, tick } = openTool(t, type);
+        const settings = mount(t, tool._ElementSettings);
+        const isBufferSize = props => props.value === "10000" || props.value === "100000" || props.value === "100001";
+        settings.type("100000", isBufferSize);
+        settings.enter(isBufferSize);
+        assert.equal(tool.bufferSize, 100000);
+        settings.type("100001", isBufferSize);
+        settings.enter(isBufferSize);
+        assert.equal(tool.bufferSize, 100000);
+
+        const before = listenerCount("resize");
+        const cleanUps = [];
+        const React = require("react");
+        t.mock.method(React, "useEffect", run => cleanUps.push(run()));
+        tool[`_Element${type}`]();
+        assert.equal(listenerCount("resize"), before + 1);
+        receive("a");
+        for (const cleanUp of cleanUps) cleanUp?.();
+        assert.equal(listenerCount("resize"), before);
+        root.dispose();
+        const numPuts = puts.length;
+        tick(3000);
+        assert.equal(puts.length, numPuts);
+        assert.equal(tool.getPackets().getPackets().length, 0);
+    });
+}
+
+test("the channel name filter ignores upper and lower case and stays right when packets are dropped or cleared", t => {
+    const { tool, receive, shown, act, saves, tick } = openTool(t, "CaSnooper");
+    tool.bufferSize = 5;
+    receive("SR:1", "BR:2", "SR:3", "br:4", "LN:5");
+    tick(100);
+    tool.filteredChannelName = "BR:  ln";
+    tool.applyFilter();
+    assert.deepEqual(shown(), ["BR:2", "br:4", "LN:5"]);
+    tool.getTable().selectedLines.push(0, 1, 2);
+    act("Save selected data");
+    assert.deepEqual(saves(), [["BR:2"]]);
+    receive("SR:6", "SR:7", "BR:8");
+    tick(100);
+    assert.deepEqual(shown(), ["br:4", "LN:5", "BR:8"]);
+    act("Clear data");
+    receive("SR:9", "SR:10", "SR:11", "BR:12");
+    tick(100);
+    assert.deepEqual(shown(), ["BR:12"]);
+    tool.filteredChannelName = " ";
+    tool.filteredPort = "5000";
+    tool.applyFilter();
+    assert.deepEqual(shown(), ["SR:9", "SR:11"]);
+});
+
+test("the CA Snooper lists the packets, and the filters are used after the Enter key", t => {
+    const { page, receive, rows } = showTool(t, "CaSnooper");
+    receive("SR:1", "BR:2", "SR:3");
+    assert.deepEqual(rows(), ["SR:1", "BR:2", "SR:3"]);
+    page.type(page.inputOf("Channel Name:"), "sr");
+    assert.equal(rows().length, 3);
+    page.press("Enter");
+    assert.deepEqual(rows(), ["SR:1", "SR:3"]);
+    page.enter(page.inputOf("Port:"), "5000");
+    receive("SR:4", "SR:5");
+    assert.deepEqual(rows(), ["SR:1", "SR:3", "SR:5"]);
+    page.enter(page.inputOf("IP:"), "10.0.0.2");
+    assert.deepEqual(rows(), []);
+});
+
+for (const [type, views] of Object.entries({
+    CaSnooper: [["Channel name counts", "Channel Name", [["a", "2"], ["b.VAL", "1"]]], ["Source IP counts", "Source IP", [["10.0.0.1", "3"]]],
+        ["UDP client counts", "Source UDP IP and port", [["10.0.0.1:5000", "2"], ["10.0.0.1:5001", "1"]]]],
+    Casw: [["Source IP counts", "Source IP", [["a", "2"], ["b.VAL", "1"]]], ["TCP client counts", "Source IP and TCP port", [["a:5000", "2"], ["b.VAL:5001", "1"]]]],
+})) {
+    test(`${type} counts the packets of the last seconds in several ways`, t => {
+        const { page, receive, counts, titles, tick, tool } = showTool(t, type);
+        receive("a", "b.VAL", "a");
+        for (const [button, title, expected] of views) {
+            page.click(button);
+            assert.deepEqual([titles(), counts()], [[title, "Count"], expected], button);
+        }
+        page.enter(page.inputOf("Count last N seconds:"), "1");
+        assert.equal(page.inputOf("Count last N seconds:").value, "10", "one second is not enough");
+        page.enter(page.inputOf("Count last N seconds:"), "3");
+        page.act(() => tick(2000));
+        assert.equal(counts().length, views.at(-1)[2].length);
+        page.act(() => tick(1000));
+        assert.deepEqual(counts(), []);
+        page.click("Data");
+        assert.equal(page.has("Count"), false);
+        assert.equal(tool.getPackets().getPackets().length, 3);
+    });
+}
+
+test("a click on a counted channel name opens a Probe for its record", t => {
+    const { page, receive, requests } = showTool(t, "CaSnooper");
+    receive("a", "b.VAL");
+    page.click("Channel name counts");
+    page.click("b.VAL");
+    assert.deepEqual(requests.filter(({ event }) => event === "create-utility-display-window").map(({ data }) => data.utilityOptions.channelNames), [["b"]]);
+});

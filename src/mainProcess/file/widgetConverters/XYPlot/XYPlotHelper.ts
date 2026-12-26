@@ -1,5 +1,6 @@
 import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { convertBobPvName } from "../../convertBobPvName";
 import { BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import { EdlConverter } from "../../EdlConverter";
 import { type_XYPlot_tdl, defaultXYPlotTdl, defaultXYPlotTicksInfo, type_XYPlot_yAxis } from "../../../../common/types/type_widget_tdl";
@@ -144,7 +145,7 @@ export class XYPlotHelper extends BaseWidgetHelper {
 
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_XYPlot_tdl => {
-        Log.info("\n------------", `Parsing "xyplot"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "xyplot"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -214,20 +215,19 @@ export class XYPlotHelper extends BaseWidgetHelper {
             // value
 
         ];
-        tdl["style"]["width"] = 100;
-        tdl["style"]["height"] = 30;
+        tdl["style"]["width"] = 400;
+        tdl["style"]["height"] = 300;
+        tdl["text"]["showLegend"] = true;
+        tdl["xAxis"] = BobPropertyConverter.convertBobXYPlotXAxis([{}]);
 
         let bobYAxes: any[] = [];
-        let yAxesTmp: any = {};
-
+        let yAxesTmp: any[] = [];
+        // an axis that was never edited is not in the file
+        const defaultBobYAxis = { title: "Y", valMin: 0, valMax: 100, showGrid: false, autoScale: false, displayScale: "Linear" };
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -235,19 +235,17 @@ export class XYPlotHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "background_color") {
                     tdl["style"]["backgroundColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "show_legend") {
-                    tdl["text"]["showLegend"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["showLegend"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "x_axis") {
                     tdl["xAxis"] = BobPropertyConverter.convertBobXYPlotXAxis(propertyValue);
                 } else if (propertyName === "y_axes") {
@@ -255,43 +253,47 @@ export class XYPlotHelper extends BaseWidgetHelper {
                 } else if (propertyName === "traces") {
                     yAxesTmp = BobPropertyConverter.convertBobXYPlotTraces(propertyValue);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
-        for (const yAxisTmp of yAxesTmp) {
-            // channel name is the "label"
-            const xPv = yAxisTmp["xPv"].trim();
-            const yPv = yAxisTmp["yPv"].trim();
+        // TDM has one font for all numbers and titles
+        const scaleFont = bobWidgetJson["y_axes"]?.[0]?.["y_axis"]?.[0]?.["scale_font"] ?? bobWidgetJson["x_axis"]?.[0]?.["scale_font"];
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(scaleFont));
+
+        const rules: any[] = bobWidgetJson["rules"]?.[0]?.["rule"] ?? [];
+        for (const [index, yAxisTmp] of yAxesTmp.entries()) {
+            // a trace that no rule can make visible is left out
+            if (!yAxisTmp["visible"] && rules.every((rule) => rule["$"]?.["prop_id"] !== `traces[${index}].visible`)) {
+                continue;
+            }
+            const xPv = convertBobPvName(yAxisTmp["xPv"]);
+            const yPv = convertBobPvName(yAxisTmp["yPv"]);
             tdl["channelNames"].push(xPv);
             tdl["channelNames"].push(yPv);
 
             const bobYAxisIndex = yAxisTmp["axis"];
-            const bobYAxis = bobYAxes[bobYAxisIndex];
-            if (bobYAxis !== undefined) {
-
-                const yAxis: type_XYPlot_yAxis = {
-                    label: yAxisTmp["label"],
-                    valMin: bobYAxis["valMin"],
-                    valMax: bobYAxis["valMax"],
-                    lineWidth: yAxisTmp["lineWidth"],
-                    lineColor: yAxisTmp["lineColor"],
-                    lineStyle: yAxisTmp["lineStyle"],
-                    pointType: yAxisTmp["pointType"],
-                    pointSize: yAxisTmp["pointSize"],
-                    showGrid: bobYAxis["showGrid"],
-                    autoScale: bobYAxis["autoScale"],
-                    numGrids: yAxisTmp["numGrids"],
-                    displayScale: bobYAxis["displayScale"],
-                    xData: [],
-                    yData: [],
-                    ticksInfo: structuredClone(defaultXYPlotTicksInfo),
-                };
-                tdl["yAxes"].push(yAxis);
-            }
+            const bobYAxis = bobYAxes[bobYAxisIndex] ?? defaultBobYAxis;
+            const yAxis: type_XYPlot_yAxis = {
+                // next to a trace without a name Phoebus shows only the title of its axis
+                label: yAxisTmp["label"] || bobYAxis["title"],
+                valMin: bobYAxis["valMin"],
+                valMax: bobYAxis["valMax"],
+                lineWidth: yAxisTmp["lineWidth"],
+                lineColor: yAxisTmp["lineColor"],
+                lineStyle: yAxisTmp["lineStyle"],
+                pointType: yAxisTmp["pointType"],
+                pointSize: yAxisTmp["pointSize"],
+                showGrid: bobYAxis["showGrid"],
+                autoScale: bobYAxis["autoScale"],
+                numGrids: yAxisTmp["numGrids"],
+                displayScale: bobYAxis["displayScale"],
+                xData: [],
+                yData: [],
+                ticksInfo: structuredClone(defaultXYPlotTicksInfo),
+            };
+            tdl["yAxes"].push(yAxis);
         }
-
-
 
         return tdl;
     };

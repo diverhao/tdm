@@ -1,163 +1,268 @@
 import { IpcDispWinToMainProc } from "../../../common/types/IpcEventArgType";
 import * as fs from "fs";
-import { dialog } from "electron";
 import path from "path";
+import { isRemotePath } from "../../../common/GlobalMethods";
 import { Log } from "../../../common/Log";
 import { DisplayWindowAgent } from "./DisplayWindowAgent";
 import { FileReader } from "../../file/FileReader";
+import { getFileRefusal, requireFileAccess } from "../../file/fileAccess";
+import { canWriteFile, writeFileSafely } from "../../file/writeFileSafely";
 import { fileToDataUri } from "../../global/GlobalMethods";
-import { fileDialogOptionsByType, isOfFileType, type_filePermission, type_fileType } from "../../../common/types/type_Files";
-import * as os from "os";
+import { fileDialogOptionsByType, isForeignDisplayFile, isOfFileType, replaceForeignDisplayExtension, type_fileType } from "../../../common/types/type_Files";
 import { Profile } from "../../profile/Profile";
+import { WindowFileAccess } from "../WindowFileAccess";
 
-const fileSizeLimit = 1024 * 1024 * 20;
+type type_saveFileResult = {
+    status: boolean,
+    fileName: string,
+    /** why the file was not saved, empty if the user cancelled */
+    reason: string,
+};
 
 /**
- * Handles file save flows for a display window in desktop and SSH server modes.
+ * Handles file open and save flows for a display window in desktop and web modes.
  */
 export class DisplayWindowFile {
-    private readonly displayWindowAgent: DisplayWindowAgent;
-    selectFileInputResolve: (value: any) => void = () => { };
+    private readonly _displayWindowAgent: DisplayWindowAgent;
+    private readonly _fileAccess: WindowFileAccess;
+    private _lastMediaRead: Promise<void> = Promise.resolve();
+    // tells whether the last part of a video was written
+    private _lastVideoWrite: Promise<boolean> = Promise.resolve(true);
+    // number of the latest request to show another file in this window, or the same one again
+    private _lastReplacement = 0;
+    // how many of these requests have changed the display
+    private _numReplacements = 0;
 
     constructor(displayWindowAgent: DisplayWindowAgent) {
-        this.displayWindowAgent = displayWindowAgent;
+        this._displayWindowAgent = displayWindowAgent;
+        this._fileAccess = new WindowFileAccess(displayWindowAgent);
     }
 
-    // -------------------- read file ----------------------
-
-
-    /**
-     * Open a file from disk or return in-memory content for a new unsaved file.
-     *
-     * Behavior matrix:
-     * | # | fileName      | fileContent | manualOpen | action                                |
-     * |---|---------------|-------------|------------|---------------------------------------|
-     * | 1 | ignored       | ignored     | true       | prompt user to pick a file, then open |
-     * | 2 | absolute path | ignored     | false      | open specified file                   |
-     * | 3 | ""            | any string  | false      | return the file name and content      |
-     *
-     * Notes:
-     * - `fileName` must be an absolute path when provided.
-     * - Files greater than or equal to `fileSizeLimit` are rejected before reading.
-     *
-     * @param fileName Absolute path to the file to open, or `""` to return `fileContent` as a new unsaved file.
-     * @param fileContent Initial content to return when `fileName === ""`.
-     * @param manualOpen When `true`, prompt the user to choose a file instead of using `fileName`.
-     * @param fileType File category used to configure the open-file dialog.
-     * @returns The opened file name, file contents, and writability flag, or `undefined` if selection is cancelled or opening fails.
-     *          I user cancels the prompt, simply return undefined. If failed to open file, show error box on display window.
-     */
-    openFile = async (fileName: string, fileContent: string, manualOpen: boolean, fileType: type_fileType): Promise<{ fileName: string, fileContent: string, writable: boolean } | undefined> => {
-
-        const displayWindowAgent = this.getDisplayWindowAgent();
-
-        if (manualOpen === true) {
-            const selectedFileName = await this.selectFile(fileType);
-            if (selectedFileName === undefined) {
-                return undefined;
-            } else {
-                fileName = selectedFileName;
-            }
-        }
-
-        if (fileName === "") {
-            return {
-                fileName: "",
-                fileContent: fileContent,
-                writable: false,
-            }
-        } else {
-            if (path.isAbsolute(fileName) === false) {
-                displayWindowAgent.showError([`Text file path must be absolute: ${fileName}`]);
-                return undefined;
-            }
-
-            try {
-                fs.accessSync(fileName, fs.constants.F_OK);
-                fs.accessSync(fileName, fs.constants.R_OK);
-            } catch (e) {
-                displayWindowAgent.showError([`Error opening file ${fileName}`], [`${e}`]);
-                return undefined;
-            }
-            const fileStats = fs.statSync(fileName);
-            const fileSize = fileStats.size;
-            if (fileSize >= fileSizeLimit) {
-                displayWindowAgent.showError([`This file is too large (${Math.round(fileSize / 1024 / 1024)} MB) to open. Please select a smaller file.`]);
-                return undefined;
-            }
-            let writable = false;
-            try {
-                fs.accessSync(fileName, fs.constants.W_OK);
-                writable = true;
-            } catch (e) {
-                writable = false;
-            }
-            try {
-                fileContent = await fs.promises.readFile(fileName, "utf-8");
-                return {
-                    fileName: fileName,
-                    fileContent: fileContent,
-                    writable: writable,
-                }
-            } catch (e) {
-                displayWindowAgent.showError([`Failed to read file ${fileName}`]);
-                return undefined;
-            }
-        }
-    }
+    // ---------------------- open displays ----------------------
 
     /**
-     * Ask user to select a file. 
+     * Open displays in new windows, see WindowFileAccess.openDisplays(), or one display in this window.
      *
-     * Desktop mode opens the native file picker and returns the selected absolute path.
-     * SSH/Web mode cannot select locally in main process, so it asks the renderer to show
-     * an input-box dialog and returns `undefined` to indicate deferred handling.
-     *
-     * @returns Selected file path if available; otherwise `undefined` (cancel/error/deferred prompt).
+     * With `inSameWindow` the display comes into the window of this agent. It works for one display file, a
+     * database file always opens in a new window.
      */
-    private selectFile = async (fileType: type_fileType): Promise<string | undefined> => {
-
-        const mainProcessMode = this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess().getMainProcessMode();
+    openTdlFiles = async (data: IpcDispWinToMainProc["open-tdl-file"]) => {
+        const { tdl, tdlFileNames, inSameWindow } = data;
+        const windowAgent = this.getDisplayWindowAgent();
+        const selectedProfile = this.getMainProcess().getProfiles().getSelectedProfile();
+        if (selectedProfile === undefined) {
+            Log.error("Profile not selected!");
+            return;
+        }
 
         try {
-            if (mainProcessMode === "desktop") {
-                const fileNames = dialog.showOpenDialogSync({
-                    title: fileDialogOptionsByType[fileType].displayText,
-                    filters: fileDialogOptionsByType[fileType].filters,
-                });
-                if (fileNames === undefined || fileNames.length === 0) {
-                    return undefined;
-                }
-                return fileNames[0];
-            } else if (mainProcessMode === "web") {
-                const displayWindowAgent = this.getDisplayWindowAgent();
-                displayWindowAgent.showInputBox({
-                    command: "input-file-path",
-                    humanReadableMessages: ["Type the file absolute path"],
-                    buttons: [
-                        {
-                            text: "OK",
-                        },
-                        {
-                            text: "Cancel",
-                        }
-                    ],
-                    defaultInputText: "",
-                });
-                const fileName = await new Promise<string>((resolve, reject) => {
-                    this.selectFileInputResolve = resolve;
-                });
-                return fileName;
+            if (tdl === undefined && inSameWindow === true && tdlFileNames?.length === 1 && ![".db", ".template"].includes(path.extname(tdlFileNames[0]))) {
+                await this.openFileInThisWindow(data, tdlFileNames[0], selectedProfile);
             } else {
-                Log.error("Main process has no mode", mainProcessMode);
+                await this.getFileAccess().openDisplays(data, selectedProfile);
             }
         } catch (e) {
             Log.error(e);
+            windowAgent.showError([`Failed to open file ${tdlFileNames}`], [`${e}`]);
         }
-        return undefined;
-    }
+    };
 
-    // -------------------- db file ----------------------
+    /**
+     * Read a file and show it in this window instead of the present display. It throws if the file cannot be read,
+     * then the present display goes on.
+     */
+    private openFileInThisWindow = async (data: IpcDispWinToMainProc["open-tdl-file"], tdlFileName: string, selectedProfile: Profile) => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const request = ++this._lastReplacement;
+        const tdlResult = await FileReader.readTdlFile(tdlFileName, selectedProfile, data.currentTdlFolder);
+        if (tdlResult === undefined) {
+            throw new Error("The file was not found, or it is not a display file.");
+        }
+        if (request !== this._lastReplacement) {
+            // the user has chosen another file while this one was being read
+            return;
+        }
+        this._numReplacements++;
+        displayWindowAgent.setTdl(tdlResult.tdl);
+        displayWindowAgent.setTdlFileName(tdlResult.fullTdlFileName);
+        displayWindowAgent.setInitialMode(data.mode);
+        displayWindowAgent.setEditable(data.editable || data.mode === "editing");
+        displayWindowAgent.setMacros(data.macros);
+        displayWindowAgent.setIsUtilityWindow(tdlResult.tdl["Canvas"]["isUtilityWindow"] === true);
+        await displayWindowAgent.getDisplayWindowLifeCycleManager().updateTdl();
+    };
+
+    /**
+     * Reload TDL file from web page or desktop mode
+     */
+    reloadTdlFile = async (data: IpcDispWinToMainProc["reload-tdl-file"], selectedProfile: Profile) => {
+        const { tdlFileName, mode, externalMacros } = data;
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const request = ++this._lastReplacement;
+        try {
+            const tdlResult = await FileReader.readTdlFile(tdlFileName, selectedProfile);
+            if (tdlResult === undefined) {
+                throw new Error("The file was not found, or it is not a display file.");
+            }
+            if (request !== this._lastReplacement) {
+                // the window shows another file by now, it must not get the contents of this one
+                return;
+            }
+            this._numReplacements++;
+            displayWindowAgent.setTdl(tdlResult.tdl);
+            displayWindowAgent.setInitialMode(mode);
+            displayWindowAgent.setMacros(externalMacros);
+        } catch (e) {
+            // the display goes on with its present contents
+            Log.error(`Cannot reload file ${tdlFileName}`, e);
+            this.showError([`Failed to reload ${tdlFileName}`], [`${e}`]);
+            return;
+        }
+
+        await displayWindowAgent.getDisplayWindowLifeCycleManager().updateTdl();
+    };
+
+    // ------------------------ save files ------------------------
+
+    /**
+     * Save a file, and let the user choose the file name when needed.
+     *
+     * In desktop mode an empty file name means save-as. A converted Phoebus, EDM or StripTool display is also
+     * saved as another file, because TDM cannot write these formats. In web mode the client must send a file name.
+     *
+     * @param fileName absolute path, or `""`
+     * @param dataType used to choose the defaults and filters of the save dialog
+     */
+    saveFile = async (fileName: string, fileContent: string, dataType: type_fileType, encoding: BufferEncoding = "utf-8"): Promise<type_saveFileResult> => {
+        const mainProcessMode = this.getMainProcess().getMainProcessMode();
+        const isForeignFile = (name: string) => dataType === "tdl" && isForeignDisplayFile(name);
+        const failure = (reason: string): type_saveFileResult => ({ status: false, fileName, reason });
+        fileName = fileName.trim();
+
+        if (fileName === "" || isForeignFile(fileName)) {
+            if (mainProcessMode === "web") {
+                return failure(fileName === ""
+                    ? "Failed to save file: file name is empty."
+                    : `Failed to save file ${fileName}: TDM can only save it as a .tdl file.`);
+            }
+            const { defaultFileName, filters } = fileDialogOptionsByType[dataType];
+            const selectedFileName = await this.getFileAccess().selectFileToSave({
+                title: "Select a file to save to",
+                defaultPath: fileName === "" ? defaultFileName : this.suggestTdlFileName(fileName),
+                filters: filters,
+            }, dataType === "tdl" || dataType === "text" ? dataType : undefined);
+            if (selectedFileName === undefined) {
+                return failure("");
+            }
+            fileName = selectedFileName;
+            if (isForeignFile(fileName)) {
+                return failure(`Failed to save file ${fileName}: TDM can only save it as a .tdl file.`);
+            }
+        }
+
+        const refusal = getFileRefusal(fileName, "write");
+        if (refusal !== undefined) {
+            return failure(refusal);
+        }
+        if (!canWriteFile(fileName)) {
+            return failure(`Failed to save file ${fileName}: cannot write.`);
+        }
+        try {
+            writeFileSafely(fileName, fileContent, encoding);
+        } catch (e) {
+            Log.error(`Cannot save file ${fileName}`, e);
+            return failure(`Failed to save file ${fileName}: failed to write`);
+        }
+        return { status: true, fileName, reason: "" };
+    };
+
+    /** The TDL file beside the converted file, or only its name if that one is on a web server. */
+    private suggestTdlFileName = (foreignFileName: string): string => {
+        const tdlFileName = replaceForeignDisplayExtension(foreignFileName);
+        return isRemotePath(tdlFileName) ? path.basename(tdlFileName) : tdlFileName;
+    };
+
+    saveTdlFile = async (options: IpcDispWinToMainProc["save-tdl-file"]): Promise<void> => {
+        const { tdl, tdlFileName1, saveId } = options;
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const numReplacements = this._numReplacements;
+        const { status, fileName, reason } = await this.saveFile(tdlFileName1, JSON.stringify(tdl, null, 4), "tdl");
+
+        if (status === true && numReplacements !== this._numReplacements) {
+            // while the file dialog was open another display came into this window, it keeps its own file name
+            Log.info(`File ${fileName} is saved, but its display is not in this window any more.`);
+        } else if (status === true) {
+            // update agent info
+            displayWindowAgent.setTdlFileName(fileName);
+            displayWindowAgent.setTdl(tdl);
+
+            // update client's file name
+            displayWindowAgent.sendFromMainProcess("tdl-file-saved", {
+                newTdlFileName: fileName,
+                saveId: saveId,
+            });
+        } else if (reason !== "") {
+            this.showError([reason]);
+        }
+    };
+
+    saveDataToFile = async (options: IpcDispWinToMainProc["save-data-to-file"]): Promise<void> => {
+        const { fileName, data } = options;
+        const { status, reason } = await this.saveFile(fileName, JSON.stringify(data, null, 4), "data-viewer");
+        if (status === false && reason !== "") {
+            this.showError([reason]);
+        }
+    };
+
+    // ------------------ video and media files ------------------
+
+    /**
+     * Write one part of a video, one after the other, so that the parts keep their order in the file.
+     */
+    saveVideoFile = (options: IpcDispWinToMainProc["save-video-file"]): Promise<boolean> => {
+        const { fileName, fileContents, isFirstPart, isLastPart } = options;
+        this._lastVideoWrite = this._lastVideoWrite.then(async (isPreviousPartWritten) => {
+            if (!isFirstPart && !isPreviousPartWritten) {
+                // the user already knows that this video cannot be saved
+                return false;
+            }
+            try {
+                requireFileAccess(fileName, "write");
+                await fs.promises.writeFile(fileName, Buffer.from(fileContents, "base64"), { flag: isFirstPart ? "w" : "a" });
+            } catch (e) {
+                this.getDisplayWindowAgent().showError([`Failed to save video to ${fileName}`], [`${e}`]);
+                return false;
+            }
+            if (isLastPart) {
+                this.getDisplayWindowAgent().showInfo([`Video file saved to ${fileName}`]);
+            }
+            return true;
+        });
+        return this._lastVideoWrite;
+    };
+
+    /**
+     * Read the image or PDF of a Media widget, or a picture of a Symbol, one after the other, so that the answers keep the order of the requests.
+     */
+    getMediaContent = (options: IpcDispWinToMainProc["get-media-content"]): Promise<void> => {
+        this._lastMediaRead = this._lastMediaRead.then(async () => {
+            const { fullFileName, displayWindowId, widgetKey } = options;
+            const refusal = fullFileName === "" ? undefined : getFileRefusal(fullFileName, "read");
+            // the page sends a relative name if the display has no folder, such a file is just not found
+            if (refusal !== undefined && path.isAbsolute(fullFileName)) {
+                this.showError([refusal]);
+            }
+            const content = fullFileName === "" || refusal !== undefined ? "" : await fileToDataUri(fullFileName, 10240);
+            if (content === "") {
+                Log.error(`Cannot obtain media content from "${fullFileName}" for widget ${widgetKey} in display window ${displayWindowId}.`);
+            }
+            // an empty content clears the picture of the previous file
+            this.getDisplayWindowAgent().sendFromMainProcess("get-media-content-reply", { content, displayWindowId, widgetKey, fullFileName });
+        });
+        return this._lastMediaRead;
+    };
+
+    // ------------------------- db file -------------------------
 
     loadDbFileContents = async (data: IpcDispWinToMainProc["load-db-file-contents"]) => {
         const { widgetKey, displayWindowId } = data;
@@ -167,14 +272,15 @@ export class DisplayWindowFile {
         try {
             if (dbFileName !== "" && !path.isAbsolute(dbFileName)) {
                 const selectedProfile = this.getMainProcess().getProfiles().getSelectedProfile();
-                dbFileName = FileReader.resolveTdlFileName(dbFileName, selectedProfile) ?? "";
+                dbFileName = await FileReader.findFile(dbFileName, selectedProfile) ?? "";
                 if (dbFileName === "") {
                     this.showError([`Failed to open db file ${data["dbFileName"]}`]);
                     return;
                 }
+                FileReader.requireLocalFile(dbFileName);
             }
 
-            const fileResult = await this.openFile(dbFileName, "", manualOpen, "db");
+            const fileResult = await this.getFileAccess().openFile(dbFileName, "", manualOpen, "db");
             if (fileResult === undefined) {
                 return;
             }
@@ -192,248 +298,28 @@ export class DisplayWindowFile {
         }
     };
 
+    // ---------------------- select a file ----------------------
 
-
-    // ------------------ write file -----------------------
-
-
-
-    private canWriteToPath = (fileName: string): boolean => {
-        try {
-            if (fs.existsSync(fileName)) {
-                fs.accessSync(fileName, fs.constants.W_OK);
-                return true;
-            }
-
-            fs.accessSync(path.dirname(fileName), fs.constants.W_OK);
-            return true;
-        } catch {
-            return false;
-        }
-    };
-
-    private writeFile = (fileName: string, fileContent: string): boolean => {
-        try {
-            fs.writeFileSync(fileName, fileContent);
-            return true;
-        } catch (error) {
-            Log.error(`Cannot save file ${fileName}`, `${error}`);
-            return false;
-        }
-    };
-
-    /**
-     * Save arbitrary file content, prompting for a destination when needed.
-     *
-     * - If `fileName` is non-empty and writable, writes directly.
-     * - Otherwise shows a save dialog in desktop mode or an input box in SSH mode to collect a path.
-     * Returns `true` on successful write; `false` on user cancel or write failure (after showing an error).
-     * @param fileName Absolute path hint; can be empty to force prompting.
-     * @param fileContent Serialized payload to write.
-     * @param dataType File category used to pick dialog defaults and filters.
-     * @returns Promise that resolves `true` on successful write, `false` otherwise.
-     */
-    saveFile = async (fileName: string, fileContent: string, dataType: type_fileType,): Promise<{
-        status: boolean,
-        fileName: string,
-        fileContent: string,
-        reason: string,
-    }> => {
-        const saveOptions = fileDialogOptionsByType[dataType];
+    selectAFile = async (data: IpcDispWinToMainProc["select-a-file"]) => {
+        const { options } = data;
         const displayWindowAgent = this.getDisplayWindowAgent();
-        const mainProcessMode = displayWindowAgent.getWindowAgentsManager().getMainProcess().getMainProcessMode();
-        fileName = fileName.trim();
 
-        if (fileName === "") {
-            // save file as
-            if (mainProcessMode === "web") {
-                // web mode must send a legitimate path on server
-                // we do not accept an empty file name
-                return {
-                    status: false,
-                    fileName: fileName,
-                    fileContent: fileContent,
-                    reason: `Failed to save file to ${fileName} in web mode`,
-                };
-            } else if (mainProcessMode === "desktop") {
-                // in desktop mode, an empty file name means save-as
-                // user select a path, undefined if Cancel
-                fileName = dialog.showSaveDialogSync({
-                    title: "Select a file to save to",
-                    defaultPath: saveOptions.defaultFileName,
-                    filters: saveOptions.filters,
-                });
-            } else {
-                return {
-                    status: false,
-                    fileName: fileName,
-                    fileContent: fileContent,
-                    reason: `Failed to save file to ${fileName}: main process mode ${mainProcessMode} wrong`,
-                };
-            }
+        const fileType = options["filterType"];
+        if (!isOfFileType(fileType)) {
+            displayWindowAgent.showError([`Invalid filter type: ${fileType}`])
+            return;
         }
-
-        if (this.canWriteToPath(fileName)) {
-            // at this step, the file name should be a writable absolute path
-            const result = this.writeFile(fileName, fileContent);
-            if (result === true) {
-                return {
-                    status: true,
-                    fileName: fileName,
-                    fileContent: fileContent,
-                    reason: "",
-                };
-            } else {
-                // failed to write
-                return {
-                    status: false,
-                    fileName: fileName,
-                    fileContent: fileContent,
-                    reason: `Failed to save file ${fileName}: failed to write`,
-                };
-            }
+        const fileName = await this.getFileAccess().selectFileToOpen(fileType, options["properties"]);
+        if (fileName === undefined) {
+            // do not show error message on display window, the user may just canceled it
         } else {
-            // cannot write: e.g. file name still "", undefined, or not writable
-            let reason = `Failed to save file ${fileName}: cannot write.`;
-            if (fileName === "" || fileName === undefined) {
-                reason = "";
-            }
-            return {
-                status: false,
-                fileName: fileName,
-                fileContent: fileContent,
-                reason: reason,
-            };
-        }
-
-    }
-
-    // --------------------- event handlers -----------------------
-
-    /**
-     * Open one or more TDL files, create Display Window for each TDL file.
-     * 
-     * A TDL file may be .tdl, .db, .bob, .edl, .stp, and .template
-     * 
-     *  - for desktop mode, it create an electron.js BrowserWindow (or replace the preloaded BrowserWindow)
-     *  - for web mode, it opens new tab for the first tdl file
-     * 
-     * There are 4 cases depending on parameters `tdl` and `tdlFileNames`
-     * 
-     *  (1) if `tdl` is defined, open the new display window with this tdl content
-     * 
-     *  (2) if `tdlFileNames` is undefined, show file open prompt, let the user select one or more
-     *    TDL files to open
-     * 
-     *  (3) if `tdlFileNames` is an empty array, create a blank display window, with editing mode
-     * 
-     *  (4) if `tdlFileNames` is a non-empty string array, the strings are considered as TDL file names
-     *    open each one in separate Display Window
-     * 
-     * @param tdl the JSON object that represents the TDL
-     * 
-     * @param tdlFileNames undefined or string array, TDL file names, can be absolute or relative
-     * 
-     * @param mode editing or operating
-     * 
-     * @param editable if the display is editable
-     * 
-     * @param macros the externally provided macros, it will append to the profile-provided macros
-     *               but it may be overridden by the TDL-provided macros
-     * 
-     * @param replaceMacros whether to replace the macros 
-     * 
-     * @param currentTdlFolder a folder that is used for resolving the TDL file absolute path
-     *                         it has the highest priority in TDL path resolution
-     * 
-     * @param windowId the window ID that initiated this TDL file open
-     * 
-     * @param sendContentsToWindow whether to send file back to display window, only used by .db 
-     */
-    openTdlFiles = async (data: IpcDispWinToMainProc["open-tdl-file"]) => {
-        let { tdl, tdlFileNames, windowId, mode, editable, macros, replaceMacros, currentTdlFolder } = data;
-        const mainProcess = this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess();
-        const windowAgentsManager = mainProcess.getWindowAgentsManager();
-        const selectedProfile = mainProcess.getProfiles().getSelectedProfile();
-        if (selectedProfile === undefined) {
-            Log.error("Profile not selected!");
-            return;
-        }
-
-        const windowAgent = this.getDisplayWindowAgent();
-
-        try {
-            if (tdl !== undefined) { // the tdl content is provided, skip reading files from hard drive, available in all modes
-                // (1)
-                const tdlFileName = tdlFileNames === undefined ? "" : tdlFileNames[0];
-                windowAgentsManager.createDisplayWindow(
-                    {
-                        tdl: tdl,
-                        mode: mode,
-                        editable: editable,
-                        tdlFileName: tdlFileName,
-                        macros: macros,
-                        replaceMacros: replaceMacros,
-                        hide: false,
-                        windowId: windowId,
-                    },
-                );
-            } else if (tdlFileNames === undefined) { // manually select the file, only available in desktop mode
-                // (2)
-                let defaultPath = "";
-                if (currentTdlFolder !== undefined && fs.existsSync(currentTdlFolder)) {
-                    defaultPath = currentTdlFolder;
-                }
-                // modify tdlFileNames to a string array
-
-                const tdlFileName = await this.selectFile("tdl");
-                if (tdlFileName === undefined) {
-                    Log.error("No TDL file selected.");
-                    return;
-                }
-
-                // the manually opened TDL file's editing permission and its mode are determined by Profile
-                editable = selectedProfile.getEditable();
-                mode = selectedProfile.getManuallyOpenedTdlMode();
-                if (mode === "editing") {
-                    editable = true;
-                }
-
-                windowAgentsManager.createDisplayWindows([tdlFileName], mode, editable, macros, currentTdlFolder, windowId);
-
-            } else if (tdlFileNames.length === 0) { // create a blank window, available in all modes
-                // (3)
-                windowAgentsManager.createBlankDisplayWindow(windowId);
-            } else if (tdlFileNames.length > 0) { // open all the files, available in all modes
-                // (4)
-                windowAgentsManager.createDisplayWindows(tdlFileNames, mode, editable, macros, currentTdlFolder, windowId);
-            }
-        } catch (e) {
-            Log.error(e);
-            windowAgent.showError([`Failed to open file ${tdlFileNames}`], [`${e}`]);
+            displayWindowAgent.sendFromMainProcess("select-a-file-reply", {
+                options, fileName
+            });
         }
     };
 
-    /**
-     * Reload TDL file from web page or desktop mode
-     */
-    reloadTdlFile = async (data: IpcDispWinToMainProc["reload-tdl-file"], selectedProfile: Profile) => {
-        const { displayWindowId, tdlFileName, mode, editable, externalMacros, replaceMacros } = data;
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const tdlResult = await FileReader.readTdlFile(tdlFileName, selectedProfile);
-        if (tdlResult === undefined) {
-            Log.error(`Cannot read file ${tdlFileName}`);
-            return;
-        }
-        const { tdl, fullTdlFileName } = tdlResult;
-        displayWindowAgent.setTdl(tdl);
-        displayWindowAgent.setInitialMode(mode);
-        displayWindowAgent.setMacros(externalMacros);
-        displayWindowAgent.setReplaceMacros(replaceMacros);
-
-        await displayWindowAgent.getDisplayWindowLifeCycleManager().updateTdl();
-
-    }
+    // ---------------------- file converter ----------------------
 
     private sendFileConverterFinished = (widgetKey: string, status: "success" | "failed") => {
         this.getDisplayWindowAgent().sendFromMainProcess("file-converter-command-reply", {
@@ -459,197 +345,26 @@ export class DisplayWindowFile {
                 return;
             }
             if (options["depth"] > 50 || options["depth"] < 1) {
-                displayWindowAgent.showError([`File search depath wrong: should be between 1 and 50 (both inclusive).`]);
+                displayWindowAgent.showError([`File search depth wrong: should be between 1 and 50 (both inclusive).`]);
                 this.sendFileConverterFinished(options["widgetKey"], "failed");
                 return;
             }
             mainProcess.getEdlFileConverterThread().startThread(options);
         } else {
-            mainProcess.getEdlFileConverterThread().stopThread();
+            mainProcess.getEdlFileConverterThread().stopThreadOfWindow(options["displayWindowId"]);
+            // also if the last file is just done
+            this.sendFileConverterFinished(options["widgetKey"], "failed");
         }
     };
 
-    saveVideoFile = (options: IpcDispWinToMainProc["save-video-file"]) => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const buffer = Buffer.from(options["fileContents"], "base64");
-
-        fs.writeFile(options["fileName"], buffer, (err) => {
-            if (err) {
-                displayWindowAgent.showError([`Failed to save video to ${options["fileName"]}`], [err.toString()]);
-            } else {
-                displayWindowAgent.showInfo([`Video file saved to ${options["fileName"]}`]);
-            }
-        });
-    };
-
-    getMediaContent = (options: IpcDispWinToMainProc["get-media-content"]) => {
-        const { fullFileName, displayWindowId, widgetKey } = options;
-        const displayWindowAgent = this.getDisplayWindowAgent();
-
-        if (fullFileName !== "") {
-            const fileBase64Str = fileToDataUri(fullFileName, 10240);
-            if (fileBase64Str !== "") {
-                displayWindowAgent.sendFromMainProcess("get-media-content-reply", {
-                    content: fileBase64Str,
-                    displayWindowId: displayWindowId,
-                    widgetKey: widgetKey,
-                });
-            } else {
-                Log.error(`Cannot obtain media content from ${fullFileName} for widget ${widgetKey} in display window ${displayWindowId}.`);
-            }
-        } else {
-            Log.error(`Cannot obtain media content: empty file name for widget ${widgetKey} in display window ${displayWindowId}.`);
-        }
-    };
-
-
-    saveTdlFile = async (options: IpcDispWinToMainProc["save-tdl-file"]): Promise<void> => {
-        const { windowId, tdl, tdlFileName1 } = options;
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const mainProcess = displayWindowAgent.getWindowAgentsManager().getMainProcess();
-        const mainProcessMode = mainProcess.getMainProcessMode();
-        const result = await this.saveFile(tdlFileName1, JSON.stringify(tdl), "tdl");
-
-        if (result["status"] === true) {
-            // update agent info
-            displayWindowAgent.setTdlFileName(result["fileName"]);
-            displayWindowAgent.setTdl(tdl);
-
-            // update client's file name
-            displayWindowAgent.sendFromMainProcess("tdl-file-saved", {
-                newTdlFileName: result["fileName"]
-            });
-        } else {
-            const reason = result["reason"];
-            if (reason !== "") {
-                displayWindowAgent.showError([reason]);
-            }
-        }
-    }
-
-    saveDataToFile = async (options: IpcDispWinToMainProc["save-data-to-file"]): Promise<void> => {
-        let { fileName, displayWindowId, data } = options;
-        const fileContent = JSON.stringify(data, null, 4);
-        const result = await this.saveFile(fileName, fileContent, "data-viewer");
-        if (result["status"] === false && result["reason"] !== "") {
-            this.getDisplayWindowAgent().showError([result["reason"]]);
-        }
-    };
-
-    /**
-     * the read/write permission from TDM's point of view, it is not about the file/folder's permission
-     * from operating system's point of view
-     * 
-     * it does not check if the file/folder's existance or permission in file system
-     * 
-     * 
-     */
-    getPermission = (fileFolderPath: string): type_filePermission => {
-        const mainProcess = this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess();
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        let allowToRead = false;
-        if (this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess().getMainProcessMode() === "desktop") {
-            return "read-write";
-        } else if (mainProcess.getMainProcessMode() === "web") {
-            const selectedProfile = mainProcess.getProfiles().getSelectedProfile();
-            if (selectedProfile !== undefined) {
-                const bookmarks = selectedProfile.getEntry("EPICS Custom Environment", "File Browser Bookmarks");
-                if (bookmarks !== undefined) {
-                    for (const bookmark of bookmarks) {
-                        const bookmarkFolder = bookmark[0];
-                        if (typeof bookmarkFolder === "string") {
-                            if (fileFolderPath.includes(bookmarkFolder)) {
-                                allowToRead = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (allowToRead === false) {
-            return "no-access";
-        } else {
-            return "read-write";
-        }
-    }
-
-    readFolder = (options: IpcDispWinToMainProc["fetch-folder-content"]) => {
-        const { widgetKey, folderPath } = options;
-        const displayWindowAgent = this.getDisplayWindowAgent();
-
-        const fileTdmPermission = this.getPermission(folderPath);
-        if (fileTdmPermission === "no-access") {
-            displayWindowAgent.showError([`You are not allowed to visit ${folderPath}.`]);
-            return;
-        }
-
-        try {
-            // read the folder
-            const rawResult = fs.readdirSync(folderPath);
-            const result: {
-                name: string, // only the name
-                type: "file" | "folder",
-                size: number,
-                timeModified: number,
-            }[] = [];
-            for (const name of rawResult) {
-                const fullPath = path.join(folderPath, name);
-                const stats = fs.statSync(fullPath);
-                const type = stats.isDirectory() ? "folder" : "file";
-                const size = stats.size; // byte
-                const timeModified = stats.mtime; // Date 
-                result.push({
-                    name: name,
-                    type: type,
-                    size: size,
-                    timeModified: timeModified.getTime(),
-                });
-            }
-            // send back
-            displayWindowAgent.sendFromMainProcess("fetch-folder-content-reply", {
-                widgetKey: widgetKey,
-                folderContent: result,
-            })
-        } catch (e) {
-            Log.error(`Failed to read folder ${options["folderPath"]}`);
-            displayWindowAgent.showError([`Failed to read folder ${options["folderPath"]}.`]);
-            // let 
-            displayWindowAgent.sendFromMainProcess("fetch-folder-content-reply", {
-                widgetKey: options["widgetKey"],
-                folderContent: [],
-                success: false,
-            })
-        }
-    }
-
-
-    selectAFile = async (data: IpcDispWinToMainProc["select-a-file"]) => {
-        let { options, fileName1, } = data;
-        if (fileName1 === undefined) {
-            fileName1 = "";
-        }
-        const displayWindowAgent = this.getDisplayWindowAgent();
-
-        const fileType = options["filterType"];
-        if (!isOfFileType(fileType)) {
-            displayWindowAgent.showError([`Invalid filter type: ${fileType}`])
-            return;
-        }
-        const fileName = await this.selectFile(fileType);
-        if (fileName === undefined) {
-            // do not show error message on display window, the user may just canceled it
-        } else {
-            displayWindowAgent.sendFromMainProcess("select-a-file-reply", {
-                options, fileName
-            });
-        }
-    };
-
-    // ------------------- getters -----------------
+    // ------------------- getters and helpers -------------------
 
     getDisplayWindowAgent = () => {
-        return this.displayWindowAgent;
+        return this._displayWindowAgent;
+    };
+
+    getFileAccess = () => {
+        return this._fileAccess;
     };
 
     private showError = (humanReadableMessages: string[], rawMessages: string[] = []) => {

@@ -29,6 +29,7 @@
 //   { tuple: [...] }       — fixed-length tuple of primitive types
 //   { arrayOfTuple: [...] }— array of tuples
 //   { literalUnion: [...] }— string literal union (e.g. "Linear" | "Log10")
+//   { dictionaryOf: {...} }— object with any keys, each value matches the schema
 //   [typeSchemaAdditionalProperties]: field
 //                            — type of object properties not explicitly listed
 // ============================================================================

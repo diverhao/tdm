@@ -1,11 +1,10 @@
-
 import ReactDOM from "react-dom/client";
 import { Help } from "../../../rendererProcess/helperWidgets/Help/Help";
 import { FontsData_HelpWindow } from "../../../rendererProcess/global/FontsData_HelpWindow";
 import { Log } from "../../../common/Log";
 
 export class HelpWindowClient {
-    constructor(){
+    constructor() {
         this._loadCustomFonts();
     }
 
@@ -15,13 +14,11 @@ export class HelpWindowClient {
                 fontFace.load().then(() => {
                     document.fonts.add(fontFace);
                 }).catch((reason: any) => {
-                    // Log.error(reason)
                     Log.error(reason);
                 });
             }
         }
     };
-
 }
 
 (window as any).HelpWindowClientClass = HelpWindowClient;
@@ -29,4 +26,4 @@ export class HelpWindowClient {
 const help = new Help();
 
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
-root.render(help.getElment());  
+root.render(help.getElment());

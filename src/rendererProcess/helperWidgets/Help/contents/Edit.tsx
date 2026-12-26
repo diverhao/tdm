@@ -1,12 +1,11 @@
 import * as React from "react";
-import { Help } from "../Help";
-import { LINK, IMG, ARTICLE, P, H1, H2, H3, SLIDESHOW, LI } from "../Elements"
+import { LINK, IMG, ARTICLE, P, H2 } from "../Elements"
 
-export const Edit = (widget: Help, linkPath: string) => {
-    return <Element widget={widget} linkPath={linkPath}></Element>
+export const Edit = (linkPath: string) => {
+    return <Element linkPath={linkPath}></Element>
 }
 
-const Element = ({ widget, linkPath }: any) => {
+const Element = ({ linkPath }: { linkPath: string }) => {
     const registry = React.useRef<Record<string, string[]>>({});
 
     return (<ARTICLE registry={registry} linkPath={linkPath} title={"Edit Display"}>
@@ -39,8 +38,8 @@ const Element = ({ widget, linkPath }: any) => {
         <P>
             The Canvas grid is for easily controlling the positions of widgets. When we use the mouse to
             move the widgets around, their <code>X</code> and <code>Y</code> are snapped to the adjacent
-            horizontal and vertical grid lines. When either grid line spacing is set to 1, the 
-            display window won't honor grid in any direction.
+            horizontal and vertical grid lines. When a grid line spacing is set to 1, the 
+            display window won't honor the grid in this direction.
         </P>
 
         <H2 registry={registry}>Edit widgets</H2>
@@ -75,10 +74,10 @@ const Element = ({ widget, linkPath }: any) => {
         <H2 registry={registry}>General properties of a widget</H2>
 
         <P>
-            Each widget has many properties. Some of them are common amoung most widgets, some of them are specific 
+            Each widget has many properties. Some of them are common among most widgets, some of them are specific 
             for this type of widget. The common properties may include position and size, the PV name for this widget
             to display, the font, background and font colors, as well as the rules used for controlling the widget
-            apperance at runtime.
+            appearance at runtime.
         </P>
         <P>
             You can explicitly set the <code>X, Y, Width, Height</code> and <code>Angle</code> in the widget's sidebar.
@@ -86,7 +85,7 @@ const Element = ({ widget, linkPath }: any) => {
         </P>
 
         <P>
-            The channel (PV) name is one of the most important property for a widget. You can input the full PV name, 
+            The channel (PV) name is one of the most important properties for a widget. You can input the full PV name, 
             or the one with macro if the macro is defined in the Canvas macro table. Another type of PV name
             is the computed PV. This type of PV can be used in a regular PV name or Rule.
         </P>
@@ -99,7 +98,7 @@ const Element = ({ widget, linkPath }: any) => {
 
         <P>
             In addition to the X and Y coordinates, each widget on the display window has a Z coordinate.
-            It describes if a widgets is on top of another. A widget that is created later has 
+            It describes if a widget is on top of another. A widget that is created later has 
             a higher Z coordinate, and hence covers the lower ones. TDM does not explicitly show the
             Z coordinate. But you can bring the widget to the top (front) or bottom (back). You can 
             also bring the widget by one-level higher (forward) or one-level lower (backward).
@@ -107,7 +106,7 @@ const Element = ({ widget, linkPath }: any) => {
 
         <P>
             You can view all the widgets by clicking the <code>Widgets</code> on the bottom of the 
-            sidebar. The higher Z coodinate widgets are at the end of the list. In this list, you can
+            sidebar. The higher Z coordinate widgets are at the end of the list. In this list, you can
             select multiple widgets by holding <code>ctrl</code> key and clicking the items in the list.
             This tool is useful when the widgets are overcrowded and hard to select.
         </P>
@@ -115,7 +114,7 @@ const Element = ({ widget, linkPath }: any) => {
 
         <P>
             You can choose various fonts to visualize the PV name. TDM ships with a few fonts with the software. 
-            It also reads the operating system fonts. It should be noted that there is no gaurantee that the operating
+            It also reads the operating system fonts. It should be noted that there is no guarantee that the operating
             system font is available on another system. It is recommended to use the TDM provided fonts for the widgets.
         </P>
 
@@ -126,13 +125,13 @@ const Element = ({ widget, linkPath }: any) => {
         <IMG src={"resources/help/edit-05.gif"} width={"80%"}></IMG>
 
         <P>
-            In TDM, color is defined in a color palatte. User can either pick the color on the platte, or 
+            In TDM, color is defined in a color palette. User can either pick the color on the palette, or 
             input the RGB values in the input boxes.
         </P>
 
         <P>
             Once the widget property (e.g. size and color) is defined, normally it should be fixed during the operation.
-            The Rule allows the property to be changed during runtime. <LINK widget={widget} to={"/GetStarted"}>Get Started</LINK> gives
+            The Rule allows the property to be changed during runtime. <LINK to={"/GetStarted"}>Get Started</LINK> gives
             a brief tour on how to use Rule.
         </P>
 

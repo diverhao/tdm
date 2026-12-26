@@ -1,30 +1,25 @@
 import { SidebarDiscreteStateItems } from "./SidebarDiscreteStateItems";
 import * as React from "react";
-import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../Root/Root";
+import { getBasePath } from "../../global/GlobalVariables";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { Collapsible } from "../ColorPicker/Collapsible";
 import * as GlobalMethods from "../../../common/GlobalMethods";
-import { Log } from "../../../common/Log";
 import { ElementButton } from "../SharedElements/MacrosTable";
+import { SidebarBlockBody } from "../SharedElements/SidebarBlocks";
+import { moveEntry } from "./moveEntry";
 import type { DiscreteStateWidget } from "../../widgets/WidgetCreator";
 import { defaultFontSize } from "../../../common/GlobalVariables";
 
 export class SidebarDiscreteStateItem {
     _items: SidebarDiscreteStateItems;
     _index: number;
-    StyledButton = ElementButton;
-    _BlockBody: any;
-    ElementInputLabel: any;
+    ElementInputLabel: SidebarDiscreteStateItems["_ElementInputLabel"];
+
     constructor(items: SidebarDiscreteStateItems, index: number) {
         this._items = items;
         this._index = index;
-        this._BlockBody = this.getItems()._BlockBody;
-        this.ElementInputLabel = this.getItems()._ElementInputLabel
+        this.ElementInputLabel = this.getItems()._ElementInputLabel;
     }
-
-    getMainWidget = () => {
-        return this.getItems().getMainWidget() as DiscreteStateWidget;
-    };
 
     _Element = () => {
         const mainWidget = this.getMainWidget();
@@ -34,7 +29,7 @@ export class SidebarDiscreteStateItem {
         const useItemColor = (this.getItems().getMainWidget().getSidebar() as any).useItemColor;
 
         return (
-            <this._BlockBody>
+            <SidebarBlockBody>
                 <div
                     style={{
                         display: "inline-flex",
@@ -53,7 +48,7 @@ export class SidebarDiscreteStateItem {
                             fontSize: defaultFontSize * 0.5,
                         }}
                     >
-                        <this.StyledButton
+                        <ElementButton
                             onClick={(event) => {
                                 this.updateWidgetMoveUpItem(event);
                             }}
@@ -62,8 +57,8 @@ export class SidebarDiscreteStateItem {
                             }}
                         >
                             &#8593;{" "}
-                        </this.StyledButton>
-                        <this.StyledButton
+                        </ElementButton>
+                        <ElementButton
                             onClick={(event) => {
                                 this.updateWidgetMoveDownItem(event);
                             }}
@@ -72,8 +67,8 @@ export class SidebarDiscreteStateItem {
                             }}
                         >
                             &#8595;{" "}
-                        </this.StyledButton>
-                        <this.StyledButton
+                        </ElementButton>
+                        <ElementButton
                             onClick={(event) => {
                                 this.updateWidgetRemoveItem(event);
                             }}
@@ -85,7 +80,7 @@ export class SidebarDiscreteStateItem {
                                     height: "60%",
                                 }}
                             ></img>
-                        </this.StyledButton>
+                        </ElementButton>
                     </div>
                 </div>
 
@@ -107,7 +102,7 @@ export class SidebarDiscreteStateItem {
                         <this.ElementInputLabel
                             value={itemName}
                             setValue={setItemName}
-                            readableText={"Multi-state LED item name"}
+                            readableText={"Item name"}
                             updater={(newValue: string) => { this.updateWidgetName(undefined, newValue) }}
                         >
                             Name:
@@ -123,7 +118,7 @@ export class SidebarDiscreteStateItem {
                                 setItemName(newVal);
                             }}
                             // must use enter to change the value
-                            onBlur={(event) => {
+                            onBlur={() => {
                                 const orig = mainWidget.getItemNames()[this.getIndex()];
                                 if (orig !== itemName) {
                                     setItemName(orig);
@@ -143,14 +138,9 @@ export class SidebarDiscreteStateItem {
                 >
                     <form
                         onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                            const itemValueNum = parseFloat(itemValue);
-                            const orig = `${mainWidget.getItemValues()[this.getIndex()]}`;
-                            if (!isNaN(itemValueNum)) {
-                                this.updateWidgetValue(event, itemValueNum);
-                            } else {
-                                setItemValue(orig);
-                            }
-
+                            this.updateWidgetValue(event, parseFloat(itemValue));
+                            // show the stored value, the typed text may not be a number
+                            setItemValue(`${mainWidget.getItemValues()[this.getIndex()]}`);
                         }}
                         style={{ ...this.getFormStyle() }}
                     >
@@ -166,7 +156,7 @@ export class SidebarDiscreteStateItem {
                                 setItemValue(newVal);
                             }}
                             // must use enter to change the value
-                            onBlur={(event) => {
+                            onBlur={() => {
                                 const orig = `${mainWidget.getItemValues()[this.getIndex()]}`;
                                 if (orig !== itemValue) {
                                     setItemValue(orig);
@@ -189,7 +179,7 @@ export class SidebarDiscreteStateItem {
                         rgbColorStr={`${mainWidget.getItemColors()[this.getIndex()]}`}
                         updateFromSidebar={(
                             event: React.SyntheticEvent | null | undefined,
-                            propertyName: string,
+                            _propertyName: string,
                             propertyValue: number | string | number[] | string[] | boolean | undefined
                         ) => {
                             this.updateWidgetColor(event, propertyValue);
@@ -198,9 +188,10 @@ export class SidebarDiscreteStateItem {
                         eventName={"item-color"}
                     />
                 </div>
-            </this._BlockBody>
+            </SidebarBlockBody>
         );
     };
+
     updateWidgetName = (event: React.SyntheticEvent | null | undefined, propertyValue: string | number | boolean | number[] | string[] | undefined) => {
         if (event) {
             event.preventDefault();
@@ -214,13 +205,7 @@ export class SidebarDiscreteStateItem {
             mainWidget.getItemNames()[this.getIndex()] = `${propertyValue}`;
         }
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(mainWidget.getWidgetKey());
     };
 
     updateWidgetValue = (event: React.SyntheticEvent | null | undefined, propertyValue: string | number | boolean | number[] | string[] | undefined) => {
@@ -230,30 +215,12 @@ export class SidebarDiscreteStateItem {
 
         const mainWidget = this.getMainWidget();
         const oldVal = mainWidget.getItemValues()[this.getIndex()];
-        if (typeof propertyValue !== "number") {
+        if (typeof propertyValue !== "number" || !Number.isFinite(propertyValue) || propertyValue === oldVal) {
             return;
         }
-        if (propertyValue === oldVal) {
-            return;
-        } else {
-            if (typeof mainWidget.getItemValues()[this.getIndex()] === "number") {
-                try {
-                    mainWidget.getItemValues()[this.getIndex()] = parseFloat(`${propertyValue}`);
-                } catch (e) {
-                    Log.error(e);
-                }
-            } else {
-                mainWidget.getItemValues()[this.getIndex()] = propertyValue;
-            }
-        }
+        mainWidget.getItemValues()[this.getIndex()] = propertyValue;
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(mainWidget.getWidgetKey());
     };
 
     updateWidgetColor = (event: React.SyntheticEvent | null | undefined, propertyValue: string | number | boolean | number[] | string[] | undefined) => {
@@ -270,105 +237,40 @@ export class SidebarDiscreteStateItem {
             mainWidget.getItemColors()[this.getIndex()] = newVal;
         }
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(mainWidget.getWidgetKey(), false);
     };
 
     updateWidgetMoveUpItem = (event: React.SyntheticEvent | null | undefined) => {
-        if (event) {
-            event.preventDefault();
+        event?.preventDefault();
+        if (this.getIndex() > 0) {
+            this.moveItem(this.getIndex() - 1);
         }
-        const mainWidget = this.getMainWidget();
-
-        if (this.getIndex() === 0) {
-            return;
-        }
-
-        const thisIndex = this.getIndex();
-
-        const itemName = mainWidget.getItemNames()[thisIndex];
-        mainWidget.getItemNames().splice(thisIndex, 1);
-        mainWidget.getItemNames().splice(thisIndex - 1, 0, itemName);
-
-        const itemValue = mainWidget.getItemValues()[thisIndex];
-        mainWidget.getItemValues().splice(thisIndex, 1);
-        mainWidget.getItemValues().splice(thisIndex - 1, 0, itemValue);
-
-        const itemColor = mainWidget.getItemColors()[thisIndex];
-        mainWidget.getItemColors().splice(thisIndex, 1);
-        mainWidget.getItemColors().splice(thisIndex - 1, 0, itemColor);
-
-        const member = this.getItems().getMembers()[thisIndex];
-        const member2 = this.getItems().getMembers()[thisIndex - 1];
-
-        member.setIndex(thisIndex - 1);
-        member2.setIndex(thisIndex);
-
-        this.getItems().getMembers().splice(thisIndex, 1);
-        this.getItems()
-            .getMembers()
-            .splice(thisIndex - 1, 0, member);
-
-        this.getItems()._forceUpdate();
-
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
     };
 
     updateWidgetMoveDownItem = (event: React.SyntheticEvent | null | undefined) => {
-        if (event) {
-            event.preventDefault();
+        event?.preventDefault();
+        if (this.getIndex() < this.getMainWidget().getItemNames().length - 1) {
+            this.moveItem(this.getIndex() + 1);
         }
+    };
+
+    /** Change places with the item above or below. */
+    private moveItem = (newIndex: number) => {
         const mainWidget = this.getMainWidget();
-
-        if (this.getIndex() >= mainWidget.getItemNames().length - 1) {
-            return;
-        }
-
         const thisIndex = this.getIndex();
 
-        const itemName = mainWidget.getItemNames()[thisIndex];
-        mainWidget.getItemNames().splice(thisIndex, 1);
-        mainWidget.getItemNames().splice(thisIndex + 1, 0, itemName);
+        moveEntry(mainWidget.getItemNames(), thisIndex, newIndex);
+        moveEntry(mainWidget.getItemValues(), thisIndex, newIndex);
+        moveEntry(mainWidget.getItemColors(), thisIndex, newIndex);
 
-        const itemValue = mainWidget.getItemValues()[thisIndex];
-        mainWidget.getItemValues().splice(thisIndex, 1);
-        mainWidget.getItemValues().splice(thisIndex + 1, 0, itemValue);
-
-        const itemColor = mainWidget.getItemColors()[thisIndex];
-        mainWidget.getItemColors().splice(thisIndex, 1);
-        mainWidget.getItemColors().splice(thisIndex + 1, 0, itemColor);
-
-        const member = this.getItems().getMembers()[thisIndex];
-        const member2 = this.getItems().getMembers()[thisIndex + 1];
-
-        member.setIndex(thisIndex + 1);
-        member2.setIndex(thisIndex);
-
-        this.getItems().getMembers().splice(thisIndex, 1);
-        this.getItems()
-            .getMembers()
-            .splice(thisIndex + 1, 0, member);
+        const members = this.getItems().getMembers();
+        members[thisIndex].setIndex(newIndex);
+        members[newIndex].setIndex(thisIndex);
+        moveEntry(members, thisIndex, newIndex);
 
         this.getItems()._forceUpdate();
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(mainWidget.getWidgetKey());
     };
 
     updateWidgetRemoveItem = (event: React.SyntheticEvent | null | undefined) => {
@@ -376,7 +278,10 @@ export class SidebarDiscreteStateItem {
             event.preventDefault();
         }
         const mainWidget = this.getMainWidget();
-        if (mainWidget.getItemNames().length <= 2 && mainWidget.getWidgetKey().includes("LED")) {
+        // a two-state widget and an LED do not work with fewer than two items, the others need one
+        const variableItems = (mainWidget.getSidebar() as any).variableItems;
+        const minNumItems = variableItems === true && !mainWidget.getWidgetKey().includes("LED") ? 1 : 2;
+        if (mainWidget.getItemNames().length <= minNumItems) {
             return;
         }
 
@@ -396,13 +301,7 @@ export class SidebarDiscreteStateItem {
 
         this.getItems()._forceUpdate();
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(mainWidget.getWidgetKey());
     };
 
     // --------------------------- getters -----------------------------
@@ -410,6 +309,10 @@ export class SidebarDiscreteStateItem {
     getElement = () => {
         const mainWidget = this.getMainWidget();
         return <this._Element key={`${mainWidget.getItemNames()[this.getIndex()]}-${this.getIndex()}`}></this._Element>;
+    };
+
+    getMainWidget = () => {
+        return this.getItems().getMainWidget() as DiscreteStateWidget;
     };
 
     getIndex = () => {
@@ -427,6 +330,7 @@ export class SidebarDiscreteStateItem {
     getFormStyle = () => {
         return this.getItems().getFormStyle();
     };
+
     getInputStyle = () => {
         return this.getItems().getInputStyle();
     };

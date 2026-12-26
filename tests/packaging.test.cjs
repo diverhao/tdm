@@ -1,31 +1,26 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { matchesGlob } = require("node:path");
-const { archFromString } = require("electron-builder");
-const beforePack = require("../scripts/filter-host-addons.cjs");
+const { readdirSync, readFileSync } = require("node:fs");
+const { isBuiltin } = require("node:module");
+const { join } = require("node:path");
 
-test("cross-builds filter local optional add-ons and restore native settings for the next target", () => {
-    const original = require("../package.json").build.files;
-    const files = { filter: [...original] };
-    const packager = { config: { files: [files] }, platformSpecificBuildOptions: {} };
-    const target = (platform, arch) => beforePack({
-        packager, electronPlatformName: platform, arch: archFromString(arch),
-    });
-    const excluded = path => files.filter.some(pattern => pattern.startsWith("!") && matchesGlob(path, pattern.slice(1)));
-    for (const [platform, arch] of [
-        [process.platform === "linux" ? "win32" : "linux", process.arch],
-        [process.platform, process.arch === "arm64" ? "x64" : "arm64"],
-    ]) {
-        target(platform, arch);
-        assert.equal(packager.platformSpecificBuildOptions.files, undefined);
-        assert.deepEqual(files.filter.slice(0, original.length), original);
-        assert.ok(excluded("node_modules/cpu-features/build/Release/cpufeatures.node"));
-        assert.ok(excluded("node_modules/ssh2/lib/protocol/crypto/build/Release/sshcrypto.node"));
-        assert.ok(excluded("node_modules/utf-8-validate/build/Release/validation.node"));
-        assert.ok(!excluded("node_modules/utf-8-validate/prebuilds/linux-x64/utf-8-validate.node"));
-        assert.ok(!excluded("node_modules/ssh2/lib/protocol/crypto.js"));
-        assert.equal(new Set(files.filter).size, files.filter.length);
+const root = join(__dirname, "..");
+
+// The installed application contains only "dependencies". The renderer is already bundled, so its libraries are
+// "devDependencies". A library that the main process needs must not end up there: it would work from the checkout
+// and fail in the installed application.
+test("every package that the main process loads is a runtime dependency, and there are no others", () => {
+    const loaded = new Set();
+    for (const folder of ["common", "mainProcess"]) {
+        for (const name of readdirSync(join(root, "dist", folder), { recursive: true })) {
+            if (!name.endsWith(".js") || name.startsWith("resources")) continue;
+            const code = readFileSync(join(root, "dist", folder, name), "utf8");
+            for (const [, request] of code.matchAll(/(?:require|import)\("([^".][^"]*)"\)/g)) {
+                if (isBuiltin(request) || request === "electron") continue;
+                loaded.add(request.split("/").slice(0, request.startsWith("@") ? 2 : 1).join("/"));
+            }
+        }
     }
-    target(process.platform, process.arch);
-    assert.deepEqual(files.filter, original);
+    const { dependencies } = require("../package.json");
+    assert.deepEqual([...loaded].sort(), Object.keys(dependencies).sort());
 });

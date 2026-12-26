@@ -1,0 +1,30 @@
+import type { Prompt } from "../helperWidgets/Prompt/Prompt";
+
+/**
+ * The message box that tells that the main process cannot be reached. <br>
+ *
+ * The user may be answering another prompt when the connection is lost, so this message never
+ * replaces or removes a prompt that is not its own.
+ */
+export class LostConnectionMessage {
+    private _element: HTMLElement | null = null;
+
+    show = (prompt: Prompt, message: string) => {
+        if (document.getElementById(prompt.getId()) !== null) {
+            return;
+        }
+        prompt.createElement("dialog-message-box", {
+            messageType: "error",
+            humanReadableMessages: [message],
+            rawMessages: [],
+        });
+        this._element = document.getElementById(prompt.getId());
+    };
+
+    remove = (prompt: Prompt) => {
+        if (this._element !== null && document.getElementById(prompt.getId()) === this._element) {
+            prompt.removeElement();
+        }
+        this._element = null;
+    };
+}

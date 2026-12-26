@@ -1,463 +1,158 @@
-import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
 import { defaultFontSize } from "../../../common/GlobalVariables";
-import { calcTickPositions, calcTicks, refineTicks } from "../../global/PlotHelpers";
+import { calcTickLabels, calcTickPositions, calcTicks, type type_TickLabel } from "../../global/PlotHelpers";
 
-export const Scale = ({ min, max, numIntervals, position, show, length, scale, color, compact, showTicks, showLabels, showAxis }:
-    {
-        min: number,
-        max: number,
-        numIntervals: number,
-        position: "left" | "top" | "right" | "bottom",
-        show: boolean,
-        length: number,
-        scale: "Linear" | "Log10",
-        color: string,
-        compact: boolean,
-        showTicks: boolean,
-        showLabels: boolean,
-        showAxis: boolean,
-    }) => {
-    if (show === false) {
-        return null;
-    }
+type type_Scale_props = {
+    position: "left" | "top" | "right" | "bottom",
+    show: boolean,
+    min: number,
+    max: number,
+    numIntervals: number,
+    length: number,
+    scale: "Linear" | "Log10",
+    color: string,
+    // the font size of the widget, the labels inherit it
+    fontSize: number,
+    // the space for the labels in pixel, for a widget that does not give them more space for a larger font
+    labelSpace?: number,
+    // the space in pixel beyond each end of the scale that the labels may use
+    labelOverhang?: number,
+    compact: boolean,
+    // on a Log10 scale: also show other round numbers if there are less than two powers of 10
+    fillDecade?: boolean,
+    showTicks: boolean,
+    showLabels: boolean,
+    showAxis: boolean,
+};
 
-    if (position === "left") {
-        return (
-            <ScaleLeft
-                min={min}
-                max={max}
-                numIntervals={numIntervals}
-                length={length}
-                scale={scale}
-                color={color}
-                compact={compact}
-                showTicks={showTicks}
-                showLabels={showLabels}
-                showAxis={showAxis}
-            ></ScaleLeft>
-        )
-    } else if (position === "right") {
-        return (
-            <ScaleRight
-                min={min}
-                max={max}
-                numIntervals={numIntervals}
-                length={length}
-                scale={scale}
-                color={color}
-                compact={compact}
-                showTicks={showTicks}
-                showLabels={showLabels}
-                showAxis={showAxis}
-            ></ScaleRight>
-        )
-    } else if (position === "top") {
-        return (
-            <ScaleTop
-                min={min}
-                max={max}
-                numIntervals={numIntervals}
-                length={length}
-                scale={scale}
-                color={color}
-                compact={compact}
-                showTicks={showTicks}
-                showLabels={showLabels}
-                showAxis={showAxis}
-            ></ScaleTop>
-        )
-    } else if (position === "bottom") {
-        return (
-            <ScaleBottom
-                min={min}
-                max={max}
-                numIntervals={numIntervals}
-                length={length}
-                scale={scale}
-                color={color}
-                compact={compact}
-                showTicks={showTicks}
-                showLabels={showLabels}
-                showAxis={showAxis}
-            ></ScaleBottom>
-        )
-    } else {
-        return null;
-    }
+const axisWidth = 2;
+const tickSize = 10;
+
+const calcLabelSpace = (fontSize: number) => fontSize + 10;
+
+/** The space for the labels in a widget that reserves a fixed space for its scales. */
+export const fixedLabelSpace = calcLabelSpace(defaultFontSize);
+
+/** The space for a scale with axis, ticks and labels in such a widget. */
+export const getScaleWidthHeight = () => {
+    return axisWidth + tickSize + fixedLabelSpace;
 }
 
-export const ScaleLeft = ({ min, max, numIntervals, length, scale, color, compact, showTicks, showLabels, showAxis }:
-    {
-        min: number,
-        max: number,
-        numIntervals: number,
-        length: number,
-        scale: "Linear" | "Log10",
-        color: string,
-        compact: boolean,
-        showTicks: boolean,
-        showLabels: boolean,
-        showAxis: boolean,
+/**
+ * Ticks and labels along one side of a widget.
+ *
+ * It depends only on the settings and limits, which are all plain values, so it is memorized: a new PV
+ * value does not calculate and render it again.
+ */
+export const Scale = React.memo(function Scale(props: type_Scale_props) {
+    if (props.show === false || !["left", "right", "top", "bottom"].includes(props.position)) {
+        return null;
     }
-) => {
+    return <ScaleSide {...props}></ScaleSide>;
+});
 
-    const elementRef = React.useRef<HTMLDivElement>(null);
+const ScaleSide = ({ position, min, max, numIntervals, length, scale, color, fontSize, labelSpace, labelOverhang, compact, fillDecade, showTicks, showLabels, showAxis }: type_Scale_props) => {
+    const isVertical = position === "left" || position === "right";
 
-    const fontSize = defaultFontSize;
-    const tickValues = calcTicks(min, max, numIntervals + 1, { scale: scale });
-    const tickPositions = calcTickPositions(tickValues, min, max, length, { scale: scale }, "vertical");
-    const refinedTicks = refineTicks(tickValues, fontSize * 0.5, length, "vertical");
+    const tickValues = calcTicks(min, max, numIntervals + 1, { scale: scale, fillDecade: fillDecade });
+    const tickPositions = calcTickPositions(tickValues, min, max, length, { scale: scale }, isVertical ? "vertical" : "horizontal");
+    const tickLabels = calcTickLabels(tickValues, min, max, scale, length, fontSize, labelOverhang);
+
+    const labels = (
+        <Labels
+            key="labels"
+            isVertical={isVertical}
+            length={length}
+            tickLabels={tickLabels}
+            space={labelSpace ?? calcLabelSpace(fontSize)}
+            compact={compact}
+            color={color}
+            showLabels={showLabels}
+        >
+        </Labels>
+    );
+    const ticks = (
+        <Ticks
+            key="ticks"
+            isVertical={isVertical}
+            tickPositions={tickPositions}
+            color={color}
+            showTicks={showTicks}
+        >
+        </Ticks>
+    );
+    const axis = <Axis key="axis" isVertical={isVertical} color={color} length={length} showAxis={showAxis}></Axis>;
 
     return (
         <div
-            ref={elementRef}
             style={{
-                height: "100%",
+                [isVertical ? "height" : "width"]: "100%",
                 position: "relative",
                 display: "inline-flex",
-                flexDirection: "row",
+                flexDirection: isVertical ? "row" : "column",
                 justifyContent: "flex-end",
                 alignItems: "center",
             }}
         >
-
-            {/* labels */}
-            <Labels
-                tickPositions={tickPositions}
-                refinedTicks={refinedTicks}
-                fontSize={fontSize}
-                compact={compact}
-                color={color}
-                showLabels={showLabels}
-            >
-            </Labels>
-
-            {/* ticks */}
-            <Ticks
-                tickPositions={tickPositions}
-                color={color}
-                showTicks={showTicks}
-            >
-            </Ticks>
-
-            {/* base axis */}
-            <Axis color={color} length={length} showAxis={showAxis}></Axis>
+            {/* the axis is next to the widget, the labels are outside */}
+            {position === "left" || position === "top" ? [labels, ticks, axis] : [axis, ticks, labels]}
         </div>
     );
 };
 
-export const ScaleRight = ({ min, max, numIntervals, length, scale, color, compact, showTicks, showLabels, showAxis }:
-    {
-        min: number,
-        max: number,
-        numIntervals: number,
-        length: number,
-        scale: "Linear" | "Log10",
-        color: string,
-        compact: boolean,
-        showTicks: boolean,
-        showLabels: boolean,
-        showAxis: boolean,
-    }
-) => {
-
-    const elementRef = React.useRef<HTMLDivElement>(null);
-
-    const fontSize = defaultFontSize;
-    const tickValues = calcTicks(min, max, numIntervals + 1, { scale: scale });
-    const tickPositions = calcTickPositions(tickValues, min, max, length, { scale: scale }, "vertical");
-    const refinedTicks = refineTicks(tickValues, fontSize * 0.5, length, "vertical");
-
-    return (
-        <div
-            ref={elementRef}
-            style={{
-                height: "100%",
-                position: "relative",
-                display: "inline-flex",
-                flexDirection: "row",
-                justifyContent: "flex-end",
-                alignItems: "center",
-            }}
-        >
-            {/* base axis */}
-            <Axis color={color} length={length} showAxis={showAxis}></Axis>
-
-            {/* ticks */}
-            <Ticks
-                tickPositions={tickPositions}
-                color={color}
-                showTicks={showTicks}
-            >
-            </Ticks>
-
-            {/* labels */}
-            <Labels
-                tickPositions={tickPositions}
-                refinedTicks={refinedTicks}
-                fontSize={fontSize}
-                compact={compact}
-                color={color}
-                showLabels={showLabels}
-            >
-            </Labels>
-        </div>
-    );
-};
-
-export const ScaleTop = ({ min, max, numIntervals, length, scale, color, compact, showTicks, showLabels, showAxis }:
-    {
-        min: number,
-        max: number,
-        numIntervals: number,
-        length: number,
-        scale: "Linear" | "Log10",
-        color: string,
-        compact: boolean,
-        showTicks: boolean,
-        showLabels: boolean,
-        showAxis: boolean,
-    }
-) => {
-
-    const elementRef = React.useRef<HTMLDivElement>(null);
-
-    const fontSize = defaultFontSize;
-    const tickValues = calcTicks(min, max, numIntervals + 1, { scale: scale });
-    const tickPositions = calcTickPositions(tickValues, min, max, length, { scale: scale }, "horizontal");
-    const refinedTicks = refineTicks(tickValues, fontSize * 0.5, length, "horizontal");
-
-    return (
-        <div
-            ref={elementRef}
-            style={{
-                width: "100%",
-                position: "relative",
-                display: "inline-flex",
-                flexDirection: "column",
-                justifyContent: "flex-end",
-                alignItems: "center",
-            }}
-        >
-
-            {/* labels */}
-            <LabelsTopBottom
-                tickPositions={tickPositions}
-                refinedTicks={refinedTicks}
-                fontSize={fontSize}
-                compact={compact}
-                color={color}
-                showLabels={showLabels}
-            >
-            </LabelsTopBottom>
-
-            {/* ticks */}
-            <TicksTopBottom
-                tickPositions={tickPositions}
-                color={color}
-                showTicks={showTicks}
-            >
-            </TicksTopBottom>
-
-            {/* base axis */}
-            <AxisTopBottom color={color} length={length} showAxis={showAxis}></AxisTopBottom>
-        </div>
-    );
-};
-
-export const ScaleBottom = ({ min, max, numIntervals, length, scale, color, compact, showTicks, showLabels, showAxis }:
-    {
-        min: number,
-        max: number,
-        numIntervals: number,
-        length: number,
-        scale: "Linear" | "Log10",
-        color: string,
-        compact: boolean,
-        showTicks: boolean,
-        showLabels: boolean,
-        showAxis: boolean,
-    }
-) => {
-
-    const elementRef = React.useRef<HTMLDivElement>(null);
-
-    const fontSize = defaultFontSize;
-    const tickValues = calcTicks(min, max, numIntervals + 1, { scale: scale });
-    const tickPositions = calcTickPositions(tickValues, min, max, length, { scale: scale }, "horizontal");
-    const refinedTicks = refineTicks(tickValues, fontSize * 0.5, length, "horizontal");
-
-    return (
-        <div
-            ref={elementRef}
-            style={{
-                width: "100%",
-                position: "relative",
-                display: "inline-flex",
-                flexDirection: "column",
-                justifyContent: "flex-end",
-                alignItems: "center",
-            }}
-        >
-
-            {/* base axis */}
-            <AxisTopBottom color={color} length={length} showAxis={showAxis}></AxisTopBottom>
-
-            {/* ticks */}
-            <TicksTopBottom
-                tickPositions={tickPositions}
-                color={color}
-                showTicks={showTicks}
-            >
-            </TicksTopBottom>
-
-            {/* labels */}
-            <LabelsTopBottom
-                tickPositions={tickPositions}
-                refinedTicks={refinedTicks}
-                fontSize={fontSize}
-                compact={compact}
-                color={color}
-                showLabels={showLabels}
-            >
-            </LabelsTopBottom>
-        </div>
-    );
-};
-
-
-const Axis = ({ color, length, showAxis }: { color: string; length: number; showAxis: boolean }) => {
-
+const Axis = ({ isVertical, color, length, showAxis }: { isVertical: boolean; color: string; length: number; showAxis: boolean }) => {
     if (showAxis === false) {
         return null;
     }
 
     return (
         <svg
-            width={`2px`}
-            height="100%"
+            width={isVertical ? `${axisWidth}px` : "100%"}
+            height={isVertical ? "100%" : `${axisWidth}px`}
             style={{
                 overflow: "visible",
             }}
         >
             <path
-                d={`M 1 0 L 1 ${length}`}
-                strokeWidth="2"
+                d={isVertical ? `M 1 0 L 1 ${length}` : `M 0 1 L ${length} 1`}
+                strokeWidth={axisWidth}
                 stroke={color}
                 fill="none"
             >
             </path>
         </svg>
-    )
-}
+    );
+};
 
-const AxisTopBottom = ({ color, length, showAxis }: { color: string; length: number; showAxis: boolean }) => {
-
-    if (showAxis === false) {
-        return null;
-    }
-
-    return (
-        <svg
-            height={`2px`}
-            width="100%"
-            style={{
-                overflow: "visible",
-            }}
-        >
-            <path
-                d={`M 0 1 L ${length} 1`}
-                strokeWidth="2"
-                stroke={color}
-                fill="none"
-            >
-            </path>
-        </svg>
-    )
-}
-
-const Ticks = ({ tickPositions, color, showTicks }: { tickPositions: number[]; color: string; showTicks: boolean }) => {
-
+const Ticks = ({ isVertical, tickPositions, color, showTicks }: { isVertical: boolean; tickPositions: number[]; color: string; showTicks: boolean }) => {
     if (showTicks === false) {
         return null;
     }
 
     return (
         <svg
-            width={`10px`}
-            height="100%"
+            width={isVertical ? `${tickSize}px` : "100%"}
+            height={isVertical ? "100%" : `${tickSize}px`}
             style={{
                 overflow: "visible",
             }}
         >
             {tickPositions.map((position: number, index: number) => {
                 return (
-                    <Tick
+                    <path
                         key={index}
-                        position={position}
-                        color={color}
-                    ></Tick>
-                )
+                        d={isVertical ? `M 0 ${position} L ${tickSize} ${position}` : `M ${position} 0 L ${position} ${tickSize}`}
+                        strokeWidth="2"
+                        stroke={color}
+                        fill="none"
+                    ></path>
+                );
             })}
         </svg>
+    );
+};
 
-    )
-}
-
-const TicksTopBottom = ({ tickPositions, color, showTicks }: { tickPositions: number[]; color: string; showTicks: boolean }) => {
-
-    if (showTicks === false) {
-        return null;
-    }
-
-    return (
-        <svg
-            height={`10px`}
-            width="100%"
-            style={{
-                overflow: "visible",
-            }}
-        >
-            {tickPositions.map((position: number, index: number) => {
-                return (
-                    <TickTopBottom
-                        key={index}
-                        position={position}
-                        color={color}
-                    ></TickTopBottom>
-                )
-            })}
-        </svg>
-
-    )
-}
-
-const Tick = ({ position, color }: { position: number; color: string }) => {
-    const scaleTickSize = 10;
-    return (
-        <path
-            d={`M 0 ${position} L ${scaleTickSize} ${position}`}
-            strokeWidth="2"
-            stroke={color}
-            fill="none"
-        ></path>
-    )
-}
-
-const TickTopBottom = ({ position, color }: { position: number; color: string }) => {
-    const scaleTickSize = 10;
-    return (
-        <path
-            d={`M ${position} 0 L ${position} ${scaleTickSize} `}
-            strokeWidth="2"
-            stroke={color}
-            fill="none"
-        ></path>
-    )
-}
-
-const Labels = ({ tickPositions, refinedTicks, fontSize, compact, color, showLabels }: { tickPositions: number[]; refinedTicks: string[]; fontSize: number; compact: boolean; color: string; showLabels: boolean }) => {
+const Labels = ({ isVertical, length, tickLabels, space, compact, color, showLabels }: { isVertical: boolean; length: number; tickLabels: type_TickLabel[]; space: number; compact: boolean; color: string; showLabels: boolean }) => {
     if (showLabels === false) {
         return null;
     }
@@ -465,83 +160,40 @@ const Labels = ({ tickPositions, refinedTicks, fontSize, compact, color, showLab
     return (
         <div
             style={{
-                width: fontSize + 10,
-                height: "100%",
+                width: isVertical ? space : "100%",
+                height: isVertical ? "100%" : space,
                 position: "relative",
             }}
         >
-            {tickPositions.map((position: number, index: number) => {
-                const text = refinedTicks[index];
-                const numTicks = tickPositions.length;
+            {tickLabels.map(({ text, position, align }, index) => {
+                if (compact && index !== 0 && index !== tickLabels.length - 1) {
+                    return null;
+                }
                 return (
                     <Label
                         key={index}
-                        position={position}
-                        text={text}
-                        index={index}
-                        numTicks={numTicks}
-                        compact={compact}
+                        isVertical={isVertical}
+                        // a vertical scale starts at the bottom
+                        position={isVertical ? length - position : position}
+                        justifyContent={align}
                         color={color}
-                    ></Label>
-                )
+                    >
+                        {text}
+                    </Label>
+                );
             })}
         </div>
+    );
+};
 
-    )
-}
-
-const LabelsTopBottom = ({ tickPositions, refinedTicks, fontSize, compact, color, showLabels }: { tickPositions: number[]; refinedTicks: string[]; fontSize: number; compact: boolean; color: string; showLabels: boolean }) => {
-
-    if (showLabels === false) {
-        return null;
-    }
-
-    return (
-        <div
-            style={{
-                height: fontSize + 10,
-                width: "100%",
-                position: "relative",
-            }}
-        >
-            {tickPositions.map((position: number, index: number) => {
-                const text = refinedTicks[index];
-                const numTicks = tickPositions.length;
-                return (
-                    <LabelTopBottom
-                        key={index}
-                        position={position}
-                        text={text}
-                        index={index}
-                        numTicks={numTicks}
-                        compact={compact}
-                        color={color}
-                    ></LabelTopBottom>
-                )
-            })}
-        </div>
-
-    )
-}
-
-const Label = ({ position, text, index, numTicks, compact, color }: { position: number; text: string; index: number; numTicks: number; compact: boolean; color: string }) => {
-
-    if (compact) {
-        if (!(index === 0 || index === numTicks - 1)) {
-            return null;
-        }
-    }
-
-    // the first and last label are within the tick area
-    const justifyContent = index === 0 ? "flex-start" : index === numTicks - 1 ? "flex-end" : "center";
-
+const Label = ({ isVertical, position, justifyContent, color, children }: { isVertical: boolean; position: number; justifyContent: "flex-start" | "flex-end" | "center"; color: string; children: string }) => {
     return (
         <div
             style={{
                 position: "absolute",
-                transform: "rotate(270deg)",
-                top: position,
-                left: 2,
+                transform: isVertical ? "rotate(270deg)" : undefined,
+                top: isVertical ? position : 2,
+                left: isVertical ? 2 : position,
                 width: 0,
                 height: 0,
                 display: "inline-flex",
@@ -550,44 +202,7 @@ const Label = ({ position, text, index, numTicks, compact, color }: { position: 
                 color: color,
             }}
         >
-            {text}
+            {children}
         </div>
-
-    )
-}
-
-const LabelTopBottom = ({ position, text, index, numTicks, compact, color }: { position: number; text: string; index: number; numTicks: number; compact: boolean; color: string }) => {
-
-    if (compact) {
-        if (!(index === 0 || index === numTicks - 1)) {
-            return null;
-        }
-    }
-
-    // the first and last label are within the tick area
-    const justifyContent = index === 0 ? "flex-start" : index === numTicks - 1 ? "flex-end" : "center";
-
-    return (
-        <div
-            style={{
-                position: "absolute",
-                // transform: "rotate(270deg)",
-                left: position,
-                top: 2,
-                width: 0,
-                height: 0,
-                display: "inline-flex",
-                alignItems: "flex-start",
-                justifyContent: justifyContent,
-                color: color,
-            }}
-        >
-            {text}
-        </div>
-
-    )
-}
-
-export const getScaleWidthHeight = () => {
-    return 2 + 10 + defaultFontSize + 10;
-}
+    );
+};

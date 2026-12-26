@@ -16,16 +16,16 @@ export class Macros {
 
     /**
      * Create Macros object from a string like "SYS = RNG, SUBSYS = VAC"
+     * 
+     * The value starts after the first "=" and may contain more of them.
      */
     static fromStr = (str: string): Macros => {
         const macroStrs = str.split(",");
         let macrosArr: type_macros_tdl = [];
         for (const macroStr of macroStrs) {
-            const macroRaw = macroStr.split("=");
-            const nameRaw = macroRaw[0];
-            const valueRaw = macroRaw[1];
-            if (typeof nameRaw === "string" && typeof valueRaw === "string" && nameRaw.length > 0) {
-                macrosArr.push([nameRaw.trim(), valueRaw.trim()]);
+            const equalsIndex = macroStr.indexOf("=");
+            if (equalsIndex > 0) {
+                macrosArr.push([macroStr.slice(0, equalsIndex).trim(), macroStr.slice(equalsIndex + 1).trim()]);
             }
         }
         return new Macros(macrosArr);
@@ -39,126 +39,64 @@ export class Macros {
         return new Macros(totalArr);
     }
 
-    add = (name: string, value: string) => {
-        this.getArr().push([name, value]);
-    }
-
-    insert = (name: string, value: string, index: number) => {
-        this.getArr().splice(index, 0, [name, value]);
-    }
-
-    removeByIndex = (index: number) => {
-        this.getArr().splice(index, 1);
-    }
-
-    removeByName = (name: string) => {
-        let index = -1;
-        for (const macro of this.getArr()) {
-            index = index + 1;
-            const key = macro[0];
-            if (name === key) {
-                this.getArr().splice(index, 1);
-                return;
-            }
-        }
-    }
-
-    replace = (index: number, name: string, value: string) => {
-        let macroArr = this.getArr()[index];
-        if (macroArr !== undefined) {
-            macroArr[0] = name;
-            macroArr[1] = value;
-        }
-    }
-
-
     /**
      * Apply this Macros to the input string, replacing all the macros recursively
      * 
      * The macro in the front has higher priority
      */
-    apply = (input: string) => {
+    apply = (input: string): string => {
+        if (!input.includes("$")) {
+            return input;
+        }
+        // a macro value may contain other macros, so repeat until nothing changes
         const MAX_COUNT = 10;
+        // stops the exponential growth of "A = ${A}${A}"
+        const maxLength = input.length + 65536;
 
-        // limit the recursive less than 6 times
-        // limit the result length < 128 characters
+        let result = input;
         for (let count = 0; count < MAX_COUNT; count++) {
-            const before = input;
-            for (const macro of this.getArr()) {
-                const name = macro[0];
-                const value = macro[1];
-                input = input.replaceAll("${" + name + "}", value).replaceAll("$(" + name + ")", value);
+            const before = result;
+            for (const [name, value] of this.getArr()) {
+                // a function, because "$$" and "$&" have a special meaning in a replacement string
+                result = result.replaceAll("${" + name + "}", () => value).replaceAll("$(" + name + ")", () => value);
+                if (result.length > maxLength) {
+                    return result;
+                }
             }
             // converge
-            if (input === before) {
-                break;
-            }
-            // prevent exponential increase of string length if "A = ${A}${A}"
-            if (input.length > 128) {
+            if (result === before) {
                 break;
             }
         }
-        return input;
+        return result;
     }
 
-
     /**
-     * Format the macros as a table for logging and display.
-     * 
+     * Fill in the macros inside the values, as it is needed before these macros are passed on to another display.
+     *
+     * A value may use the other macros of this object, which come first, and the outer ones. A macro never uses
+     * itself: "S = $(S)1" adds a character to the outer S.
      */
-    toString = (): string => {
-        const formatCell = (value: string): string => {
-            return value.replaceAll("\r", "\\r").replaceAll("\n", "\\n").replaceAll("\t", "\\t");
-        };
-
-        const rows = this.getArr().map(([name, value]) => [formatCell(name), formatCell(value)] as const);
-        const nameWidth = Math.max("Name".length, ...rows.map(([name]) => name.length));
-        const valueWidth = Math.max("Value".length, ...rows.map(([, value]) => value.length));
-        const border = `+-${"-".repeat(nameWidth)}-+-${"-".repeat(valueWidth)}-+`;
-        const formatRow = (name: string, value: string): string => {
-            return `| ${name.padEnd(nameWidth)} | ${value.padEnd(valueWidth)} |`;
-        };
-
-        return [
-            border,
-            formatRow("Name", "Value"),
-            border,
-            ...rows.map(([name, value]) => formatRow(name, value)),
-            border,
-        ].join("\n");
+    expandValues = (outerMacros: Macros): Macros => {
+        const arr = this.getArr();
+        return new Macros(arr.map(([name, value], index) => {
+            const otherMacros = new Macros(arr.filter((_, ii) => ii !== index));
+            return [name, Macros.fromMacros(otherMacros, outerMacros).apply(value)];
+        }));
     }
 
     /**
      * Get the string format of the macro, like "SYS = RNG, SUBSYS = DIAG"
      */
     getStr = () => {
-        let str = "";
-        for (const [name, value] of this.getArr()) {
-            str = str + `, ${name} = ${value}`;
-        }
-        if (str.length > 0) {
-            str = str.slice(1);
-        }
-        return str;
+        return this.getArr().map(([name, value]) => `${name} = ${value}`).join(", ");
     }
 
     isEmpty = () => {
         return this.getArr().length === 0;
     }
 
-    getValue = (name: string): string | undefined => {
-        for (let macro of this.getArr()) {
-            let key = macro[0];
-            if (name === key) {
-                return macro[1];
-            }
-        }
-        return undefined;
-    }
-
-
     getArr = (): type_macros_tdl => {
         return this.arr;
     }
-
 }

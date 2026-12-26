@@ -1,75 +1,67 @@
-import { BrowserWindow, Menu, MenuItem, app } from "electron";
+import { BrowserWindow, Menu, MenuItem, app, dialog } from "electron";
 import * as path from "path";
 import * as url from "url";
+import { WebSocket } from "ws";
 import { IpcDispWinToMainProc } from "../../../common/types/IpcEventArgType";
-import { DisplayWindowAgent } from "../../windows/DisplayWindow/DisplayWindowAgent";
+import { DisplayWindowAgent } from "./DisplayWindowAgent";
 import { Log } from "../../../common/Log";
 import { type_tdl } from "../../../common/GlobalVariables";
+import { hideOraclePassword } from "../../profile/hideOraclePassword";
+import { withTimeLimit } from "../../global/withTimeLimit";
+import { getWebPreferences, getWindowIcon } from "../windowOptions";
+import { createWebPageWindow } from "./createWebPageWindow";
 
 /**
- * when we create a display window
- * 
- * mostly starts from 
- * 
+ *  - open: normal state
+ *  - asking: the user is being asked whether to save the changes, the window must stay
+ *  - closing: the question is answered, or there is nothing to ask, the window may go
  */
+type type_closeState = "open" | "asking" | "closing";
+
+type type_renderedTdl = { windowName: string, tdlFileName: string };
+
+/** A page that does not run any code for this long [ms] is hanging. */
+const pageResponseTimeout = 5 * 1000;
 
 /**
- * 
- * when we close the display window:
+ * Creates, shows and closes the window of one display.
  *
- *  [User clicks window close button]
+ * How a display window is closed:
+ *
+ *  [close button, Cmd+W, "close-window" event, MainProcess.quit()]
  *                 |
  *                 v
- *       [BrowserWindow emits "close"]
- *                 |
+ *  [BrowserWindow emits "close"] -- nothing can be lost: hidden window, crashed page,
+ *                 |                 no display rendered yet, state "closing" --> [window closes]
  *                 v
- * [Main process sends "window-will-be-closed" to renderer]
- *                 |
- *                 v
- *  [Renderer checks: any side effects needed (save data)?]
- *           /                          \
- *         No                            Yes
- *         |                              |
- *         v                              v
- * [Send "window-will-be-closed-   [Show save prompt immediately:
- *  user-select" with                 Save / Don't Save / Cancel]
- *  select="don't save"]                      |
- *         |                                  |
- *         v                                  v
- *  [Main closes window]        +--------------------------------------+
- *                              | Save: send "window-will-be-closed-   |
- *                              | user-select" with                    |
- *                              | select="save" + fileName +           |
- *                              | fileContent + dataType               |
- *                              +--------------------------------------+
- *                              | Don't Save: send same event with     |
- *                              | select="don't save"                  |
- *                              +--------------------------------------+
- *                              | Cancel: send same event with         |
- *                              | select="cancel"                      |
- *                              +--------------------------------------+
+ *  [state "asking", further "close" events are ignored]
+ *        |                                    |
+ *        | the page is alive                  | the page hangs or has lost its connection
+ *        v                                    v
+ *  [send "window-will-be-closed"]       [native message box, only if there may be changes]
+ *        |                                    |
+ *        v                                    |
+ *  [the page shows Save / Don't Save /        |
+ *   Cancel, only if there are changes]        |
+ *        |                                    |
+ *        v                                    v
+ *  [Save: state "closing" if the file is saved, "open" if not]
+ *  [Don't Save, or no question: state "closing"]
+ *  [Cancel: state "open"]
  */
 export class DisplayWindowLifeCycleManager {
 
-    private _displayWindowAgent: DisplayWindowAgent;
+    private readonly _displayWindowAgent: DisplayWindowAgent;
     private _browserWindow: BrowserWindow | undefined;
     private _hiddenWindow = false;
-    private _readyToClose = false;
-    private _lastHeartBeat = 0;
 
-    private checkHeartBeatInterval = setInterval(() => {
-        if (this.getLastHeartBeat() === 0) {
-            return;
-        }
-
-        // manage the WebSocket connection on client side
-        if (Date.now() - this.getLastHeartBeat() > 30 * 1000) {
-            // destroy
-            // Log.error("Lost heart beat from client, destroy local resource");
-            // this.getDisplayWindowAgent().handleWindowClosed();
-        }
-    }, 1000)
-
+    private _closeState: type_closeState = "open";
+    // the connection of the page that is asking the user, undefined if the page is not asking
+    private _askedClient: WebSocket | undefined = undefined;
+    private _isNativeQuestionOpen = false;
+    // Electron noticed that the page does not react to the user
+    private _unresponsive = false;
+    private _closed = false;
 
     /**
      * One-shot resolver for the promise that blocks window startup until the
@@ -79,23 +71,35 @@ export class DisplayWindowLifeCycleManager {
 
     websocketIpcConnectedPromise: Promise<unknown> | undefined = undefined;
 
+    // createBrowserWindow() sends the first TDL, as soon as the page is loaded and connected
+    private _isPageLoading = false;
 
     /**
-     * One-shot resolver for the promise that waits until the renderer finishes
-     * the first render of a newly loaded TDL and reports its resolved metadata.
+     * Number of the latest TDL sent to the page. The page returns it when the TDL is rendered.
      */
-    newTdlRenderedPromise: Promise<{ windowName: string, tdlFileName: string }> | undefined = undefined;
-    private _newTdlRenderedResolve: ((data: { windowName: string, tdlFileName: string }) => void) | undefined = undefined;
+    private _tdlUpdateId = 0;
+    // settles the update that is being rendered, with undefined if it never will be
+    private _newTdlRenderedResolve: ((data: type_renderedTdl | undefined) => void) | undefined = undefined;
+    private _hasRenderedTdl = false;
+
+    /**
+     * Settles when the display is on the screen for the first time, or when the window was closed before that.
+     */
+    readonly shownPromise: Promise<void>;
+    private _shownResolve: () => void = () => { };
 
     constructor(displayWindowAgent: DisplayWindowAgent) {
         this._displayWindowAgent = displayWindowAgent;
+        this.shownPromise = new Promise((resolve) => {
+            this._shownResolve = resolve;
+        });
     }
 
-    // ---------------------- window creation and initialization --------------
+    // --------------------- window creation ---------------------
 
     createBrowserWindow = async (options: any = {}, webRootRequest: boolean = false) => {
         const displayWindowAgent = this.getDisplayWindowAgent();
-        // the Promises must created as early as possible to prevent race condition
+        // the Promise must be created as early as possible to prevent a race condition
         // ideally the workflow is
         //  (1) electron API create BrowserWindow
         //  (2) wait for the URL to be loaded
@@ -103,20 +107,21 @@ export class DisplayWindowLifeCycleManager {
         //  (4) send basic info to display window (non-blocking)
         //  (5) send TDL to display window
         //  (6) wait for the new TDL rendered
-        // However, the step (3) may occur earlier than step 2, if we put the creation of Promise
-        // in between (2) and (3), then at step (3), there is a chance that the newly created Promise
-        // will never be resolved, because the websocket is already connected.
-        this.websocketIpcConnectedPromise = new Promise((resolve, reject) => {
+        // However, step (3) may occur earlier than step (2). If the Promise was created between them, it
+        // might never be resolved, because the websocket is already connected.
+        this.websocketIpcConnectedPromise = new Promise((resolve) => {
             this.setWebsocketIpcConnectedResolve(resolve);
         });
+        this._isPageLoading = true;
 
         const mainProcessMode = displayWindowAgent.getWindowAgentsManager().getMainProcess().getMainProcessMode();
         if (mainProcessMode === "desktop") {
             await this.createBrowserWindowInDesktopMode(options);
         } else if (mainProcessMode === "web") {
-            if (webRootRequest == true) {
-                // see WebServer.ts for details
-            } else {
+            // the page may never connect
+            displayWindowAgent.getWindowAgentsManager().getMainProcess().getIpcManager().handleDisplayCreated(displayWindowAgent.getId());
+            // the page that asks for the web root shows this display itself, see WebServer.ts
+            if (!webRootRequest) {
                 this.createBrowserWindowInWebMode(options);
             }
         } else {
@@ -127,137 +132,19 @@ export class DisplayWindowLifeCycleManager {
         // wait for IPC websocket connected, then send the basic info and tdl
         await this.websocketIpcConnectedPromise;
         this.setWebsocketIpcConnectedResolve(undefined);
+        this._isPageLoading = false;
+        if (this._closed) {
+            return;
+        }
 
         this.sendBasicDisplayWindowInfo();
 
         await this.updateTdl();
-
     };
-
-    updateTdl = async () => {
-        this.sendNewTdl();
-        // wait for new-tdl-rendered, it means the GUI is done
-        this.newTdlRenderedPromise = new Promise<{ windowName: string, tdlFileName: string }>((resolve, reject) => {
-            this.setNewTdlRenderedResolve(resolve);
-        });
-        const result = await this.newTdlRenderedPromise;
-        this.setNewTdlRenderedResolve(undefined);
-
-        if (result) {
-            const { windowName, tdlFileName } = result;
-            this.setupWindowAfterTdlRendered(windowName, tdlFileName);
-        } else {
-            Log.error(`Display window ${this.getDisplayWindowAgent().getId()} did not receive new TDL rendered metadata.`);
-        }
-    }
-
-    private setupWindowAfterTdlRendered = async (windowName: string, tdlFileName: string) => {
-
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const windowAgentsManager = displayWindowAgent.getWindowAgentsManager();
-        const mainProcess = this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess();
-
-        // ignore the preloaded display window's new TDL, and ignore the iframe embedded display
-        if (displayWindowAgent !== windowAgentsManager.preloadedDisplayWindowAgent
-            && displayWindowAgent !== windowAgentsManager.previewDisplayWindowAgent
-            && displayWindowAgent.getBrowserWindow() !== undefined) {
-            displayWindowAgent.show();
-            // displayWindowAgent.setTdlFileName(tdlFileName);
-            displayWindowAgent.setWindowName(windowName);
-
-            // regular display window: start to take thumnail now, 1 s later, 3 s later, and every 5 s
-            // if not an embedded window, take a thumbnail
-            // take thumbnail only for regular window, not for embedded window
-            // pre-loaded display does not take thumbnail
-            displayWindowAgent.startThumbnailInterval();
-
-            displayWindowAgent.takeThumbnail(windowName, tdlFileName);
-            setTimeout(() => {
-                displayWindowAgent.takeThumbnail(windowName, tdlFileName);
-            }, 1000);
-            setTimeout(() => {
-                displayWindowAgent.takeThumbnail(windowName, tdlFileName);
-            }, 3000);
-            // send local font names to display window
-            displayWindowAgent.sendFromMainProcess("local-font-names",
-                {
-                    localFontNames: mainProcess.getLocalFontNames()
-                }
-            );
-
-            mainProcess.getWindowAgentsManager().setDockMenu();
-        } else if (displayWindowAgent === windowAgentsManager.previewDisplayWindowAgent) {
-            // the TDL rendering is in the (hidden) preview window
-            // in this case, the thumbnail image of the current display window
-            // should be sent to a FileBrowser window
-            // this FileBrowser window and widget are registered in the preview window
-            await displayWindowAgent.takeThumbnail();
-            const tdlFileName = displayWindowAgent.getTdlFileName();
-            const fileBrowserDisplayWindowId = displayWindowAgent.getForFileBrowserWindowId();
-            const fileBrowserWidgetKey = displayWindowAgent.getForFileBrowserWidgetKey();
-            if (fileBrowserDisplayWindowId !== "" && fileBrowserWidgetKey !== "") {
-                const fileBrowserDisplayWindowAgent = windowAgentsManager.getAgent(fileBrowserDisplayWindowId);
-                if (fileBrowserDisplayWindowAgent instanceof DisplayWindowAgent) {
-                    fileBrowserDisplayWindowAgent.sendFromMainProcess("fetch-thumbnail-reply", {
-                        widgetKey: fileBrowserWidgetKey,
-                        tdlFileName: tdlFileName,
-                        image: displayWindowAgent.getThumbnail(),
-                    });
-                    displayWindowAgent.setForFileBrowserWindowId("");
-                    displayWindowAgent.setForFileBrowserWidgetKey("");
-                }
-            }
-        }
-
-    }
-
-    private sendBasicDisplayWindowInfo = () => {
-        const mainProcess = this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess();
-        const displayWindowAgent = this.getDisplayWindowAgent();
-
-        const selectedProfile = mainProcess.getProfiles().getSelectedProfile();
-        if (selectedProfile === undefined) {
-            Log.error("Profile not selected!");
-            return undefined;
-        }
-
-        displayWindowAgent.sendFromMainProcess("selected-profile-contents",
-            {
-                contents: selectedProfile.getContents()
-            }
-        );
-        const site = mainProcess.getSite();
-        displayWindowAgent.sendFromMainProcess("site-info", { site: site });
-    }
-
-    private sendNewTdl = () => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const tdl = displayWindowAgent.getTdl() as type_tdl;
-        const tdlFileName = displayWindowAgent.getTdlFileName();
-        const mode = displayWindowAgent.getInitialMode();
-        const editable = displayWindowAgent.isEditable();
-        const macros = displayWindowAgent.getMacros();
-        const replaceMacros = displayWindowAgent.getReplaceMacros();
-        const utilityType = displayWindowAgent.getUtilityType();
-        const utilityOptions = displayWindowAgent.getUtilityOptions();
-
-        displayWindowAgent.sendFromMainProcess("new-tdl", {
-            newTdl: tdl,
-            tdlFileName: tdlFileName,
-            initialModeStr: mode,
-            editable: editable,
-            externalMacros: macros,
-            useExternalMacros: replaceMacros,
-            utilityType: utilityType as any, //options["utilityType"] as any,
-            utilityOptions: utilityOptions === undefined ? {} : utilityOptions, //options["utilityOptions"] === undefined ? {} : options["utilityOptions"],
-        });
-    }
 
     private createBrowserWindowInDesktopMode = async (options: any = {}) => {
         const displayWindowAgent = this.getDisplayWindowAgent();
-        const canvasWidgetTdl = displayWindowAgent.getTdl().Canvas;
-        let windowName = canvasWidgetTdl?.windowName;
-        let title = windowName;
+        let title = displayWindowAgent.getTdl().Canvas?.windowName;
         if (title === undefined || title.trim() === "") {
             if (displayWindowAgent.getTdlFileName().trim() !== "") {
                 title = displayWindowAgent.getTdlFileName();
@@ -280,13 +167,6 @@ export class DisplayWindowLifeCycleManager {
                 }
             }
         }
-        const iconFile =
-            process.platform === "linux"
-                ? "icon-linux.png"
-                : process.platform === "win32"
-                    ? "icon-windows.png"
-                    : "icon-macos.png";
-
 
         const windowOptions: Electron.BrowserWindowConstructorOptions = {
             width: 800,
@@ -300,63 +180,48 @@ export class DisplayWindowLifeCycleManager {
             modal: modal,
             parent: parent,
             show: !this.isHiddenWindow(),
-            icon: path.join(__dirname, `../../../common/resources/webpages/${iconFile}`),
+            icon: getWindowIcon(),
             frame: true,
-            // titleBarStyle: 'hidden',
-            // titleBarOverlay: true,
-            webPreferences: {
-                preload: path.join(__dirname, "preload.js"),
-                nodeIntegration: true,
-                contextIsolation: true,
-                nodeIntegrationInWorker: true,
-                sandbox: false,
-                webviewTag: true,
-                backgroundThrottling: false,
-                webSecurity: false,
-                defaultFontFamily: {
-                    standard: "Arial",
-                },
-            },
+            webPreferences: getWebPreferences(path.join(__dirname, "preload.js")),
         };
-        try {
-            if (process.platform == "darwin") {
-                // make the Electron.js app active on MacOS
-                // However, it focuses the first Electron.js window on Windows or Linux
-                app.focus({ steal: true });
+        if (!this.isHiddenWindow()) {
+            this.bringAppToFront();
+        }
+        const window = new BrowserWindow(windowOptions);
+        this.setBrowserWindow(window);
+        window.webContents.setWindowOpenHandler(({ url }: any) => {
+            Log.debug(`open new window ${url}`);
+            return { action: "allow" };
+        });
+
+        window.on("closed", this.handleWindowClosed);
+        window.on("close", this.handleWindowClose);
+        window.on("unresponsive", () => {
+            Log.error(`Display window ${displayWindowAgent.getId()} does not respond, file ${displayWindowAgent.getTdlFileName()}`);
+            this._unresponsive = true;
+        });
+        window.on("responsive", () => {
+            this._unresponsive = false;
+        });
+        window.webContents.on("render-process-gone", this.handleRenderProcessGone);
+
+        window.webContents.on("context-menu", (_: any, props: any) => {
+            const menu = new Menu();
+            if (props.isEditable) {
+                menu.append(new MenuItem({ label: "Cut", role: "cut" }));
+                menu.append(new MenuItem({ label: "Copy", role: "copy" }));
+                menu.append(new MenuItem({ label: "Paste", role: "paste" }));
+                menu.popup();
             }
-            const window = new BrowserWindow(windowOptions);
-            this.setBrowserWindow(window);
-            window.webContents.setWindowOpenHandler(({ url }: any) => {
-                Log.debug(`open new window ${url}`);
-                return { action: "allow" };
-            });
+        });
+        window.once("ready-to-show", () => {
+            window.webContents.setZoomFactor(1);
+        });
 
-            window.on("closed", this.handleWindowClosed);
-            window.on("close", (event: Electron.Event) => {
-                if (this.isReadyToClose() === false) {
-                    this.setReadyToClose(true);
-                    event.preventDefault();
-                    this.handleWindowClose();
-                }
-            });
+        const ipcServerPort = displayWindowAgent.getWindowAgentsManager().getMainProcess().getIpcManager().getPort();
+        const hostname = "127.0.0.1";
 
-            window.webContents.on("context-menu", (_: any, props: any) => {
-                const menu = new Menu();
-                if (props.isEditable) {
-                    menu.append(new MenuItem({ label: "Cut", role: "cut" }));
-                    menu.append(new MenuItem({ label: "Copy", role: "copy" }));
-                    menu.append(new MenuItem({ label: "Paste", role: "paste" }));
-                    menu.append(new MenuItem({ label: "mergeAllWindows", role: "mergeAllWindows" }));
-                    menu.popup();
-                }
-            });
-            window.once("ready-to-show", () => {
-                window.webContents.setZoomFactor(1);
-            });
-
-            const ipcServerPort = displayWindowAgent.getWindowAgentsManager().getMainProcess().getIpcManager().getPort();
-            const hostname = "127.0.0.1";
-
+        try {
             await window.loadURL(
                 url.format({
                     pathname: path.join(__dirname, "DisplayWindow.html"),
@@ -370,7 +235,10 @@ export class DisplayWindowLifeCycleManager {
                 })
             );
         } catch (e) {
-            Log.error(e);
+            // a window that is closed while it is loading reports an error, too
+            if (this._closeState !== "closing") {
+                Log.error(e);
+            }
         }
     };
 
@@ -379,21 +247,6 @@ export class DisplayWindowLifeCycleManager {
         if (options["windowId"] !== undefined) {
             const initiatedByWindowAgent = displayWindowAgent.getWindowAgentsManager().getAgent(options["windowId"]);
             if (initiatedByWindowAgent instanceof DisplayWindowAgent) {
-                const webServer = this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess().getWebServer();
-                if (webServer === undefined) {
-                    // todo:
-                    Log.error("");
-                    return;
-                }
-                const httpServer = webServer.getHttpServer();
-                if (httpServer === undefined) {
-                    // todo:
-                    Log.error("");
-                    return;
-                }
-
-
-
                 initiatedByWindowAgent.sendFromMainProcess("open-display-window-in-web-browser", {
                     displayWindowId: displayWindowAgent.getId(),
                 });
@@ -401,81 +254,163 @@ export class DisplayWindowLifeCycleManager {
         }
     };
 
-    // webpage window, not web-mode window
+    private sendBasicDisplayWindowInfo = () => {
+        const mainProcess = this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess();
+        const displayWindowAgent = this.getDisplayWindowAgent();
+
+        const selectedProfile = mainProcess.getProfiles().getSelectedProfile();
+        if (selectedProfile === undefined) {
+            Log.error("Profile not selected!");
+            return undefined;
+        }
+
+        // in web mode the page runs in the browser of any visitor
+        const contents = selectedProfile.getContents();
+        displayWindowAgent.sendFromMainProcess("selected-profile-contents",
+            {
+                contents: mainProcess.getMainProcessMode() === "web" ? hideOraclePassword(contents) : contents
+            }
+        );
+    }
+
+    /**
+     * Show a web page in this window. It has nothing to do with the web mode.
+     */
     createWebBrowserWindow = async (url: string) => {
-        const windowOptions = {
-            width: 1200,
-            height: 1100,
-            backgroundColor: `rgb(255, 255, 255)`,
-            title: "TDM Display Window",
-            resizable: true,
-            frame: true,
-            autoHideMenuBar: true,
-            minWidth: 200,
-            minHeight: 100,
-            show: true,
-            webPreferences: {},
-        };
-        const window = new BrowserWindow(windowOptions);
+        const window = createWebPageWindow();
         this.setBrowserWindow(window);
 
-        await window.loadURL(url);
-
+        // the page may fail to load, or the window may be closed before it is loaded
         window.on("closed", this.handleWindowClosed);
 
-        const menu = new Menu();
-        menu.append(
-            new MenuItem({
-                label: "Back",
-                click: () => {
-                    if (window.webContents.canGoBack()) {
-                        window.webContents.goBack();
-                    }
-                },
-            })
-        );
-        menu.append(
-            new MenuItem({
-                label: "Forward",
-                click: () => {
-                    if (window.webContents.canGoForward()) {
-                        window.webContents.goForward();
-                    }
-                },
-            })
-        );
-        menu.append(
-            new MenuItem({
-                label: "Reload",
-                click: () => {
-                    window.webContents.reloadIgnoringCache();
-                },
-            })
-        );
-        menu.append(
-            new MenuItem({
-                label: "Copy",
-                click: () => {
-                    window.webContents.copy();
-                },
-            })
-        );
-        menu.append(
-            new MenuItem({
-                label: "Paste",
-                click: () => {
-                    window.webContents.paste();
-                },
-            })
-        );
-
-        window.webContents.on("context-menu", (event: any) => {
-            event.preventDefault();
-            menu.popup();
-        });
+        try {
+            await window.loadURL(url);
+        } catch (e) {
+            // the window shows the error page of Chromium
+            Log.error(`Failed to load web page ${url}`, e);
+        }
     };
 
-    // ----------------------- window close ------------------
+    // ------------------ display in the window ------------------
+
+    /**
+     * Send the TDL of the display window agent to the page, and show the window when it is rendered.
+     *
+     * Only the latest TDL counts: a TDL that is still being rendered is replaced.
+     *
+     * @returns true if this TDL is rendered, false if it was replaced or the window was closed
+     */
+    updateTdl = async (): Promise<boolean> => {
+        if (this._closed || this._isPageLoading) {
+            // createBrowserWindow() sends the TDL that is the latest when the page is loaded
+            return false;
+        }
+
+        this._tdlUpdateId++;
+        const updateId = this._tdlUpdateId;
+        this._newTdlRenderedResolve?.(undefined);
+        const rendered = new Promise<type_renderedTdl | undefined>((resolve) => {
+            this._newTdlRenderedResolve = resolve;
+        });
+        this.sendNewTdl();
+
+        // wait for new-tdl-rendered, it means the GUI is done
+        const result = await rendered;
+        if (result === undefined) {
+            return false;
+        }
+        this.setupWindowAfterTdlRendered(result, updateId);
+        return true;
+    }
+
+    private sendNewTdl = () => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const tdl = displayWindowAgent.getTdl() as type_tdl;
+        const tdlFileName = displayWindowAgent.getTdlFileName();
+        const mode = displayWindowAgent.getInitialMode();
+        const editable = displayWindowAgent.isEditable();
+        const macros = displayWindowAgent.getMacros();
+        const utilityType = displayWindowAgent.getUtilityType();
+        const utilityOptions = displayWindowAgent.getUtilityOptions();
+
+        displayWindowAgent.sendFromMainProcess("new-tdl", {
+            newTdl: tdl,
+            tdlFileName: tdlFileName,
+            baseFolder: displayWindowAgent.getTdlFolder(),
+            initialModeStr: mode,
+            editable: editable,
+            externalMacros: macros,
+            utilityType: utilityType as any,
+            utilityOptions: utilityOptions === undefined ? {} : utilityOptions,
+            updateId: this._tdlUpdateId,
+            isPreloadedWindow: displayWindowAgent === displayWindowAgent.getWindowAgentsManager().preloadedDisplayWindowAgent,
+        });
+    }
+
+    /**
+     * The page has rendered a TDL. Replies to an older TDL are ignored.
+     *
+     * The page also reports the TDL after undo and redo, nobody waits for that.
+     */
+    handleNewTdlRendered = (data: IpcDispWinToMainProc["new-tdl-rendered"]) => {
+        const { windowName, tdlFileName, updateId } = data;
+        if (updateId !== undefined && updateId !== this._tdlUpdateId) {
+            Log.debug(`Display window ${this.getDisplayWindowAgent().getId()} rendered a TDL that is already replaced.`);
+            return;
+        }
+        this._hasRenderedTdl = true;
+        const resolve = this._newTdlRenderedResolve;
+        this._newTdlRenderedResolve = undefined;
+        resolve?.({ windowName, tdlFileName });
+    }
+
+    /**
+     * The page has a new connection. Send the TDL again if it was on its way when the old one was lost.
+     */
+    resendPendingTdl = () => {
+        if (this._newTdlRenderedResolve !== undefined && !this.getDisplayWindowAgent().isModified()) {
+            this.sendNewTdl();
+        }
+    }
+
+    private setupWindowAfterTdlRendered = (renderedTdl: type_renderedTdl, updateId: number) => {
+        const { windowName, tdlFileName } = renderedTdl;
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const windowAgentsManager = displayWindowAgent.getWindowAgentsManager();
+        const mainProcess = windowAgentsManager.getMainProcess();
+
+        // the hidden windows stay hidden, and there is no window in web mode
+        if (windowAgentsManager.isRegularWindow(displayWindowAgent) && displayWindowAgent.getBrowserWindow() !== undefined) {
+            if (this.isHiddenWindow()) {
+                // the display is shown in the window that was prepared in the background
+                this.bringAppToFront();
+            }
+            displayWindowAgent.show();
+            displayWindowAgent.setWindowName(windowName);
+
+            // take a thumbnail now, 1 s later, 3 s later, and every 5 s
+            displayWindowAgent.startThumbnailInterval();
+
+            const takeThumbnail = () => {
+                if (updateId === this._tdlUpdateId) {
+                    displayWindowAgent.takeThumbnail(windowName, tdlFileName);
+                }
+            };
+            takeThumbnail();
+            setTimeout(takeThumbnail, 1000);
+            setTimeout(takeThumbnail, 3000);
+            // send local font names to display window
+            displayWindowAgent.sendFromMainProcess("local-font-names",
+                {
+                    localFontNames: mainProcess.getLocalFontNames()
+                }
+            );
+
+            windowAgentsManager.setDockMenu();
+        }
+    }
+
+    // ----------------------- window close -----------------------
 
     close = () => {
         const displayWindowAgent = this.getDisplayWindowAgent();
@@ -488,145 +423,239 @@ export class DisplayWindowLifeCycleManager {
         }
     };
 
-    handleWindowClose = () => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        if (displayWindowAgent.getWindowAgentsManager().preloadedDisplayWindowAgent === displayWindowAgent) {
-            this.getBrowserWindow()?.webContents.close();
-            Log.error(`You are trying to close a preloaded display window or preloaded embedded display`);
+    /**
+     * The window is asked to close, see the chart above this class.
+     */
+    handleWindowClose = (event: { preventDefault: () => void }) => {
+        if (this._closeState === "closing" || !this.hasSomethingToAsk()) {
+            this._closeState = "closing";
             return;
         }
-        displayWindowAgent.sendFromMainProcess("window-will-be-closed", {});
+        event.preventDefault();
+        if (this._closeState === "asking" && this.isQuestionOpen()) {
+            return;
+        }
+        this._closeState = "asking";
+        if (this.isPageReachable()) {
+            this.askPage();
+        } else {
+            this.closeWithoutPage();
+        }
     };
-
-    handleWindowClosed = () => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-
-        Log.info("close display window", displayWindowAgent.getId());
-        displayWindowAgent.getDisplayWindowChannelsManager().handleWindowClosed();
-        displayWindowAgent.getWindowAgentsManager().removeAgent(displayWindowAgent.getId());
-        displayWindowAgent.getDisplayWindowUtilities().handleWindowClosed();
-
-        displayWindowAgent.terminateWebSocketClientThread();
-
-        const hasPreloadedBrowserWindow = displayWindowAgent.getWindowAgentsManager().preloadedDisplayWindowAgent === undefined ? 0 : 1;
-        const hasPreviewBrowserWindow = displayWindowAgent.getWindowAgentsManager().previewDisplayWindowAgent === undefined ? 0 : 1;
-        const numBrowserWindows = Object.keys(displayWindowAgent.getWindowAgentsManager().getAgents()).length;
-
-        if (numBrowserWindows - hasPreloadedBrowserWindow - hasPreviewBrowserWindow <= 0) {
-            const mainProcessMode = displayWindowAgent.getWindowAgentsManager().getMainProcess().getMainProcessMode();
-            if (mainProcessMode === "desktop") {
-                displayWindowAgent.getWindowAgentsManager().getMainProcess().quit();
-            }
-        }
-
-        this.getWebsocketIpcConnectedResolve()?.();
-
-        clearInterval(this.checkHeartBeatInterval);
-
-        const ipcManager = displayWindowAgent.getWindowAgentsManager().getMainProcess().getIpcManager();
-        ipcManager.removeClient(displayWindowAgent.getId());
-
-        const mainProcess = displayWindowAgent.getWindowAgentsManager().getMainProcess();
-        const caSnooperServer = mainProcess.getCaSnooperServer();
-        if (caSnooperServer !== undefined) {
-            caSnooperServer.stopCaSnooperServer(displayWindowAgent.getId());
-        }
-        const caswServer = mainProcess.getCaswServer();
-        if (caswServer !== undefined) {
-            caswServer.stopCaswServer(displayWindowAgent.getId());
-        }
-
-        displayWindowAgent.getWindowAgentsManager().setDockMenu();
-        this.setBrowserWindow(undefined);
-    };
-
 
     /**
-     * when a window is closed, normally just close it.
-     * 
-     * However, for some special windows, there are more need to be done: which is save the data.
-     * 
-     * These windows are
-     *  - TextEditor utility window
-     *  - DataViewer utility window
-     *  - modified display window
+     * Nothing is lost when a window closes that never had a display, or whose page is already gone.
+     */
+    private hasSomethingToAsk = (): boolean => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        return this._hasRenderedTdl
+            && displayWindowAgent.getWindowAgentsManager().isRegularWindow(displayWindowAgent)
+            && this.getBrowserWindow()?.webContents.isCrashed() === false;
+    }
+
+    private getOpenClient = (): WebSocket | undefined => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const ipcManager = displayWindowAgent.getWindowAgentsManager().getMainProcess().getIpcManager();
+        const client = ipcManager.getClients()[displayWindowAgent.getId()];
+        return client?.readyState === WebSocket.OPEN ? client : undefined;
+    }
+
+    private isPageReachable = (): boolean => {
+        return !this._unresponsive && this.getOpenClient() !== undefined;
+    }
+
+    /**
+     * A page that got a new connection may have lost the question or its answer.
+     */
+    private isQuestionOpen = (): boolean => {
+        return this._isNativeQuestionOpen
+            || (this.isPageReachable() && this.getOpenClient() === this._askedClient);
+    }
+
+    private askPage = async () => {
+        this._askedClient = this.getOpenClient();
+        this.getDisplayWindowAgent().sendFromMainProcess("window-will-be-closed", {});
+        if (await this.isPageResponding() === false && this._closeState === "asking") {
+            this.closeWithoutPage();
+        }
+    }
+
+    /**
+     * A page that shows the question still runs code, a hanging page does not.
+     */
+    private isPageResponding = async (): Promise<boolean> => {
+        try {
+            // webContents.executeJavaScript() would keep a listener, and with it this display, for ever if the
+            // window closes before the page replies
+            const reply = Promise.resolve(this.getBrowserWindow()?.webContents.mainFrame.executeJavaScript("true"));
+            return await withTimeLimit(reply, pageResponseTimeout, "The page of the display window") === true;
+        } catch (e) {
+            // the page is gone, or it hangs
+            return false;
+        }
+    }
+
+    /**
+     * Close a window whose page cannot ask the user. If changes may get lost, the operating system
+     * asks instead of the page.
+     */
+    private closeWithoutPage = async () => {
+        const browserWindow = this.getBrowserWindow();
+        if (browserWindow === undefined || this._isNativeQuestionOpen) {
+            return;
+        }
+        if (this.mayHaveUnsavedChanges()) {
+            this._isNativeQuestionOpen = true;
+            try {
+                const { response } = await dialog.showMessageBox(browserWindow, {
+                    type: "warning",
+                    message: "This window does not respond.",
+                    detail: "Changes that are not saved will be lost if you close it.",
+                    buttons: ["Don't Save", "Cancel"],
+                    defaultId: 1,
+                    cancelId: 1,
+                });
+                if (response !== 0) {
+                    this.cancelClose();
+                    return;
+                }
+            } catch (e) {
+                Log.error(e);
+                this.cancelClose();
+                return;
+            } finally {
+                this._isNativeQuestionOpen = false;
+            }
+        }
+        this.destroyBrowserWindow();
+    }
+
+    /**
+     * The main process only knows about the changes in the display itself, not in these two utility windows.
+     */
+    private mayHaveUnsavedChanges = (): boolean => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const utilityType = displayWindowAgent.getUtilityType();
+        return displayWindowAgent.isModified() || utilityType === "TextEditor" || utilityType === "DataViewer";
+    }
+
+    private cancelClose = () => {
+        if (this._closeState === "asking") {
+            this._closeState = "open";
+        }
+    }
+
+    /**
+     * Close the window at once, also when its page does not respond. The user is not asked, the changes are lost.
+     */
+    destroyBrowserWindow = () => {
+        this._closeState = "closing";
+        const browserWindow = this.getBrowserWindow();
+        if (browserWindow !== undefined && !browserWindow.isDestroyed()) {
+            browserWindow.destroy();
+        }
+    }
+
+    /**
+     * The renderer process of this window has crashed or was killed.
+     *
+     * A visible window stays, so that the user sees which display is lost. Nobody can close a hidden one,
+     * and nobody can answer the question any more if the window was about to close.
+     */
+    private handleRenderProcessGone = (_event: unknown, details: Electron.RenderProcessGoneDetails) => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        Log.error(`The page of display window ${displayWindowAgent.getId()} is gone, file ${displayWindowAgent.getTdlFileName()},`,
+            `reason ${details.reason}, exit code ${details.exitCode}`);
+        if (this.isHiddenWindow() || this._closeState === "asking") {
+            this.destroyBrowserWindow();
+        }
+    }
+
+    handleWindowClosed = () => {
+        if (this._closed) {
+            return;
+        }
+        this._closed = true;
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const windowAgentsManager = displayWindowAgent.getWindowAgentsManager();
+        const mainProcess = windowAgentsManager.getMainProcess();
+        const displayWindowId = displayWindowAgent.getId();
+
+        Log.info("close display window", displayWindowId);
+        displayWindowAgent.getDisplayWindowChannelsManager().handleWindowClosed();
+        displayWindowAgent.getDisplayWindowUtilities().handleWindowClosed();
+        displayWindowAgent.terminateWebSocketClientThread();
+        mainProcess.getCaSnooperServer()?.stopCaSnooperServer(displayWindowId);
+        mainProcess.getCaswServer()?.stopCaswServer(displayWindowId);
+        mainProcess.getIpcManager().removeClient(displayWindowId);
+        this.setBrowserWindow(undefined);
+
+        // nobody has to wait for this window any more
+        displayWindowAgent.getDisplayWindowFile().getFileAccess().answerPrompt(undefined);
+        this.getWebsocketIpcConnectedResolve()?.();
+        this._newTdlRenderedResolve?.(undefined);
+        this._shownResolve();
+
+        // it may quit TDM
+        windowAgentsManager.removeAgent(displayWindowId);
+    };
+
+    /**
+     * The answer of the page: the user has decided about the changes, or there was nothing to ask.
+     *
+     * Only a modified display and the utility windows TextEditor and DataViewer have something to save.
      */
     handleWindowWillBeClosedUserSelect = async (data: IpcDispWinToMainProc["window-will-be-closed-user-select"]) => {
-        const {
-            displayWindowId,
-            widgetKey,
-            select,
-            fileName,
-            fileContent,
-            dataType,
-        } = data;
-
-
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
-            Log.error(`Cannot handle "window-will-be-closed": invalid displayWindowAgent for displayWindowId=${displayWindowId}`);
-            return
-        }
-        if (select === "don't save") {
-            // close immediately
-            this.closeBrowserWindow();
-            return;
-        }
+        const { displayWindowId, widgetKey, select, fileName, fileContent, dataType } = data;
 
         if (select === "cancel") {
-            this.setReadyToClose(false);
+            this.cancelClose();
             return;
         }
 
-        const browserWindow = this.getBrowserWindow();
-        const windowAgentsManager = displayWindowAgent.getWindowAgentsManager();
-        const mainProcessMode = windowAgentsManager.getMainProcess().getMainProcessMode();
-        const isRegularDisplayWindow = browserWindow instanceof BrowserWindow && windowAgentsManager.preloadedDisplayWindowAgent !== displayWindowAgent;
-
-        if (!isRegularDisplayWindow) {
+        if (this.getBrowserWindow() === undefined) {
             Log.error("You are trying to close a non-regular window", displayWindowId);
             return;
         }
 
-        const displayWindowFile = displayWindowAgent.getDisplayWindowFile();
-
-        const saveResult = await displayWindowFile.saveFile(fileName, fileContent, dataType);
-
-        if (saveResult["status"] === true) {
-            this.closeBrowserWindow();
-        } else {
-            this.setReadyToClose(false);
+        if (select === "save") {
+            const errorMessage = await this.saveBeforeClosing(widgetKey, fileName, fileContent, dataType);
+            if (errorMessage !== undefined) {
+                this.cancelClose();
+                if (errorMessage !== "") {
+                    this.getDisplayWindowAgent().showError([errorMessage]);
+                }
+                return;
+            }
         }
-        return;
+        this.closeBrowserWindow();
     };
 
-    closeBrowserWindow = () => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const mainProcessMode = displayWindowAgent.getWindowAgentsManager().getMainProcess().getMainProcessMode();
-
-        // the DisplayWindowAgent.handleWindowClosed() won't e called
-        this.setReadyToClose(true);
-        const displayWindowId = displayWindowAgent.getId();
-        if (mainProcessMode === "desktop") {
-            this.closeBrowserWindowInDesktopMode();
-        } else {
-            Log.error(`Cannot close browser window: unsupported main process mode ${mainProcessMode} for displayWindowId=${displayWindowId}`);
+    /**
+     * @returns undefined if the file is saved, otherwise the reason, which is empty if the user did not select a file
+     */
+    private saveBeforeClosing = async (
+        widgetKey: string,
+        fileName: string,
+        fileContent: string,
+        dataType: IpcDispWinToMainProc["window-will-be-closed-user-select"]["dataType"],
+    ): Promise<string | undefined> => {
+        try {
+            const encoding = this.getDisplayWindowAgent().getDisplayWindowTextEditor().getEncodingForSaving(widgetKey, fileContent);
+            const result = await this.getDisplayWindowAgent().getDisplayWindowFile().saveFile(fileName, fileContent, dataType, encoding);
+            return result["status"] === true ? undefined : result["reason"];
+        } catch (e) {
+            Log.error(e);
+            return `Failed to save file ${fileName}: ${e}`;
         }
     }
 
-    closeBrowserWindowInDesktopMode = () => {
-        const displayWindowAgent = this.getDisplayWindowAgent();
-        const browserWindow = this.getBrowserWindow();
-        const displayWindowId = displayWindowAgent.getId();
-
-        if (browserWindow !== undefined) {
-            browserWindow.webContents.close();
-        } else {
-            Log.error(`Cannot close browser window in desktop mode: browserWindow is undefined for displayWindowId=${displayWindowId}`);
-        }
+    private closeBrowserWindow = () => {
+        this._closeState = "closing";
+        this.getBrowserWindow()?.webContents.close();
     }
 
-    // ------------------------- window appearance -------------------
+    // -------------------- window appearance --------------------
 
     show = () => {
         const displayWindowAgent = this.getDisplayWindowAgent();
@@ -635,10 +664,20 @@ export class DisplayWindowLifeCycleManager {
             Log.debug(`Show display window ${displayWindowAgent.getId()} with ${displayWindowAgent.getTdlFileName()}`);
             this.setHiddenWindow(false);
             browserWindow.show();
+            this._shownResolve();
         } else {
             Log.error(`Error: cannot show window ${displayWindowAgent.getId()}`);
         }
     };
+
+    /**
+     * Make the app active on macOS. On Windows and Linux this would focus the first window of the app instead.
+     */
+    private bringAppToFront = () => {
+        if (process.platform === "darwin") {
+            app.focus({ steal: true });
+        }
+    }
 
     focus = () => {
         const displayWindowAgent = this.getDisplayWindowAgent();
@@ -653,16 +692,25 @@ export class DisplayWindowLifeCycleManager {
         }
     };
 
+    // ------------------- getters and setters -------------------
 
-    // -------------- getters and setters ------------------
-
+    /**
+     * true from the moment the window is asked to close, until the user cancels it
+     */
     isReadyToClose = () => {
-        return this._readyToClose;
+        return this._closeState !== "open";
     };
 
-    setReadyToClose = (readyToClose: boolean) => {
-        this._readyToClose = readyToClose;
-    };
+    /**
+     * false if a display that is sent to this page would never appear
+     */
+    canRenderTdl = (): boolean => {
+        const browserWindow = this.getBrowserWindow();
+        if (browserWindow === undefined || browserWindow.isDestroyed() || browserWindow.webContents.isCrashed()) {
+            return false;
+        }
+        return this._isPageLoading || this.getOpenClient() !== undefined;
+    }
 
     getBrowserWindow = () => {
         return this._browserWindow;
@@ -691,20 +739,4 @@ export class DisplayWindowLifeCycleManager {
     setWebsocketIpcConnectedResolve = (resolve: ((value?: unknown) => void) | undefined) => {
         this._websocketIpcConnectedResolve = resolve;
     };
-
-    getNewTdlRenderedResolve = () => {
-        return this._newTdlRenderedResolve;
-    };
-
-    setNewTdlRenderedResolve = (resolve: ((data: { windowName: string, tdlFileName: string }) => void) | undefined) => {
-        this._newTdlRenderedResolve = resolve;
-    };
-
-    updateHeartBeat = () => {
-        this._lastHeartBeat = Date.now();
-    }
-
-    getLastHeartBeat = () => {
-        return this._lastHeartBeat;
-    }
 }

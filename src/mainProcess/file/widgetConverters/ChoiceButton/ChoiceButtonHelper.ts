@@ -1,10 +1,12 @@
 import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { convertBobPvName } from "../../convertBobPvName";
 import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import { EdlConverter } from "../../EdlConverter";
 import { v4 as uuidv4 } from "uuid";
-import { defaultChoiceButtonTdl, type_ChoiceButton_tdl } from "../../../../common/types/type_widget_tdl";
+import { defaultChoiceButtonTdl, type_ActionButton_tdl, type_ChoiceButton_tdl } from "../../../../common/types/type_widget_tdl";
 import { generateWidgetKey } from "../../../../common/GlobalMethods";
+import { ActionButtonHelper } from "../ActionButton/ActionButtonHelper";
 
 
 export class ChoiceButtonHelper extends BaseWidgetHelper {
@@ -153,8 +155,8 @@ export class ChoiceButtonHelper extends BaseWidgetHelper {
     };
 
 
-    static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_ChoiceButton_tdl => {
-        Log.info("\n------------", `Parsing "choice"`, "------------------\n");
+    static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_ChoiceButton_tdl | type_ActionButton_tdl => {
+        Log.debug("\n------------", `Parsing "choice"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -177,14 +179,16 @@ export class ChoiceButtonHelper extends BaseWidgetHelper {
             "background_color",
             "selected_color",
             "items",
-            "items_from_pv",
+            "items_from_pv", // see below
             "horizontal",
-            "enabled", // not in tdm
-            "confirm_dialog", // not in tdm
+            "enabled",
+            "show_confirm_dialog",
             "confirm_message", // not in tdm
-            "password", // not in tdm
+            "password",
         ];
 
+        // Phoebus looks for the item among the states of an enum PV, also if the items do not come from the PV. The
+        // states can be in another order, so the widget must show them to write the right one.
         tdl["text"]["useChannelItems"] = true;
 
         tdl["style"]["left"] = 0;
@@ -193,15 +197,14 @@ export class ChoiceButtonHelper extends BaseWidgetHelper {
         tdl["style"]["height"] = 43;
         tdl["itemNames"] = ["Item 1", "Item 2"];
         tdl["text"]["appearance"] = "contemporary";
+        tdl["text"]["unselectedBackgroundColor"] = "rgba(210, 210, 210, 1)";
+        tdl["text"]["selectedBackgroundColor"] = "rgba(200, 200, 200, 1)";
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -209,23 +212,17 @@ export class ChoiceButtonHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "border_alarm_sensitive") {
-                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "font") {
-                    const data = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = data["fontSize"];
-                    tdl["style"]["fontFamily"] = data["fontFamily"];
-                    tdl["style"]["fontStyle"] = data["fontStyle"];
-                    tdl["style"]["fontWeight"] = data["fontWeight"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "background_color") {
@@ -235,21 +232,36 @@ export class ChoiceButtonHelper extends BaseWidgetHelper {
                     tdl["text"]["selectedBackgroundColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "items") {
                     tdl["itemNames"] = BobPropertyConverter.convertBobStrings(propertyValue, "item");
-                } else if (propertyName === "items_from_pv") {
-                    tdl["text"]["useChannelItems"] = BobPropertyConverter.convertBobBoolean(propertyValue);
                 } else if (propertyName === "horizontal") {
-                    const isHorizontal = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    const isHorizontal = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                     tdl["text"]["direction"] = isHorizontal === true ? "horizontal" : "vertical";
+                } else if (propertyName === "show_confirm_dialog") {
+                    tdl["text"]["confirmOnWrite"] = BobPropertyConverter.convertBobConfirmDialog(propertyValue);
+                } else if (propertyName === "password") {
+                    Object.assign(tdl["text"], BobPropertyConverter.convertBobPassword(propertyValue));
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
 
-        tdl["itemValues"] = [];
-        for (let ii = 0; ii < tdl["itemNames"].length; ii++) {
-            tdl["itemValues"].push(ii);
+        // like Phoebus, write the index of the item to a numeric PV
+        tdl["itemValues"] = tdl["itemNames"].map((_, index) => index);
+        // the widget shows only the items that have a color
+        tdl["itemColors"] = tdl["itemNames"].map((_, index) => tdl["itemColors"][index] ?? tdl["itemColors"][0]);
+
+        const { unselectedBackgroundColor, selectedBackgroundColor } = tdl["text"];
+        const textColor = BobPropertyConverter.calcBobButtonTextColor(unselectedBackgroundColor);
+        if (textColor === BobPropertyConverter.calcBobButtonTextColor(selectedBackgroundColor)) {
+            // otherwise the one in the file is used, because TDM has the same text color for all buttons
+            tdl["style"]["color"] = textColor;
         }
+        tdl["text"]["selectedBackgroundColor"] = BobPropertyConverter.calcBobSelectedColor(selectedBackgroundColor);
+
+        if (BobPropertyConverter.isLocalTextPv(tdl["channelNames"][0])) {
+            return ActionButtonHelper.generateTextMenuTdl(tdl, tdl["text"]["unselectedBackgroundColor"], BobPropertyConverter.isBobDisabled(bobWidgetJson));
+        }
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
 
         return tdl;
     };

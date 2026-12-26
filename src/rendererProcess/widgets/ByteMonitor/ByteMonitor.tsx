@@ -1,13 +1,14 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { colorSumChange } from "../../../common/GlobalVariables";
+import { getBit } from "../../../common/bits";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ByteMonitorSidebar } from "./ByteMonitorSidebar";
-import { deepMerge, rgbaStrToRgbaArray } from "../../../common/GlobalMethods";
+import { deepMerge } from "../../../common/GlobalMethods";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { ByteMonitorRule } from "./ByteMonitorRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { calcSelectionOutlineColor } from "../calcSelectionOutlineColor";
 import { type_ByteMonitor_tdl, defaultByteMonitorTdl } from "../../../common/types/type_widget_tdl";
 
 export class ByteMonitor extends BaseWidget {
@@ -22,10 +23,8 @@ export class ByteMonitor extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("read");
 
-        const defaultTdl = this.generateDefaultTdl();
-        this._bitNames = deepMerge(defaultTdl.bitNames, widgetTdl.bitNames);
-        this._itemColors = deepMerge(defaultTdl.itemColors, widgetTdl.itemColors);
-
+        this._bitNames = [...widgetTdl.bitNames];
+        this._itemColors = deepMerge(defaultByteMonitorTdl.itemColors, widgetTdl.itemColors);
         // must contain exactly 2 colors, representing value 0 and value 1
         this._itemColors.splice(2);
 
@@ -91,12 +90,13 @@ export class ByteMonitor extends BaseWidget {
     _ElementByteMonitor = () => {
         const allText = this.getAllText();
         const allStyle = this.getAllStyle();
-        const horizontalElementNumber = allText["direction"] === "horizontal" ? allText["bitLength"] : 1;
-        const verticalElementNumber = allText["direction"] === "horizontal" ? 1 : allText["bitLength"];
+        const horizontalElementNumber = allText["direction"] === "horizontal" ? this.getBitLength() : 1;
+        const verticalElementNumber = allText["direction"] === "horizontal" ? 1 : this.getBitLength();
         const direction = allText["direction"];
         const flexDirection = direction === "horizontal" ? "row" : "column"
         const flexDirectionBitElement = direction === "vertical" ? "row" : "column"
         const bitValues = this.calcBitValues();
+        const bitNames = this.calcBitNames();
         const width = allStyle["width"];
         const height = allStyle["height"];
 
@@ -119,7 +119,7 @@ export class ByteMonitor extends BaseWidget {
                 {bitValues.map((bitValue: number | undefined, index: number) => {
                     return (
                         <div
-                            key={`${bitValue}-${index}-round`}
+                            key={index}
                             // a small square/circle -- one LED
                             style={{
                                 position: "relative",
@@ -131,7 +131,7 @@ export class ByteMonitor extends BaseWidget {
                         >
                             {/* both elements are absolute position with 100% width and height */}
                             <this._ElementLED bitValue={bitValue}></this._ElementLED>
-                            <this._ElementText index={index}></this._ElementText>
+                            <this._ElementText bitName={bitNames[index]}></this._ElementText>
                         </div>
                     );
 
@@ -144,7 +144,7 @@ export class ByteMonitor extends BaseWidget {
         const allText = this.getAllText();
         const allStyle = this.getAllStyle();
         const direction = allText["direction"];
-        const bitLength = allText["bitLength"];
+        const bitLength = this.getBitLength();
         const width = allStyle["width"];
         const height = allStyle["height"];
         const horizontalElementNumber = direction === "horizontal" ? bitLength : 1;
@@ -172,7 +172,7 @@ export class ByteMonitor extends BaseWidget {
     _ElementLEDSquare = ({ bitValue, dimension }: { bitValue: number | undefined, dimension: number }) => {
         if (g_widgets1.isEditing()) {
             return (
-                <this._ElementLEDSquareEditing bitValue={bitValue} dimension={dimension}></this._ElementLEDSquareEditing>
+                <this._ElementLEDSquareEditing dimension={dimension}></this._ElementLEDSquareEditing>
             )
         } else {
             return (
@@ -181,11 +181,11 @@ export class ByteMonitor extends BaseWidget {
         }
     };
 
-    _ElementLEDSquareEditing = ({ bitValue, dimension }: { bitValue: number | undefined, dimension: number }) => {
+    _ElementLEDSquareEditing = ({ dimension }: { dimension: number }) => {
         const allText = this.getAllText();
         const allStyle = this.getAllStyle();
         const direction = allText["direction"];
-        const bitLength = allText["bitLength"];
+        const bitLength = this.getBitLength();
         const width = allStyle["width"];
         const height = allStyle["height"];
         const lineWidth = allText["lineWidth"];
@@ -203,7 +203,6 @@ export class ByteMonitor extends BaseWidget {
         let point4X = 0;
         let point4Y = 0;
 
-
         const d0 = `M ${point1X} ${point1Y} L ${point4X} ${point4Y} L ${point3X} ${point3Y}`;
         const d1 = `M ${point1X} ${point1Y} L ${point2X} ${point2Y} L ${point3X} ${point3Y}`;
 
@@ -215,7 +214,7 @@ export class ByteMonitor extends BaseWidget {
         const outlineWidth = width / horizontalElementNumber;
         const outlineHeight = height / verticalElementNumber;
         const borderWidth = this.isSelected() ? "1" : "0";
-        const outlineColor = this.calcOutlineColor();
+        const outlineColor = calcSelectionOutlineColor(lineColor);
 
         return (
             <svg
@@ -224,22 +223,24 @@ export class ByteMonitor extends BaseWidget {
                 x="0"
                 y="0"
                 style={{
-                    // position: "absolute",
                     overflow: "visible",
                 }}
             >
                 <path
                     d={d0}
-                    strokeWidth={`${lineWidth}`}
-                    stroke={lineColor}
                     fill={fillColor0}
                 ></path>
                 <path
                     d={d1}
-                    strokeWidth={`${lineWidth}`}
-                    stroke={lineColor}
                     fill={fillColor1}
                 ></path>
+                <rect
+                    width={`${dimension}`}
+                    height={`${dimension}`}
+                    strokeWidth={`${lineWidth}`}
+                    stroke={lineColor}
+                    fill="none"
+                ></rect>
                 {/* outline, enabled upon selection */}
                 <rect
                     width={`${outlineWidth}`}
@@ -276,7 +277,6 @@ export class ByteMonitor extends BaseWidget {
                 x="0"
                 y="0"
                 style={{
-                    // position: "absolute",
                     overflow: "visible",
                 }}
             >
@@ -295,7 +295,7 @@ export class ByteMonitor extends BaseWidget {
     _ElementLEDRound = ({ bitValue, dimension }: { bitValue: number | undefined, dimension: number }) => {
         if (g_widgets1.isEditing()) {
             return (
-                <this._ElementLEDRoundEditing bitValue={bitValue} dimension={dimension}></this._ElementLEDRoundEditing>
+                <this._ElementLEDRoundEditing dimension={dimension}></this._ElementLEDRoundEditing>
             )
         } else {
             return (
@@ -304,7 +304,7 @@ export class ByteMonitor extends BaseWidget {
         }
     };
 
-    _ElementLEDRoundEditing = ({ bitValue, dimension }: { bitValue: number | undefined, dimension: number }) => {
+    _ElementLEDRoundEditing = ({ dimension }: { dimension: number }) => {
         const allText = this.getAllText();
         const lineWidth = allText["lineWidth"];
         const lineColor = allText["lineColor"];
@@ -399,20 +399,8 @@ export class ByteMonitor extends BaseWidget {
 
     };
 
-    _ElementText = ({ index }: { index: number }) => {
-        const allText = this.getAllText();
-        const direction = allText["direction"];
-
-        // fill in bit names
-        const bitNames = [...this.getBitNames()];
-        const bitLength = allText["bitLength"];
-        const fullBitNames = Array.from({ length: bitLength }, (_, i) => bitNames[i] ?? '');
-
-        // reverse bit names array if sequence is positive
-        const sequence = allText["sequence"];
-        if (sequence === "positive") {
-            fullBitNames.reverse();
-        }
+    _ElementText = ({ bitName }: { bitName: string }) => {
+        const direction = this.getAllText()["direction"];
 
         const writingMode = direction === "horizontal" ? "vertical-rl" : undefined;
         const paddingTop = direction === "horizontal"? 5 : 0;
@@ -421,23 +409,25 @@ export class ByteMonitor extends BaseWidget {
         return (
             <div
                 style={{
-                    // position: "absolute",
                     display: "inline-flex",
                     alignItems: "center",
                     justifyContent: "center",
-                    // width: "100%",
-                    // height: "100%",
                     writingMode: writingMode,
                     paddingLeft: paddingLeft,
                     paddingTop: paddingTop,
                 }}
             >
-                {fullBitNames[index]}
+                {bitName}
             </div>
         )
     }
 
     // -------------------- helper functions ----------------
+
+    /** The number of bits. A mistyped one must not block the page. */
+    private getBitLength = (): number => {
+        return Math.min(this.getAllText()["bitLength"], 1000);
+    };
 
     /**
      * calculate the bit sequence from the channel value
@@ -449,20 +439,19 @@ export class ByteMonitor extends BaseWidget {
     calcBitValues = (): (number | undefined)[] => {
 
         const allText = this.getAllText();
-        const bitLength = allText["bitLength"];
+        const bitLength = this.getBitLength();
         const bitStart = allText["bitStart"];
         const sequence = allText["sequence"];
 
         if (g_widgets1.isEditing()) {
-            return Array.from({ length: bitLength }, (v, i) => 0);
+            return Array.from({ length: bitLength }, () => 0);
         }
 
         const channelValue = this._getChannelValue(true);
         const result: (number | undefined)[] = [];
         if (typeof channelValue === "number") {
             for (let ii = bitStart; ii < bitStart + bitLength; ii++) {
-                const value = (Math.floor(channelValue) >> ii) & 0x1;
-                result.push(value);
+                result.push(getBit(channelValue, ii));
             }
         } else {
             for (let ii = 0; ii < bitLength; ii++) {
@@ -478,17 +467,18 @@ export class ByteMonitor extends BaseWidget {
     };
 
     /**
-     * For square LED: when the widget is selected, the outline should be highlighted
+     * the names of all bits, in the same order as the bit values
      */
-    calcOutlineColor = () => {
-        const lineColor = rgbaStrToRgbaArray(this.getAllText()["lineColor"]);
-        // same as color collapsible title
-        if (lineColor[0] + lineColor[1] + lineColor[2] > colorSumChange) {
-            return "rgba(30, 30, 30, 1)";
-        } else {
-            return "rgba(230,230,230,1)";
+    calcBitNames = (): string[] => {
+        const { sequence } = this.getAllText();
+        const bitNames = this.getBitNames();
+        const result = Array.from({ length: this.getBitLength() }, (_, i) => bitNames[i] ?? "");
+        if (sequence === "positive") {
+            result.reverse();
         }
+        return result;
     };
+
     // -------------------------- tdl -------------------------------
 
     static generateDefaultTdl = (): type_ByteMonitor_tdl => {
@@ -518,6 +508,7 @@ export class ByteMonitor extends BaseWidget {
     };
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new ByteMonitorSidebar(this);

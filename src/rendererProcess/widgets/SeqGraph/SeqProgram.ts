@@ -1,27 +1,35 @@
 import { EpicsDate } from "../../../common/EpicsDate";
+import type { type_seqUpdate } from "./SeqChanges";
 import type { SeqGraph } from "./SeqGraph";
+import { SeqRun } from "./SeqRun";
 import type { SeqStateSet } from "./SeqStateSet";
 
+const maxStateSwitches = 300; // within 10 seconds
+const maxLogLines = 5000;
+
 export class SeqProgram {
-    // State sets, states and conditions share one graph ID space.
+    // States and conditions share one graph ID space.
     private static id = 0;
 
     static nextId() {
         return SeqProgram.id++;
     }
 
-    _magicNumber: number = Math.round(Math.random() * 1000000);
-    _name: string;
     _status: "running" | "stopped" = "stopped";
     _mainWidget: SeqGraph;
     _stateSets: SeqStateSet[] = [];
     _channelNames: string[] = [];
     _log: string[] = [];
+    _logLineCount: number = 0;
     _stateSwitchCount: number[] = [];
 
+    /**
+     * The present run, or the last one if the program is stopped. A new program gets it already when it
+     * is built, because the preamble can wait and write, too.
+     */
+    private _run: SeqRun = new SeqRun();
 
-    constructor(name: string, mainWidget: SeqGraph) {
-        this._name = name;
+    constructor(mainWidget: SeqGraph) {
         this._mainWidget = mainWidget;
     }
 
@@ -29,100 +37,112 @@ export class SeqProgram {
         return this._mainWidget;
     }
 
-    getMagicNumber = () => {
-        return this._magicNumber;
-    }
-    getName = () => {
-        return this._name;
+    getRun = () => {
+        return this._run;
     }
 
     getStatus = () => {
         return this._status;
     }
 
-    setStatus = (newStatus: "running" | "stopped") => {
+    private setStatus = (newStatus: "running" | "stopped") => {
         this._status = newStatus;
-    }
-
-    setName = (newName: string) => {
-        this._name = newName;
+        this.getMainWidget().showProgramStatus();
     }
 
     getStateSets = () => {
         return this._stateSets;
     }
 
-    getStateSet = (stateSetName: string) => {
-        for (const stateSet of this.getStateSets()) {
-            if (stateSet.getName() === stateSetName) {
-                return stateSet;
-            }
-        }
-        return undefined;
-    }
-
     addStateSet = (newStateSet: SeqStateSet) => {
         this.getStateSets().push(newStateSet);
     }
 
+    /** Resolves when all state sets have come to rest, or never if Stop comes first. The state sets run side by side. */
     start = async () => {
+        if (this.getStatus() === "running") {
+            return;
+        }
+        if (this._run.isStopped()) {
+            this._run = new SeqRun();
+        }
+        const run = this._run;
         this.resetStateSwitchCount();
         this.setStatus("running");
-        for (const stateSet of this.getStateSets()) {
-            await stateSet.start();
-        }
+        await Promise.all(this.getStateSets().map(stateSet => stateSet.start(run)));
     }
 
+    /** Stop at once: no code of the user is continued. */
     pause = () => {
+        this._run.stop();
         for (const stateSet of this.getStateSets()) {
             stateSet.pause();
         }
         this.setStatus("stopped");
-    }
-
-    checkCurrentStates = async () => {
-        // skip if we are in the middle of checking conditions
-        for (const stateSet of this.getStateSets()) {
-            await stateSet.checkCurrentState(false);
-        }
+        this.getMainWidget().showCurrentStates();
     }
 
     /**
-     * Clear the all the data in this program, including all state sets
+     * Check the conditions of all state sets, because PVs have been updated.
      */
-    clear = () => {
-        for (const stateSet of this.getStateSets()) {
-            stateSet.clear();
+    checkCurrentStates = async (updates: type_seqUpdate[] = []) => {
+        if (this.getStatus() !== "running") {
+            return;
         }
-        this.clearLog();
-        this.getStateSets().length = 0;
+        const run = this._run;
+        await Promise.all(this.getStateSets().map(stateSet => stateSet.checkCurrentState(run, updates)));
     }
 
+    /**
+     * Stop the program and remove everything but the log. The program is ready for new state sets.
+     */
+    clear = () => {
+        this.pause();
+        this._stateSets = [];
+        this._channelNames = [];
+        this._run = new SeqRun();
+    }
 
     getChannelNames = () => {
         return this._channelNames;
     }
 
+    // --------------------- log -------------------------
+
+    /** The newest line is the first one. */
     getLog = () => {
         return this._log;
     }
 
+    /** Number of all lines since the log was cleared, including the ones that have been dropped. */
+    getLogLineCount = () => {
+        return this._logLineCount;
+    }
+
     prependLog = (newLog: string) => {
         const timeStr = EpicsDate.fromNow().toString();
-        this.getLog().unshift("[" + timeStr + "] " + newLog);
-        this.getMainWidget().updateLogElement({});
+        this._log.unshift("[" + timeStr + "] " + newLog);
+        this._log.length = Math.min(this._log.length, maxLogLines);
+        this._logLineCount++;
+        this.getMainWidget().updateLogElement();
     }
 
     clearLog = () => {
-        this.getLog().length = 0;
-        this.getMainWidget().updateLogElement({});
+        this._log.length = 0;
+        this._logLineCount = 0;
+        this.getMainWidget().updateLogElement();
     }
+
+    // ------------------ state switches ------------------
 
     getStateSwitchCount = () => {
         return this._stateSwitchCount.length;
     }
+
+    /** Stops the program when there are too many switches within 10 seconds. */
     increaseStateSwitchCount = () => {
-        const timeNow = Date.now();
+        // the clock of the computer can be set back
+        const timeNow = performance.now();
         let numExpire = 0;
         for (const time of this._stateSwitchCount) {
             if (timeNow - time > 10 * 1000) {
@@ -132,8 +152,15 @@ export class SeqProgram {
             }
         }
         this._stateSwitchCount.splice(0, numExpire);
-        this._stateSwitchCount.push(Date.now());
+        this._stateSwitchCount.push(timeNow);
+        if (this.getStateSwitchCount() > maxStateSwitches) {
+            this.pause();
+            this.getMainWidget().showErrorMessage([
+                `There are more than ${maxStateSwitches} state switches in last 10 seconds. The program is stopped. Please check your program.`,
+            ]);
+        }
     }
+
     resetStateSwitchCount = () => {
         this._stateSwitchCount.length = 0;
     }

@@ -1,18 +1,11 @@
 import * as React from "react";
 import { rgb2hex } from "./Helper";
+import { TransparencyPattern } from "./TransparencyPattern";
 import { presetColors } from "../../../common/GlobalVariables";
 import { g_widgets1 } from "../../global/GlobalVariables";
 
 const PresetColorRaw = ({ setOveredColorName, selectedColorName, setSelectedColorName, colorName, handleColorUpdate }: any) => {
-    const PresetColorList = presetColors;
-
-    const rgb: [number, number, number, number] = PresetColorList[colorName];
-
-    const [showCheckMark, setShowCheckMark] = React.useState<boolean>(selectedColorName === colorName ? true : false);
-
-    React.useEffect(() => {
-        setShowCheckMark(selectedColorName === colorName ? true : false);
-    }, [selectedColorName]);
+    const rgb: [number, number, number, number] = presetColors[colorName];
 
     const handleMouseOver = () => {
         setOveredColorName(colorName);
@@ -22,18 +15,14 @@ const PresetColorRaw = ({ setOveredColorName, selectedColorName, setSelectedColo
     };
 
     const handleClick = () => {
-        setSelectedColorName((oldColorName: string) => {
-            if (oldColorName !== colorName) {
-                handleColorUpdate([...rgb]);
-                const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                history.registerAction();
-                return colorName;
-            } else {
-                return oldColorName;
-            }
-        });
+        if (selectedColorName === colorName) {
+            return;
+        }
+        handleColorUpdate([...rgb]);
+        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
+        history.registerAction();
+        setSelectedColorName(colorName);
     };
-    const opacityStyleBG2 = `.opacity-style-bg2 { background: repeating-conic-gradient(#c0c0c0 0% 25%, transparent 0% 50%) 50% / 20px 20px}`;
 
     return (
         <div
@@ -47,7 +36,7 @@ const PresetColorRaw = ({ setOveredColorName, selectedColorName, setSelectedColo
                 margin: 2,
             }}
         >
-            <div
+            <TransparencyPattern
                 style={{
                     position: "absolute",
                     height: "100%",
@@ -58,13 +47,10 @@ const PresetColorRaw = ({ setOveredColorName, selectedColorName, setSelectedColo
                     borderRadius: 2,
                     display: "inline-block",
                 }}
-                className={"opacity-style-bg2"}
-            >
-                <style>{opacityStyleBG2}</style>
-            </div>
+            />
 
             <ElementColorBlock presetColor={rgb} onClick={handleClick} onMouseOver={handleMouseOver} onMouseOut={handleMouseOut}></ElementColorBlock>
-            <CheckMark rgb={rgb} show={showCheckMark} />
+            <CheckMark rgb={rgb} show={selectedColorName === colorName} />
         </div>
     );
 };
@@ -105,15 +91,12 @@ const ElementColorBlock = ({presetColor, onClick, onMouseOver, onMouseOut}: any)
                 display: "inline-block",
                 width: "100%",
                 height: "100%",
-                // opacity: ${(props) => props.presetColor[3] / 100};
                 opacity: `${presetColor[3] / 100}`,
                 borderRadius: 3,
                 borderStyle: "solid",
                 borderWidth: 1,
                 boxSizing: "border-box",
-                // background: ${(props) => `rgb(${props.presetColor[0]}, ${props.presetColor[1]}, ${props.presetColor[2]})`};
                 background: `rgb(${presetColor[0]}, ${presetColor[1]}, ${presetColor[2]})`,
-                // boxShadow: 0px 0px 0px 0px ${(props) => rgb2hex(props.presetColor)};
                 boxShadow: `0px 0px 0px 0px ${rgb2hex(presetColor)}`,
                 textAlign: "center",
                 transitionDuration: "100ms",

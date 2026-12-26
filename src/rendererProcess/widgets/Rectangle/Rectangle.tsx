@@ -2,10 +2,11 @@ import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
-import { BaseWidgetRules, type_rules_tdl } from "../BaseWidget/BaseWidgetRules";
+import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { RectangleSidebar } from "./RectangleSidebar";
 import { RectangleRule } from "./RectangleRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { strokeDasharray } from "../strokeDasharray";
 import { defaultRectangleTdl, type_Rectangle_tdl } from "../../../common/types/type_widget_tdl";
 
 export class Rectangle extends BaseWidget {
@@ -79,16 +80,20 @@ export class Rectangle extends BaseWidget {
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
-
     _ElementRectangle = () => {
         const allText = this.getAllText();
         const allStyle = this.getAllStyle();
         const width = allStyle["width"];
         const height = allStyle["height"];
         // border line width must be smaller than width or height
-        const lineWidth = Math.min(allText["lineWidth"], width - 1, height - 1);
+        // a 1 px high rectangle is a line: in the fill color, or in the line color if it is not filled
+        const maxLineWidth = Math.max(allText["fill"] ? 0 : 1, Math.min(width, height) - 1);
+        const lineWidth = Math.max(0, Math.min(allText["lineWidth"], maxLineWidth));
+        // the browser does not draw a rectangle, not even its border, if one side is 0
+        const rectWidth = Math.max(width - lineWidth, 0.001);
+        const rectHeight = Math.max(height - lineWidth, 0.001);
         const lineColor = this._getElementAreaRawShapeStyle();
-        const strokeDashArray = this.calcStrokeDasharray();
+        const strokeDashArray = strokeDasharray(allText["lineStyle"], lineWidth);
         const cornerWidth = allText["cornerWidth"];
         const cornerHeight = allText["cornerHeight"];
         const fillColor = allText["fill"] ? this._getElementAreaRawFillStyle() : "none";
@@ -107,8 +112,8 @@ export class Rectangle extends BaseWidget {
                 <rect
                     x={`${lineWidth / 2}`}
                     y={`${lineWidth / 2}`}
-                    width={`${width - lineWidth}`}
-                    height={`${height - lineWidth}`}
+                    width={`${rectWidth}`}
+                    height={`${rectHeight}`}
                     strokeWidth={`${lineWidth}`}
                     stroke={lineColor}
                     strokeDasharray={strokeDashArray}
@@ -121,27 +126,6 @@ export class Rectangle extends BaseWidget {
         );
     };
 
-    // -------------- helpers -------------------------
-
-    calcStrokeDasharray = () => {
-        const allText = this.getAllText();
-        const lineWidth = allText["lineWidth"];
-        const lineStyle = allText["lineStyle"];
-        switch (lineStyle) {
-            case "solid":
-                return ``;
-            case "dotted":
-                return `${lineWidth},${lineWidth}`;
-            case "dashed":
-                return `${4 * lineWidth},${2 * lineWidth}`;
-            case "dash-dot":
-                return `${4 * lineWidth},${lineWidth},${lineWidth},${lineWidth}`;
-            case "dash-dot-dot":
-                return `${4 * lineWidth},${lineWidth},${lineWidth},${lineWidth},${lineWidth},${lineWidth}`;
-            default:
-                return "";
-        }
-    };
     // -------------------------- tdl -------------------------------
 
     static generateDefaultTdl = (): type_Rectangle_tdl => {

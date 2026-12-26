@@ -2,6 +2,8 @@ import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
+import { copyText } from "../../global/copyText";
+import { highlightCode } from "../../global/highlightCode";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor } from "../../helperWidgets/SharedElements/RectangleButton";
 import { defaultTdlViewerTdl, type_macro_tdl, type_TdlViewer_tdl } from "../../../common/types/type_widget_tdl";
@@ -12,53 +14,10 @@ export class TdlViewer extends BaseWidget {
         this.initStyle(widgetTdl);
         this.initText(widgetTdl);
         this.setReadWriteType("write");
-
-
-        // dynamically load css and js
-        const css = document.createElement('link');
-        css.rel = 'stylesheet';
-        css.href = '../../../webpack/resources/css/prism.css'; // Make sure the path is correct relative to your HTML file
-        document.head.appendChild(css);
-        const js = document.createElement('script');
-        js.src = '../../../webpack/resources/js/prism.js';
-        js.type = 'text/javascript';
-        document.head.appendChild(js);
     }
-
-    // ------------------------- event ---------------------------------
-    // concretize abstract method
-    // empty
-
-    // defined in super class
-    // _handleMouseDown()
-    // _handleMouseMove()
-    // _handleMouseUp()
-    // _handleMouseDownOnResizer()
-    // _handleMouseMoveOnResizer()
-    // _handleMouseUpOnResizer()
-    // _handleMouseDoubleClick()
-
-    // ----------------------------- geometric operations ----------------------------
-
-    // defined in super class
-    // simpleSelect()
-    // selectGroup()
-    // select()
-    // simpleDeSelect()
-    // deselectGroup()
-    // deSelect()
-    // move()
-    // resize()
-
-    // ------------------------------ group ------------------------------------
-
-    // defined in super class
-    // addToGroup()
-    // removeFromGroup()
 
     // ------------------------------ elements ---------------------------------
 
-    // concretize abstract method
     _ElementRaw = () => {
         this.setAllStyle({ ...this.getStyle(), ...this.getRulesStyle() });
         this.setAllText({ ...this.getText(), ...this.getRulesText() });
@@ -82,21 +41,16 @@ export class TdlViewer extends BaseWidget {
     _ElementBodyRaw = (): React.JSX.Element => {
         return (
             <div
-                style={{
-                    ...this.getElementBodyRawStyle(),
-                }
-                }
+                style={{ ...this.getElementBodyRawStyle() }}
             >
                 <this._ElementArea></this._ElementArea>
             </div>
         );
     };
 
-
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
-        // "macros", "script", "tdl-file-contents"
-        const [selection, setSelection] = React.useState("tdl-file-contents");
+    _ElementAreaRaw = (): React.JSX.Element => {
+        const [selection, setSelection] = React.useState<"macros" | "script" | "tdl-file-contents">("tdl-file-contents");
+        React.useEffect(highlightCode, []);
         return (
             <div
                 style={{
@@ -145,10 +99,6 @@ export class TdlViewer extends BaseWidget {
                         Script
                     </ElementRectangleButton>
                 </div>
-                <div style={{
-
-                }}>
-                </div>
                 <this._ElementMacros show={selection === "macros"}></this._ElementMacros>
                 <this._ElementScript show={selection === "script"}></this._ElementScript>
                 <this._ElementTdlFileContents show={selection === "tdl-file-contents"}></this._ElementTdlFileContents>
@@ -156,8 +106,7 @@ export class TdlViewer extends BaseWidget {
         );
     };
 
-
-    _ElementTdlFileContents = ({ show }: any) => {
+    _ElementTdlFileContents = ({ show }: { show: boolean }) => {
         return (
             <div style={{
                 display: show === true ? "inline-flex" : "none",
@@ -181,7 +130,6 @@ export class TdlViewer extends BaseWidget {
                                 mode: "operating",
                                 editable: true,
                                 macros: externalMacros,
-                                replaceMacros: false, // not used
                                 currentTdlFolder: "",
                                 windowId: displayWindowClient.getWindowId(),
                             })
@@ -199,7 +147,7 @@ export class TdlViewer extends BaseWidget {
                         handleClick={() => {
                             const tdl = this.getText()["tdl"];
                             if (tdl !== undefined) {
-                                navigator.clipboard.writeText(JSON.stringify(tdl, null, 4));
+                                void copyText(JSON.stringify(tdl, null, 4));
                             }
                         }}
                     >
@@ -218,8 +166,7 @@ export class TdlViewer extends BaseWidget {
         )
     }
 
-
-    _ElementScript = ({ show }: any) => {
+    _ElementScript = ({ show }: { show: boolean }) => {
         const scriptFullFileName = this.getText()["scriptFullFileName"];
         return <div
             style={{
@@ -255,8 +202,7 @@ export class TdlViewer extends BaseWidget {
                     handleClick={() => {
                         const scriptFileContents = this.getText()["scriptFileContents"];
                         if (scriptFileContents !== undefined) {
-                            // navigator.clipboard.writeText(JSON.stringify(scriptFileContents));
-                            navigator.clipboard.writeText(scriptFileContents);
+                            void copyText(scriptFileContents);
                         }
                     }}
                 >
@@ -293,7 +239,7 @@ export class TdlViewer extends BaseWidget {
         </div>;
     }
 
-    _ElementMacros = ({ show }: any) => {
+    _ElementMacros = ({ show }: { show: boolean }) => {
         return (
             <div
                 style={{
@@ -310,101 +256,69 @@ export class TdlViewer extends BaseWidget {
                         width: "80%",
                     }}
                 >
-                    <tr>
-                        <th
-                            style={{
-                                border: "1px solid #dddddd",
-                                textAlign: "left",
-                                padding: "8px",
-                            }}
-                        >
-                            Name
-                        </th>
-                        <th
-                            style={{
-                                border: "1px solid #dddddd",
-                                textAlign: "left",
-                                padding: "8px",
-                            }}
-                        >
-                            Value
-                        </th>
-                    </tr>
-                    {this.getText()["externalMacros"].map((nameValue: type_macro_tdl, index: number) => {
-                        const name = nameValue[0];
-                        const value = nameValue[1];
-                        return (
-                            <tr
+                    <tbody>
+                        <tr>
+                            <th
                                 style={{
-                                    backgroundColor: index % 2 === 0 ? "#dddddd" : "white",
+                                    border: "1px solid #dddddd",
+                                    textAlign: "left",
+                                    padding: "8px",
                                 }}
                             >
-                                <td
+                                Name
+                            </th>
+                            <th
+                                style={{
+                                    border: "1px solid #dddddd",
+                                    textAlign: "left",
+                                    padding: "8px",
+                                }}
+                            >
+                                Value
+                            </th>
+                        </tr>
+                        {this.getText()["externalMacros"].map((nameValue: type_macro_tdl, index: number) => {
+                            const name = nameValue[0];
+                            const value = nameValue[1];
+                            return (
+                                <tr
+                                    key={`${name}-${index}`}
                                     style={{
-                                        border: "1px solid #dddddd",
-                                        textAlign: "left",
-                                        padding: "8px",
-                                        boxSizing: "border-box",
+                                        backgroundColor: index % 2 === 0 ? "#dddddd" : "white",
                                     }}
                                 >
-                                    {name}
-                                </td>
-                                <td
-                                    style={{
-                                        border: "1px solid #dddddd",
-                                        textAlign: "left",
-                                        padding: "8px",
-                                        boxSizing: "border-box",
-                                    }}
-                                >
-                                    {value}
-                                </td>
-                            </tr>
-                        );
-                    })}
+                                    <td
+                                        style={{
+                                            border: "1px solid #dddddd",
+                                            textAlign: "left",
+                                            padding: "8px",
+                                            boxSizing: "border-box",
+                                        }}
+                                    >
+                                        {name}
+                                    </td>
+                                    <td
+                                        style={{
+                                            border: "1px solid #dddddd",
+                                            textAlign: "left",
+                                            padding: "8px",
+                                            boxSizing: "border-box",
+                                        }}
+                                    >
+                                        {value}
+                                    </td>
+                                </tr>
+                            );
+                        })}
+                    </tbody>
                 </table>
             </div>
         );
     };
 
-    // concretize abstract method
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
     _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
-
-    // defined in super class
-    // getElement()
-    // getSidebarElement()
-
-    // -------------------- helper functions ----------------
-
-    // defined in super class
-    // showSidebar()
-    // showResizers()
-    // _useMemoedElement()
-    // hasChannel()
-    // isInGroup()
-    // isSelected()
-    // _getElementAreaRawOutlineStyle()
-
-    _getChannelValue = () => {
-        return this._getFirstChannelValue();
-    };
-    _getChannelSeverity = () => {
-        return this._getFirstChannelSeverity();
-    };
-    _getChannelUnit = () => {
-        return this._getFirstChannelUnit();
-    };
-
-    // ----------------------- styles -----------------------
-
-    // defined in super class
-
-    // _resizerStyle
-    // _resizerStyles
-    // StyledToolTipText
-    // StyledToolTip
 
     // -------------------------- tdl -------------------------------
 
@@ -418,7 +332,7 @@ export class TdlViewer extends BaseWidget {
 
     generateDefaultTdl: () => any = TdlViewer.generateDefaultTdl;
 
-    // static method for generating a widget tdl with external PV name
+    // static method for generating TDL for utility window
     static generateWidgetTdl = (utilityOptions: Record<string, any>): type_TdlViewer_tdl => {
         const result = this.generateDefaultTdl();
         result.text["tdl"] = utilityOptions["tdl"] as Record<string, any>;
@@ -429,38 +343,6 @@ export class TdlViewer extends BaseWidget {
         return result;
     };
 
-    // getTdlCopy()
-
-    // --------------------- getters -------------------------
-
-    // defined in super class
-    // getType()
-    // getWidgetKey()
-    // getStyle()
-    // getText()
-    // getSidebar()
-    // getGroupName()
-    // getGroupNames()
-    // getupdateFromWidget()
-    // getResizerStyle()
-    // getResizerStyles()
-
-    // ---------------------- setters -------------------------
-
-    // ---------------------- channels ------------------------
-
-    // defined in super class
-
-    // getChannelNames()
-    // expandChannelNames()
-    // getExpandedChannelNames()
-    // setExpandedChannelNames()
-    // expandChannelNameMacro()
-
-    // ------------------------ z direction --------------------------
-
-    // defined in super class
-    // moveInZ()
     // -------------------------- sidebar ---------------------------
     createSidebar = () => {
     }

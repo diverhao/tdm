@@ -1,15 +1,11 @@
-
 /**
  * Provides document-level mouse behavior shared by renderer windows.
  *
  * `DisplayWindowClient` and `MainWindowClient` call these static methods during initialization.
- * The current behavior prevents native dragging of images and selected text throughout the
+ * It prevents native dragging of images and selected text throughout the
  * document, including images added dynamically after the window loads.
  */
 export class Mouse {
-    constructor() {
-    }
-
     private static applyNoDragToImage = (image: HTMLImageElement) => {
         image.draggable = false;
     };
@@ -66,5 +62,4 @@ export class Mouse {
             subtree: true,
         });
     };
-
 }

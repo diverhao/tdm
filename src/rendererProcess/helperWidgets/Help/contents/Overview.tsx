@@ -1,12 +1,11 @@
 import * as React from "react";
-import { Help } from "../Help";
-import { LINK, IMG, ARTICLE, P, H1, H2, H3, SLIDESHOW, LI } from "../Elements"
+import { LINK, IMG, ARTICLE, P, H2, LI, SLIDESHOW } from "../Elements"
 
-export const Overview = (widget: Help, linkPath: string) => {
-    return <Element widget={widget} linkPath={linkPath}></Element>
+export const Overview = (linkPath: string) => {
+    return <Element linkPath={linkPath}></Element>
 }
 
-const Element = ({ widget, linkPath }: any) => {
+const Element = ({ linkPath }: { linkPath: string }) => {
     const registry = React.useRef<Record<string, string[]>>({});
 
     return (<ARTICLE registry={registry} linkPath={linkPath} title={"Overview"}>
@@ -42,22 +41,23 @@ const Element = ({ widget, linkPath }: any) => {
             TDM offers a variety of tools to improve the efficiency of operation, enabling users to work more effectively with EPICS channels.
             One particular goal is to minimize the need for users to remember specific channel names,
             allowing them to focus on the task at hand rather than memorizing technical details.
-            For example, <LINK widget={widget} to={"/Tools/Probe"}>Probe</LINK> provides
-            detailed information about the PV. The <LINK widget={widget} to={"/Tools/DataViewer"}>Data Viewer</LINK> tool displays data history effectively.
-            The <LINK widget={widget} to={"/Tools/ChannelGraph"}>Channel Graph</LINK> is a GUI tool for analyzing and visualizing relationships between channels.
+            For example, <LINK to={"/Tools/Probe"}>Probe</LINK> provides
+            detailed information about the PV. The <LINK to={"/Tools/DataViewer"}>Data Viewer</LINK> tool displays data history effectively.
+            The <LINK to={"/ComplexWidgets/ChannelGraph"}>Channel Graph</LINK> is a GUI tool for analyzing and visualizing relationships between channels.
         </P>
 
         <P>
             TDM includes advanced features to enhance flexibility and control.
-            <LINK widget={widget} to={"/AdvancedTopics/Rules"}> Rules </LINK> and
-            <LINK widget={widget} to={"/AdvancedTopics/PythonScript"}>Python Script</LINK> allow users to process data and dynamically control widget behavior at runtime.
-            The <LINK widget={widget} to={"/AdvancedTopics/LocalPv"}>Local PV</LINK> feature lets you create local variables for custom data manipulation and workflow optimization.
+            <LINK to={"/AdvancedTopics/Rule"}> Rules </LINK> and
+            <LINK to={"/AdvancedTopics/PythonScript"}>Python Script</LINK> allow users to process data and dynamically control widget behavior at runtime.
+            The <LINK to={"/AdvancedTopics/LocalPv"}>Local PV</LINK> feature lets you create local variables for custom data manipulation and workflow optimization.
         </P>
         <P>
-            TDM can seamlessly open <LINK widget={widget} link={"https://github.com/gnartohl/edm"}>Extensive Display Manager</LINK> (EDM)
+            TDM can seamlessly open <LINK link={"https://github.com/gnartohl/edm"}>Extensive Display Manager</LINK> (EDM)
             files (<code>.edl</code>), preserving both the appearance and functionality of the original screens.
             <code>.edl</code> files are automatically converted to TDM format on-the-fly, with conversion times ranging from less than a second to several seconds depending on file complexity.
-            For batch conversions, TDM also provides a standalone tool, <LINK widget={widget} to={"/Tools/FileConverter"}>File Converter</LINK>, to efficiently convert multiple <code>.edl</code> files to <code>.tdl</code> format.
+            The display files of Phoebus (<code>.bob</code> and <code>.plt</code>) and StripTool (<code>.stp</code>) can be opened in the same way.
+            For batch conversions, TDM also provides a standalone tool, <LINK to={"/Tools/FileConverter"}>File Converter</LINK>, to efficiently convert multiple files to <code>.tdl</code> format.
         </P>
 
         <H2 registry={registry}>TDM at a Glance</H2>

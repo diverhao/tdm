@@ -1,10 +1,18 @@
 import { IpcDispWinToMainProc } from "../../../common/types/IpcEventArgType";
 import * as fs from "fs";
+import * as os from "os";
 import path from "path";
 import { Log } from "../../../common/Log";
 import { DisplayWindowAgent } from "./DisplayWindowAgent";
 import { FileReader } from "../../file/FileReader";
+import { isFileAllowed } from "../../file/fileAccess";
+import { listFolder } from "../../file/listFolder";
 
+type type_fileBrowserCommand = IpcDispWinToMainProc["file-browser-command"];
+
+/**
+ * Handles the requests of the FileBrowser widgets in a display window.
+ */
 export class DisplayWindowFileBrowser {
     private readonly _displayWindowAgent: DisplayWindowAgent;
 
@@ -12,12 +20,51 @@ export class DisplayWindowFileBrowser {
         this._displayWindowAgent = displayWindowAgent;
     }
 
-    executeFileBrowserCommand = (message: IpcDispWinToMainProc["file-browser-command"]) => {
-        if (!this.canExecuteFileBrowserCommand(message)) {
+    // ------------------- folder content ------------------
+
+    readFolder = async ({ widgetKey, folderPath }: IpcDispWinToMainProc["fetch-folder-content"]): Promise<void> => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const showFailure = (message: string) => {
+            displayWindowAgent.showError([message]);
+            displayWindowAgent.sendFromMainProcess("fetch-folder-content-reply", { widgetKey, folderPath, folderContent: [], success: false });
+        };
+
+        // read what was checked: the system would resolve ".." after a link in another way
+        const resolvedFolderPath = folderPath === "$HOME" ? os.homedir() : path.resolve(folderPath);
+        if (!isFileAllowed(resolvedFolderPath, "read")) {
+            showFailure(`You are not allowed to visit ${folderPath}.`);
             return;
         }
 
-        const handlers: Record<IpcDispWinToMainProc["file-browser-command"]["command"], (message: IpcDispWinToMainProc["file-browser-command"]) => void> = {
+        try {
+            const folderContent = await listFolder(resolvedFolderPath);
+            displayWindowAgent.sendFromMainProcess("fetch-folder-content-reply", { widgetKey, folderPath, resolvedFolderPath, folderContent });
+        } catch (e) {
+            Log.error(`Failed to read folder ${folderPath}`, e);
+            showFailure(`Failed to read folder ${folderPath}.`);
+        }
+    };
+
+    // ----------------------- preview ---------------------
+
+    fetchThumbnail = async (message: IpcDispWinToMainProc["fetch-thumbnail"]) => {
+        const mainProcess = this.getMainProcess();
+        if (mainProcess.getMainProcessMode() !== "desktop") {
+            return;
+        }
+        if (mainProcess.getProfiles().getSelectedProfile() === undefined) {
+            Log.error("Profile not selected!");
+            return;
+        }
+        const { widgetKey, tdlFileName } = message;
+        const displayWindowId = this.getDisplayWindowAgent().getId();
+        await this.getDisplayWindowAgent().getWindowAgentsManager().getTdlPreviewer().requestPreview({ displayWindowId, widgetKey, tdlFileName });
+    };
+
+    // ----------------------- commands --------------------
+
+    executeFileBrowserCommand = (message: type_fileBrowserCommand) => {
+        const handlers: Record<type_fileBrowserCommand["command"], (message: type_fileBrowserCommand) => void> = {
             "change-item-name": this.executeChangeItemNameCommand,
             "create-tdl-file": this.executeCreateTdlFileCommand,
             "create-folder": this.executeCreateFolderCommand,
@@ -26,157 +73,70 @@ export class DisplayWindowFileBrowser {
         handlers[message["command"]](message);
     };
 
-    fetchThumbnail = async (message: IpcDispWinToMainProc["fetch-thumbnail"]) => {
-        const mainProcess = this.getMainProcess();
-        if (mainProcess.getMainProcessMode() !== "desktop") {
-            return;
-        }
-
-        const selectedProfile = mainProcess.getProfiles().getSelectedProfile();
-        if (selectedProfile === undefined) {
-            Log.error("Profile not selected!");
-            return;
-        }
-
-        const tdlFileName = message["tdlFileName"];
-        const tdlFileResult = await FileReader.readTdlFile(tdlFileName, selectedProfile);
-        if (tdlFileResult === undefined) {
-            Log.error(`Cannot read tdl file ${tdlFileName}`);
-            this.getDisplayWindowAgent().showError([`Failed to open file ${tdlFileName}`]);
-            return;
-        }
-
-        const previewDisplayWindowAgent = mainProcess.getWindowAgentsManager().previewDisplayWindowAgent;
-        if (!(previewDisplayWindowAgent instanceof DisplayWindowAgent)) {
-            Log.error(`Cannot read tdl file ${tdlFileName}`);
-            this.getDisplayWindowAgent().showError([`The hidden preview display is not ready.`]);
-            return;
-        }
-
-        // todo: race condition, 2 requests at the same time
-        previewDisplayWindowAgent.setForFileBrowserWindowId(this.getDisplayWindowAgent().getId());
-        previewDisplayWindowAgent.setForFileBrowserWidgetKey(message["widgetKey"]);
-
-        previewDisplayWindowAgent.setTdl(tdlFileResult["tdl"]);
-        previewDisplayWindowAgent.setTdlFileName(tdlFileName);
-        previewDisplayWindowAgent.setInitialMode("editing");
-        previewDisplayWindowAgent.setEditable(false);
-        previewDisplayWindowAgent.setMacros([]);
-
-        previewDisplayWindowAgent.getDisplayWindowLifeCycleManager().updateTdl();
-
-    };
-
-    private canExecuteFileBrowserCommand = (message: IpcDispWinToMainProc["file-browser-command"]): boolean => {
-        if (this.getMainProcess().getMainProcessMode() !== "web") {
-            return true;
-        }
-
-        const folderPath = this.getFileBrowserCommandPath(message);
-        if (this.isAllowedToWriteInWebMode(folderPath)) {
-            return true;
-        }
-        this.getDisplayWindowAgent().showError([`You are not allowed to ${message["command"].replaceAll("-", " ")} for ${folderPath}.`]);
-        return false;
-    };
-
-    private getFileBrowserCommandPath = (message: IpcDispWinToMainProc["file-browser-command"]): string => {
-        if (typeof message["folder"] === "string") {
-            return message["folder"];
-        }
-        if (typeof message["fullFileName"] === "string") {
-            return message["fullFileName"];
-        }
-        if (typeof message["fullFolderName"] === "string") {
-            return message["fullFolderName"];
-        }
-        return "";
-    };
-
-    private isAllowedToWriteInWebMode = (folderPath: string): boolean => {
-        const selectedProfile = this.getMainProcess().getProfiles().getSelectedProfile();
-        if (selectedProfile === undefined) {
-            return false;
-        }
-
-        const bookmarks = selectedProfile.getEntry("EPICS Custom Environment", "File Browser Bookmarks");
-        if (bookmarks === undefined) {
-            return false;
-        }
-
-        for (const bookmark of bookmarks) {
-            const bookmarkFolder = bookmark[0];
-            const permissionToWrite = bookmark[1];
-            if (typeof bookmarkFolder === "string" && typeof permissionToWrite === "string") {
-                if (folderPath.includes(bookmarkFolder) && permissionToWrite.toLowerCase() === "yes") {
-                    return true;
+    /**
+     * Create or rename an item, and tell the widget how it went.
+     *
+     * @param paths absolute and resolved, all that the operation changes
+     */
+    private changeFileSystem = (message: type_fileBrowserCommand, paths: string[], failureMessage: string, operation: () => void) => {
+        try {
+            for (const fileOrFolder of paths) {
+                if (!path.isAbsolute(fileOrFolder)) {
+                    throw new Error(`${fileOrFolder} is not an absolute path`);
+                }
+                if (!isFileAllowed(fileOrFolder, "write")) {
+                    throw new Error(`You are not allowed to ${message["command"].replaceAll("-", " ")} for ${fileOrFolder}.`);
                 }
             }
+            operation();
+            this.sendFileBrowserCommandResult(message, true);
+        } catch (error) {
+            Log.error(failureMessage, error);
+            this.getDisplayWindowAgent().showError([failureMessage, `Reason: ${error}`]);
+            this.sendFileBrowserCommandResult(message, false);
         }
-
-        return false;
     };
 
-    private executeChangeItemNameCommand = (message: IpcDispWinToMainProc["file-browser-command"]) => {
-        const folder = message["folder"];
-        const oldName = message["oldName"];
-        const newName = message["newName"];
+    private executeChangeItemNameCommand = (message: type_fileBrowserCommand) => {
+        const { folder, oldName, newName } = message;
         if (folder === undefined || oldName === undefined || newName === undefined) {
             return;
         }
 
         const fullOldFileName = path.join(folder, oldName);
         const fullNewFileName = path.join(folder, newName);
-        if (!path.isAbsolute(fullOldFileName) || !path.isAbsolute(fullNewFileName)) {
-            return;
-        }
-
-        try {
+        this.changeFileSystem(message, [fullOldFileName, fullNewFileName], `Failed to change file name from ${oldName} to ${newName}`, () => {
             if (fs.existsSync(fullNewFileName)) {
                 throw new Error(`File ${fullNewFileName} already exists`);
             }
-
             fs.renameSync(fullOldFileName, fullNewFileName);
-            this.sendFileBrowserCommandResult(message, true);
-        } catch (error) {
-            Log.error("Error renaming file:", error);
-            this.getDisplayWindowAgent().showError([`Failed to change file name from ${oldName} to ${newName}`, `Reason: ${error}`]);
-            this.sendFileBrowserCommandResult(message, false);
-        }
+        });
     };
 
-    private executeCreateTdlFileCommand = (message: IpcDispWinToMainProc["file-browser-command"]) => {
-        const fullFileName = message["fullFileName"];
-        if (fullFileName === undefined) {
+    private executeCreateTdlFileCommand = (message: type_fileBrowserCommand) => {
+        if (message["fullFileName"] === undefined) {
             return;
         }
 
-        const tdl = FileReader.getBlankWhiteTdl();
-        try {
-            fs.writeFileSync(fullFileName, JSON.stringify(tdl, null, 4));
-            this.sendFileBrowserCommandResult(message, true);
-        } catch (error) {
-            this.getDisplayWindowAgent().showError([`Failed to create file ${fullFileName}`, `Reason: ${error}`]);
-            this.sendFileBrowserCommandResult(message, false);
-        }
+        const fullFileName = path.normalize(message["fullFileName"]);
+        this.changeFileSystem(message, [fullFileName], `Failed to create file ${fullFileName}`, () => {
+            // the widget chose a free name from its listing, but the file may have been created since
+            fs.writeFileSync(fullFileName, JSON.stringify(FileReader.getBlankWhiteTdl(), null, 4), { flag: "wx" });
+        });
     };
 
-    private executeCreateFolderCommand = (message: IpcDispWinToMainProc["file-browser-command"]) => {
-        const fullFolderName = message["fullFolderName"];
-        if (fullFolderName === undefined) {
+    private executeCreateFolderCommand = (message: type_fileBrowserCommand) => {
+        if (message["fullFolderName"] === undefined) {
             return;
         }
 
-        try {
+        const fullFolderName = path.normalize(message["fullFolderName"]);
+        this.changeFileSystem(message, [fullFolderName], `Failed to create folder ${fullFolderName}`, () => {
             fs.mkdirSync(fullFolderName);
-            this.sendFileBrowserCommandResult(message, true);
-        } catch (error) {
-            this.getDisplayWindowAgent().showError([`Failed to create folder ${fullFolderName}`, `Reason: ${error}`]);
-            this.sendFileBrowserCommandResult(message, false);
-        }
+        });
     };
 
-    private sendFileBrowserCommandResult = (message: IpcDispWinToMainProc["file-browser-command"], success: boolean) => {
+    private sendFileBrowserCommandResult = (message: type_fileBrowserCommand, success: boolean) => {
         this.getDisplayWindowAgent().sendFromMainProcess("file-browser-command-reply", {
             ...message,
             success: success,

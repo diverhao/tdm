@@ -1,17 +1,18 @@
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
+import { getElementAbsolutePosition } from "./getElementAbsolutePosition";
+import { TransparencyPattern } from "./TransparencyPattern";
 
-import { getElementAbsolutePosition, opacity2x, x2opacity } from "./ColorPicker";
+const opacity2x = (opacity: number, pickerSize: number, elementRef: React.MutableRefObject<any>): number => {
+	return Math.round(pickerSize / 2 + (opacity / 100) * (getElementAbsolutePosition(elementRef).width - pickerSize));
+};
 
-const OpacityPickerRaw = ({ handleColorUpdate, rgb, getParentAbsolutePosition }: any) => {
+const x2opacity = (x: number, pickerSize: number, elementRef: React.MutableRefObject<any>): number => {
+	return Math.round((100 * (x - pickerSize / 2)) / (getElementAbsolutePosition(elementRef).width - pickerSize));
+};
 
-	// rgb is a 4-number array, rgba
-	const [rgbColor, setRgbColor] = React.useState(rgb);
-
-	React.useEffect(() => {
-		setRgbColor([...rgb]);
-	}, [rgb]);
-
+// rgb is a 4-number array, rgba
+const OpacityPickerRaw = ({ handleColorUpdate, rgb }: any) => {
 	return (
 		<div
 			style={{
@@ -23,32 +24,21 @@ const OpacityPickerRaw = ({ handleColorUpdate, rgb, getParentAbsolutePosition }:
 				marginBottom: 3,
 			}}
 		>
-			<_OpacityBg />
-			<_OpacityPicker rgb={rgbColor} handleColorUpdate={handleColorUpdate} />
+			<TransparencyPattern
+				style={{
+					position: "absolute",
+					height: "100%",
+					width: "100%",
+					borderRadius: 2,
+					display: "inline-block",
+				}}
+			/>
+			<_OpacityPicker rgb={rgb} handleColorUpdate={handleColorUpdate} />
 		</div>
 	);
 };
 
 export const OpacityPicker = React.memo(OpacityPickerRaw);
-
-const _OpacityBg = () => {
-	const opacityStyleBG2 = `.opacity-style-bg2 { background: repeating-conic-gradient(#c0c0c0 0% 25%, transparent 0% 50%) 50% / 20px 20px}`;
-
-	return (
-		<div
-			style={{
-				position: "absolute",
-				height: "100%",
-				width: "100%",
-				borderRadius: 2,
-				display: "inline-block",
-			}}
-			className={"opacity-style-bg2"}
-		>
-			<style>{opacityStyleBG2}</style>
-		</div>
-	);
-};
 
 const _OpacityPicker = ({ handleColorUpdate, rgb }: any) => {
 	const posRef = React.useRef(null);
@@ -63,38 +53,29 @@ const _OpacityPicker = ({ handleColorUpdate, rgb }: any) => {
 	React.useEffect(() => {
 		// getBoundingClientRect() is not consistent upon first-time rendering
 		setTimeout(() => {
-			setX(opacity2x(opacity2x(rgb[3], pickerSize, posRef), pickerSize, posRef));
+			setX(opacity2x(rgb[3], pickerSize, posRef));
 		}, 0);
 	}, []);
 
+	const moveTo = (clientX: number) => {
+		// the picker can go away in the middle of a drag, for example with the Esc key
+		if (posRef.current === null) {
+			return;
+		}
+		const { left, width } = getElementAbsolutePosition(posRef);
+		const opacityX = Math.max(Math.min(clientX - left, width - pickerSize / 2), pickerSize / 2);
+		setX(opacityX);
+		handleColorUpdate([rgb[0], rgb[1], rgb[2], x2opacity(opacityX, pickerSize, posRef)]);
+	};
+
 	const handleMouseMove = (event: MouseEvent) => {
 		event.preventDefault();
-		// calculate the coordinates first
-		let opacityX = x;
-		if (event.clientX > getElementAbsolutePosition(posRef).left + getElementAbsolutePosition(posRef).width - pickerSize / 2) {
-			opacityX = getElementAbsolutePosition(posRef).width - pickerSize / 2;
-		} else if (event.clientX < getElementAbsolutePosition(posRef).left + pickerSize / 2) {
-			opacityX = pickerSize / 2;
-		} else {
-			opacityX = event.clientX - getElementAbsolutePosition(posRef).left;
-		}
-
-		setX(opacityX);
-		// do not use x
-		handleColorUpdate([rgb[0], rgb[1], rgb[2], x2opacity(opacityX, pickerSize, posRef)]);
+		moveTo(event.clientX);
 	};
 
 	const handleMouseDown = (event: React.MouseEvent<HTMLDivElement>): void => {
 		event.preventDefault();
-
-		let opacityX = x;
-		opacityX = Math.max(
-			Math.min(event.clientX - getElementAbsolutePosition(posRef).left, getElementAbsolutePosition(posRef).width - pickerSize / 2),
-			pickerSize / 2
-		);
-		setX(opacityX);
-		// do not use x
-		handleColorUpdate([rgb[0], rgb[1], rgb[2], x2opacity(opacityX, pickerSize, posRef)]);
+		moveTo(event.clientX);
 
 		window.addEventListener("mousemove", handleMouseMove);
 		window.addEventListener("mouseup", handleMouseUp);

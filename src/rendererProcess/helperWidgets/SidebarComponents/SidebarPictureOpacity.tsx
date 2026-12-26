@@ -1,63 +1,32 @@
 import * as React from "react";
-import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
 
+// the slider: width of the block that can be moved [px], and the values at its two ends
+const blockWidth = 10;
+const valueMin = 0;
+const valueMax = 1;
+
 /**
- * Represents the X component in sidebar. <br>
- *
- * It provides: (1) the JSX element, (2) the method to udpate the wxidget from sidebar, and (3) the method to
- * update this sidebar component from widget.
+ * Represents the picture opacity in the sidebar.
  */
 export class SidebarPictureOpacity extends SidebarComponent {
 	moving: boolean = false;
-	initialOpacity: number = 0;
-
-	constructor(sidebar: BaseWidgetSidebar) {
-		super(sidebar);
-	}
-
-	calcRelativeMousePosition = (mouseX: number) => {
-		let result = 0;
-		return result;
-	};
-
-	_handleMouseMove = (event: React.MouseEvent) => {
-		const x = event.clientX;
-		const y = event.clientY;
-	};
-
-	_handleMouseUp = (event: React.MouseEvent) => {
-		const x = event.clientX;
-		const y = event.clientY;
-	};
+	private _initialOpacity: number = 0;
 
 	_Element = () => {
-		const [opacity, setOpacity] = React.useState<number>(parseFloat(this.getText()["opacity"]));
-		const elementRef = React.useRef(null);
+		// empty while there is no number in the input box
+		const [opacity, setOpacity] = React.useState<number | "">(parseFloat(this.getText()["opacity"]));
+		const elementRef = React.useRef<HTMLDivElement>(null);
 		const [blockLeft, setBlockLeft] = React.useState(0);
 
 		const calcParameters = (x: number) => {
 			const elementRefCurrent = elementRef.current;
 			if (elementRefCurrent !== null) {
-				// an object with following properties
-				// bottom: 335.25
-				// height: 15
-				// left: 1295
-				// right: 1480
-				// top: 320.25
-				// width: 185
-				// x: 1295
-				// y: 320.25
-				const element = (elementRefCurrent as any).getBoundingClientRect();
+				const element = elementRefCurrent.getBoundingClientRect();
 				const barWidth = element.width;
-
-				const blockWidth = 10;
-				const valueMin = 0;
-				const valueMax = 1;
 				const relativeX = x - element.x;
-				// const relativeLeft = Math.min(Math.max(relativeX, blockWidth / 2), barWidth - blockWidth / 2) - blockWidth / 2;
 				const blockLeft = Math.min(Math.max(relativeX, blockWidth / 2), barWidth - blockWidth / 2) - blockWidth / 2;
 				const value = valueMin + (blockLeft / (barWidth - blockWidth)) * (valueMax - valueMin);
 				return [(Math.round((value * 100) / (valueMax - valueMin)) * (valueMax - valueMin)) / 100, blockLeft];
@@ -70,19 +39,15 @@ export class SidebarPictureOpacity extends SidebarComponent {
 		React.useEffect(() => {
 			const elementRefCurrent = elementRef.current;
 			if (elementRefCurrent !== null) {
-				const element = (elementRefCurrent as any).getBoundingClientRect();
+				const element = elementRefCurrent.getBoundingClientRect();
 				const barWidth = element.width;
-
-				const blockWidth = 10;
-				const valueMin = 0;
-				const valueMax = 1;
 				const blockLeft = ((barWidth - blockWidth) * (parseFloat(this.getText()["opacity"]) - valueMin)) / (valueMax - valueMin);
 				setBlockLeft(blockLeft);
 			}
 		});
 
 		const handleMouseDown = (event: React.MouseEvent) => {
-			this.initialOpacity = opacity;
+			this._initialOpacity = this.getText()["opacity"];
 			const x = event.clientX;
 			const [value, blockLeft] = calcParameters(x);
 			this.moving = true;
@@ -90,8 +55,7 @@ export class SidebarPictureOpacity extends SidebarComponent {
 			window.addEventListener("mouseup", handleMouseUp);
 			setBlockLeft(blockLeft);
 			setOpacity(value);
-			// do not record history
-			this.updateWidget(undefined, value);
+			this.updateWidget(undefined, value, false);
 		};
 
 		const handleMouseMoving = (event: MouseEvent) => {
@@ -100,18 +64,16 @@ export class SidebarPictureOpacity extends SidebarComponent {
 				const [value, blockLeft] = calcParameters(x);
 				setBlockLeft(blockLeft);
 				setOpacity(value);
-				// do not record history
-				this.updateWidget(undefined, value);
+				this.updateWidget(undefined, value, false);
 			}
 		};
 
 		const handleMouseUp = () => {
 			this.moving = false;
-			// remove all event handlers
 			window.removeEventListener("mousemove", handleMouseMoving);
 			window.removeEventListener("mouseup", handleMouseUp);
 			// record history
-			if (this.initialOpacity !== opacity) {
+			if (this._initialOpacity !== this.getText()["opacity"]) {
 				const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
 				history.registerAction();
 			}
@@ -125,22 +87,27 @@ export class SidebarPictureOpacity extends SidebarComponent {
 					flexDirection: "column",
 				}}
 			>
-				<form onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.updateWidget(event, opacity)} style={this.getFormStyle()}>
+				<form
+					onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
+						this.updateWidget(event, opacity);
+						setOpacity(parseFloat(this.getText()["opacity"]));
+					}}
+					style={this.getFormStyle()}
+				>
 					<div>Opacity:</div>
 					<input
-						// the same with as dropdown menu in SidebarLineStyle, which is an <input /> element with 70% width
 						style={{ ...this.getInputStyle(), width: "65.6%" }}
 						type="number"
 						name="opacity"
 						value={opacity}
 						step="any"
 						onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-							const newVal = event.target.value;
+							const newVal = parseFloat(event.target.value);
 							// from 0 to 1
-							setOpacity(Math.min(Math.max(parseFloat(newVal), 0), 1));
+							setOpacity(isNaN(newVal) ? "" : Math.min(Math.max(newVal, 0), 1));
 						}}
 						// must use enter to change the value
-						onBlur={(event) => {
+						onBlur={() => {
 							if (parseFloat(this.getText()["opacity"]) !== opacity) {
 								setOpacity(parseFloat(this.getText()["opacity"]));
 							}
@@ -162,14 +129,13 @@ export class SidebarPictureOpacity extends SidebarComponent {
 					>
 						<div
 							style={{
-                                display: "inline-flex",
+								display: "inline-flex",
 								border: "solid 1px rgba(100,100,100,1)",
 								width: "100%",
 								height: "80%",
 								borderRadius: "2px",
-                                alignItems: "center",
-                                justifyContent: "center",
-
+								alignItems: "center",
+								justifyContent: "center",
 							}}
 						>
 							<img
@@ -201,21 +167,16 @@ export class SidebarPictureOpacity extends SidebarComponent {
 		);
 	};
 
-	updateWidget = (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-		if (event) {
-			event.preventDefault();
-		}
+	/**
+	 * Moving the block passes false for recordHistory: the undo step is stored when the mouse button is released.
+	 */
+	updateWidget = (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined, recordHistory: boolean = true) => {
+		event?.preventDefault();
 
-		const oldVal = this.getText()["opacity"];
-		if (propertyValue === oldVal) {
+		if (typeof propertyValue !== "number" || isNaN(propertyValue) || propertyValue === this.getText()["opacity"]) {
 			return;
-		} else {
-			this.getText()["opacity"] = propertyValue;
 		}
-
-		g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-		g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-		g_flushWidgets();
+		this.getText()["opacity"] = propertyValue;
+		commitSidebarEdit(this.getWidgetKey(), recordHistory);
 	};
 }

@@ -3,6 +3,7 @@ import { IpcDispWinToMainProc } from "../../common/types/IpcEventArgType";
 import { Log } from "../../common/Log";
 import { DisplayWindowAgent } from "../windows/DisplayWindow/DisplayWindowAgent";
 import type { MainProcess } from "./MainProcess";
+import { splitCommand } from "./splitCommand";
 
 export class Rpc {
     private readonly _mainProcess: MainProcess;
@@ -13,24 +14,13 @@ export class Rpc {
 
     executeCommand = (data: IpcDispWinToMainProc["execute-command"]) => {
         try {
-            const command = data["command"];
-            let commandArray = command.split(" ");
-
-            if (command.startsWith(`"`)) {
-                const tmp = command.split(`"`);
-                const commandHead = tmp[1];
-                tmp.shift();
-                tmp.shift();
-                commandArray = [commandHead, ...tmp.join(`"`).split(" ")];
+            const [program, ...programArgs] = splitCommand(data["command"]);
+            if (program === undefined) {
+                throw new Error("The command is empty");
             }
 
-            if (commandArray.length < 1) {
-                return;
-            }
-
-            const commandHead = commandArray[0];
-            commandArray.shift();
-            const childProcess = spawn(commandHead, commandArray);
+            // TDM never writes to the program, without stdin a program that reads it ends instead of waiting forever
+            const childProcess = spawn(program, programArgs, { stdio: ["ignore", "pipe", "pipe"] });
 
             childProcess.stdout.on("data", (stdout) => {
                 Log.info(`stdout: ${stdout}`);

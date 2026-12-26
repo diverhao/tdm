@@ -8,11 +8,19 @@ export enum type_log_levels {
 };
 
 /**
+ * Let the errors forget the objects in their stack traces.
+ *
+ * An error holds the objects of all functions in its stack trace, for example a whole display, until the trace is read
+ * for the first time. The console of a page keeps the last 1000 messages.
+ */
+const readStackTraces = (args: unknown[]) => args.map(arg => arg instanceof Error ? arg.stack : undefined);
+
+export type type_logLineListener = (type: type_log_levels, timeMsSinceEpoch: number, args: unknown[]) => void;
+
+/**
  * A simple logger for main process and renderer process
  * 
  * All methods are static
- * 
- * Note: the log output is disabled 
  * 
  * 6 log levels:
  *  - trace
@@ -33,25 +41,13 @@ export class Log {
     private static _logLevel: type_log_levels = type_log_levels.info;
     private static _useStackTrace: boolean = false;
 
-    private static _inBrowser: boolean = (() => {
-        if (typeof window !== "undefined" && typeof window.document !== "undefined") {
-            console.log("Running in a browser");
-            return true;
-        } else if (typeof global !== "undefined" && typeof process !== "undefined") {
-            console.log("Running in Node.js");
-            return false;
-        }
-        return false;
-    })();
+    private static _inBrowser: boolean = typeof window !== "undefined" && typeof window.document !== "undefined";
 
     private static t0: number = performance.now();
 
-    constructor() {
-    }
+    // gets each line that is printed, undefined if there is no Log Viewer
+    private static _lineListener: type_logLineListener | undefined = undefined;
 
-    /**
-     * mainProcesId: "-1" means the main main processes
-     */
     static printLog = (type: type_log_levels, ...args: any) => {
 
         let logMeta = "";
@@ -61,9 +57,10 @@ export class Log {
             // [time since window created] [log level] [...args]
             const timeSinceStartup = performance.now() - this.t0;
             logMeta = `[${timeSinceStartup}] [${type_log_levels[type]}]`;
+            readStackTraces(args);
         } else {
             // in main process
-            // [time stamp] [main process ID] [log level] [...args]
+            // [time stamp] [log level] [...args]
             const timeMsSinceEpoch = Date.now();
             const timeStr = new Date(timeMsSinceEpoch).toISOString();
             logMeta = `[${timeStr}] [${type_log_levels[type]}]`;
@@ -74,6 +71,7 @@ export class Log {
         } else {
             console.log(logMeta, ...args);
         }
+        this._lineListener?.(type, Date.now(), args);
     }
 
     static fatal = (...args: any[]) => {
@@ -128,6 +126,10 @@ export class Log {
 
     static setUseStackTrace = (use: boolean) => {
         this._useStackTrace = use;
+    }
+
+    static setLineListener = (listener: type_logLineListener | undefined) => {
+        this._lineListener = listener;
     }
 
     static isInBrowser = () => {

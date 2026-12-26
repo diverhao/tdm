@@ -4,40 +4,29 @@ import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
 import { defaultFontSize } from "../../../common/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { v4 as uuidv4 } from "uuid";
-import { DataSet } from "vis-data";
-import { Network } from "vis-network/standalone";
+import type { Network } from "vis-network/standalone";
+import { lazyVisNetwork } from "../../lazy/lazyLibraries";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
-import { ChannelSeverity, menuScan } from "../../../common/Epics";
 import { Log } from "../../../common/Log";
 import { defaultChannelGraphTdl, type_ChannelGraph_tdl } from "../../../common/types/type_widget_tdl";
 import { type_dbd_menus, type_dbd_records } from "../../../common/types/type_dbd";
 import { ChannelGraphSidebar } from "./ChannelGraphSidebar";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import { useChannelNameHint } from "../../helperWidgets/ChannelNameHint/useChannelNameHint";
 import { Dbd } from "../../../common/Dbd";
+import { describeLink, formatNodeValue, getBaseName, isPvLink } from "./channelLinks";
+import { decodeText } from "../../channel/characterText";
+import { ChannelNetworkData, type type_linkType, type type_nodeValue, type type_recordSource } from "./ChannelNetworkData";
 
-enum type_nodeStatus {
-    expaneded,
-    not_expanded,
-    cannot_expand,
-}
+const readTimeout = 10; // seconds
 
-const borderWidth = 2;
-
-
-export enum colors {
-    NO_ALARM = "rgba(25, 218, 0, 0)",
-    MINOR = "rgba(255,128,0,1)",
-    MAJOR = "rgba(255,0,0,1)",
-    INVALID = "rgba(255,0,255,1)",
-    NOT_CONNECTED = "rgba(200,0,200,1)",
-    inlink = "rgb(0, 128, 128)",
-    outlink = "rgb(128, 0, 128)",
-    fwdlink = "rgba(0,0,255,1)",
-    background = "rgb(149, 204, 255)",
-    highlight = "rgb(215, 68, 90)",
-    dbfilenode = "rgb(177, 177, 61)",
-}
+/** What is read from a record. The links have the field names as keys, a field without a value is undefined. */
+type type_record = Record<type_linkType, Record<string, string | undefined>> & {
+    rtyp: string,
+    scan: string,
+    calc: string,
+    source: type_recordSource,
+};
 
 // Define network options
 // https://rdrr.io/cran/visNetwork/man/visEdges.html
@@ -66,12 +55,6 @@ const networkOptions = {
         font: {
             color: "black",
         },
-        // color: {
-        //     background: colors.NO_ALARM,
-        //     highlight: {
-        //         background: colors.highlight,
-        //     },
-        // },
         labelHighlightBold: false,
         borderWidth: 0,
         borderWidthSelected: 0,
@@ -99,28 +82,25 @@ const networkOptions = {
 };
 
 export class ChannelGraph extends BaseWidget {
-    readonly rtypWaitingName: string = uuidv4();
     _dbd: Dbd = new Dbd({}, {});
 
-    networkData: {
-        nodes: DataSet<any, "id">;
-        edges: DataSet<any, "id">;
-
-    } = { nodes: new DataSet({}), edges: new DataSet({}) };
+    readonly networkData = new ChannelNetworkData();
 
     dbFiles: Record<string, Record<string, any>[]> = {};
 
-    currentId: number = 0;
+    /** The records that are expanded or are being read right now. */
+    private readonly _expandedNames = new Set<string>();
 
-    networkClickCallback: any = () => { };
+    /** The nodes whose value is shown, by the key of the channel. */
+    private readonly _monitoredNodes = new Map<string, string>();
 
-    networkDoubleClickCallback: any = () => { };
-
-    forceUpdateConfigPage: () => void = () => { };
-    forceUpdate: () => void = () => { };
-    setShowConfigPage: any = () => { };
+    /** Changes when the graph is cleared. What was read for the old graph is not used any more. */
+    private _graphId = 0;
 
     network: undefined | Network = undefined;
+
+    forceUpdateConfigPage: () => void = () => { };
+    setShowConfigPage: any = () => { };
 
     constructor(widgetTdl: type_ChannelGraph_tdl) {
         super(widgetTdl);
@@ -129,7 +109,6 @@ export class ChannelGraph extends BaseWidget {
         this.setReadWriteType("write");
 
         this._sidebar = new ChannelGraphSidebar(this);
-
 
         this.registerUtilityWindowResizeCallback((_event: UIEvent) => {
             g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
@@ -144,6 +123,7 @@ export class ChannelGraph extends BaseWidget {
         this.widgetBeingRendered = true;
         React.useEffect(() => {
             this.widgetBeingRendered = false;
+            this.showLostConnections();
         });
         g_widgets1.removeFromForceUpdateWidgets(this.getWidgetKey());
 
@@ -160,16 +140,9 @@ export class ChannelGraph extends BaseWidget {
         );
     };
 
-    getElementFallbackFunction = () => {
-        return this._ElementFallback;
-    };
-
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
+    _ElementAreaRaw = (): React.JSX.Element => {
         const allStyle = this.getAllStyle();
         const allText = this.getAllText();
-        const [, forceUpdate] = React.useState({});
-        this.forceUpdate = () => { forceUpdate({}) };
 
         return (
             <div
@@ -201,69 +174,32 @@ export class ChannelGraph extends BaseWidget {
         );
     };
 
-    _ElementMask = () => {
-        return <div style={{
-            position: "absolute",
-            display: "inline-flex",
-            width: "100%",
-            height: "100%",
-            justifyContent: "center",
-            alignItems: "center",
-            backgroundColor: "rgba(0, 0, 0, 0)",
-        }}>
-        </div>
-    }
-
-    _ElementLoadingDbd = () => {
-        return <div style={{
-            display: "inline-flex",
-            width: "100%",
-            height: "100%",
-            justifyContent: "center",
-            alignItems: "center",
-        }}>
-            <div>
-                Channel Graph Loading ...
-            </div>
-        </div>
-    }
+    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
+    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
     _ElementChannelGraph = () => {
         const elementRef = React.useRef<HTMLDivElement>(null);
         const [showConfigPage, setShowConfigPage] = React.useState(false);
         this.setShowConfigPage = setShowConfigPage;
-        // const rawChannelName = this.getChannelNames()[0];
-        // const [channelName, setChannelName] = React.useState(rawChannelName === undefined? "": rawChannelName);
         const [channelName, setChannelName] = React.useState("");
 
         React.useEffect(() => {
             if (g_widgets1.isEditing()) {
                 return;
             }
-            setTimeout(() => {
-                if (g_widgets1.isEditing()) {
-                    this.network?.destroy()
-                } else {
-                    if (elementRef.current !== null) {
-
-                        this.network = new Network(elementRef.current, this.networkData, networkOptions);
-                        this.networkClickCallback = (params: any) => {
-                            this.handleClickNode(params);
-                        };
-                        this.networkDoubleClickCallback = (params: any) => {
-                            this.handleDoubleClickNode(params);
-                        };
-                        // this.network will not be changed in future
-                        this.network.on('click', this.networkClickCallback);
-                        this.network.on("doubleClick", this.networkDoubleClickCallback);
-                        if (this.getChannelNames().length > 0 && this.getChannelNames()[0].trim() !== "") {
-                            this.expandNode(this.getChannelNames()[0]);
-                            setChannelName(this.getChannelNames()[0]);
-                        }
+            const timer = setTimeout(() => {
+                if (elementRef.current !== null) {
+                    this.createNetwork(elementRef.current);
+                    const firstChannelName = this.getChannelNames()[0] ?? "";
+                    if (firstChannelName.trim() !== "") {
+                        setChannelName(firstChannelName);
                     }
                 }
-            }, 0)
+            }, 0);
+            return () => clearTimeout(timer);
         }, [g_widgets1.isEditing()])
+
+        React.useEffect(() => this.destroyNetwork, []);
 
         return (
             <div style={{
@@ -317,11 +253,99 @@ export class ChannelGraph extends BaseWidget {
                     : null
                 }
                 {g_widgets1.isEditing() ? <this._ElementMask></this._ElementMask> : null}
-
-
             </div>
         );
     };
+
+    private _ElementChannelInput = ({ channelName, setChannelName }: any) => {
+        const elementRef = React.useRef<HTMLInputElement>(null);
+
+        // channel name hint
+        const formElementRef = React.useRef<HTMLFormElement>(null);
+
+        const channelNameHint = useChannelNameHint(() => {
+            const rectForm = formElementRef.current?.getBoundingClientRect();
+            return rectForm && {
+                left: 0,
+                top: rectForm.height + 5,
+                width: rectForm.width - 5,
+                maxHeight: 200,
+            };
+        }, (selectedName: string) => {
+            channelNameHint.hide();
+            setChannelName(selectedName);
+            void this.expandNode(selectedName);
+        });
+
+        return (
+            <form
+                ref={formElementRef}
+                onSubmit={(event) => {
+                    event.preventDefault();
+                    channelNameHint.hide();
+                    void this.expandNode(channelName);
+                }}
+                style={{
+                    width: "100%",
+                    position: "relative",
+                }}
+            >
+                <input
+                    ref={elementRef}
+                    style={{
+                        fontSize: 25,
+                        outline: "none",
+                        backgroundColor: "rgba(0,0,0,0)",
+                        border: "solid 0px black",
+                        padding: 0,
+                        overflow: "hidden",
+                        whiteSpace: "nowrap",
+                        width: "100%",
+                        fontWeight: "bold",
+                    }}
+                    spellCheck={false}
+                    value={channelName}
+                    placeholder="channel name"
+                    onChange={(event) => {
+                        event.preventDefault();
+                        setChannelName(event.target.value);
+                        channelNameHint.search(event.target.value);
+                    }}
+                    onMouseEnter={(event) => {
+                        event.preventDefault();
+                        if (elementRef.current !== null) {
+                            elementRef.current.style["color"] = "red";
+                        }
+                    }}
+                    onMouseLeave={(event) => {
+                        event.preventDefault();
+                        if (elementRef.current !== null) {
+                            if (document.activeElement !== elementRef.current) {
+                                elementRef.current.style["color"] = "black";
+                            }
+                        }
+                    }}
+                    onFocus={(event) => {
+                        event.preventDefault();
+                        if (elementRef.current !== null) {
+                            elementRef.current.style["color"] = "red";
+                        }
+                    }}
+                    onBlur={(event) => {
+                        event.preventDefault();
+                        channelNameHint.hide();
+
+                        if (elementRef.current !== null) {
+                            elementRef.current.style["color"] = "black";
+                        }
+                    }}
+                >
+                </input>
+
+                {channelNameHint.element}
+            </form>
+        )
+    }
 
     _ElementConfigPage = ({ setShowConfigPage }: any) => {
         const [, forceUpdate] = React.useState({});
@@ -446,206 +470,57 @@ export class ChannelGraph extends BaseWidget {
         )
     }
 
-    /**
-     * Bring up a prompt to open db file
-     */
-    openDbFile = (dbFileName: string | undefined = undefined) => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        // we are expecting to have a "db-file-contents" message from main process: {db: dbJson}
-        displayWindowClient.getIpcManager().sendFromRendererProcess("load-db-file-contents",
-            {
-                dbFileName: undefined,
-                displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
-                widgetKey: this.getWidgetKey(),
-            })
+    _ElementMask = () => {
+        return <div style={{
+            position: "absolute",
+            display: "inline-flex",
+            width: "100%",
+            height: "100%",
+            justifyContent: "center",
+            alignItems: "center",
+            backgroundColor: "rgba(0, 0, 0, 0)",
+        }}>
+        </div>
     }
 
+    // -------------------- network ----------------
 
-    loadDbFile = (fileName: string, db: Record<string, any>[]) => {
-        this.dbFiles[fileName] = db;
-        this.forceUpdateConfigPage();
+    private createNetwork = (container: HTMLDivElement) => {
+        this.destroyNetwork();
+        this.network = new (lazyVisNetwork().Network)(container, this.networkData, networkOptions);
+        this.network.on("click", this.handleClickNode);
+        this.network.on("doubleClick", this.handleDoubleClickNode);
     }
 
+    /** A network that is not destroyed listens to the network data for ever. */
+    private destroyNetwork = () => {
+        this.network?.destroy();
+        this.network = undefined;
+    }
 
-    /**
-     * (1) find the node that is being clicked
-     * 
-     * (2) find the channel name for this node
-     * 
-     */
-    handleClickNode = async (params: any) => {
-        // (1)
-        const ids = params.nodes;
-        const nodes = this.networkData["nodes"];
-        const clickedNodes = nodes.get(ids);
-        const clickedNode = clickedNodes[0];
-        if (clickedNode !== undefined) {
-            // (2)
-            const nodeLabel = clickedNode["label"];
-            const channelName = nodeLabel.split("\n")[0].split(".")[0];
-            if (!this.isEpicsChannel(channelName)) {
-                return false;
-            }
-
-            // already expaned, or still in expansion
-            if (this.getLinksStaticData()[channelName] !== undefined) {
-                return false;
-            }
-            const success = await this.expandNode(nodeLabel);
+    handleClickNode = (params: { nodes: number[] }) => {
+        const clickedNode = this.networkData.nodes.get(params.nodes)[0];
+        // expandNode() ignores a record that is already expanded or still in expansion
+        if (clickedNode?.isPv) {
+            void this.expandNode(clickedNode.name);
         }
-        return true;
     }
 
     /**
      * Open the Probe for this node
      */
-    handleDoubleClickNode = async (params: any) => {
-        // (1)
-        const ids = params.nodes;
-        const nodes = this.networkData["nodes"];
-        const clickedNodes = nodes.get(ids);
-        const clickedNode = clickedNodes[0];
-        if (clickedNode !== undefined) {
-            // (2)
-            const nodeLabel = clickedNode["label"];
-            const channelName = nodeLabel.split("\n")[0];
-
-            if (this.isEpicsChannel(channelName)) {
-                // open Probe
-                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                const displayWindowId = displayWindowClient.getWindowId();
-                displayWindowClient.getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                    {
-                        utilityType: "Probe",
-                        utilityOptions: { channelNames: [channelName] },
-                        windowId: displayWindowId,
-                    }
-                );
-
-            }
+    handleDoubleClickNode = (params: { nodes: number[] }) => {
+        const clickedNode = this.networkData.nodes.get(params.nodes)[0];
+        if (clickedNode?.isPv) {
+            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+            displayWindowClient.getIpcManager().sendFromRendererProcess("create-utility-display-window",
+                {
+                    utilityType: "Probe",
+                    utilityOptions: { channelNames: [clickedNode.name] },
+                    windowId: displayWindowClient.getWindowId(),
+                }
+            );
         }
-    }
-
-
-    private _ElementChannelInput = ({ channelName, setChannelName }: any) => {
-        const elementRef = React.useRef<HTMLInputElement>(null);
-
-        // channel name hint
-        const formElementRef = React.useRef<HTMLFormElement>(null);
-
-        const [showChannelNameHint, setShowChannelNameHint] = React.useState(false);
-        const ChannelNameHintElement = g_widgets1.getRoot().getDisplayWindowClient().getChannelNameHint()._Element;
-        const [channelNameHintElementDimension, setChannelNameHintElementDimension] = React.useState({ width: 0, maxHeight: 0, left: 0, top: 0 });
-        const [channelNameHintData, setChannelNameHintData] = React.useState<string[]>([]);
-
-        const selectHint = (channelName: string) => {
-            setChannelName(channelName);
-            setShowChannelNameHint(false)
-            this.expandNode(channelName);
-        }
-
-        return (
-            <form
-                ref={formElementRef}
-                onSubmit={(event) => {
-                    event.preventDefault();
-                    setShowChannelNameHint(false)
-                    this.expandNode(channelName);
-                }}
-                style={{
-                    width: "100%",
-                    position: "relative",
-                }}
-            >
-                <input
-                    ref={elementRef}
-                    style={{
-                        fontSize: 25,
-                        outline: "none",
-                        backgroundColor: "rgba(0,0,0,0)",
-                        border: "solid 0px black",
-                        padding: 0,
-                        overflow: "hidden",
-                        whiteSpace: "nowrap",
-                        width: "100%",
-                        fontWeight: "bold",
-                    }}
-                    spellCheck={false}
-                    value={channelName}
-                    placeholder="channel name"
-                    onChange={(event) => {
-                        event.preventDefault();
-                        const newVal = event.target.value;
-                        setChannelName(newVal);
-
-                        // send query for channel name if there are more than 1 character input
-                        if (newVal.trim().length >= 2) {
-                            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                            const queryStr = displayWindowClient.generateChannelLookupQuery(newVal);
-                            if (queryStr !== "") {
-                                fetch(queryStr)
-                                    .then(res => res.json())
-                                    .then((data: any) => {
-                                        if (Object.keys(data).length > 0 && formElementRef.current !== null) {
-
-                                            // const rectInput = inputElementRef.current.getBoundingClientRect();
-                                            const recForm = formElementRef.current.getBoundingClientRect();
-                                            setChannelNameHintElementDimension({
-                                                left: 0,
-                                                top: recForm.height + 5,
-                                                width: recForm.width - 5,
-                                                maxHeight: 200,
-                                            })
-                                            setChannelNameHintData(Object.keys(data));
-                                            setShowChannelNameHint(true);
-                                        } else {
-                                            setChannelNameHintData(data);
-                                            setShowChannelNameHint(false);
-                                        }
-                                    })
-                            }
-                        }
-                    }}
-                    onMouseEnter={(event) => {
-                        event.preventDefault();
-                        if (elementRef.current !== null) {
-                            elementRef.current.style["color"] = "red";
-                        }
-                    }}
-                    onMouseLeave={(event) => {
-                        event.preventDefault();
-                        if (elementRef.current !== null) {
-                            if (document.activeElement !== elementRef.current) {
-                                elementRef.current.style["color"] = "black";
-                            }
-                        }
-                    }}
-                    onFocus={(event) => {
-                        event.preventDefault();
-                        if (elementRef.current !== null) {
-                            elementRef.current.style["color"] = "red";
-                        }
-                    }}
-                    onBlur={(event) => {
-                        event.preventDefault();
-                        setShowChannelNameHint(false);
-                        setChannelNameHintData([]);
-
-                        if (elementRef.current !== null) {
-                            elementRef.current.style["color"] = "black";
-                        }
-                    }}
-                >
-                </input>
-
-                <ChannelNameHintElement
-                    show={showChannelNameHint}
-                    additionalStyle={channelNameHintElementDimension}
-                    channelNames={channelNameHintData}
-                    selectHint={selectHint}
-                ></ChannelNameHintElement>
-            </form>
-        )
     }
 
     /**
@@ -664,10 +539,7 @@ export class ChannelGraph extends BaseWidget {
      */
     clearGraph = () => {
         // (1)
-        const allNodes = this.networkData["nodes"];
-        const allEdges = this.networkData["edges"];
-        allNodes.clear();
-        allEdges.clear();
+        this.networkData.clear();
         // (2)
         this.network?.moveTo({
             position: { x: 0, y: 0 }, // Default center position
@@ -675,451 +547,235 @@ export class ChannelGraph extends BaseWidget {
             animation: false
         });
         // (3)
-        const linksStaticData = this.getLinksStaticData();
-        Object.keys(linksStaticData).forEach(key => delete linksStaticData[key]);
+        this._expandedNames.clear();
+        this._monitoredNodes.clear();
+        this._graphId++;
 
         // (4)
         g_widgets1.getChannelsManager().destroyWidgetChannels(this.getWidgetKey());
 
         // (5)
-        if (this.getChannelNamesLevel0().length > 0) {
-            this.getChannelNamesLevel0().splice(1);
-        }
+        this.getChannelNamesLevel0().splice(1);
 
         // (6)
         this.processChannelNames();
     }
 
-    mapDbrDataWitNewData = (channelNames: string[]) => {
-        const allNodes = this.networkData["nodes"];
-        for (const node of allNodes.get()) {
-            const label = node["label"];
-            const nodeChannelName = label.split("\n")[0].split(".")[0]; // the node must use the base channel name
-            if (channelNames.includes(g_widgets1.getChannelsManager().keyFor(nodeChannelName) ?? "")) {
-                try {
-                    const channel = g_widgets1.getChannelsManager().findChannel(nodeChannelName);
-                    if (!channel) continue;
-                    const value = channel.getValue();
-                    const currentPosition = this.network?.getPositions(node["id"])[node["id"]];
-                    const severity = channel.getSeverity();
-                    const severityStr = ChannelSeverity[severity];
+    // -------------------- expand a record ----------------
 
-                    allNodes.update(
-                        {
-                            ...node,
-                            label: node["label"].split("\n")[0] + "\n" + node["label"].split("\n")[1] + `\n${value}`,
-                            x: currentPosition?.x,
-                            y: currentPosition?.y,
-                            borderWidth: borderWidth,
-                            borderWidthSelected: borderWidth,
-                            color: {
-                                // background: colors[severityStr as keyof typeof colors],
-                                background: colors.background,
-                                border: colors[severityStr as keyof typeof colors],
-                                highlight: {
-                                    background: colors.highlight,
-                                    border: colors[severityStr as keyof typeof colors],
-                                },
-
-                            },
-                        }
-                    )
-                } catch (e) {
-                    Log.error(e);
-                }
-            }
+    /** Expand the PV with which this widget was opened. */
+    private expandFirstNode = () => {
+        const firstChannelName = this.getChannelNames()[0];
+        if (firstChannelName !== undefined) {
+            void this.expandNode(firstChannelName);
         }
     }
 
-
     /**
-     * channelName is a valid base channel name
-     * 
-     * This node already exists in the network, we are expanding it: find all the related channels
-     * and create new nodes if necessary.
+     * Show the record type of a PV and all PVs that its links point to. The nodes are created if necessary.
+     *
+     * Nothing happens if the record is already expanded or is being read.
      */
-    expandNode = async (nodeLabel: string): Promise<boolean> => {
-
-        // the base channel name, could be "pv1", "@dev3 c3 s2", or "27"
-        const channelName = nodeLabel.split("\n")[0].split(".")[0];
-        // if the base channel name is not a valid CA or PVA channel, no need to expand, stop here
-        if (!this.isEpicsChannel(channelName)) {
-            return false;
+    expandNode = async (channelName: string): Promise<void> => {
+        const name = this.normalizeName(channelName);
+        if (!isPvLink(name) || !this.isEpicsChannel(name) || this._expandedNames.has(name)) {
+            return;
         }
-
-        // create the data for main node, the main node was a satellite node, it did not have
-        // an entry in this this.linksStaticData
-        const success = await this.createNode(channelName);
-        if (success === false) {
-            return false;
-        } else {
+        const graphId = this._graphId;
+        this._expandedNames.add(name);
+        try {
+            const record = await this.readRecord(name);
+            if (graphId !== this._graphId) {
+                return; // the graph was cleared while the record was read
+            }
+            if (record === undefined) {
+                this._expandedNames.delete(name); // the user can try again
+                return;
+            }
+            this.addRecordToNetwork(name, record);
+        } catch (e) {
+            Log.error("Cannot expand", name, "in Channel Graph:", e);
         }
-        const channelData = this.getLinksStaticData()[channelName];
-
-        // find the existing node in this.networkData. 
-        // If this node is already expanded, then return. If not continue.
-        let mainNode: any = undefined;
-        // let nodeObj: any = undefined;
-        const allNodes = this.networkData["nodes"];
-        const allEdges = this.networkData["edges"];
-
-        for (const nodeTmp of allNodes.get()) {
-            const label = nodeTmp.label;
-            const baseChannelName = label.split("\n")[0].split(".")[0];
-            if (baseChannelName === channelName) {
-                mainNode = nodeTmp;
-                break;
-            }
-        }
-
-        const source = channelData["source"];
-        const rtyp = channelData["rtyp"];
-        const scan = channelData["scan"];
-        const calc = channelData["calc"];
-        if (mainNode === undefined) {
-            // create one
-            this.currentId = this.currentId + 1;
-            if (rtyp === undefined || rtyp === "") { // scan or calc can be empty
-                return false;
-            }
-            const calcLabel = rtyp.includes("calc") ? ` (${calc})` : "";
-            mainNode = {
-                id: this.currentId,
-                label: `${channelName}\n(${rtyp}) (${scan})${calcLabel}`,
-                shape: "box",
-                physics: false,
-                color: {
-                    background: source === "IOC" ? colors.background : colors.dbfilenode,
-                    highlight: colors.highlight,
-                }
-            };
-            allNodes.add(mainNode)
-        } else {
-            const calcLabel = rtyp.includes("calc") ? ` (${calc})` : "";
-
-            // update the node's label and shape
-            // Assuming you have a nodes DataSet
-            mainNode = {
-                id: mainNode.id,
-                // label: `${channelName}\n(${rtyp}) (${scan}) (${calc})`,
-                // label: mainNode.label + `\n (${rtyp})` + ` (${scan})` + ` (${calc})`,
-                label: `${mainNode.label}\n(${rtyp}) (${scan})${calcLabel}`,
-                shape: "box",
-                physics: mainNode.physics,
-                borderWidth: borderWidth * 0,
-                borderWidthSelected: borderWidth * 0,
-                color: {
-                    background: source === "IOC" ? colors.background : colors.dbfilenode,
-                    // border: source === "IOC" ? colors.background : colors.dbfilenode,
-                    highlight: {
-                        background: colors.highlight,
-                        // border: colors.highlight,
-                    },
-                }
-            };
-            allNodes.update(mainNode);
-        }
-
-
-        // iterate over all fields of the new data, create new nodes if necessary (these nodes should be unexpanded)
-        // establish edges for each link
-        // iterate over 3 linkTypes: inLinks, outLinks, and fwdLinks
-        for (const [linkType, links] of Object.entries(channelData)) { // [inLinks | outLinks | fwdLinks, {INPA:..., INPB: ...}]
-            const edgeColors: Record<string, any> = {
-                // inLinks: { color: "purple", highlight: "#ff0000", hover: "purple" },
-                // outLinks: { color: "#005f79", highlight: "#ff0000", hover: "#005f79" },
-                // fwdLinks: { color: "blue", highlight: "#ff0000", hover: "blue" },
-                inLinks: { color: colors.inlink, highlight: colors.highlight, },
-                outLinks: { color: colors.outlink, highlight: colors.highlight, },
-                fwdLinks: { color: colors.fwdlink, highlight: colors.highlight, },
-            }
-
-            // make sure we are iterating inLinks, outLinks and fwdLinks
-            if (linkType === "rtyp" || linkType === "scan" || linkType === "calc" || linkType === "status" || linkType === "source") {
-                continue;
-            }
-            if (typeof links === "string" || typeof links !== "object") {
-                continue;
-            }
-
-            for (let linkFieldName of Object.keys(links)) { // INP, INPA, FLNK, OUT, ...
-
-                const linkFieldValue = links[linkFieldName]; // "pv1.VAL3 NPP MS", "1", "@dev3 c5 s7", or undefined
-                if (linkFieldValue === "" || linkFieldValue === undefined) {
-                    continue;
-                }
-                let linkFieldTargetChannelBaseName = linkFieldValue.split(" ")[0].split(".")[0]; // "pv1", "1", or "@dev3"
-
-                // link field target channel name must be a valid CA or PVA base name
-                const isLinkChannel = this.isEpicsChannel(linkFieldTargetChannelBaseName);
-                // if the base name of the link target is not a CA or PVA channel name, this link may be 
-                // a device address
-                if (!isLinkChannel) {
-                    // "@dev3 c5 s7"
-                    linkFieldTargetChannelBaseName = linkFieldValue;
-                }
-
-                // update the node if it already exists
-                let linkFieldTargetChannelNode: any = undefined;
-
-                for (const nodeTmp of allNodes.get()) {
-                    const label = nodeTmp.label; // may be like "pv1\n(ai)", we only compare "pv1"
-                    if (label.split("\n")[0] === linkFieldTargetChannelBaseName) {
-                        linkFieldTargetChannelNode = nodeTmp;
-                        break;
-                    }
-                }
-
-                // insert a new node if it does not exist
-                if (linkFieldTargetChannelNode === undefined && this.network !== undefined) {
-                    this.currentId = this.currentId + 1;
-                    const viewPosition = this.network.getViewPosition();   // Current center in canvas coordinates
-                    const x = viewPosition.x;
-                    const y = viewPosition.y;
-
-                    linkFieldTargetChannelNode = {
-                        id: this.currentId,
-                        label: linkFieldTargetChannelBaseName,
-                        shape: "big ellipse",
-                        physics: false,
-                        x: x + 100 * (Math.random() - 0.5),
-                        y: y + 100 * (Math.random() - 0.5),
-                        // no border needed
-                        color: {
-                            background: source === "IOC" ? colors.background : colors.dbfilenode,
-                            highlight: colors.highlight,
-                        }
-                    };
-                    allNodes.add(linkFieldTargetChannelNode)
-                }
-
-                // create the edge between the main node and satellite node, this edge is always new
-                // labe is like "INPA: .VAL3 NPP NMS"
-                let targetName = linkFieldValue;
-                if (isLinkChannel) {
-                    // "pv1.VAL3 NPP NMS" -> ".VAL3 NPP NMS", or "pv1 NPP NMS" -> " NPP NMS"
-                    targetName = targetName.replace(linkFieldTargetChannelBaseName, "");
-                    if (!targetName.startsWith(".")) { // " NPP NMS" -> ".VAL NPP NMS"
-                        targetName = ".VAL" + targetName;
-                    }
-                }
-                // "OUTA: .VAL NPP NMS", or "INP: @dev3 c5 s7"
-                const edgeLabel = `${linkFieldName}: ${targetName}`
-                // create edge for each link
-                const from = linkType === "inLinks" ? linkFieldTargetChannelNode.id : mainNode.id;
-                const to = linkType === "inLinks" ? mainNode.id : linkFieldTargetChannelNode.id;
-                allEdges.add({
-                    from: from,
-                    to: to,
-                    label: edgeLabel,
-                    color: edgeColors[linkType],
-                    arrows: { to: { enabled: true, scaleFactor: 0.5 } },
-                })
-            }
-        }
-        g_widgets1.getChannelsManager().connectAllChannels();
-        return true;
     }
 
+    private addRecordToNetwork = (name: string, record: type_record) => {
+        const calcText = record.rtyp.includes("calc") ? ` (${record.calc})` : "";
+        this.networkData.expandNode(name, `(${record.rtyp}) (${record.scan})${calcText}`, record.source);
 
-    /**
-     * Get this channel's all IN_LINK/OUT_LINK/FWD_LINK fields' value, add the data structure
-     * to this.linksStaticData
-     * 
-     * @param {string} newChannelName must be a channel name that does not contain fields
-     * 
-     * It modifies this.linksStaticData
-     * 
-     * (0) assign an empty linksStaticData to this.linksStaticData, in this way
-     *     we can avoid duplicate creation of the node (e.g. in double click), and no matter if the creation
-     *     success or not, we always have an entry
-     * (1) determine if the channel is in db file
-     * (2) get this channel's RTYP
-     * (3) append new channel name to this._channelNamesLevel0 if this channel source is IOC
-     *     the channels will be connected at the end of expandNode()
-     * (4) get this new channel's IN_LINK, OUT_LINK and FWD_LINK values (they are channel names)
-     * (5) monitor all channels for the link target channels
-     */
-    createNode = async (newChannelName: string): Promise<boolean> => {
-        // this node already exists
-        if (this.getLinksStaticData()[newChannelName] !== undefined) {
-            return false;
-        }
-
-
-        // new channel name must be a valid CA or PVA base name
-        if (!this.isEpicsChannel(newChannelName)) {
-            return false;
-        }
-        if (!isNaN(parseInt(newChannelName))) {
-            return false;
-        }
-        if (newChannelName.includes(".")) {
-            return false;
-        }
-
-        // (0)
-        const linksStaticData: {
-            inLinks: Record<string, string | undefined>,
-            outLinks: Record<string, string | undefined>,
-            fwdLinks: Record<string, string | undefined>,
-            status: type_nodeStatus,
-            rtyp: string,
-            scan: string,
-            calc: string,
-            source: string,
-        } = {
-            inLinks: {},
-            outLinks: {},
-            fwdLinks: {},
-            status: type_nodeStatus.not_expanded,
-            rtyp: "",
-            scan: "",
-            calc: "",
-            source: "",
-        };
-        this.getLinksStaticData()[newChannelName] = linksStaticData;
-
-        // (1)
-        // if channel is coming from db file, channelJson is an object        
-        let channelJson: Record<string, any> | undefined = undefined;
-        for (const [dbFileName, dbFileContents] of Object.entries(this.dbFiles)) {
-            if (channelJson !== undefined) {
-                break;
-            }
-            for (const recordJson of dbFileContents) {
-                const channelName = recordJson["NAME"];
-                if (newChannelName === channelName) {
-                    channelJson = recordJson;
-                    break;
+        const center = this.network?.getViewPosition() ?? { x: 0, y: 0 }; // Current center in canvas coordinates
+        for (const linkType of ["inLinks", "outLinks", "fwdLinks"] as const) {
+            for (const [fieldName, linkValue] of Object.entries(record[linkType])) { // "INPA", "pv1.VAL3 NPP MS"
+                if (linkValue) {
+                    const isPv = isPvLink(linkValue) && this.isEpicsChannel(getBaseName(linkValue));
+                    this.networkData.addLink(name, linkType, describeLink(fieldName, linkValue, isPv), center);
                 }
             }
         }
 
-        // (2)
-        let rtyp: string | number | string[] | number[] | undefined = "";
-        let scan: string | number | string[] | number[] | undefined = "";
-        let calc: string | number | string[] | number[] | undefined = "";
-        if (channelJson !== undefined) {
-            rtyp = channelJson["RTYP"]; // channel is coming from db file
-            scan = channelJson["SCAN"] === undefined ? "Passive" : channelJson["SCAN"];
-            calc = channelJson["CALC"] === undefined ? "" : channelJson["CALC"];
-        } else {
-            const rtypPromise = this.getFieldValue(newChannelName, "RTYP", 10); // 10 second timeout, channel is coming from IOC
-            const scanPromise = this.getFieldValue(newChannelName, "SCAN", 10); // 10 second timeout, channel is coming from IOC
-            const calcPromise = this.getFieldValue(newChannelName, "CALC", 1); // 1 second timeout, channel is coming from IOC
-            const metaPromises = Promise.all([rtypPromise, scanPromise, calcPromise]);
-            const meta = await metaPromises;
-            rtyp = meta[0];
-            if (typeof meta[1] === "number") {
-                scan = menuScan[meta[1]];
-            } else {
-                scan = meta[1];
-            }
-
-            calc = meta[2];
-        }
-
-
-        if (typeof rtyp !== "string") {
-            delete this.getLinksStaticData()[newChannelName];
-            return false;
-        }
-
-        if (typeof calc !== "string") {
-            calc = "";
-        }
-
-        if (typeof scan !== "string") {
-            scan = "Passive";
-        }
-
-        linksStaticData["rtyp"] = rtyp;
-        linksStaticData["scan"] = scan;
-        linksStaticData["calc"] = calc;
-        linksStaticData["source"] = channelJson === undefined ? "IOC" : "dbFile";
-
-        // (3)
-        if (channelJson === undefined) {
-            this.getChannelNamesLevel0().push(newChannelName);
+        const channelsManager = g_widgets1.getChannelsManager();
+        const key = channelsManager.keyFor(name);
+        if (record.source === "IOC" && !this.getChannelNames().some(channelName => channelsManager.keyFor(channelName) === key)) {
+            this.getChannelNamesLevel0().push(name);
             this.processChannelNames();
         }
-
-
-        // (4)
-        const dbd = this.getDbd();
-        const inLinkFieldNames = dbd.getRecordInLinkFieldNames(rtyp);
-        const outLinkFieldNames = dbd.getRecordOutLinkFieldNames(rtyp);
-        const fwdLinkFieldNames = dbd.getRecordFwdLinkFieldNames(rtyp);
-        for (const linkFieldName of inLinkFieldNames) {
-            linksStaticData.inLinks[linkFieldName] = undefined;
-        }
-        for (const linkFieldName of outLinkFieldNames) {
-            linksStaticData.outLinks[linkFieldName] = undefined;
-        }
-        for (const linkFieldName of fwdLinkFieldNames) {
-            linksStaticData.fwdLinks[linkFieldName] = undefined;
-        }
-
-
-        const fieldReads: Promise<void>[] = [];
-        for (const [dataFieldName, links] of Object.entries(linksStaticData)) { // inLink, outLink, fwdLink
-
-            // make sure we are iterating inLinks, outLinks and fwdLinks
-            if (dataFieldName === "rtyp" || dataFieldName === "calc" || dataFieldName === "scan" || dataFieldName === "status" || dataFieldName === "source") {
-                continue;
-            }
-            if (typeof links === "string" || typeof links !== "object") {
-                continue;
-            }
-
-            for (const linkFieldName of Object.keys(links)) { // INP, INPA, OUT, FLNK, ...
-                if (channelJson !== undefined) {
-                    // channel is from db file
-                    const linkFieldValue = channelJson[linkFieldName];
-                    if (linkFieldValue !== undefined) {
-                        links[linkFieldName] = linkFieldValue;
-                    }
-                } else {
-                    const fieldFullName = `${newChannelName}.${linkFieldName}`;
-                    fieldReads.push(g_widgets1.getChannelsManager().readChannel(fieldFullName, this.getWidgetKey(), 10).then(value => {
-                        links[linkFieldName] = typeof value === "string" ? value : undefined;
-                    }));
-                }
-            }
-        }
-        await Promise.all(fieldReads);
-
-        linksStaticData["status"] = type_nodeStatus.expaneded;
-
-        return true;
-    };
-
-    linksStaticData: Record<string, // channel name
-        {
-            inLinks: Record<string, string | undefined>, // link field name vs link value (another channel name)
-            outLinks: Record<string, string | undefined>,
-            fwdLinks: Record<string, string | undefined>,
-            rtyp: string,
-            status: type_nodeStatus,
-            source: string,
-        } & Record<string, any>
-    > = {};
-
-    getLinksStaticData = () => {
-        return this.linksStaticData;
+        channelsManager.connectAllChannels([this.getWidgetKey()]);
+        this.updateMonitoredNodes();
+        // The monitor of a PV can be older than its node, and the value may never change again.
+        this.showValues(this._monitoredNodes.keys());
     }
 
+    /**
+     * The name of the record for a name that the user or a display file provides, such as " ca://pv1.VAL"
+     */
+    private normalizeName = (channelName: string) => {
+        const channelsManager = g_widgets1.getChannelsManager();
+        const name = getBaseName(channelName);
+        // the links of a record do not have the prefix, it is needed only for the protocol that is not the default
+        const shortName = name.replace(/^(ca|pva):\/\//, "");
+        return channelsManager.keyFor(shortName) === channelsManager.keyFor(name) ? shortName : name;
+    }
 
-    private isEpicsChannel(name: string) {
+    private isEpicsChannel(name: string): boolean {
         const key = g_widgets1.getChannelsManager().keyFor(name);
-        return key?.startsWith("ca://") || key?.startsWith("pva://");
+        return key !== undefined && (key.startsWith("ca://") || key.startsWith("pva://"));
     }
 
-    getFieldValue = async (channelName: string, fieldType: "RTYP" | "SCAN" | "CALC", timeout: number) => {
-        const value = await g_widgets1.getChannelsManager().readChannel(channelName + "." + fieldType, this.getWidgetKey(), timeout);
-        if (typeof value === "number" || typeof value === "string") return value;
-        return undefined;
+    // -------------------- read a record ----------------
+
+    /** Read a record from the loaded db files, or from the IOC. Returns undefined if there is no such record. */
+    private readRecord = async (name: string): Promise<type_record | undefined> => {
+        const dbRecord = Object.values(this.dbFiles).flat().find(record => record["NAME"] === name);
+        if (dbRecord?.["RTYP"]) {
+            return {
+                rtyp: dbRecord["RTYP"],
+                scan: dbRecord["SCAN"] ?? "Passive",
+                calc: dbRecord["CALC"] ?? "",
+                source: "dbFile",
+                ...await this.readLinks(dbRecord["RTYP"], async fieldName => dbRecord[fieldName]),
+            };
+        }
+
+        const readField = async (fieldName: string) => {
+            const value = await g_widgets1.getChannelsManager().readChannel(`${name}.${fieldName}`, this.getWidgetKey(), readTimeout);
+            return typeof value === "string" ? value : undefined;
+        };
+        // a plain CA string ends after 39 characters
+        const readFullText = async (fieldName: string) => {
+            const value = await g_widgets1.getChannelsManager().readChannel(`${name}.${fieldName}$`, this.getWidgetKey(), readTimeout);
+            return Array.isArray(value) ? decodeText(value as number[]) : undefined;
+        };
+        const [rtyp, scan] = await Promise.all([readField("RTYP"), this.readScan(name)]);
+        if (!rtyp) {
+            return undefined;
+        }
+        const readText = await this.canReadFullText(name) ? readFullText : readField;
+        const [calc, links] = await Promise.all([
+            rtyp.includes("calc") ? readText("CALC") : undefined,
+            this.readLinks(rtyp, readText),
+        ]);
+        return { rtyp, scan: scan ?? "?", calc: calc ?? "", source: "IOC", ...links };
+    }
+
+    private canReadFullText = async (name: string): Promise<boolean> => {
+        const channelsManager = g_widgets1.getChannelsManager();
+        const key = channelsManager.keyFor(name);
+        return key !== undefined && key.startsWith("ca://") && await channelsManager.hasFullTextFields(key, this.getWidgetKey());
+    }
+
+    /** Read all link fields that the record type has. */
+    private readLinks = async (rtyp: string, readField: (fieldName: string) => Promise<string | undefined>) => {
+        const readFields = async (fieldNames: string[]) => {
+            const values = await Promise.all(fieldNames.map(readField));
+            return Object.fromEntries(fieldNames.map((fieldName, index) => [fieldName, values[index]]));
+        };
+        const dbd = this.getDbd();
+        const [inLinks, outLinks, fwdLinks] = await Promise.all([
+            readFields(dbd.getRecordInLinkFieldNames(rtyp)),
+            readFields(dbd.getRecordOutLinkFieldNames(rtyp)),
+            readFields(dbd.getRecordFwdLinkFieldNames(rtyp)),
+        ]);
+        return { inLinks, outLinks, fwdLinks };
+    }
+
+    /** The text of the SCAN field. It comes with the channel, because an IOC can have scan rates of its own. */
+    private readScan = async (name: string): Promise<string | undefined> => {
+        const owner = `${this.getWidgetKey()}:scan:${this._graphId}:${name}`;
+        const channel = g_widgets1.getChannelsManager().createChannel(`${name}.SCAN`, owner);
+        if (channel === undefined) {
+            return undefined;
+        }
+        try {
+            const [hasMeta, sample] = await Promise.all([channel.getMeta(readTimeout), channel.get(readTimeout)]);
+            const text = hasMeta && sample !== undefined ? channel.getValueForDisplay(false) : undefined;
+            return typeof text === "string" ? text : undefined;
+        } finally {
+            channel.destroy(owner);
+        }
+    }
+
+    // -------------------- values of the records ----------------
+
+    /** @param channelKeys the channels that have new data */
+    mapDbrDataWitNewData = (channelKeys: string[]) => {
+        this.showValues(channelKeys);
+    }
+
+    private showValues = (channelKeys: Iterable<string>) => {
+        const channelsManager = g_widgets1.getChannelsManager();
+        const values = new Map<string, type_nodeValue>();
+        for (const key of channelKeys) {
+            const nodeName = this._monitoredNodes.get(key);
+            if (nodeName !== undefined) {
+                const value = channelsManager.getWidgetValue(key);
+                values.set(nodeName, {
+                    text: value === undefined ? undefined : formatNodeValue(value),
+                    severity: channelsManager.getWidgetSeverity(key),
+                });
+            }
+        }
+        this.networkData.showValues(values);
+    }
+
+    /** A PV that disconnects sends no data, but the widget is drawn again. */
+    private showLostConnections = () => {
+        if (!g_widgets1.isEditing()) {
+            const channelsManager = g_widgets1.getChannelsManager();
+            this.showValues([...this._monitoredNodes.keys()].filter(key => !channelsManager.getChannel(key)?.isConnected()));
+        }
+    }
+
+    private updateMonitoredNodes = () => {
+        const channelsManager = g_widgets1.getChannelsManager();
+        this._monitoredNodes.clear();
+        for (const channelName of this.getChannelNames()) {
+            const key = channelsManager.keyFor(channelName);
+            const nodeName = this.normalizeName(channelName);
+            // the first channel can be a field, such as "pv1.HIHI", that is not the value of the record
+            if (key !== undefined && key === channelsManager.keyFor(nodeName)) {
+                this._monitoredNodes.set(key, nodeName);
+            }
+        }
+    }
+
+    // -------------------- database files and definitions ----------------
+
+    /**
+     * Load a db file. Without a name, bring up a prompt to open one.
+     */
+    openDbFile = (dbFileName: string | undefined = undefined) => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        // we are expecting to have a "db-file-contents" message from main process: {db: dbJson}
+        displayWindowClient.getIpcManager().sendFromRendererProcess("load-db-file-contents",
+            {
+                dbFileName: dbFileName,
+                displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
+                widgetKey: this.getWidgetKey(),
+            })
+    }
+
+    loadDbFile = (fileName: string, db: Record<string, any>[]) => {
+        this.dbFiles[fileName] = db;
+        this.forceUpdateConfigPage();
     }
 
     processDbd = (result: {
@@ -1127,28 +783,16 @@ export class ChannelGraph extends BaseWidget {
         recordTypes: type_dbd_records,
     }) => {
         this._dbd = new Dbd(result["recordTypes"], result["menus"]);
-
-        if (g_widgets1.isEditing()) {
-            return;
-        } else {
-            if (this.getChannelNames().length > 0 && this.getChannelNames()[0].trim() !== "") {
-                this.expandNode(this.getChannelNames()[0]);
-                this.forceUpdate();
-            }
+        if (!g_widgets1.isEditing()) {
+            this.expandFirstNode();
         }
     }
 
-    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
-    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
-
-    // -------------------- helper functions ----------------
     getDbd = () => {
         return this._dbd;
     }
 
-
     // -------------------------- tdl -------------------------------
-
 
     static generateDefaultTdl = (): type_ChannelGraph_tdl => {
         const widgetKey = GlobalMethods.generateWidgetKey(defaultChannelGraphTdl.type);
@@ -1160,15 +804,14 @@ export class ChannelGraph extends BaseWidget {
 
     generateDefaultTdl: () => type_ChannelGraph_tdl = ChannelGraph.generateDefaultTdl;
 
-
-    // static method for generating a widget tdl with external PV name
+    /** The TDL for a utility window. */
     static generateWidgetTdl = (utilityOptions: Record<string, any>): type_ChannelGraph_tdl => {
         const result = this.generateDefaultTdl();
         result.channelNames = utilityOptions.channelNames as string[];
         return result;
     };
 
-    // defined in super class
+    // override
     getTdlCopy(newKey: boolean = true) {
         const result = super.getTdlCopy(newKey);
         if (this.getChannelNamesLevel0().length > 0) {
@@ -1180,11 +823,14 @@ export class ChannelGraph extends BaseWidget {
     }
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new ChannelGraphSidebar(this);
         }
     }
+
+    // -------------------- editing and operating mode ----------------
 
     jobsAsEditingModeBegins(): void {
         super.jobsAsEditingModeBegins();
@@ -1192,18 +838,15 @@ export class ChannelGraph extends BaseWidget {
     }
 
     jobsAsOperatingModeBegins() {
-        super.jobsAsEditingModeBegins();
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        super.jobsAsOperatingModeBegins();
         const dbdAssigned = Object.keys(this.getDbd().getRecords()).length > 0;
         if (dbdAssigned) {
             // switch from editing mode to operating mode, with the DBD files already loaded
             // only need to expand node
-            if (this.getChannelNames().length > 0 && this.getChannelNames()[0].trim() !== "") {
-                this.expandNode(this.getChannelNames()[0]).then(() => {
-                    this.forceUpdate();
-                })
-            }
+            this.expandFirstNode();
         } else {
+            // the links of a record are known only when its definition has arrived
+            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
             const ipcManager = displayWindowClient.getIpcManager();
             // the reply will be handled by this.processDbd()
             ipcManager.sendFromRendererProcess("request-epics-dbd", {

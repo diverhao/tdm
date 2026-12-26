@@ -4,6 +4,7 @@ import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper
 // import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as fs from "fs";
 import { EdlConverter } from "../../EdlConverter";
+import { requireFileAccess } from "../../fileAccess";
 import { v4 as uuidv4 } from "uuid";
 import path from "path";
 import { generateWidgetKey } from "../../../../common/GlobalMethods";
@@ -226,6 +227,7 @@ export class EdmSymbolHelper extends BaseWidgetHelper {
 
         let symbolTdl: Record<string, any> = {};
         try {
+            requireFileAccess(symbolFileName, "read");
             const symbolFileContents = fs.readFileSync(symbolFileName, "utf-8");
 
             const symbolFileContentsLines = symbolFileContents.split(/\r?\n/);

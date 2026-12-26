@@ -1,0 +1,86 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { built } = require("./support/main.cjs");
+const { DbdReader } = built("mainProcess/file/DbdReader");
+const { FileReader } = built("mainProcess/file/FileReader");
+const { StpConverter } = built("mainProcess/file/StpConverter");
+const { parseDb } = FileReader;
+
+test("the demo database has all its records and fields", () => {
+    const records = parseDb(readFileSync(join(__dirname, "../src/test/tdmDemo/tdm-demo.db"), "utf8"));
+    assert.equal(records.length, 7);
+    assert.equal(records.reduce((sum, record) => sum + Object.keys(record).length - 2, 0), 29);
+    assert.ok(records.every(record => record.RTYP && record.NAME));
+});
+
+test("database field values keep commas, brackets, quotes and comment signs", () => {
+    assert.deepEqual(parseDb(`
+        record(ai, "A:B") { # comment with "quote
+            field(INP, "@asyn(PORT,0,1)TEMP")
+            field(DESC, "Temp, \\"in\\" # record(ao, \\\\x)")
+            field(CALC, "A?1:2,B")
+            field(EGU,  "  C ")
+            # field(PREC, "3")
+            field(FLNK, "$(NEXT="C,D") CP")
+        }`), [{
+        RTYP: "ai", NAME: "A:B", INP: "@asyn(PORT,0,1)TEMP", DESC: `Temp, "in" # record(ao, \\x)`,
+        CALC: "A?1:2,B", EGU: "C", FLNK: "$(NEXT=C,D) CP",
+    }]);
+});
+
+test("records with aliases, info, macros, JSON links or without a body are found", () => {
+    assert.deepEqual(parseDb([
+        `record(ai,$(P)A){alias("X") info(archive, "Monitor, 1, VAL") field(DESC,$(D))}`,
+        `grecord("bo", "B")`,
+        `record(calc, "C") {`,
+        `    field(INPA, {pva:{`,
+        `        pv:"x", field:"y"}})`,
+        `    field(SCAN, "1 second")`,
+        `}`,
+        `alias("C", "D")`,
+        `record(ao, "E") { field(VAL, 5) }`,
+    ].join("\r\n")), [
+        { RTYP: "ai", NAME: "$(P)A", DESC: "$(D)" },
+        { RTYP: "bo", NAME: "B" },
+        { RTYP: "calc", NAME: "C", INPA: `{pva:{        pv:"x", field:"y"}}`, SCAN: "1 second" },
+        { RTYP: "ao", NAME: "E", VAL: "5" },
+    ]);
+});
+
+test("an incomplete database does not hang or throw", () => {
+    const text = `record(ai, "A") { field(DESC, "x\\"y$(M="z") , {a:"b"}) info(c, d) } # end`;
+    for (let length = 0; length <= text.length; length++) {
+        assert.ok(parseDb(text.substring(0, length)).length <= 1);
+    }
+    assert.deepEqual(parseDb("record(ai) {} record { field( ) } } ) ("), []);
+});
+
+test("the bundled record definitions are complete", () => {
+    const dbd = DbdReader.readAllDbdFiles();
+    assert.equal(Object.keys(dbd.getRecords()).length, 34);
+    assert.equal(Object.keys(dbd.getMenus()).length, 31);
+    assert.equal(dbd.getMenuChoices("menuScan").length, 10);
+    assert.equal(dbd.getFieldType("ai", "VAL"), "DBF_DOUBLE");
+    // from dbCommon.dbd, which each record type has its own copy of
+    const records = dbd.getRecords();
+    assert.equal(records.ai.fields.SCAN.menu, "menuScan");
+    assert.notEqual(records.ai.fields.SCAN, records.ao.fields.SCAN);
+    for (const [type, record] of Object.entries(records)) {
+        for (const [name, field] of Object.entries(record.fields)) {
+            assert.equal(field.NAME, name);
+            if (field.TYPE === "DBF_MENU") assert.ok(field.menu, type + "." + name);
+        }
+    }
+    // brackets inside the texts
+    assert.equal(records.longout.fields.OOCH.prompt, "Output Exec. On Change (Opt)");
+    assert.equal(records.calc.fields.RPCL.extra, "char\trpcl[INFIX_TO_POSTFIX_SIZE(80)]");
+});
+
+test("StripTool lines become a name and a value", () => {
+    assert.deepEqual(
+        StpConverter.convertStpToJSON(["StripConfig   1.2", "", "   ", "single", "Strip.Curve.0.Name \t A:B  C"]),
+        { "StripConfig": "1.2", "Strip.Curve.0.Name": "A:B C" },
+    );
+});

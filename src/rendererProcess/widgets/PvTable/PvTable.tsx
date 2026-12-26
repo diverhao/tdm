@@ -1,38 +1,35 @@
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../../common/GlobalVariables";
 import * as React from "react";
-// import { MouseEvent } from "react";
+import { isEnterKey } from "../../helperWidgets/SharedElements/isEnterKey";
 import { g_widgets1, getMouseEventClientX, getMouseEventClientY } from "../../global/GlobalVariables";
+import { copyText } from "../../global/copyText";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { PvTableSidebar } from "./PvTableSidebar";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { ChannelSeverity, stringifyChannelData } from "../../../common/Epics";
+import { PvTableRows, type type_PvTableRow } from "./PvTableRows";
 import { PvTableSettings } from "./PvTableSettings";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import { useChannelNameHint } from "../../helperWidgets/ChannelNameHint/useChannelNameHint";
 import { Table } from "../../helperWidgets/Table/Table";
+import { calcVisibleLines } from "../../helperWidgets/Table/visibleLines";
 import { AlarmOutlineStyle } from "../BaseWidget/BaseWidget";
 import { ElementDropDownMenu } from "../../helperWidgets/SharedElements/DropDownMenu";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
-import { Log } from "../../../common/Log";
 import { defaultPvTableTdl, type_PvTable_tdl } from "../../../common/types/type_widget_tdl";
 import { Macros } from "../../../common/Macros";
 
+/** The table has these columns before the first field column: selected, name, set value, snapshot value. */
+const NUM_FIXED_COLUMNS = 4;
 
+/** These columns show data of the PV itself, so they do not need a channel for "<PV>.<field>". */
+const FIELDS_WITHOUT_CHANNEL = ["units", "value", "time", "severity"];
 
 export class PvTable extends BaseWidget {
 
-    // these fields do not do the channel name expansion, they are not part of .FIELD
-    // the SEVR/TIME/UNITS are all from Channel Access meta data, not from a PV, i.e. val0.TIME
-    // the val0.VAL is acquired anyway
-    // excludedFieldNames = ["VAL", "SEVR", "TIME", "UNITS"];
-    excludedFieldNames: string[] = [];
     _fieldNames: string[] = [];
-
-    _tmp_resizingColumn: boolean = false;
-    _tmp_columnWidth = 0;
-    _tmp_initX = 0;
-    lineHeight: number;
 
     _ElementTableCell: ({ children, columnIndex, additionalStyle }: { children?: React.ReactNode; columnIndex: number; additionalStyle?: React.CSSProperties }) => React.JSX.Element;
     _ElementTableLine: ({ children, additionalStyle, lineIndex, selectable }: { children?: React.ReactNode; additionalStyle?: React.CSSProperties; lineIndex?: number; selectable?: boolean }) => React.JSX.Element;
@@ -40,49 +37,27 @@ export class PvTable extends BaseWidget {
     _ElementTableLineMemo: React.MemoExoticComponent<(input: any) => React.JSX.Element>;
 
     /**
-     * the base channel names: the rows. It should not contain dot (.)
-     * 
-     * The _channelNamesLevel0 is the channel names expanded with fields, it is derived from
-     * _channelNamesLevel5 and this.fieldNames. When we save the tdl, the _channelNamesLevel5
-     * is used.
+     * The PVs of the table with their saved values and check marks.
+     *
+     * The row names are the level-5 channel names. The _channelNamesLevel0 are derived from them and
+     * the field names. The TDL stores the row names.
      */
-    _channelNamesLevel5: string[] = [];
+    private readonly _rows: PvTableRows;
 
-    getFieldlNames = () => {
-        return this._fieldNames;
-    };
-
-    setFieldNames = (newNames: string[]) => {
-        this._fieldNames = newNames;
-    };
-
-    getStrippedFieldNames = (): string[] => {
-        const result: string[] = [];
-        for (let fieldName of this.getFieldlNames()) {
-            if (!this.excludedFieldNames.includes(fieldName)) {
-                result.push(fieldName);
-            }
-        }
-        return result;
-    };
-
-    _macros: Macros = new Macros([]);
-
-    setMacros = (newMacros: Macros) => {
-        this._macros = newMacros;
-    };
-
-    getMacros = () => {
-        return this._macros;
-    };
-
-    _settings: PvTableSettings;
+    private readonly _settings: PvTableSettings;
     showSettings: boolean = false;
 
-    _table: Table;
+    private readonly _table: Table;
 
-    _channelValues: (number | undefined)[] = [];
-    _channelSelects: boolean[] = [];
+    /** the header cell and the row whose name is being typed, -1 if there is none */
+    private _editedFieldIndex = -1;
+    private _editedRowIndex = -1;
+
+    private _filterWords: string[] = [];
+
+    private readonly _scrollAreaRef = React.createRef<HTMLDivElement>();
+    /** an empty element in front of the first PV line */
+    private readonly _linesTopRef = React.createRef<HTMLDivElement>();
 
     constructor(widgetTdl: type_PvTable_tdl) {
         super(widgetTdl);
@@ -90,57 +65,25 @@ export class PvTable extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
-        for (let channelNameLevel5 of widgetTdl.channelNames) {
-            this.getChannelNamesLevel5().push(channelNameLevel5);
-        }
-
         this.setMacros(new Macros(widgetTdl.macros));
-        this.setFieldNames(structuredClone(widgetTdl.fieldNames));
-        this._channelValues = structuredClone(widgetTdl.channelValues);
-        this._channelSelects = structuredClone(widgetTdl.channelSelects);
-
+        this.setFieldNames([...widgetTdl.fieldNames]);
+        this._rows = new PvTableRows(widgetTdl.channelNames, widgetTdl.channelValues, widgetTdl.channelSelects);
         this._settings = new PvTableSettings(this);
 
-        // assign the sidebar
-        this._sidebar = new PvTableSidebar(this);
-
-        this.lineHeight = defaultFontSize * 1.5;
-
-        window.addEventListener("mousedown", this.removeTableHeaderOptionsMenu)
-        window.addEventListener("mousedown", this.removeTableLineOptionsMenu)
-
         this._table = new Table(this.initColumnWidths(), this);
-
         this._ElementTableCell = this.getTable().getElementTableCell();
         this._ElementTableLine = this.getTable().getElementTableLine();
         this._ElementTableHeaderResizer = this.getTable().getElementTableHeaderResizer();
         this._ElementTableLineMemo = this.getTable().getElementTableLineMemo();
     }
 
-    initColumnWidths = () => {
-        const result: number[] = [];
-        result.push(defaultFontSize * 10);
-        result.push(defaultFontSize * 10);
-        for (let ii = 0; ii < this.getFieldlNames().length; ii++) {
-            result.push(defaultFontSize * 10);
-        }
-        return result;
+    private initColumnWidths = (): number[] => {
+        return new Array(NUM_FIXED_COLUMNS + this.getFieldlNames().length).fill(defaultFontSize * 10);
     }
-
-
-    getTable = () => {
-        return this._table;
-    }
-
-    getSettings = () => {
-        return this._settings;
-    };
 
     // ------------------------------ elements ---------------------------------
 
-    // concretize abstract method
     _ElementRaw = () => {
-
         // guard the widget from double rendering
         this.widgetBeingRendered = true;
         React.useEffect(() => {
@@ -158,7 +101,7 @@ export class PvTable extends BaseWidget {
                 </>
             </ErrorBoundary>
         );
-    }; // ----------------------------------------
+    };
 
     /**
      * Prevent clicking buttons in the widget in editing mode
@@ -179,19 +122,29 @@ export class PvTable extends BaseWidget {
     }
 
     _ElementBodyRaw = (): React.JSX.Element => {
+        // The first render does not know which lines are visible. Fill them before the table is painted.
+        React.useLayoutEffect(this.updateVisibleLines, [g_widgets1.isEditing(), this.showSettings]);
+
+        React.useEffect(() => {
+            const observer = new ResizeObserver(this.updateVisibleLines);
+            if (this._scrollAreaRef.current !== null) {
+                observer.observe(this._scrollAreaRef.current);
+            }
+            return () => observer.disconnect();
+        }, []);
+
         return (
-            <div style={{ ...this.getElementBodyRawStyle(), overflow: "scroll", }}>
+            <div
+                ref={this._scrollAreaRef}
+                style={{ ...this.getElementBodyRawStyle(), overflow: "scroll", }}
+                onScroll={this.updateVisibleLines}
+            >
                 <this._ElementArea></this._ElementArea>
-                {/* <this._BulkAddChannelsPage></this._BulkAddChannelsPage> */}
-                {/* <this._ElementSettings></this._ElementSettings> */}
                 {this.showResizers() ? <this._ElementResizer /> : null}
             </div>
         );
     };
 
-    // toBeUpdatedIndex: number[] = [];
-
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
     _ElementAreaRaw = (): React.JSX.Element => {
         return (
             <div
@@ -203,18 +156,8 @@ export class PvTable extends BaseWidget {
                     width: "100%",
                     height: "100%",
                     userSelect: "none",
-                    // different from regular widget
-                    // overflow: this.getText().overflowVisible ? "visible" : "hidden",
-                    // overflow: "scroll",
-                    // overflow: "scroll",
-                    // overflow: "scroll",
                     flexDirection: "column",
-                    // fontSize: "30px",
-                    // fontFamily: this.getText().fontFamily,
                     fontSize: `${this.getStyle().fontSize}px`,
-                    // fontStyle: this.getText().fontStyle,
-                    // contentVisibility: "hidden"
-                    // padding: "20px",
                 }}
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
@@ -226,563 +169,301 @@ export class PvTable extends BaseWidget {
         );
     };
 
-    forceUpdateTable: any = undefined;
+    /** Render the table again, without the other parts of the widget. Set while the table is shown. */
+    forceUpdateTable: () => void = () => { };
 
+    /**
+     * Find the lines that can be seen. Only their content is rendered, the other lines are empty or keep
+     * their old content.
+     */
+    private updateVisibleLines = () => {
+        const scrollArea = this._scrollAreaRef.current;
+        const linesTop = this._linesTopRef.current;
+        const container = linesTop?.offsetParent;
+        if (scrollArea === null || !linesTop || !(container instanceof HTMLElement)) {
+            return;
+        }
+        const table = this.getTable();
+        const visibleLines = calcVisibleLines(
+            scrollArea.scrollTop,
+            scrollArea.clientHeight,
+            container.offsetTop + linesTop.offsetTop,
+            table.lineHeight,
+            Infinity
+        );
+        // one more line on each side, because the buttons above the lines can change their height a little
+        const start = Math.max(0, visibleLines.start - 1);
+        const numLines = visibleLines.end + 1 - start;
+        if (table.toBeUpdatedLineIndices[0] === start && table.toBeUpdatedLineIndices.length === numLines) {
+            return;
+        }
+        table.toBeUpdatedLineIndices = Array.from({ length: numLines }, (_, index) => start + index);
+        this.forceUpdateTable();
+    }
 
-    // calcTableWidth = () => {
-    //     let result = 0;
-    //     for (let width of this.getTable().columnWidths) {
-    //         result = result + width;
-    //     }
-    //     return result;
-    // }
-
-
-    // <this._ElementTableHeaderOptionsButton key={`${fieldName}-${index}-optionsButton`} columnIndex={index + 2}></this._ElementTableHeaderOptionsButton>
-
-    _ElementTableHeaderOptionsMenu = ({ columnIndex }: { columnIndex: number }) => {
+    _ElementTableHeaderOptionsMenu = ({ fieldIndex }: { fieldIndex: number }) => {
         return (
-            <div style={{
-                backgroundColor: "rgba(0,0,0,0)",
-                display: "inline-flex",
-                flexDirection: "column",
-                borderRadius: 5,
-                fontFamily: defaultFontFamily,
-                fontSize: defaultFontSize,
-                fontStyle: defaultFontStyle,
-                fontWeight: defaultFontWeight,
-                overflow: "hidden",
-            }}
-            >
-                <ElementDropDownMenu
-                    callbacks={{
-                        "Add new field to left": () => {
-                            const fieldName = "";
-                            this.getFieldlNames().splice(columnIndex - 2, 0, fieldName);
-                            // no need to connect/re-connect all channels
-                            this.forceUpdateTable();
-                        },
-                        "Add new field to right": () => {
-                            const fieldName = "";
-                            this.getFieldlNames().splice(columnIndex - 1, 0, fieldName);
-                            // no need to connect/re-connect all channels
-                            this.forceUpdateTable();
-                        },
-                        "Remove field": () => {
-                            this.getFieldlNames().splice(columnIndex - 2, 1);
-                            this.processChannelNames();
-                            // re-connect all channels (we are lazy)
-                            g_widgets1.getChannelsManager().connectAllChannels();
-                            this.forceUpdateTable();
-                        },
-                        "Move to left": () => {
-                            if (columnIndex - 2 > 0) {
-                                const fieldNameLeft = this.getFieldlNames()[columnIndex - 3];
-                                this.getFieldlNames().splice(columnIndex - 3, 1);
-                                this.getFieldlNames().splice(columnIndex - 2, 0, fieldNameLeft);
-                                this.forceUpdateTable();
-                            }
-                        },
-                        "Move to right": () => {
-                            if (columnIndex - 2 < this.getFieldlNames().length - 1) {
-                                const fieldNameRight = this.getFieldlNames()[columnIndex - 1];
-                                this.getFieldlNames().splice(columnIndex - 1, 1);
-                                this.getFieldlNames().splice(columnIndex - 2, 0, fieldNameRight);
-                                this.forceUpdateTable();
-                            }
-                        },
-                        "Rename field": () => {
-                            this.modifyingColumnIndex = columnIndex;
-                            this.forceUpdateTable();
-                        },
-                    }}
-                >
-                </ElementDropDownMenu>
-            </div>
+            <this._ElementOptionsMenu
+                callbacks={{
+                    // a new field has no name yet, so there is nothing to connect
+                    "Add new field to left": () => {
+                        this.getFieldlNames().splice(fieldIndex, 0, "");
+                        this.forceUpdateTable();
+                    },
+                    "Add new field to right": () => {
+                        this.getFieldlNames().splice(fieldIndex + 1, 0, "");
+                        this.forceUpdateTable();
+                    },
+                    "Remove field": () => {
+                        this.getFieldlNames().splice(fieldIndex, 1);
+                        this.updateChannels();
+                        this.forceUpdateTable();
+                    },
+                    "Move to left": () => {
+                        this.swapFields(fieldIndex, fieldIndex - 1);
+                    },
+                    "Move to right": () => {
+                        this.swapFields(fieldIndex, fieldIndex + 1);
+                    },
+                    "Rename field": () => {
+                        this._editedFieldIndex = fieldIndex;
+                        this.forceUpdateTable();
+                    },
+                }}
+            ></this._ElementOptionsMenu>
         )
     }
 
-    _ElementTableLineOptionsMenu = ({ x, y, channelNameIndex }: { x?: number; y?: number; channelNameIndex: number }) => {
+    _ElementTableLineOptionsMenu = ({ rowIndex }: { rowIndex: number }) => {
         return (
-            <div style={{
-                backgroundColor: "rgba(0,0,0,0)",
-                display: "inline-flex",
-                flexDirection: "column",
-                borderRadius: 5,
-                fontFamily: defaultFontFamily,
-                fontSize: defaultFontSize,
-                fontStyle: defaultFontStyle,
-                fontWeight: defaultFontWeight,
-                overflow: "hidden",
-            }}
-            >
-                <ElementDropDownMenu
-                    callbacks={{
-                        "Add new channel above": () => {
-                            this.getChannelNamesLevel5().splice(channelNameIndex, 0, "");
-                            this.getChannelValues().splice(channelNameIndex, 0, undefined);
-                            this.getChannelSelects().splice(channelNameIndex, 0, true);
-                            this.forceUpdateTable();
-                        },
-                        "Add new channel below": () => {
-                            this.getChannelNamesLevel5().splice(channelNameIndex + 1, 0, "");
-                            this.getChannelValues().splice(channelNameIndex + 1, 0, undefined);
-                            this.getChannelSelects().splice(channelNameIndex + 1, 0, true);
-                            this.modifyingRowIndex = channelNameIndex + 2;
-                            this.forceUpdateTable();
-                        },
-                        "Remove channel": () => {
-                            // delete the channels
-                            const deletedBaseChannelName = this.getChannelNamesLevel5()[channelNameIndex];
-                            this.getChannelNamesLevel5().splice(channelNameIndex, 1);
-                            this.getChannelValues().splice(channelNameIndex, 1);
-                            this.getChannelSelects().splice(channelNameIndex, 1);
-
-                            // this.setExpanedBaseChannelNames();
-                            // this.expandAndExtractChannelNames();
-                            this.processChannelNames()
-
-                            for (let fieldName of this.getFieldlNames()) {
-                                try {
-                                    g_widgets1.getChannelsManager().destroyChannel(`${deletedBaseChannelName}.${fieldName}`, this.getWidgetKey());
-                                } catch (e) {
-                                    Log.error(e);
-                                }
-                            }
-                            try {
-                                g_widgets1.getChannelsManager().destroyChannel(`${deletedBaseChannelName}`, this.getWidgetKey());
-                            } catch (e) {
-                                Log.error(e);
-                            }
-                            this.forceUpdateTable();
-                        },
-                        "Move up": () => {
-                            if (channelNameIndex >= 1) {
-                                const tmp1 = this.getChannelNamesLevel5()[channelNameIndex];
-                                const tmp2 = this.getChannelNamesLevel5()[channelNameIndex - 1];
-                                this.getChannelNamesLevel5()[channelNameIndex] = tmp2;
-                                this.getChannelNamesLevel5()[channelNameIndex - 1] = tmp1;
-
-                                const tmp3 = this.getChannelValues()[channelNameIndex];
-                                const tmp4 = this.getChannelValues()[channelNameIndex - 1];
-                                this.getChannelValues()[channelNameIndex] = tmp3;
-                                this.getChannelValues()[channelNameIndex - 1] = tmp4;
-
-                                const tmp5 = this.getChannelSelects()[channelNameIndex];
-                                const tmp6 = this.getChannelSelects()[channelNameIndex - 1];
-                                this.getChannelSelects()[channelNameIndex] = tmp5;
-                                this.getChannelSelects()[channelNameIndex - 1] = tmp6;
-                                // this.setExpanedBaseChannelNames();
-                                this.forceUpdateTable();
-                            }
-                        },
-                        "Move down": () => {
-                            if (channelNameIndex < this.getChannelNamesLevel5().length - 1) {
-                                const tmp1 = this.getChannelNamesLevel5()[channelNameIndex];
-                                const tmp2 = this.getChannelNamesLevel5()[channelNameIndex + 1];
-                                this.getChannelNamesLevel5()[channelNameIndex] = tmp2;
-                                this.getChannelNamesLevel5()[channelNameIndex + 1] = tmp1;
-
-                                const tmp3 = this.getChannelValues()[channelNameIndex];
-                                const tmp4 = this.getChannelValues()[channelNameIndex + 1];
-                                this.getChannelValues()[channelNameIndex] = tmp3;
-                                this.getChannelValues()[channelNameIndex + 1] = tmp4;
-
-                                const tmp5 = this.getChannelSelects()[channelNameIndex];
-                                const tmp6 = this.getChannelSelects()[channelNameIndex + 1];
-                                this.getChannelSelects()[channelNameIndex] = tmp5;
-                                this.getChannelSelects()[channelNameIndex + 1] = tmp6;
-                                // this.setExpanedBaseChannelNames();
-                                this.forceUpdateTable();
-                            }
-                        },
-                        "Rename channel": () => {
-                            // not channelNameIndex
-                            this.modifyingRowIndex = channelNameIndex + 1;
-                            // re-render _ElementTableLineChannelName
-                            this.forceUpdateTable();
-                        },
-                        "Probe": () => {
-                            // level 5 channel name is level 0 channel name without field
-                            const channelNameLevel5 = this.getChannelNamesLevel5()[channelNameIndex];
-                            const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5);
-                            g_widgets1.getUtilityWindows().openProbeWindow([], channelNameLevel4);
-                        },
-                        "Channel Graph": () => {
-                            // level 5 channel name is level 0 channel name without field
-                            const channelNameLevel5 = this.getChannelNamesLevel5()[channelNameIndex];
-                            const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5);
-                            g_widgets1.getUtilityWindows().openChannelGraphWindow([], channelNameLevel4);
-                        },
-                        "Copy data": () => {
-                            // level 5 channel name is level 0 channel name without field
-                            const channelNameLevel5 = this.getChannelNamesLevel5()[channelNameIndex];
-                            const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5);
-                            try {
-                                const data = g_widgets1.getChannelsManager().getSnapshot(channelNameLevel4);
-                                if (data) navigator.clipboard.writeText(stringifyChannelData({ ...data, channelName: channelNameLevel4 }, 4));
-                            } catch (e) {
-                                Log.error(e);
-                            }
+            <this._ElementOptionsMenu
+                callbacks={{
+                    "Add new channel above": () => {
+                        this.getRows().insert(rowIndex);
+                        this.forceUpdateTable();
+                    },
+                    "Add new channel below": () => {
+                        this.insertAndEditRow(rowIndex + 1);
+                    },
+                    "Remove channel": () => {
+                        this.getRows().remove(rowIndex);
+                        this.updateChannels();
+                        this.forceUpdateTable();
+                    },
+                    "Move up": () => {
+                        this.getRows().swap(rowIndex, rowIndex - 1);
+                        this.forceUpdateTable();
+                    },
+                    "Move down": () => {
+                        this.getRows().swap(rowIndex, rowIndex + 1);
+                        this.forceUpdateTable();
+                    },
+                    "Rename channel": () => {
+                        this._editedRowIndex = rowIndex;
+                        this.forceUpdateTable();
+                    },
+                    "Probe": () => {
+                        g_widgets1.getUtilityWindows().openProbeWindow([], this.getRowChannelName(rowIndex));
+                    },
+                    "Channel Graph": () => {
+                        g_widgets1.getUtilityWindows().openChannelGraphWindow([], this.getRowChannelName(rowIndex));
+                    },
+                    "Copy data": () => {
+                        const channelName = this.getRowChannelName(rowIndex);
+                        const data = g_widgets1.getChannelsManager().getSnapshot(channelName);
+                        if (data) {
+                            void copyText(stringifyChannelData({ ...data, channelName: channelName }, { space: 4, nonFinite: "null" }));
                         }
-                    }}
-                >
-                </ElementDropDownMenu>
+                    }
+                }}
+            ></this._ElementOptionsMenu>
+        )
+    }
+
+    private _ElementOptionsMenu = ({ callbacks }: { callbacks: Record<string, () => void> }) => {
+        return (
+            <div style={{
+                backgroundColor: "rgba(0,0,0,0)",
+                display: "inline-flex",
+                flexDirection: "column",
+                borderRadius: 5,
+                fontFamily: defaultFontFamily,
+                fontSize: defaultFontSize,
+                fontStyle: defaultFontStyle,
+                fontWeight: defaultFontWeight,
+                overflow: "hidden",
+            }}
+            >
+                <ElementDropDownMenu callbacks={callbacks}></ElementDropDownMenu>
             </div>
         )
     }
 
-    modifyingColumnIndex = -1;
-    modifyingRowIndex = -1;
+    private readonly _nameInputStyle: React.CSSProperties = {
+        padding: 0,
+        boxSizing: "border-box",
+        outline: "none",
+        width: "100%",
+        border: "solid 1px rgba(255,0,0,1)",
+        borderRadius: 0,
+        fontSize: defaultFontSize,
+        fontFamily: defaultFontFamily,
+        fontStyle: defaultFontStyle,
+        fontWeight: defaultFontWeight,
+    };
 
-
-    removeTableHeaderOptionsMenu = () => {
-        const oldElement = document.getElementById("table-header-options-menu");
-        if (oldElement !== null) {
-            document.body.removeChild(oldElement);
-        }
-    }
-
-
-    removeTableLineOptionsMenu = () => {
-        const oldElement = document.getElementById("table-line-options-menu");
-        if (oldElement !== null) {
-            document.body.removeChild(oldElement);
-        }
-    }
+    private readonly _nameTextStyle: React.CSSProperties = {
+        width: "100%",
+        height: "100%",
+        border: "solid 1px rgba(255,0,0,0)",
+        display: "inline-flex",
+        alignItems: 'center',
+        justifyContent: "flex-start",
+    };
 
     _ElementTableLineChannelName = ({ rowIndex }: { rowIndex: number }) => {
-        // a level-5 channel name
-        const [channelName, setChannelName] = React.useState<string>(this.getChannelNamesLevel5()[rowIndex - 1]);
-        const elementRefInput = React.useRef<HTMLInputElement>(null);
-
-
-        // channel name hint
+        const [channelName, setChannelName] = React.useState<string>(this.getRows().getName(rowIndex));
         const formElementRef = React.useRef<HTMLFormElement>(null);
 
-        const [showChannelNameHint, setShowChannelNameHint] = React.useState(false);
-        const ChannelNameHintElement = g_widgets1.getRoot().getDisplayWindowClient().getChannelNameHint()._Element;
-        const [channelNameHintElementDimension, setChannelNameHintElementDimension] = React.useState({ width: 0, maxHeight: 0, left: 0, top: 0 });
-        const [channelNameHintData, setChannelNameHintData] = React.useState<string[]>([]);
-
-        const selectHint = (channelName: string) => {
-            setChannelName(channelName);
-            setShowChannelNameHint(false)
-
-            this.modifyingRowIndex = -1;
-
-            // level 5 channel name is basically level 0 without field name
-            const oldChannelNameLevel5 = this.getChannelNamesLevel5()[rowIndex - 1];
-            const oldChannelNameLevel4 = BaseWidget.channelNameLevel0to4(oldChannelNameLevel5, this.getMacros());
-
-            this.getChannelNamesLevel5()[rowIndex - 1] = channelName;
-
-            try {
-                for (let fieldName of this.getFieldlNames()) {
-                    g_widgets1.getChannelsManager().destroyChannel(`${oldChannelNameLevel4}.${fieldName}`, this.getWidgetKey());
-                }
-                g_widgets1.getChannelsManager().destroyChannel(`${oldChannelNameLevel4}`, this.getWidgetKey());
-            } catch (e) {
-                Log.error(e);
+        const channelNameHint = useChannelNameHint(() => {
+            // the list is positioned in the area that scrolls with the lines
+            const container = formElementRef.current?.offsetParent;
+            if (!formElementRef.current || !container) {
+                return undefined;
             }
+            const rectForm = formElementRef.current.getBoundingClientRect();
+            const rectContainer = container.getBoundingClientRect();
+            return {
+                left: rectForm.left - rectContainer.left,
+                top: rectForm.bottom - rectContainer.top + 5,
+                width: rectForm.width - 5,
+                maxHeight: 200,
+            };
+        }, (selectedName: string) => {
+            channelNameHint.hide();
+            setChannelName(selectedName);
+            this.renameRow(rowIndex, selectedName);
+        });
 
-            // connect new channel
-            this.processChannelNames();
-            g_widgets1.getChannelsManager().connectAllChannels();
-            this.forceUpdateTable();
-        }
+        const showPeekDiv = (event: React.MouseEvent) => {
+            if (event.button === 1) {
+                event.preventDefault();
+                // this <div /> element is removed in DisplayWindowClient mouseup event
+                g_widgets1.getRoot().getPeekComponents().createChannelNamePeekDiv(getMouseEventClientX(event), getMouseEventClientY(event), channelName);
+            }
+        };
 
-        if (this.modifyingRowIndex === rowIndex) {
+        if (this._editedRowIndex !== rowIndex) {
             return (
                 <div
-                    style={{
-                        width: "100%",
-                        overflow: "visible",
+                    style={{ ...this._nameTextStyle, overflow: "hidden" }}
+                    onDoubleClick={() => {
+                        this._editedRowIndex = rowIndex;
+                        this.forceUpdateTable();
                     }}
-                    onMouseDown={(event) => {
-                        if (event.button === 1) {
-                            event.preventDefault();
-                            // this <div /> element is removed in DisplayWindowClient mouseup event
-                            g_widgets1.getRoot().getPeekComponents().createChannelNamePeekDiv(getMouseEventClientX(event), getMouseEventClientY(event), channelName);
-                        }
-                    }}
-
+                    onMouseDown={showPeekDiv}
                 >
-                    <form
-                        ref={formElementRef}
-                        onSubmit={(event) => {
-                            // event.preventDefault();
-                            setShowChannelNameHint(false)
-
-                            this.modifyingRowIndex = -1;
-
-                            event.preventDefault();
-
-                            // level 5 channel name is basically level 0 without field name
-                            const oldChannelNameLevel5 = this.getChannelNamesLevel5()[rowIndex - 1];
-                            const oldChannelNameLevel4 = BaseWidget.channelNameLevel0to4(oldChannelNameLevel5, this.getMacros());
-
-                            this.getChannelNamesLevel5()[rowIndex - 1] = channelName;
-
-                            try {
-                                for (let fieldName of this.getFieldlNames()) {
-                                    g_widgets1.getChannelsManager().destroyChannel(`${oldChannelNameLevel4}.${fieldName}`, this.getWidgetKey());
-                                }
-                                g_widgets1.getChannelsManager().destroyChannel(`${oldChannelNameLevel4}`, this.getWidgetKey());
-                            } catch (e) {
-                                Log.error(e);
-                            }
-
-                            // connect new channel
-                            this.processChannelNames();
-                            g_widgets1.getChannelsManager().connectAllChannels();
-                            this.forceUpdateTable();
-
-                        }}
-                        style={{
-                            width: "100%",
-                        }}
-                    >
-                        <input
-                            ref={elementRefInput}
-                            value={channelName}
-                            autoFocus={true}
-                            spellCheck={false}
-                            style={{
-                                padding: 0,
-                                boxSizing: "border-box",
-                                outline: "none",
-                                width: "100%",
-                                // border: "solid 1px rgba(0,0,0,1)",
-                                border: "solid 1px rgba(255,0,0,1)",
-                                borderRadius: 0,
-                                fontSize: defaultFontSize,
-                                fontFamily: defaultFontFamily,
-                                fontStyle: defaultFontStyle,
-                                fontWeight: defaultFontWeight,
-                                // outline: "solid 1px rgba(255, 0, 0, 1)",
-                                userSelect: "auto",
-                            }}
-                            onChange={(event) => {
-                                event.preventDefault();
-                                const newVal = event.target.value;
-                                setChannelName(newVal);
-
-                                // send query for channel name if there are more than 1 character input
-                                // UtilityWindow has a 20 px padding
-                                let padding = this.getStyle()["padding"];
-                                if (padding === undefined) {
-                                    padding = 0;
-                                }
-                                if (newVal.trim().length >= 2) {
-                                    const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                                    const queryStr = displayWindowClient.generateChannelLookupQuery(newVal);
-                                    if (queryStr !== "") {
-                                        fetch(queryStr)
-                                            .then(res => res.json())
-                                            .then((data: any) => {
-                                                if (Object.keys(data).length > 0 && formElementRef.current !== null) {
-
-                                                    // const rectInput = inputElementRef.current.getBoundingClientRect();
-                                                    const recForm = formElementRef.current.getBoundingClientRect();
-                                                    setChannelNameHintElementDimension({
-                                                        left: recForm.left - padding,
-                                                        top: recForm.top + recForm.height + 5 - padding,
-                                                        width: recForm.width - 5,
-                                                        maxHeight: 200,
-                                                    })
-                                                    setChannelNameHintData(Object.keys(data));
-                                                    setShowChannelNameHint(true);
-                                                } else {
-                                                    setChannelNameHintData(data);
-                                                    setShowChannelNameHint(false);
-                                                }
-                                            })
-                                    }
-                                }
-                            }}
-                            // readOnly={!(this.modifyingColumnIndex === columnIndex)}
-                            onBlur={(event) => {
-                                event.preventDefault();
-                                setShowChannelNameHint(false);
-                                setChannelNameHintData([]);
-
-                                if (elementRefInput.current !== null) {
-                                    elementRefInput.current.style["border"] = "solid 1px rgba(255,0,0,0)";
-                                }
-                                setChannelName(this.getChannelNamesLevel5()[rowIndex - 1]);
-                                this.modifyingRowIndex = -1;
-                                this.forceUpdateTable();
-                            }}
-                            onFocus={(event) => {
-                                event.preventDefault();
-                                if (elementRefInput.current !== null) {
-                                    // elementRefInput.current.style["border"] = "solid 1px rgba(255,0,0,1)";
-                                }
-                            }}
-                        >
-                        </input>
-
-                        <ChannelNameHintElement
-                            show={showChannelNameHint}
-                            additionalStyle={channelNameHintElementDimension}
-                            channelNames={channelNameHintData}
-                            selectHint={selectHint}
-                        ></ChannelNameHintElement>
-                    </form>
+                    {channelName}
                 </div>
             )
-        } else {
-            return <div
+        }
+
+        return (
+            <div
                 style={{
                     width: "100%",
-                    height: "100%",
-                    border: "solid 1px rgba(255,0,0,0)",
-                    display: "inline-flex",
-                    alignItems: 'center',
-                    justifyContent: "flex-start",
-                    overflow: "hidden",
+                    overflow: "visible",
                 }}
-                onDoubleClick={() => {
-                    this.modifyingRowIndex = rowIndex;
-                    this.forceUpdateTable();
-                }}
-                onMouseDown={(event) => {
-                    if (event.button === 1) {
-                        event.preventDefault();
-                        // this <div /> element is removed in DisplayWindowClient mouseup event
-                        g_widgets1.getRoot().getPeekComponents().createChannelNamePeekDiv(getMouseEventClientX(event), getMouseEventClientY(event), channelName);
-                    }
-                }}
-
+                onMouseDown={showPeekDiv}
             >
-                {channelName}
+                <form
+                    ref={formElementRef}
+                    onSubmit={(event) => {
+                        event.preventDefault();
+                        channelNameHint.hide();
+                        this.renameRow(rowIndex, channelName);
+                    }}
+                    style={{
+                        width: "100%",
+                    }}
+                >
+                    <input
+                        value={channelName}
+                        autoFocus={true}
+                        spellCheck={false}
+                        style={{ ...this._nameInputStyle, userSelect: "auto" }}
+                        onChange={(event) => {
+                            setChannelName(event.target.value);
+                            channelNameHint.search(event.target.value);
+                        }}
+                        onBlur={() => {
+                            channelNameHint.hide();
+                            setChannelName(this.getRows().getName(rowIndex));
+                            this._editedRowIndex = -1;
+                            this.forceUpdateTable();
+                        }}
+                    >
+                    </input>
+
+                    {channelNameHint.element}
+                </form>
             </div>
+        )
+    }
 
+    _ElementTableHeaderFieldName = ({ fieldIndex }: { fieldIndex: number }) => {
+        const [fieldName, setFieldName] = React.useState<string>(this.getFieldlNames()[fieldIndex]);
+
+        if (this._editedFieldIndex !== fieldIndex) {
+            return (
+                <div
+                    style={this._nameTextStyle}
+                    onDoubleClick={() => {
+                        this._editedFieldIndex = fieldIndex;
+                        this.forceUpdateTable();
+                    }}
+                >
+                    {fieldName}
+                </div>
+            )
         }
-    }
 
-    getChannelNamesLevel5 = () => {
-        return this._channelNamesLevel5;
-    }
-
-    processChannelNames(): void {
-        // update channelNamesLevel0 from channelNamesLevel5 and fieldNames
-        this.getChannelNamesLevel0().length = 0;
-        for (const channelNameLevel5 of this.getChannelNamesLevel5()) {
-            if (channelNameLevel5.includes(".")) {
-                this.getChannelNamesLevel0().push(channelNameLevel5);
-            } else {
-                // all fields
-                for (const fieldName of this.getFieldlNames()) {
-                    // regular field names: we create channel val1.SEVR, val1.CALC
-                    // special field names: we do not create channel val1.units or val1.value,
-                    // instead, we use the channel val1's dbr data for them, as implemented in this.getChannelValue()
-                    if (!(fieldName === "units" || fieldName === "value" || fieldName === "time" || fieldName === "severity")) {
-                        this.getChannelNamesLevel0().push(`${channelNameLevel5}.${fieldName}`);
-                    }
-                }
-                // channel without any field, e.g. val1
-                this.getChannelNamesLevel0().push(channelNameLevel5);
-            }
-        }
-        super.processChannelNames([], false);
-    }
-
-    _ElementTableHeaderFieldName = ({ columnIndex }: { columnIndex: number }) => {
-        const [fieldName, setFieldName] = React.useState<string>(this.getFieldlNames()[columnIndex - 2]);
-        const elementRefInput = React.useRef<HTMLInputElement>(null);
-
-        if (this.modifyingColumnIndex === columnIndex) {
-            return <div>
+        return (
+            <div>
                 <form
                     onSubmit={(event) => {
                         event.preventDefault();
-                        this.getFieldlNames()[columnIndex - 2] = fieldName;
-                        this.modifyingColumnIndex = -1;
-                        this.processChannelNames();
-                        // we are lazy
-                        g_widgets1.getChannelsManager().connectAllChannels();
+                        this._editedFieldIndex = -1;
+                        this.getFieldlNames()[fieldIndex] = fieldName;
+                        this.updateChannels();
                         this.forceUpdateTable();
                     }}
                     style={{
                         width: "100%",
-
                     }}
                 >
                     <input
-                        ref={elementRefInput}
                         value={fieldName}
                         autoFocus={true}
                         spellCheck={false}
-                        style={{
-                            padding: 0,
-                            boxSizing: "border-box",
-                            outline: "none",
-                            width: "100%",
-                            // border: "solid 1px rgba(0,0,0,1)",
-                            border: "solid 1px rgba(255,0,0,1)",
-                            borderRadius: 0,
-                            fontSize: defaultFontSize,
-                            fontFamily: defaultFontFamily,
-                            fontStyle: defaultFontStyle,
-                            fontWeight: defaultFontWeight,
-                            // outline: "solid 1px rgba(255, 0, 0, 1)",
-                        }}
+                        style={this._nameInputStyle}
                         onChange={(event) => {
-                            event.preventDefault();
                             setFieldName(event.target.value);
                         }}
-                        // readOnly={!(this.modifyingColumnIndex === columnIndex)}
-                        onBlur={(event) => {
-                            event.preventDefault();
-                            if (elementRefInput.current !== null) {
-                                elementRefInput.current.style["border"] = "solid 1px rgba(255,0,0,0)";
-                            }
-                            setFieldName(this.getFieldlNames()[columnIndex - 2]);
-                            this.modifyingColumnIndex = -1;
+                        onBlur={() => {
+                            setFieldName(this.getFieldlNames()[fieldIndex]);
+                            this._editedFieldIndex = -1;
                             this.forceUpdateTable();
-                        }}
-                        onFocus={(event) => {
-                            event.preventDefault();
-                            if (elementRefInput.current !== null) {
-                                // elementRefInput.current.style["border"] = "solid 1px rgba(255,0,0,1)";
-                            }
                         }}
                     >
                     </input>
                 </form>
             </div>
-
-        } else {
-            return <div
-                style={{
-                    width: "100%",
-                    height: "100%",
-                    border: "solid 1px rgba(255,0,0,0)",
-                    display: "inline-flex",
-                    alignItems: 'center',
-                    justifyContent: "flex-start",
-                }}
-                onDoubleClick={() => {
-                    this.modifyingColumnIndex = columnIndex;
-                    this.forceUpdateTable();
-                }}
-            >
-                {fieldName}
-            </div>
-
-        }
+        )
     }
 
-    lastTimeUpdated: number = 0;
-
-    filterStrings: string[] = [];
-
-    filterShownChannelIndices: number[] = [];
-
     _ElementHeader = () => {
-        const [strings, setStrings] = React.useState(this.filterStrings.join(" "));
+        const [filterText, setFilterText] = React.useState(this._filterWords.join(" "));
         return (
             <div style={{
                 width: "100%",
@@ -803,53 +484,24 @@ export class PvTable extends BaseWidget {
                     Filter:
                 </div>
                 <form onSubmit={(event) => {
-                    event?.preventDefault();
+                    event.preventDefault();
                 }}>
-                    < input
-                        value={strings}
+                    <input
+                        value={filterText}
                         spellCheck={false}
                         onChange={(event) => {
-                            const rawString = event.target.value;
-                            setStrings(rawString);
-                            this.filterStrings = `${rawString}`.split(/\s+/);
-                            // "" is splitted to [""], which is not I want
-                            if (rawString === "") {
-                                this.filterStrings = [];
-                            }
-                            this.filterShownChannelIndices = [];
-
-                            const channelNames = this.getChannelNamesLevel5();
-                            let index = 0;
-                            for (let channelName of channelNames) {
-                                let show = false;
-                                for (let filterString of this.filterStrings) {
-                                    if (filterString !== "" && channelName.toLocaleLowerCase().includes(filterString.toLocaleLowerCase())) {
-                                        show = true;
-                                        break;
-                                    }
-                                }
-                                if (show === true) {
-                                    this.filterShownChannelIndices.push(index);
-                                }
-                                index++;
-                            }
-
-                            if (this.forceUpdateTable !== undefined) {
-                                this.forceUpdateTable();
-                            }
-                        }
-                        }
+                            const newText = event.target.value;
+                            setFilterText(newText);
+                            this._filterWords = newText.split(/\s+/).filter(word => word !== "");
+                            this.forceUpdateTable();
+                        }}
                     >
                     </input >
                 </form>
                 <ElementRectangleButton
                     marginLeft={10}
                     handleClick={() => {
-                        this.getChannelNamesLevel5().splice(0, 0, "");
-                        this.getChannelValues().splice(0, 0, undefined);
-                        this.getChannelSelects().splice(0, 0, true);
-                        this.modifyingRowIndex = 1;
-                        this.forceUpdateTable();
+                        this.insertAndEditRow(0);
                     }}
                 >
                     Add channel
@@ -857,61 +509,26 @@ export class PvTable extends BaseWidget {
                 <ElementRectangleButton
                     marginLeft={10}
                     handleClick={() => {
-                        this.showSettings = true;
-                        this.forceUpdateTable();
-                        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-                        g_flushWidgets();
+                        this.setShowSettings(true);
                     }}
                 >
                     Settings
                 </ElementRectangleButton>
                 <ElementRectangleButton
                     marginLeft={10}
-                    handleClick={() => {
-                        const result: Record<string, any> = {};
-                        for (let channelNameLevel5 of this.getChannelNamesLevel5()) {
-                            const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5);
-                            result[channelNameLevel4] = g_widgets1.getChannelsManager().getSnapshot(channelNameLevel4);
-                        }
-                        navigator.clipboard.writeText(stringifyChannelData(result, 4));
-                    }}
+                    handleClick={this.copyAllData}
                 >
                     Copy all data
                 </ElementRectangleButton>
                 <ElementRectangleButton
                     marginLeft={10}
-                    handleClick={() => {
-                        const result: (number | undefined)[] = [];
-                        for (let channelNameLevel5 of this.getChannelNamesLevel5()) {
-                            const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5);
-                            const value = g_widgets1.getChannelsManager().getWidgetValue(channelNameLevel4, true);
-                            result.push(typeof value === "number" ? value : undefined);
-                        }
-                        this.setChannelValues(result);
-                    }}
+                    handleClick={this.takeSnapshot}
                 >
                     Take value snapshot
                 </ElementRectangleButton>
                 <ElementRectangleButton
                     marginLeft={10}
-                    handleClick={() => {
-
-
-                        for (let ii = 0; ii < this.getChannelNamesLevel5().length; ii++) {
-                            const channelNameLevel5 = this.getChannelNamesLevel5()[ii];
-                            const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5);
-                            const channelValue = this.getChannelValues()[ii];
-                            const channelSelected = this.getChannelSelects()[ii];
-                            if (channelSelected === true && channelValue !== undefined) {
-                                try {
-                                    void g_widgets1.getChannelsManager().put(channelNameLevel4, channelValue);
-                                } catch (e) {
-                                    Log.error(e);
-                                }
-                            }
-                        }
-                    }}
+                    handleClick={this.restoreSnapshot}
                 >
                     Restore value snapshot
                 </ElementRectangleButton>
@@ -921,45 +538,18 @@ export class PvTable extends BaseWidget {
 
     _ElementPvTable = () => {
         const [, forceUpdate] = React.useState({});
-
-        const tableRef = React.useRef<HTMLDivElement>(null);
-
         this.forceUpdateTable = () => {
             forceUpdate({});
         }
-
-        React.useEffect(() => {
-            // in case no channel is updated in a long while, force the table to refresh
-            setInterval(() => {
-                if (this.forceUpdateTable !== undefined && Date.now() - this.lastTimeUpdated > 110) {
-                    this.forceUpdateTable();
-                }
-            }, 100)
-        }, [])
-
-        this.lastTimeUpdated = Date.now();
-
         this.getTable().updateForceUpdateTableFunc(this.forceUpdateTable);
 
-        if (!g_widgets1.isEditing()) {
-            this.getTable().toBeUpdatedLineIndices = [...this.getTable().forceUpdatedRows];
-        }
-
-        if (!g_widgets1.isEditing() && tableRef.current !== null) {
-            const scrollTop = tableRef.current.getBoundingClientRect()["top"] * -1 + this.getAllStyle()["top"];
-            const visibleHeight = tableRef.current.clientHeight;
-            if (scrollTop !== undefined && visibleHeight !== undefined) {
-                const iStart = Math.floor(scrollTop / this.lineHeight);
-                const iEnd = Math.ceil((scrollTop + visibleHeight) / this.lineHeight);
-                this.getTable().toBeUpdatedLineIndices.push(...Array.from({ length: iEnd - iStart + 1 }, (_, index) => iStart + index));
-            }
-        }
+        const macros = this.getAllMacros();
+        const rows = this.getRows().getAll();
+        const visibleLines = new Set(this.getTable().toBeUpdatedLineIndices);
 
         return (
             <div
-                ref={tableRef}
                 style={{
-                    // width: this.calcTableWidth(),
                     width: "100%",
                     height: "100%",
                     fontFamily: defaultFontFamily,
@@ -971,7 +561,6 @@ export class PvTable extends BaseWidget {
                     flexWrap: "nowrap",
                     justifyContent: "flex-start",
                     alignItems: 'center',
-                    // overflow: "scroll",
                 }}>
                 <this._ElementHeader></this._ElementHeader>
                 {/* header line */}
@@ -983,154 +572,48 @@ export class PvTable extends BaseWidget {
                     }}>
                     </div>
 
-                    {/* Channel selected */}
-                    <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between" }}>
-                        {/* content */}
-                        Selected
-                        {/* no options */}
-                        {/* resizer */}
-                        <this._ElementTableHeaderResizer columnIndex={0}></this._ElementTableHeaderResizer>
-                    </this._ElementTableCell>
-                    {/* PV name */}
-                    <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between" }}>
-                        {/* content */}
-                        Name
-                        {/* no options */}
-                        {/* resizer */}
-                        <this._ElementTableHeaderResizer columnIndex={1}></this._ElementTableHeaderResizer>
-                    </this._ElementTableCell>
-                    {/* PV value */}
-                    <this._ElementTableCell columnIndex={2} additionalStyle={{ justifyContent: "space-between" }}>
-                        set value
-                        {/* no options */}
-                        {/* resizer */}
-                        <this._ElementTableHeaderResizer columnIndex={2}></this._ElementTableHeaderResizer>
-
-                    </this._ElementTableCell>
-                    {/* PV snapshot value */}
-                    <this._ElementTableCell columnIndex={3} additionalStyle={{ justifyContent: "space-between" }}>
-                        Snapshot value
-                        {/* no options */}
-                        {/* resizer */}
-                        <this._ElementTableHeaderResizer columnIndex={3}></this._ElementTableHeaderResizer>
-
-                    </this._ElementTableCell>
+                    {["Selected", "Name", "set value", "Snapshot value"].map((title: string, columnIndex: number) => {
+                        return (
+                            <this._ElementTableCell key={title} columnIndex={columnIndex} additionalStyle={{ justifyContent: "space-between" }}>
+                                {title}
+                                <this._ElementTableHeaderResizer columnIndex={columnIndex}></this._ElementTableHeaderResizer>
+                            </this._ElementTableCell>
+                        );
+                    })}
                     {/* PV fields  */}
                     {this.getFieldlNames().map((fieldName: string, index: number) => {
                         return (
                             <this._ElementTableCell
                                 key={`${fieldName}-${index}`}
-                                columnIndex={index + 4}
+                                columnIndex={index + NUM_FIXED_COLUMNS}
                                 additionalStyle={{ justifyContent: "space-between" }}
                             >
                                 {/* field name, with Input */}
-                                <this._ElementTableHeaderFieldName key={`${fieldName}-${index}-fieldName`} columnIndex={index + 2}></this._ElementTableHeaderFieldName>
+                                <this._ElementTableHeaderFieldName fieldIndex={index}></this._ElementTableHeaderFieldName>
                                 {/* options */}
-                                <this._ElementTableHeaderOptionsMenu key={`${fieldName}-${index}-optionsButton`} columnIndex={index + 2}></this._ElementTableHeaderOptionsMenu>
+                                <this._ElementTableHeaderOptionsMenu fieldIndex={index}></this._ElementTableHeaderOptionsMenu>
                                 {/* resizer */}
-                                <this._ElementTableHeaderResizer key={`${fieldName}-${index}-resizer`} columnIndex={index + 4}></this._ElementTableHeaderResizer>
+                                <this._ElementTableHeaderResizer columnIndex={index + NUM_FIXED_COLUMNS}></this._ElementTableHeaderResizer>
 
                             </this._ElementTableCell>
                         );
                     })}
                 </this._ElementTableLine>
+                <div ref={this._linesTopRef}></div>
                 {/* content lines */}
                 {
-                    this.getChannelNamesLevel5().map((channelNameLevel5: string, channelNameIndex: number) => {
-                        let channelNameIndexTmp = -5;
-                        if (this.filterShownChannelIndices.length > 0) {
-                            const abc = this.filterShownChannelIndices.indexOf(channelNameIndex)
-                            if (abc !== -1) {
-                                channelNameIndexTmp = abc;
-                            }
-                        } else {
-                            if (this.filterStrings.length === 0) {
-                                channelNameIndexTmp = channelNameIndex;
-                            }
-                        }
-                        const shownInFilter = this.filterShownChannelIndices.length === 0 ? this.filterStrings.length === 0 ? true : false : this.filterShownChannelIndices.includes(channelNameIndex);
-                        const shownInWindow = this.getTable().toBeUpdatedLineIndices.includes(channelNameIndexTmp);
-
-
-                        // lazy rendering
-                        if (!shownInFilter) {
-                            return null;
-                        } else {
-                            if (shownInWindow) {
-                                // level 5 channel name is basically level 0 without field name
-                                const channelNameLevel4 = BaseWidget.channelNameLevel0to4(channelNameLevel5, this.getMacros());
-                                const severity = g_widgets1.getChannelsManager().getWidgetSeverity(channelNameLevel4);
-                                return (
-                                    <this._ElementTableLineMemo
-                                        key={`${channelNameLevel4}-${channelNameIndex}`}
-                                        lineIndex={channelNameIndexTmp}
-                                        selectable={false}
-                                        additionalStyle={{
-                                        }}
-                                    >
-                                        <div style={{
-                                            width: 3,
-                                            height: "100%",
-                                            boxSizing: "border-box",
-                                            borderLeft: AlarmOutlineStyle[severity]
-                                        }}>
-
-                                        </div>
-                                        {/* Channel selected */}
-                                        <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between" }}>
-                                            <input
-                                                type="checkbox"
-                                                checked={this.getChannelSelects()[channelNameIndex]}
-                                                onChange={(event) => {
-                                                    event.preventDefault();
-                                                    this.getChannelSelects()[channelNameIndex] = !this.getChannelSelects()[channelNameIndex];
-                                                }}
-                                            />
-                                        </this._ElementTableCell>
-                                        {/* PV name */}
-                                        <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between" }}>
-                                            <this._ElementTableLineChannelName key={`${channelNameLevel4}-${channelNameIndex}-channelName`} rowIndex={channelNameIndex + 1}></this._ElementTableLineChannelName>
-                                            {/* <this._ElementTableLineOptionsButton channelNameIndex={channelNameIndex}></this._ElementTableLineOptionsButton> */}
-                                            <this._ElementTableLineOptionsMenu channelNameIndex={channelNameIndex}></this._ElementTableLineOptionsMenu>
-                                        </this._ElementTableCell>
-                                        {/* PV value set */}
-                                        <this._ElementTableCell columnIndex={2}>
-                                            <this._ElementChannelValueInputDiv channelNameLevel4={channelNameLevel4} fieldName={"value"}></this._ElementChannelValueInputDiv>
-                                        </this._ElementTableCell>
-                                        {/* snapshot values */}
-                                        <this._ElementTableCell
-                                            key={`snapshot-value-${channelNameIndex}`}
-                                            columnIndex={3}
-                                        >
-                                            {this.getChannelValues()[channelNameIndex]}
-                                        </this._ElementTableCell>
-                                        {/* PV fields  */}
-                                        {this.getFieldlNames().map((fieldName: string, index: number) => {
-                                            let channelValue: string | number | string[] | number[] | undefined = 'undefined';
-                                            if (this.getTable().toBeUpdatedLineIndices.includes(channelNameIndexTmp)) {
-                                                channelValue = this.getChannelValue(channelNameLevel4, fieldName);
-                                            }
-                                            return (
-                                                <this._ElementTableCell
-                                                    key={`${fieldName}-${index}-${channelNameIndex}`}
-                                                    columnIndex={index + 4}
-                                                >
-                                                    {channelValue}
-                                                </this._ElementTableCell>
-                                            );
-                                        })}
-                                    </this._ElementTableLineMemo>
-                                );
-                            }
-                            else {
-                                return <this._ElementTableLineMemo
-                                    key={`${channelNameLevel5}-${channelNameIndex}`}
-                                    lineIndex={channelNameIndexTmp}
-                                >
-                                </this._ElementTableLineMemo>;
-
-                            }
-                        }
+                    this.getRows().filter(this._filterWords, this._editedRowIndex).map((rowIndex: number, lineIndex: number) => {
+                        const row = rows[rowIndex];
+                        return (
+                            <this._ElementTableLineMemo
+                                key={`${row.name}-${rowIndex}`}
+                                lineIndex={lineIndex}
+                                selectable={false}
+                            >
+                                {/* lazy rendering */}
+                                {visibleLines.has(lineIndex) ? this.createLineContent(row, rowIndex, macros) : null}
+                            </this._ElementTableLineMemo>
+                        );
                     })
                 }
             </div >
@@ -1138,96 +621,256 @@ export class PvTable extends BaseWidget {
 
     };
 
+    /** The cells of one PV. */
+    private createLineContent = (row: type_PvTableRow, rowIndex: number, macros: Macros) => {
+        const channelNameLevel4 = BaseWidget.channelNameLevel0to4(row.name, macros);
+        const severity = g_widgets1.getChannelsManager().getWidgetSeverity(channelNameLevel4);
+        return (
+            <>
+                <div style={{
+                    width: 3,
+                    height: "100%",
+                    boxSizing: "border-box",
+                    borderLeft: AlarmOutlineStyle[severity]
+                }}>
 
-    _ElementChannelValueInputDiv = ({ channelNameLevel4, fieldName }: { channelNameLevel4: string; fieldName: string }) => {
-        // always string type
-        const currentValueRaw = this.getChannelValue(channelNameLevel4, fieldName);
-        const currentValue = currentValueRaw === undefined ? "" : currentValueRaw;
-        const [value, setValue] = React.useState(`${currentValue}`);
+                </div>
+                {/* Channel selected */}
+                <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between" }}>
+                    <input
+                        type="checkbox"
+                        checked={row.selected}
+                        onChange={() => {
+                            this.getRows().toggleSelected(rowIndex);
+                            this.forceUpdateTable();
+                        }}
+                    />
+                </this._ElementTableCell>
+                {/* PV name */}
+                <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between" }}>
+                    <this._ElementTableLineChannelName rowIndex={rowIndex}></this._ElementTableLineChannelName>
+                    <this._ElementTableLineOptionsMenu rowIndex={rowIndex}></this._ElementTableLineOptionsMenu>
+                </this._ElementTableCell>
+                {/* PV value set */}
+                <this._ElementTableCell columnIndex={2}>
+                    <this._ElementChannelValueInputDiv channelNameLevel4={channelNameLevel4}></this._ElementChannelValueInputDiv>
+                </this._ElementTableCell>
+                {/* snapshot values */}
+                <this._ElementTableCell columnIndex={3}>
+                    {row.value}
+                </this._ElementTableCell>
+                {/* PV fields  */}
+                {this.getFieldlNames().map((fieldName: string, index: number) => {
+                    return (
+                        <this._ElementTableCell
+                            key={`${fieldName}-${index}`}
+                            columnIndex={index + NUM_FIXED_COLUMNS}
+                        >
+                            {this.getChannelValueText(channelNameLevel4, fieldName)}
+                        </this._ElementTableCell>
+                    );
+                })}
+            </>
+        );
+    }
+
+    _ElementChannelValueInputDiv = ({ channelNameLevel4 }: { channelNameLevel4: string }) => {
+        const currentText = this.getChannelValueText(channelNameLevel4, "value");
+        // the text in the input while the user works on it
+        const [typedText, setTypedText] = React.useState<string | undefined>(undefined);
         const elementRef = React.useRef<HTMLInputElement>(null);
-        if (fieldName === "" || channelNameLevel4 === "") {
+        if (channelNameLevel4 === "") {
             return null;
-        } else {
+        }
 
-            return (
-                <form
+        const setBorderColor = (color: string) => {
+            if (elementRef.current !== null) {
+                elementRef.current.style["border"] = `solid 1px ${color}`;
+            }
+        };
+
+        return (
+            <div
+                style={{
+                    width: "100%",
+                    height: "100%",
+                }}
+            >
+                <input
                     style={{
+                        backgroundColor: "rgba(0,0,0,0)",
+                        padding: 0,
+                        border: "solid 1px rgba(0,0,0,0)",
+                        outline: "none",
+                        boxSizing: "border-box",
                         width: "100%",
                         height: "100%",
+                        fontFamily: defaultFontFamily,
+                        fontSize: defaultFontSize,
                     }}
-                    onSubmit={(event) => {
-                        event.preventDefault();
-                        try {
-                            void g_widgets1.getChannelsManager().put(channelNameLevel4, value);
-                        } catch (e) {
-                            Log.error(e);
+                    onMouseOver={() => {
+                        setBorderColor("rgba(0,0,0,1)");
+                    }}
+                    onMouseLeave={() => {
+                        if (document.activeElement !== elementRef.current) {
+                            setBorderColor("rgba(0,0,0,0)");
                         }
-                        // clear the input box, the updated value will write it
-                        setValue("");
-
-                        elementRef.current?.blur();
                     }}
-                >
-                    <input
-                        style={{
-                            backgroundColor: "rgba(0,0,0,0)",
-                            padding: 0,
-                            border: "solid 1px rgba(0,0,0,0)",
-                            outline: "none",
-                            boxSizing: "border-box",
-                            width: "100%",
-                            height: "100%",
-                            fontFamily: defaultFontFamily,
-                            fontSize: defaultFontSize,
-                        }}
-                        onMouseOver={() => {
-                            if (elementRef.current !== null) {
-                                elementRef.current.style["border"] = "solid 1px rgba(0,0,0,1)";
-                            }
-                        }}
-                        onMouseLeave={() => {
-                            if (elementRef.current !== null) {
-                                if (document.activeElement !== elementRef.current) {
-                                    elementRef.current.style["border"] = "solid 1px rgba(0,0,0,0)";
-                                }
-                            }
-                        }}
-                        ref={elementRef}
-                        type="text"
-                        value={(document.activeElement === elementRef.current ? value : currentValue) as (string | number | readonly string[] | undefined)}
-                        onChange={(event) => {
-                            event.preventDefault();
-                            setValue(event.target.value);
-                        }}
-                        onFocus={(event) => {
-                            event.preventDefault();
-                            const valueShown = this.getChannelValue(channelNameLevel4, fieldName);
-                            setValue(`${valueShown === undefined ? "" : valueShown}`);
-                            if (elementRef.current !== null) {
-                                elementRef.current.style["border"] = "solid 1px rgba(0,0,0,1)";
-                            }
-                        }}
-                        onBlur={(event) => {
-                            event.preventDefault();
-                            if (elementRef.current !== null) {
-                                elementRef.current.style["border"] = "solid 1px rgba(0,0,0,0)";
-                            }
-                        }}
-                        // why it cannot be focused
-                        onClick={(event) => {
-                            if (elementRef.current !== null) {
-                                elementRef.current.focus()
-                            }
-                        }}
-                    ></input>
-                </form>
-            );
-        }
+                    ref={elementRef}
+                    type="text"
+                    value={typedText ?? currentText}
+                    onChange={(event) => {
+                        setTypedText(event.target.value);
+                    }}
+                    onKeyDown={(event) => {
+                        if (isEnterKey(event)) {
+                            void g_widgets1.getChannelsManager().put(channelNameLevel4, typedText ?? currentText);
+                            elementRef.current?.blur();
+                        }
+                    }}
+                    onFocus={() => {
+                        // a PV that is away has no text to keep, an empty one would clear it when it comes back
+                        const hasValue = this.getChannelValue(channelNameLevel4, "value") !== undefined;
+                        setTypedText(hasValue ? this.getChannelValueText(channelNameLevel4, "value") : undefined);
+                        setBorderColor("rgba(0,0,0,1)");
+                    }}
+                    onBlur={() => {
+                        // text that was not sent is dropped
+                        setTypedText(undefined);
+                        setBorderColor("rgba(0,0,0,0)");
+                    }}
+                    // the click alone does not give it the focus
+                    onClick={() => {
+                        elementRef.current?.focus();
+                    }}
+                ></input>
+            </div>
+        );
     };
+
+    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
+    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
+    _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
+
+    // -------------------- rows and fields ----------------
+
+    private insertAndEditRow = (rowIndex: number) => {
+        this.getRows().insert(rowIndex);
+        this._editedRowIndex = rowIndex;
+        this.forceUpdateTable();
+    }
+
+    private renameRow = (rowIndex: number, channelName: string) => {
+        this._editedRowIndex = -1;
+        this.getRows().rename(rowIndex, channelName);
+        this.updateChannels();
+        this.forceUpdateTable();
+    }
+
+    private swapFields = (index1: number, index2: number) => {
+        const fieldNames = this.getFieldlNames();
+        if (index1 in fieldNames && index2 in fieldNames) {
+            [fieldNames[index1], fieldNames[index2]] = [fieldNames[index2], fieldNames[index1]];
+            this.forceUpdateTable();
+        }
+    }
+
+    /**
+     * Replace the PVs of the table. A PV that stays keeps its saved value and check mark.
+     */
+    setChannelNames = (newNames: string[]) => {
+        this.getRows().replaceNames(newNames);
+        this.updateChannels();
+    }
+
+    setShowSettings = (showSettings: boolean) => {
+        this.showSettings = showSettings;
+        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
+        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
+        g_flushWidgets();
+    }
+
+    // -------------------- value snapshot ----------------
+
+    private takeSnapshot = () => {
+        const macros = this.getAllMacros();
+        this.getRows().takeSnapshot((name: string) => {
+            return g_widgets1.getChannelsManager().getWidgetValue(BaseWidget.channelNameLevel0to4(name, macros), true);
+        });
+        this.forceUpdateTable();
+    }
+
+    private restoreSnapshot = () => {
+        const macros = this.getAllMacros();
+        for (const { name, value } of this.getRows().getSnapshot()) {
+            void g_widgets1.getChannelsManager().put(BaseWidget.channelNameLevel0to4(name, macros), value);
+        }
+    }
+
+    private copyAllData = () => {
+        const macros = this.getAllMacros();
+        const result: Record<string, unknown> = {};
+        for (const name of this.getChannelNamesLevel5()) {
+            const channelName = BaseWidget.channelNameLevel0to4(name, macros);
+            result[channelName] = g_widgets1.getChannelsManager().getSnapshot(channelName);
+        }
+        void copyText(stringifyChannelData(result, { space: 4, nonFinite: "null" }));
+    }
+
+    // -------------------- channels ----------------
+
+    /** The name of the PV in this row, with the macros replaced, as it is connected. */
+    private getRowChannelName = (rowIndex: number): string => {
+        return BaseWidget.channelNameLevel0to4(this.getRows().getName(rowIndex), this.getAllMacros());
+    }
+
+    /** update channelNamesLevel0 from the row names and the field names */
+    processChannelNames(): void {
+        const channelNames = this.getChannelNamesLevel0();
+        channelNames.length = 0;
+        const fieldNames = this.getFieldlNames().filter(name => name.trim() !== "" && !FIELDS_WITHOUT_CHANNEL.includes(name));
+        for (const channelName of this.getChannelNamesLevel5()) {
+            if (channelName.trim() === "") {
+                continue;
+            }
+            // a name with a field, such as val1.VAL, has no other fields
+            if (!channelName.includes(".")) {
+                for (const fieldName of fieldNames) {
+                    channelNames.push(`${channelName}.${fieldName}`);
+                }
+            }
+            channelNames.push(channelName);
+        }
+        super.processChannelNames(false);
+    }
+
+    /**
+     * Connect the channels of the present rows and fields, and release those that the table no longer uses.
+     *
+     * The table owns a channel once, also when several rows use it.
+     */
+    private updateChannels = () => {
+        const channels = g_widgets1.getChannelsManager();
+        const oldNames = this.getChannelNamesLevel3();
+        this.processChannelNames();
+        if (g_widgets1.isEditing()) {
+            return;
+        }
+        const usedKeys = new Set(this.getChannelNamesLevel3().map(name => channels.keyFor(name)));
+        for (const name of oldNames) {
+            if (!usedKeys.has(channels.keyFor(name))) {
+                channels.destroyChannel(name, this.getWidgetKey());
+            }
+        }
+        channels.connectAllChannels([this.getWidgetKey()]);
+    }
 
     getChannelValue = (baseChannelName: string, fieldName: string) => {
         if (g_widgets1.getRendererWindowStatus() !== rendererWindowState.operating) {
-            return `${baseChannelName}.${fieldName}`;
+            // what this cell will show
+            const hasValue = baseChannelName !== "" && fieldName.trim() !== ""
+                && (FIELDS_WITHOUT_CHANNEL.includes(fieldName) || !baseChannelName.includes("."));
+            return hasValue ? `${baseChannelName}.${fieldName}` : undefined;
         }
         const channels = g_widgets1.getChannelsManager();
         switch (fieldName) {
@@ -1241,35 +884,37 @@ export class PvTable extends BaseWidget {
         }
     };
 
-    // concretize abstract method
-    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
-    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
-    _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
-
-    // -------------------- helper functions ----------------
-
-    _getChannelValue = () => {
-        return this._getFirstChannelValue();
-    };
-    _getChannelSeverity = () => {
-        return this._getFirstChannelSeverity();
-    };
-    _getChannelUnit = () => {
-        return this._getFirstChannelUnit();
-    };
-
-    getChannelValues = () => {
-        return this._channelValues;
+    /** The elements of an array are separated by commas. */
+    private getChannelValueText = (baseChannelName: string, fieldName: string): string => {
+        return `${this.getChannelValue(baseChannelName, fieldName) ?? ""}`;
     }
 
-    setChannelValues = (newValues: (number | undefined)[]) => {
-        this._channelValues = newValues;
+    // --------------------- getters and setters -------------------------
+
+    getTable = () => {
+        return this._table;
     }
 
-    getChannelSelects = () => {
-        return this._channelSelects;
+    getSettings = () => {
+        return this._settings;
+    };
+
+    getRows = () => {
+        return this._rows;
     }
 
+    /** The PV names of the rows as typed. Use setChannelNames() to change them. */
+    getChannelNamesLevel5 = () => {
+        return this.getRows().getNames();
+    }
+
+    getFieldlNames = () => {
+        return this._fieldNames;
+    };
+
+    setFieldNames = (newNames: string[]) => {
+        this._fieldNames = newNames;
+    };
 
     // -------------------------- tdl -------------------------------
 
@@ -1284,61 +929,24 @@ export class PvTable extends BaseWidget {
     generateDefaultTdl: () => any = PvTable.generateDefaultTdl;
 
     // static method for generating a widget tdl with external PV name
-    // not the
     static generateWidgetTdl = (utilityOptions: Record<string, any>): type_PvTable_tdl => {
         const result = this.generateDefaultTdl();
         result.channelNames = utilityOptions.channelNames as string[];
-        result.channelValues = [] as (number | undefined)[];
-        result.channelSelects = [] as (boolean)[];
-        for (let ii = 0; ii < result.channelNames.length; ii++) {
-            result.channelSelects.push(true);
-            result.channelValues.push(undefined);
-        }
+        result.channelValues = result.channelNames.map(() => undefined);
+        result.channelSelects = result.channelNames.map(() => true);
         return result;
     };
 
-    // override
     getTdlCopy = (newKey: boolean = true): Record<string, any> => {
         const result = super.getTdlCopy(newKey);
-        // result.fieldNames = this.getStrippedFieldNames();
-        result.fieldNames = this.getFieldlNames();
+        result.fieldNames = [...this.getFieldlNames()];
         result.macros = structuredClone(this.getMacros().getArr());
-        result.channelNames = structuredClone(this.getChannelNamesLevel5());
-        result.channelValues = structuredClone(this.getChannelValues());
-        result.channelSelects = structuredClone(this.getChannelSelects());
+        result.channelNames = this.getRows().getNames();
+        result.channelValues = this.getRows().getValues();
+        result.channelSelects = this.getRows().getSelects();
         return result;
     };
 
-    // --------------------- getters -------------------------
-
-    // defined in super class
-    // getType()
-    // getWidgetKey()
-    // getStyle()
-    // getText()
-    // getSidebar()
-    // getGroupName()
-    // getGroupNames()
-    // getupdateFromWidget()
-    // getResizerStyle()
-    // getResizerStyles()
-
-    // ---------------------- setters -------------------------
-
-    // ---------------------- channels ------------------------
-
-    // defined in super class
-
-    // getChannelNames()
-    // expandChannelNames()
-    // getExpandedChannelNames()
-    // setExpandedChannelNames()
-    // expandChannelNameMacro()
-
-    // ------------------------ z direction --------------------------
-
-    // defined in super class
-    // moveInZ()
     // -------------------------- sidebar ---------------------------
     createSidebar = () => {
         if (this._sidebar === undefined) {

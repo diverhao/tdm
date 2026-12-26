@@ -1,20 +1,26 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
+import { isEnterKey } from "../../helperWidgets/SharedElements/isEnterKey";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { SpinnerSidebar } from "./SpinnerSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
+import { calcTextAlign } from "../calcTextAlign";
+import { canWriteNow } from "../canWriteNow";
 import { SpinnerRule } from "./SpinnerRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { Log } from "../../../common/Log";
-import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
+import { Channel_ACCESS_RIGHTS } from "../../../common/Epics";
+import { placeStepSettings, StepSettings, type_StepSettingsInput } from "../../helperWidgets/SharedElements/StepSettings";
+import { HoldRepeat } from "../../global/HoldRepeat";
 import { defaultSpinnerTdl, type_Spinner_tdl } from "../../../common/types/type_widget_tdl";
 
 export class Spinner extends BaseWidget {
     showSettings: boolean = false;
-    mouseDownIntervalTimer: any = undefined;
     readonly mouseDownDelay: number = 500; // ms
+
+    // repeats the step while the mouse button is held on an arrow
+    private readonly _holdRepeat = new HoldRepeat(this.mouseDownDelay, () => canWriteNow(this));
 
     _rules: BaseWidgetRules;
 
@@ -27,7 +33,12 @@ export class Spinner extends BaseWidget {
         this._rules = new BaseWidgetRules(this, widgetTdl, SpinnerRule);
     }
 
-    // ------------------------------ elements ---------------------------------
+    jobsAsEditingModeBegins() {
+        super.jobsAsEditingModeBegins();
+        this.showSettings = false;
+    }
+
+    // ------------------------------- elements -------------------------------
 
     _ElementRaw = () => {
         // guard the widget from double rendering
@@ -51,23 +62,19 @@ export class Spinner extends BaseWidget {
 
     _ElementBodyRaw = (): React.JSX.Element => {
         return (
-            // always update the div below no matter the TextUpdateBody is .memo or not
-            // TextUpdateResizer does not update if it is .memo
-            <div style={this.getElementBodyRawStyle()}>
-                {/* <this._ElementArea></this._ElementArea> */}
+            // the settings are above the other widgets
+            <div style={{ ...this.getElementBodyRawStyle(), ...(this.showSettings ? { zIndex: 1 } : {}) }}>
                 <this._ElementAreaRaw></this._ElementAreaRaw>
                 {this.showResizers() ? <this._ElementResizer /> : null}
             </div>
         );
     };
 
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
-        // const [value, setValue] = React.useState(this._getChannelValue());
-        // const isFocused = React.useRef<boolean>(false);
+    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
+    _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
 
+    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
         return (
-            // <div
             <div
                 style={{
                     display: "inline-flex",
@@ -88,18 +95,21 @@ export class Spinner extends BaseWidget {
                     color: this._getElementAreaRawTextStyle(),
                     backgroundColor: this.getAllText()["invisibleInOperation"] ? "rgba(0,0,0,0)" : this._getElementAreaRawBackgroundStyle(),
                 }}
-                // title={"tooltip"}
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
             >
                 <this._ElementSpinner></this._ElementSpinner>
-                {this.showSettings === true ? <this._ElementSettings></this._ElementSettings> : null}
+                {this.showSettings ? <this._ElementSettings></this._ElementSettings> : null}
             </div>
         );
     };
 
     _ElementSpinner = () => {
-        const spinnerRef = React.useRef(null);
+        const spinnerRef = React.useRef<HTMLDivElement>(null);
+
+        // no mouse up event arrives after the arrows have disappeared
+        React.useEffect(() => this._holdRepeat.stop, []);
+
         return (
             <div
                 style={{
@@ -114,7 +124,7 @@ export class Spinner extends BaseWidget {
                 }}
             >
                 <this._ValueInputForm
-                    valueRaw={`${this._getChannelValue()} ${this.getAllText().showUnit ? this._getChannelUnit() : ""}`}
+                    valueRaw={this.getFormattedChannelValue(this.getAllText().showUnit)}
                 ></this._ValueInputForm>
                 <div
                     style={{
@@ -126,149 +136,67 @@ export class Spinner extends BaseWidget {
                     }}
                     ref={spinnerRef}
                     tabIndex={0}
-                    onKeyDown={(event) => {
-                        if (this._getChannelAccessRight() < 1.5) {
-                            return;
-                        }
-                        if (event.key === "ArrowUp") {
-                            this.changeChannelValue("positive");
-                        } else if (event.key === "ArrowDown") {
-                            this.changeChannelValue("negative");
-                        }
-                    }}
+                    onKeyDown={this.handleKeyDown}
+                    onBlur={this._holdRepeat.stop}
                     // focus the element so that we can use keyboard event
                     onMouseEnter={(event) => {
                         if (!g_widgets1.isEditing()) {
                             event.preventDefault();
-                            (spinnerRef.current as any).focus();
+                            spinnerRef.current?.focus();
                         }
                     }}
-                    onMouseOver={(event) => {
-                        if (!g_widgets1.isEditing()) {
-                            event.preventDefault();
-                            if (this._getChannelAccessRight() < 1.5) {
-                                (event.target as HTMLElement).style["cursor"] = "not-allowed";
-                            }
-                        }
-                    }}
-                    onMouseLeave={(event) => {
-                        (spinnerRef.current as any).blur();
+                    onMouseLeave={() => {
+                        spinnerRef.current?.blur();
                     }}
                 >
-                    <div
-                        style={{
-                            display: "inline-flex",
-                            width: "100%",
-                            height: "50%",
-                            justifyContent: "center",
-                            alignItems: "center",
-                            backgroundColor: "rgba(150,150,150,1)",
-                            border: "solid 1px black",
-                            cursor: "pointer",
-                        }}
-                        onMouseDown={(event) => {
-                            event.preventDefault();
-
-                            if (event.button !== 0) {
-                                return;
-                            }
-                            if (this._getChannelAccessRight() < 1.5) {
-                                return;
-                            }
-
-                            const direction = "positive";
-                            this.changeChannelValue(direction);
-                            this.mouseDownIntervalTimer = setTimeout(() => {
-                                this.changeChannelValue(direction);
-                                clearInterval(this.mouseDownIntervalTimer);
-                                clearTimeout(this.mouseDownIntervalTimer);
-                                this.mouseDownIntervalTimer = setInterval(() => {
-                                    this.changeChannelValue(direction);
-                                }, this.mouseDownDelay / 4);
-                            }, this.mouseDownDelay);
-                        }}
-                        onMouseUp={(event) => {
-                            clearInterval(this.mouseDownIntervalTimer);
-                            clearTimeout(this.mouseDownIntervalTimer);
-                            this.mouseDownIntervalTimer = undefined;
-                        }}
-                        onMouseLeave={(event) => {
-                            clearInterval(this.mouseDownIntervalTimer);
-                            clearTimeout(this.mouseDownIntervalTimer);
-                            this.mouseDownIntervalTimer = undefined;
-                        }}
-                    >
-                        <div
-                            style={{
-                                width: 0,
-                                height: 0,
-                                borderLeft: `${this.getAllStyle()["width"] * 0.2 * 0.2}px solid transparent`,
-                                borderRight: `${this.getAllStyle()["width"] * 0.2 * 0.2}px solid transparent`,
-                                borderBottom: `${this.getAllStyle()["width"] * 0.2 * 0.2}px solid black`,
-                            }}
-                        ></div>
-                    </div>
-                    <div
-                        style={{
-                            display: "inline-flex",
-                            width: "100%",
-                            height: "50%",
-                            justifyContent: "center",
-                            alignItems: "center",
-                            backgroundColor: "rgba(150,150,150,1)",
-                            border: "solid 1px black",
-                            cursor: "pointer",
-                        }}
-                        onMouseDown={(event) => {
-                            event.preventDefault();
-
-                            if (event.button !== 0) {
-                                return;
-                            }
-
-                            if (this._getChannelAccessRight() < 1.5) {
-                                return;
-                            }
-
-                            const direction = "negative";
-                            this.changeChannelValue(direction);
-                            this.mouseDownIntervalTimer = setTimeout(() => {
-                                this.changeChannelValue(direction);
-                                clearInterval(this.mouseDownIntervalTimer);
-                                clearTimeout(this.mouseDownIntervalTimer);
-                                this.mouseDownIntervalTimer = setInterval(() => {
-                                    this.changeChannelValue(direction);
-                                }, this.mouseDownDelay / 4);
-                            }, this.mouseDownDelay);
-                        }}
-                        onMouseUp={(event) => {
-                            clearInterval(this.mouseDownIntervalTimer);
-                            clearTimeout(this.mouseDownIntervalTimer);
-                            this.mouseDownIntervalTimer = undefined;
-                        }}
-                        onMouseLeave={(event) => {
-                            clearInterval(this.mouseDownIntervalTimer);
-                            clearTimeout(this.mouseDownIntervalTimer);
-                            this.mouseDownIntervalTimer = undefined;
-                        }}
-                    >
-                        <div
-                            style={{
-                                width: 0,
-                                height: 0,
-                                borderLeft: `${this.getAllStyle()["width"] * 0.2 * 0.2}px solid transparent`,
-                                borderRight: `${this.getAllStyle()["width"] * 0.2 * 0.2}px solid transparent`,
-                                borderTop: `${this.getAllStyle()["width"] * 0.2 * 0.2}px solid black`,
-                            }}
-                        ></div>
-                    </div>
+                    <this._ElementArrow direction={"positive"}></this._ElementArrow>
+                    <this._ElementArrow direction={"negative"}></this._ElementArrow>
                 </div>
             </div>
         );
     };
 
-    _ValueInputForm = ({ valueRaw }: { valueRaw: string | number | string[] | number[] }) => {
-        const [value, setValue] = React.useState(`${valueRaw}`);
+    /**
+     * Button that changes the value by one step
+     */
+    _ElementArrow = ({ direction }: { direction: "positive" | "negative" }) => {
+        const { width, height } = this.getAllStyle();
+        const arrowSize = Math.min(width * 0.2 * 0.2, height / 5);
+        const isWritable = this._getChannelAccessRight() >= Channel_ACCESS_RIGHTS.READ_WRITE;
+        return (
+            <div
+                style={{
+                    display: "inline-flex",
+                    width: "100%",
+                    height: "50%",
+                    justifyContent: "center",
+                    alignItems: "center",
+                    backgroundColor: "rgba(150,150,150,1)",
+                    border: "solid 1px black",
+                    boxSizing: "border-box",
+                    cursor: isWritable || g_widgets1.isEditing() ? "pointer" : "not-allowed",
+                }}
+                onMouseDown={(event) => {
+                    this.handleMouseDownOnArrow(event, direction);
+                }}
+                onMouseUp={this._holdRepeat.stop}
+                onMouseLeave={this._holdRepeat.stop}
+            >
+                <div
+                    style={{
+                        width: 0,
+                        height: 0,
+                        borderLeft: `${arrowSize}px solid transparent`,
+                        borderRight: `${arrowSize}px solid transparent`,
+                        [direction === "positive" ? "borderBottom" : "borderTop"]: `${arrowSize}px solid black`,
+                    }}
+                ></div>
+            </div>
+        );
+    };
+
+    _ValueInputForm = ({ valueRaw }: { valueRaw: string }) => {
+        const [value, setValue] = React.useState(valueRaw);
         const isFocused = React.useRef<boolean>(false);
         const keyRef = React.useRef<HTMLInputElement>(null);
 
@@ -277,16 +205,14 @@ export class Spinner extends BaseWidget {
                 if (isFocused.current) {
                     return oldValue;
                 } else {
-                    return `${valueRaw}`;
+                    return valueRaw;
                 }
             });
         }, [valueRaw]);
 
-        const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
-            event.preventDefault();
-
-            (event.currentTarget.elements[0] as HTMLInputElement).blur();
-            if (this._getChannelAccessRight() < 1.5) {
+        const handleSubmit = (event: React.KeyboardEvent<HTMLInputElement>) => {
+            event.currentTarget.blur();
+            if (this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.WRITE_ONLY) {
                 return;
             }
             this.putChannelValue(this.getChannelNames()[0], value);
@@ -306,8 +232,7 @@ export class Spinner extends BaseWidget {
         }, []);
 
         return (
-            <form onSubmit={handleSubmit} style={{ width: "80%", height: "100%" }}>
-                {/* <this._StyledInputInLine */}
+            <div style={{ width: "80%", height: "100%" }}>
                 <input
                     ref={keyRef}
                     style={{
@@ -321,23 +246,17 @@ export class Spinner extends BaseWidget {
                         overflow: "hidden",
                         whiteSpace: "nowrap",
                         outline: "none",
-                        textAlign:
-                            this.getAllText().horizontalAlign === "flex-start"
-                                ? "left"
-                                : this.getAllText().horizontalAlign === "center"
-                                    ? "center"
-                                    : "right",
+                        textAlign: calcTextAlign(this.getAllText().horizontalAlign),
                         color: this._getElementAreaRawTextStyle(),
                         fontFamily: this.getAllStyle()["fontFamily"],
                         fontSize: this.getAllStyle()["fontSize"],
                         fontStyle: this.getAllStyle()["fontStyle"],
                         fontWeight: this.getAllStyle()["fontWeight"],
-
                     }}
                     onMouseOver={(event) => {
                         event.preventDefault();
                         if (!g_widgets1.isEditing()) {
-                            if (this._getChannelAccessRight() < 1.5) {
+                            if (this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.WRITE_ONLY) {
                                 (event.target as HTMLElement).style["cursor"] = "not-allowed";
                             } else {
                                 (event.target as HTMLElement).style["cursor"] = "text";
@@ -350,14 +269,14 @@ export class Spinner extends BaseWidget {
                         event.preventDefault();
                         (event.target as HTMLElement).style["cursor"] = "default";
                     }}
-                    // isEditing={g_widgets1.isEditing()}
-                    // textAlign={
-                    // 	this.getAllText().horizontalAlign === "flex-start" ? "left" : this.getAllText().horizontalAlign === "center" ? "center" : "right"
-                    // }
-                    // highlightBackgroundColor={this.getAllText().highlightBackgroundColor}
                     type="text"
                     name="value"
                     value={value}
+                    onKeyDown={(event) => {
+                        if (isEnterKey(event)) {
+                            handleSubmit(event);
+                        }
+                    }}
                     onFocus={(event) => {
                         isFocused.current = true;
                         keyRef.current?.select();
@@ -365,41 +284,76 @@ export class Spinner extends BaseWidget {
                     }}
                     onChange={(event) => {
                         event.preventDefault();
-                        if (this._getChannelAccessRight() < 1.5) {
+                        if (this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.WRITE_ONLY) {
                             return;
                         }
                         setValue(event.target.value);
                     }}
                     onBlur={(event) => {
                         isFocused.current = false;
-                        setValue(`${valueRaw}`);
+                        setValue(valueRaw);
                         event.target.style["backgroundColor"] = `rgba(0,0,0,0)`;
                     }}
                 />
-            </form>
+            </div>
         );
     };
 
-    changeChannelValue = (direction: "positive" | "negative" | "nomove") => {
-        const channelName = this.getChannelNames()[0];
-        try {
-            const channelValue = g_widgets1.getChannelsManager().getWidgetValue(channelName); // do not use raw = true option, enum value should not be expanded
-            if (typeof channelValue === "number") {
-                let newChannelValue = channelValue;
-                if (direction === "negative") {
-                    newChannelValue = channelValue - this.getAllText()["stepSize"];
-                } else if (direction === "positive") {
-                    newChannelValue = channelValue + this.getAllText()["stepSize"];
-                } else {
-                    // no move
-                    return;
-                }
-                void g_widgets1.getChannelsManager().put(channelName, newChannelValue);
-            }
-        } catch (e) {
-            Log.error(e);
+    _ElementSettings = () => {
+        const channelValue = this._getChannelValue(true);
+        return (
+            <StepSettings
+                value={typeof channelValue === "number" && Number.isFinite(channelValue) ? channelValue : undefined}
+                stepSize={this.getAllText()["stepSize"]}
+                style={{ ...placeStepSettings(this.getAllStyle(), "right"), fontSize: 15 }}
+                onOk={this.applySettings}
+                onCancel={this.closeSettings}
+            />
+        );
+    };
+
+    // ---------------------- change the PV by one step ----------------------
+
+    handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+        if ((event.key !== "ArrowUp" && event.key !== "ArrowDown") || !canWriteNow(this)) {
+            return;
+        }
+        // each write asks for a confirmation, so a held key counts once
+        if (event.repeat && this.getAllText()["confirmOnWrite"] === true) {
+            return;
+        }
+        this.changeChannelValue(event.key === "ArrowUp" ? "positive" : "negative");
+    };
+
+    handleMouseDownOnArrow = (event: React.MouseEvent<HTMLDivElement>, direction: "positive" | "negative") => {
+        event.preventDefault();
+        if (event.button !== 0 || !canWriteNow(this)) {
+            return;
+        }
+        if (this.getAllText()["confirmOnWrite"] === true) {
+            // each write asks for a confirmation, so a held button counts once
+            this.changeChannelValue(direction);
+        } else {
+            this._holdRepeat.start(() => this.changeChannelValue(direction));
         }
     };
+
+    changeChannelValue = (direction: "positive" | "negative") => {
+        const channelName = this.getChannelNames()[0];
+        const channelValue = g_widgets1.getChannelsManager().getWidgetValue(channelName); // do not use raw = true option, enum value should not be expanded
+        const stepSize = this.getAllText()["stepSize"];
+        if (typeof channelValue !== "number" || typeof stepSize !== "number") {
+            // a held arrow must not go on by itself when a lost PV comes back
+            this._holdRepeat.stop();
+            return;
+        }
+        const targetValue = direction === "positive" ? channelValue + stepSize : channelValue - stepSize;
+        if (Number.isFinite(targetValue)) {
+            this.putChannelValue(channelName, targetValue);
+        }
+    };
+
+    // ------------------------------- settings -------------------------------
 
     openSettings = () => {
         this.showSettings = true;
@@ -415,181 +369,20 @@ export class Spinner extends BaseWidget {
         g_flushWidgets();
     };
 
-    _ElementSettings = () => {
-        const [channelValue, setChannelValue] = React.useState<number>(parseFloat(this._getChannelValue(true) as string));
-        const [stepSize, setStepSize] = React.useState<number>(this.getAllText()["stepSize"]);
-
-        return (
-            <div
-                style={{
-                    display: "inline-flex",
-                    position: "absolute",
-                    flexDirection: "column",
-                    // right: -100,
-                    // bottom: -20,
-                    left: this.getAllStyle()["width"] + 0,
-                    top: this.getAllStyle()["height"] + 0,
-                    backgroundColor: "white",
-                    width: 200,
-                    fontSize: 15,
-                    border: "solid 1px black",
-                    padding: 5,
-                    borderRadius: 5,
-                    // height: 200,
-                }}
-            >
-                <form
-                    style={{
-                        display: "inline-flex",
-                        flexDirection: "row",
-                        margin: "3px",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                        width: "100%",
-                    }}
-                    onSubmit={(event) => {
-                        event.preventDefault();
-                    }}
-                >
-                    <label>Value: </label>
-                    <input
-                        style={{
-                            width: "60%",
-                            fontSize: 15,
-                        }}
-                        type="number"
-                        name="stepSize"
-                        step="any"
-                        value={channelValue}
-                        onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                            const newVal = event.target.value;
-                            setChannelValue(parseFloat(newVal));
-                        }}
-                        // must use enter to change the value
-                        onBlur={(event) => { }}
-                    />
-                </form>
-                <form
-                    style={{
-                        display: "inline-flex",
-                        flexDirection: "row",
-                        margin: "3px",
-                        width: "100%",
-                        justifyContent: "space-between",
-                        alignItems: "center",
-                    }}
-                    onSubmit={(event) => {
-                        event.preventDefault();
-                    }}
-                >
-                    <label>Step Size: </label>
-                    <input
-                        style={{
-                            width: "60%",
-                            fontSize: 15,
-                        }}
-                        type="number"
-                        name="stepSize"
-                        step="any"
-                        value={stepSize}
-                        onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                            const newVal = event.target.value;
-                            setStepSize(parseFloat(newVal));
-                        }}
-                        // must use enter to change the value
-                        onBlur={(event) => { }}
-                    />
-                </form>
-                <div
-                    style={{
-                        display: "inline-flex",
-                        flexDirection: "row",
-                        margin: 3,
-                        width: "100%",
-                        justifyContent: "space-evenly",
-                    }}
-                >
-                    <ElementRectangleButton
-                        handleClick={(event) => {
-                            event.preventDefault();
-                            try {
-                                const channelName = this.getChannelNames()[0];
-                                void g_widgets1.getChannelsManager().put(channelName, channelValue);
-                            } catch (e) {
-                                Log.error(e);
-                            }
-                            this.getText()["stepSize"] = stepSize;
-                            this.closeSettings();
-                        }}
-                    >
-                        OK
-                    </ElementRectangleButton>
-
-                    <ElementRectangleButton
-                        handleClick={(event) => {
-                            event?.preventDefault();
-                            this.closeSettings();
-                        }}
-                    >
-                        Cancel
-                    </ElementRectangleButton>
-                </div>
-            </div>
-        );
-    };
-
-    // concretize abstract method
-    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
-    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
-    _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
-
-    // -------------------- helper functions ----------------
-
-    _getChannelValue = (raw: boolean = false) => {
-        // const channelValue = this.getChannelValueForMonitorWidget(raw);
-        const channelValue = this._getFirstChannelValue();
-        if (typeof channelValue === "number") {
-            const scale = Math.max(this.getAllText()["scale"], 0);
-            const format = this.getAllText()["format"];
-            if (format === "decimal") {
-                return channelValue.toFixed(scale);
-            } else if (format === "default") {
-                const channelName = this.getChannelNames()[0];
-                const defaultScale = g_widgets1.getChannelsManager().getPrecision(channelName) ?? 0;
-                if (defaultScale !== undefined) {
-                    return channelValue.toFixed(defaultScale);
-                } else {
-                    return channelValue.toFixed(scale);
-                }
-            } else if (format === "exponential") {
-                return channelValue.toExponential(scale);
-            } else if (format === "hexadecimal") {
-                return `0x${channelValue.toString(16)}`;
-            } else {
-                return channelValue;
-            }
-        } else {
-            return channelValue;
+    /**
+     * Apply what the user edited in the settings. The PV is written only if its value was edited.
+     */
+    applySettings = ({ value, stepSize }: type_StepSettingsInput) => {
+        if (value !== undefined && canWriteNow(this, Channel_ACCESS_RIGHTS.WRITE_ONLY)) {
+            this.putChannelValue(this.getChannelNames()[0], value);
         }
-    };
-
-    _getChannelSeverity = () => {
-        return this._getFirstChannelSeverity();
-    };
-    _getChannelUnit = () => {
-        const unit = this._getFirstChannelUnit();
-        if (unit === undefined) {
-            return "";
-        } else {
-            return unit;
+        if (stepSize !== undefined) {
+            this.getText()["stepSize"] = stepSize;
         }
+        this.closeSettings();
     };
 
-    _getChannelAccessRight = () => {
-        return this._getFirstChannelAccessRight();
-    };
-
-    // -------------------------- tdl -------------------------------
+    // --------------------------------- tdl ---------------------------------
 
     static generateDefaultTdl = (): type_Spinner_tdl => {
         const widgetKey = GlobalMethods.generateWidgetKey(defaultSpinnerTdl.type);
@@ -601,7 +394,8 @@ export class Spinner extends BaseWidget {
 
     generateDefaultTdl: () => any = Spinner.generateDefaultTdl;
 
-    // -------------------------- sidebar ---------------------------
+    // ------------------------------- sidebar -------------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new SpinnerSidebar(this);

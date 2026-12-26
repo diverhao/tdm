@@ -27,10 +27,13 @@ async function checkPackage() {
         for (const name of ["WsPvClient.js", "WsPvClient.py"]) {
             assert.ok(existsSync(join(archive + ".unpacked", "dist/mainProcess/mainProcess", name)), name);
         }
-        execFileSync(require("electron"), [join(__dirname, "renderer.cjs")], {
+        // A user's script loads the client with a plain node, so it can use only unpacked files. The temporary
+        // folder has no node_modules of a parent folder that could hide a missing one.
+        execFileSync(process.execPath, ["-e", "require(process.argv[1])", join(archive + ".unpacked", "dist/mainProcess/mainProcess/WsPvClient.js")]);
+        // the hidden Electron tests, with the program from the archive
+        execFileSync(process.execPath, [join(__dirname, "../../scripts/run-integration.cjs")], {
             env: { ...process.env, TDM_TEST_ASAR: archive },
             stdio: "inherit",
-            timeout: 90000,
         });
     } finally {
         rmSync(output, { recursive: true, force: true });

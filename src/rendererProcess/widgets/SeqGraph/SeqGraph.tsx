@@ -1,75 +1,56 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { defaultFontSize, defaultFontFamily } from "../../../common/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { v4 as uuidv4 } from "uuid";
-import { DataSet } from "vis-data";
-import { Network } from "vis-network/standalone";
+import type { Network } from "vis-network/standalone";
+import { lazyVisNetwork } from "../../lazy/lazyLibraries";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
-import { CA_ALARM_STATUS as ChannelAlarmStatus, ChannelSeverity, menuScan } from "../../../common/Epics";
+import { CA_ALARM_STATUS as ChannelAlarmStatus, type_IaValue } from "../../../common/Epics";
 import { Log } from "../../../common/Log";
+import { SeqGraphConfigPage } from "./SeqGraphConfigPage";
+import { SeqGraphLog } from "./SeqGraphLog";
 import { SeqGraphSidebar } from "./SeqGraphSidebar";
-import { Condition } from "./Condition";
+import { buildStateSets } from "./buildStateSets";
+import type { type_seqUpdate } from "./SeqChanges";
+import { SeqNetworkData } from "./SeqNetworkData";
 import { SeqProgram } from "./SeqProgram";
-import { SeqState } from "./SeqState";
-import { SeqStateSet } from "./SeqStateSet";
-import { ElementMacrosTable } from "../../helperWidgets/SharedElements/MacrosTable";
+import type { SeqRun, type_seqCode } from "./SeqRun";
+import type { SeqStateSet } from "./SeqStateSet";
 import { parseSeq } from "./SeqParser";
 import { defaultSeqGraphTdl, type_SeqGraph_tdl } from "../../../common/types/type_widget_tdl";
 import { Macros } from "../../../common/Macros";
 
-export enum colors {
-    NO_ALARM = "rgba(25, 218, 0, 0)",
-    MINOR = "rgba(255,128,0,1)",
-    MAJOR = "rgba(255,0,0,1)",
-    INVALID = "rgba(255,0,255,1)",
-    NOT_CONNECTED = "rgba(200,0,200,1)",
-    inlink = "rgb(0, 128, 128)",
-    outlink = "rgb(128, 0, 128)",
-    fwdlink = "rgba(0,0,255,1)",
-    background = "rgb(149, 204, 255)",
-    highlight = "rgb(215, 68, 90)",
-    dbfilenode = "rgb(177, 177, 61)",
-    currentState = "rgba(0, 255, 0, 1)",
-}
+/** The states and transitions in an event of the network, by id */
+type type_clickedItems = { nodes: number[], edges: number[] };
 
+/** Whether a channel value is the same as before. Each update of an array brings a new array. */
+const isSameValue = (a: unknown, b: unknown): boolean => {
+    if (Array.isArray(a) && Array.isArray(b)) {
+        return a.length === b.length && a.every((element, index) => Object.is(element, b[index]));
+    }
+    return Object.is(a, b);
+};
 
 export class SeqGraph extends BaseWidget {
-    readonly rtypWaitingName: string = uuidv4();
-
-    networkData: {
-        nodes: DataSet<any, "id">;
-        edges: DataSet<any, "id">;
-
-    } = { nodes: new DataSet({}), edges: new DataSet({}) };
-
-    dbFiles: Record<string, Record<string, any>[]> = {};
-
-    currentId: number = 0;
-
-    networkClickCallback: any = () => { };
-    networkDragStartCallback: any = () => { };
-
-    networkDoubleClickCallback: any = () => { };
-
-    forceUpdateConfigPage: () => void = () => { };
-    forceUpdate: () => void = () => { };
-    setShowConfigPage: any = () => { };
-
-    network: undefined | Network = undefined;
-
     _seqProgram: SeqProgram;
+    /** The build of the present program. Its preamble can take some time. */
+    private _building: Promise<void> = Promise.resolve();
+    private _lastBuildId = 0;
+    /** How many of the channel names of this widget come from the program, they are the last ones. */
+    private _numProgramChannelNames = 0;
+    /** The program code in the last undo step */
+    private _registeredSeqContent: string;
 
-    _macros: Macros = new Macros([]);
+    /** The channels of the program and their values and alarms in the last update, for value_is_changed(). */
+    private _prevSamples = new Map<string, { value?: unknown, severity?: number, alarm?: unknown }>();
+    /** The channels whose value was new in the last update. */
+    private _lastChangedChannelNames = new Set<string>();
+    /** The state set whose code was started last. A function of the preamble works for it, because it is not told who calls it. */
+    private _callingStateSet: SeqStateSet | undefined = undefined;
 
-    updateLogElement = (input: any) => { };
-
-    _emulateMode: boolean = false;
-    edgePeekContent: string = "";
-    setShowEdgePeekContent = (show: boolean) => { };
-
+    readonly networkData = new SeqNetworkData();
+    network: undefined | Network = undefined;
     // Define network options
     // https://rdrr.io/cran/visNetwork/man/visEdges.html
     // https://rdrr.io/cran/visNetwork/man/visNodes.html
@@ -97,12 +78,6 @@ export class SeqGraph extends BaseWidget {
             font: {
                 color: "black",
             },
-            // color: {
-            //     background: colors.NO_ALARM,
-            //     highlight: {
-            //         background: colors.highlight,
-            //     },
-            // },
             labelHighlightBold: false,
             borderWidth: 0,
             borderWidthSelected: 0,
@@ -129,27 +104,34 @@ export class SeqGraph extends BaseWidget {
         }
     };
 
-    // initialChannelNames: string[] = [];
+    private readonly _logPanel = new SeqGraphLog(this);
+    private readonly _configPage = new SeqGraphConfigPage(this);
+
+    edgePeekContent: string = "";
+    forceUpdate: () => void = () => { };
+    updateControlElement = () => { };
+    setShowConfigPage: any = () => { };
+    setShowEdgePeekContent: (show: boolean) => void = () => { };
 
     constructor(widgetTdl: type_SeqGraph_tdl) {
         super(widgetTdl);
         this.initStyle(widgetTdl);
         this.initText(widgetTdl);
+        this._registeredSeqContent = this.getText()["seqContent"];
         this.setReadWriteType("write");
 
         this.setMacros(new Macros(widgetTdl.macros));
         this._sidebar = new SeqGraphSidebar(this);
 
-        this._seqProgram = new SeqProgram("Seq Program", this);
-
-        window.addEventListener("mousedown", (event: MouseEvent) => {
-            if (event.target !== null && event.target !== document.getElementById("edgePeekContent")) {
-                this.setShowEdgePeekContent(false);
-            }
-        })
+        this._seqProgram = new SeqProgram(this);
+        // A display that is reloaded or edited must not leave a program behind that nobody can stop.
+        this.addCleanup(() => {
+            this._building = Promise.resolve();
+            this.stopSeqProgram();
+        });
     }
 
-    // ------------------------------ elements ---------------------------------
+    // ------------------------------- elements -------------------------------
 
     // Body + sidebar
     _ElementRaw = () => {
@@ -172,15 +154,9 @@ export class SeqGraph extends BaseWidget {
         );
     };
 
-    getElementFallbackFunction = () => {
-        return this._ElementFallback;
-    };
-
     // Text area and resizers
     _ElementBodyRaw = (): React.JSX.Element => {
         return (
-            // always update the div below no matter the TextUpdateBody is .memo or not
-            // TextUpdateResizer does not update if it is .memo
             <div style={{ ...this.getElementBodyRawStyle() }}>
                 <this._ElementArea></this._ElementArea>
                 {this.showResizers() ? <this._ElementResizer /> : null}
@@ -188,7 +164,6 @@ export class SeqGraph extends BaseWidget {
         );
     };
 
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
     _ElementAreaRaw = ({ }: any): React.JSX.Element => {
         const allStyle = this.getAllStyle();
         const allText = this.getAllText();
@@ -221,232 +196,50 @@ export class SeqGraph extends BaseWidget {
                 onDoubleClick={this._handleMouseDoubleClick}
             >
                 <this._ElementSeqGraph></this._ElementSeqGraph>
-                <this._ElementLog></this._ElementLog>
+                <this._logPanel._Element></this._logPanel._Element>
             </div>
         );
     };
 
-    _ElementMask = () => {
-        return <div style={{
-            position: "absolute",
-            display: "inline-flex",
-            width: "100%",
-            height: "100%",
-            justifyContent: "center",
-            alignItems: "center",
-            backgroundColor: "rgba(0, 0, 0, 0)",
-        }}>
-        </div>
-    }
-
-    setShowLog = (input: boolean) => { };
-
-    _ElementLog = () => {
-        const [, forceUpdate] = React.useState({});
-        const [showContent, setShowContent] = React.useState(false);
-        this.setShowLog = setShowContent;
-
-        const [logHeight, setLogHeight] = React.useState(200);
-        const showHideElementRef = React.useRef<HTMLDivElement>(null);
-        const copyElementRef = React.useRef<HTMLDivElement>(null);
-
-        const handleMouseDown = () => {
-            window.addEventListener("mousemove", handleMouseMove);
-            window.addEventListener("mouseup", handleMouseUp);
-        }
-
-        const handleMouseMove = (event: MouseEvent) => {
-            const dy = event.movementY;
-            setLogHeight((oldValue: number) => {
-                return Math.min(window.innerHeight * 0.6, Math.max(40, oldValue - dy));
-            })
-        };
-
-        const handleMouseUp = () => {
-            window.removeEventListener("mousemove", handleMouseMove);
-            window.removeEventListener("mouseup", handleMouseUp);
-        }
-
-        this.updateLogElement = forceUpdate;
-        return (
-            <div style={{
-                position: "fixed",
-                bottom: 0,
-                width: "100%",
-                // maxHeight: "40%",
-                // height: logHeight + 20,
-                backgroundColor: "rgba(255, 255, 255, 1)",
-                display: "inline-flex",
-                flexDirection: "column",
-                userSelect: "text",
-            }}
-            onMouseDown={(event) => { event.stopPropagation() }}
-
-            >
-                <div style={{
-                    width: "100%",
-                    height: 20,
-                    backgroundColor: "rgba(245, 245, 245, 1)",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    justifyContent: "flex-end",
-                    cursor: showContent === true ? "ns-resize" : "default",
-                    flexDirection: "row",
-                }}
-                    onMouseDown={() => {
-                        handleMouseDown();
-                    }}
-                >
-                    <div
-                        ref={copyElementRef}
-                        style={{
-                            userSelect: "none",
-                            marginRight: 10,
-                            cursor: "pointer",
-                            paddingLeft: 5,
-                            paddingRight: 5,
-                            borderRadius: 2,
-                        }}
-
-                        onClick={() => {
-                            navigator.clipboard.writeText(this.getSeqProgram().getLog().join("\n"));
-                        }}
-                        onMouseEnter={() => {
-                            if (copyElementRef.current !== null) {
-                                copyElementRef.current.style["backgroundColor"] = "rgba(150, 150, 150, 1)";
-                            }
-                        }}
-                        onMouseLeave={() => {
-                            if (copyElementRef.current !== null) {
-                                copyElementRef.current.style["backgroundColor"] = "rgba(190, 190, 190, 0)";
-                            }
-                        }}
-                    >
-                        {showContent === true ? "Copy Log" : ""}
-                    </div>
-                    <div
-                        ref={showHideElementRef}
-                        style={{
-                            userSelect: "none",
-                            marginRight: 10,
-                            cursor: "pointer",
-                            paddingLeft: 5,
-                            paddingRight: 5,
-                            borderRadius: 2,
-                        }}
-                        onMouseDown={(event) => { event.stopPropagation() }}
-                        onClick={() => {
-                            if (showContent === true) {
-                                setShowContent(false);
-                            } else {
-                                setShowContent(true);
-                            }
-                        }}
-                        onMouseEnter={() => {
-                            if (showHideElementRef.current !== null) {
-                                showHideElementRef.current.style["backgroundColor"] = "rgba(150, 150, 150, 1)";
-                            }
-                        }}
-                        onMouseLeave={() => {
-                            if (showHideElementRef.current !== null) {
-                                showHideElementRef.current.style["backgroundColor"] = "rgba(190, 190, 190, 0)";
-                            }
-                        }}
-                    >
-                        {showContent === true ? "Hide Log" : "Show Log"}
-                    </div>
-
-                </div>
-                <div
-                    style={{
-                        display: showContent === true ? "inline-flex" : "none",
-                        flexDirection: "column",
-                        width: "100%",
-                        height: logHeight,
-                        boxSizing: "border-box",
-                        fontFamily: "monospace",
-                        paddingLeft: 10,
-                        backgroundColor: "rgba(245, 245, 245, 1)",
-                        overflowY: "auto",
-                    }}
-                >
-                    {
-                        this.getSeqProgram().getLog().map((log: string, index: number) => {
-                            return (
-                                <div
-                                    key={log}
-                                >
-                                    {log}
-                                </div>
-                            )
-                        })
-                    }
-
-                </div>
-            </div>
-        )
-    }
+    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
+    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
+    _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
 
     _ElementSeqGraph = () => {
         const elementRef = React.useRef<HTMLDivElement>(null);
-        // const rawChannelName = this.getChannelNames()[0];
-        // const [channelName, setChannelName] = React.useState(rawChannelName === undefined? "": rawChannelName);
-        const [channelName, setChannelName] = React.useState("");
         const [showEdgePeekContent, setShowEdgePeekContent] = React.useState(false);
         this.setShowEdgePeekContent = setShowEdgePeekContent;
         const [showConfigPage, setShowConfigPage] = React.useState(false);
         this.setShowConfigPage = setShowConfigPage;
 
-
         React.useEffect(() => {
+            // the graph remains visible when the editing mode begins
             if (g_widgets1.isEditing()) {
                 return;
             }
-            setTimeout(() => {
-                if (g_widgets1.isEditing()) {
-                    this.network?.destroy()
-                } else {
-                    if (elementRef.current !== null) {
-
-                        this.network = new Network(elementRef.current, this.networkData, this.networkOptions);
-                        this.networkClickCallback = (params: any) => {
-                            this.handleClickEdge(params, false);
-                        };
-                        this.networkDoubleClickCallback = (params: any) => {
-                            this.handleClickEdge(params);
-                        };
-                        this.networkDragStartCallback = (params: any) => {
-                            this.handleClickEdge(params, false);
-                        };
-                        // click edge
-                        this.network.on('click', this.networkClickCallback);
-                        this.network.on('doubleClick', this.networkDoubleClickCallback);
-                        this.network.on("dragStart", this.networkDragStartCallback);
-
-
-                        // reset edge and node colors when node is deselected
-                        this.network.on("deselectNode", () => {
-                            const allEdges = this.networkData.edges;
-                            const allNodes = this.networkData.nodes;
-                            const allEdgesArr = allEdges.get();
-                            const allNodesArr = allNodes.get();
-                            allEdges.update(
-                                allEdgesArr.map(edge => ({
-                                    id: edge.id,
-                                    color: { color: colors.background, highlight: colors.MAJOR }
-                                }))
-                            );
-                            allNodes.update(
-                                allNodesArr.map(node => ({
-                                    id: node.id,
-                                    color: { color: colors.background, highlight: colors.MAJOR }
-                                }))
-                            );
-                        });
-                    }
+            const timer = setTimeout(() => {
+                if (elementRef.current !== null) {
+                    this.createNetwork(elementRef.current);
                 }
-            }, 0)
+            }, 0);
+            return () => clearTimeout(timer);
         }, [g_widgets1.isEditing()])
+
+        React.useEffect(() => this.destroyNetwork, []);
+
+        // hide the peek page on any mouse down outside of it
+        React.useEffect(() => {
+            if (showEdgePeekContent === false) {
+                return;
+            }
+            const handleMouseDown = (event: MouseEvent) => {
+                if (event.target !== null && event.target !== document.getElementById("edgePeekContent")) {
+                    setShowEdgePeekContent(false);
+                }
+            };
+            window.addEventListener("mousedown", handleMouseDown);
+            return () => window.removeEventListener("mousedown", handleMouseDown);
+        }, [showEdgePeekContent])
 
         return (
             <div style={{
@@ -482,7 +275,7 @@ export class SeqGraph extends BaseWidget {
                     <this._ElementControl ></this._ElementControl>
                 </div>
 
-                <this._ElementConfigPage showConfigPage={showConfigPage} setShowConfigPage={setShowConfigPage}></this._ElementConfigPage>
+                <this._configPage._Element showConfigPage={showConfigPage} setShowConfigPage={setShowConfigPage}></this._configPage._Element>
 
                 {g_widgets1.isEditing() ? <this._ElementMask></this._ElementMask> : null}
                 {showEdgePeekContent === true ?
@@ -498,7 +291,6 @@ export class SeqGraph extends BaseWidget {
                             borderRadius: 7,
                             maxWidth: "50%",
                             maxHeight: "50%",
-                            // whiteSpace: "wrap",
                             overflow: "auto",
                             userSelect: "text",
                             backgroundColor: "rgba(245, 245, 245, 1)",
@@ -506,53 +298,29 @@ export class SeqGraph extends BaseWidget {
                         }}
                         onMouseDown={(event) => { event.stopPropagation() }}
                     >
-                        {/* {this.edgePeekContent} */}
                         {this.edgePeekContent.split("\n").map((line: string, index: number) => {
-                            if (line.startsWith("// ----- conditions in state ")) {
-                                const stateName = line.replace("// ----- conditions in state ", "").replace(" -----", "");
+                            // "// ----- conditions in state s1 -----" or "// ----- state s1 -----"
+                            const title = line.match(/^\/\/ ----- (?:conditions in )?state (\w+) -----$/);
+                            if (title !== null) {
                                 return (
                                     <div
+                                        key={index}
                                         onMouseDown={(event) => { event.stopPropagation() }}
                                         style={{
                                             cursor: "pointer",
                                             fontWeight: "bold",
                                         }}
                                         onClick={() => {
-                                            const regex = new RegExp(`state[\\s]+${stateName}[\\s]*{`, "g");
-                                            const foundStr = this.scrollToString(regex);
-                                            if (foundStr === true) {
-                                                // this.setShowEdgePeekContent(false);
+                                            if (this._configPage.scrollToString(new RegExp(`state[\\s]+${title[1]}[\\s]*{`)) === true) {
                                                 this.setShowConfigPage(true);
                                             }
                                         }}
                                     >
-                                        // ----- conditions in state {stateName} ----- {"\n"}
-                                    </div>
-                                )
-                            } else if (line.startsWith("// ----- state ")) {
-                                const stateName = line.replace("// ----- state ", "").replace(" -----", "");
-                                return (
-                                    <div
-                                        onMouseDown={(event) => { event.stopPropagation() }}
-                                        style={{
-                                            cursor: "pointer",
-                                            fontWeight: "bold",
-                                        }}
-                                        onClick={() => {
-                                            const regex = new RegExp(`state[\\s]+${stateName}[\\s]*{`, "g");
-                                            const foundStr = this.scrollToString(regex);
-                                            if (foundStr === true) {
-                                                // this.setShowEdgePeekContent(false);
-                                                this.setShowConfigPage(true);
-                                            }
-                                        }}
-
-                                    >
-                                        // ----- state {stateName} ----- {"\n"}
+                                        {line} {"\n"}
                                     </div>
                                 )
                             } else if (line === "") {
-                                return <div>{"\n"}</div>
+                                return <div key={index}>{"\n"}</div>
                             } else {
                                 return (
                                     <div key={index} onMouseDown={(event) => { event.stopPropagation() }}>
@@ -569,263 +337,18 @@ export class SeqGraph extends BaseWidget {
         );
     };
 
-    scrollToString = (searchStr: string | RegExp, option?: any) => { return false; };
-
-    _ElementConfigPage = ({ showConfigPage, setShowConfigPage }: any) => {
-        const [, forceUpdate] = React.useState({});
-        const [seqContent, setSeqContent] = React.useState(this.getText()["seqContent"]);
-        this.forceUpdateConfigPage = () => { forceUpdate({}) };
-        const [checked, setCheck] = React.useState(this.getEmulateMode());
-        const textareaRef = React.useRef<HTMLTextAreaElement>(null);
-        const [searchStr, setSearchStr] = React.useState("");
-
-        const scrollToString = (
-            searchPattern: string | RegExp,
-            options?: { fromStart?: boolean }
-        ) => {
-            const textarea = textareaRef.current;
-            if (!textarea) {
-                console.error("Textarea reference is not set.");
-                return false;
-            }
-
-            let regex: RegExp;
-            if (typeof searchPattern === "string") {
-                regex = new RegExp(searchPattern, "mi"); // add 'i' for case-insensitive
-            } else {
-                // If RegExp, ensure 'i' flag is present
-                const flags = searchPattern.flags.includes("i") ? searchPattern.flags : searchPattern.flags + "i";
-                regex = new RegExp(searchPattern.source, flags);
-            }
-
-            const value = textarea.value;
-            const startPos = textarea.selectionEnd || 0;
-            let match: RegExpExecArray | null = null;
-
-            if (options?.fromStart) {
-                // Search from beginning
-                regex.lastIndex = 0;
-                match = regex.exec(value);
-            } else {
-                // Search from cursor position to end
-                regex.lastIndex = 0;
-                if (startPos < value.length) {
-                    const subValue = value.slice(startPos);
-                    match = regex.exec(subValue);
-                    if (match && match.index !== undefined) {
-                        match.index += startPos;
-                    }
-                }
-                // If not found, search from beginning to cursor position
-                if (!match) {
-                    const subValue = value.slice(0, startPos);
-                    match = regex.exec(subValue);
-                }
-            }
-
-            if (match && match.index !== undefined) {
-                textarea.selectionStart = match.index;
-                textarea.selectionEnd = match.index + match[0].length;
-                textarea.focus();
-                // Scroll to the matched text
-                const lineHeight = parseInt(window.getComputedStyle(textarea).lineHeight || "20", 10);
-                const beforeMatch = textarea.value.slice(0, match.index);
-                const linesBefore = beforeMatch.split("\n").length - 1;
-                textarea.scrollTop = linesBefore * lineHeight;
-                return true;
-            } else {
-                console.error("No match found for the given pattern.");
-                return false;
-            }
-        }
-        this.scrollToString = scrollToString;
-
-        return (
-            <div style={{
-                position: "absolute",
-                left: 0,
-                top: 0,
-                width: showConfigPage === true ? "100%" : 0,
-                height: showConfigPage === true ? "100%" : 0,
-                border: "solid 0px black",
-                boxSizing: "border-box",
-                backgroundColor: "white",
-                overflow: "hidden",
-                zIndex: 10001, // higher than peek page
-            }}
-                onMouseDown={(event) => {
-                    event.stopPropagation();
-                }
-                }
-
-            >
-                <div style={{
-                    display: "inline-flex",
-                    justifyContent: "flex-start",
-                    alignItems: "center",
-                    flexDirection: "column",
-                    width: "100%",
-                    height: "100%",
-                }}>
-                    <div
-                        style={{
-                            position: "relative",
-                            paddingTop: 30,
-                            width: "80%",
-                            display: "inline-flex",
-                            flexDirection: "row",
-                            justifyContent: "flex-start",
-                            alignItems: "flex-start",
-                        }}>
-                        Emulation mode:
-
-                        <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(event) => {
-                                this.setEmulateMode(!checked)
-                                setCheck(!checked);
-                            }}
-                        />
-                        <div style={{ color: "rgba(150, 150, 150, 1)", wordWrap: "normal", whiteSpace: "wrap", marginLeft: 10 }}>
-                            The emulation mode is intended for viewing the seq graph states logic.
-                            The code does not have to be compilable, but "state set", "state" and the "when" condition must be structually correct.
-                        </div>
-
-                    </div>
-                    <div
-                        style={{
-                            position: "relative",
-                            width: "80%",
-                            display: "inline-flex",
-                            flexDirection: "column",
-                            justifyContent: "flex-start",
-                            alignItems: "center",
-                        }}
-                    >
-                        <div style={{ width: "100%" }}>
-                            <h2>Macros</h2>
-                        </div>
-                        <ElementMacrosTable
-                            headlineName1={"Name"}
-                            headlineName2={"Value"}
-                            macrosData={this.getMacros().getArr()} // [string, string][]
-                            addRowCallback={() => { }} // () => void
-                            deleteRowCallback={(index: number) => { }}
-                            modifyCellCallback={(rowIndex: number, columnIndex: number, value: string) => { }}
-                        ></ElementMacrosTable>
-                    </div>
-
-                    <div style={{
-                        display: "inline-flex",
-                        flexDirection: "column",
-                        width: "80%",
-                        // height: "100%",
-                        marginBottom: 20,
-                        flex: 1,
-                    }}>
-                        <div style={{
-                            display: "inline-flex",
-                            flexDirection: "row",
-                            alignItems: "center",
-                            width: "100%",
-                            justifyContent: "space-between",
-                        }}>
-                            <h2>
-                                Sequencer
-                            </h2>
-                            <div style={{
-                                display: "inline-flex",
-                                flexDirection: "row",
-                                alignItems: "center",
-                                justifyContent: "flex-end",
-                            }}>
-                                {/* search box */}
-                                <input
-                                    type="text"
-                                    style={{
-                                        width: "100%",
-                                        paddingTop: 1,
-                                        paddingBottom: 1,
-                                        paddingLeft: 3,
-                                        paddingRight: 3,
-                                        fontFamily: defaultFontFamily,
-                                        fontSize: defaultFontSize,
-                                        outline: "none",
-                                        border: "solid 1px rgba(150, 150, 150, 1)",
-                                        borderRadius: 0,
-                                    }}
-                                    value={searchStr}
-                                    onChange={(event) => {
-                                        setSearchStr(event.target.value);
-                                    }}
-                                    placeholder="Search"
-                                />
-                                {/* search button */}
-                                <ElementRectangleButton
-                                    marginLeft={10}
-                                    handleClick={() => {
-                                        if (searchStr !== "") {
-                                            const foundStr = this.scrollToString(searchStr);
-                                        }
-                                    }}
-                                >
-                                    Search
-                                </ElementRectangleButton>
-                            </div>
-                        </div>
-                        <textarea
-                            ref={textareaRef}
-                            style={{
-                                padding: 10,
-                                fontFamily: "Consolas,Monaco,'Andale Mono','Ubuntu Mono',monospace",
-                                fontSize: defaultFontSize,
-                                height: "100%",
-                                lineHeight: 1.5,
-                                outline: "none",
-                                border: "solid 1px rgba(150, 150, 150, 1)",
-                                resize: "none",
-                            }}
-                            draggable={false}
-                            value={seqContent}
-                            spellCheck={false}
-                            onChange={(event) => {
-                                event.preventDefault();
-                                setSeqContent(event.target.value);
-                                this.getText()["seqContent"] = event.target.value;
-                            }}
-                            onDragStart={(event) => {
-                                event.preventDefault();
-                            }}
-                            onDrop={(event) => {
-                                event.preventDefault();
-                            }}
-                        >
-                            {this.getText()["seqContent"]}
-                        </textarea>
-                    </div>
-                    <ElementRectangleButton
-                        marginBottom={20}
-                        handleClick={() => {
-                            setShowConfigPage(false);
-                        }}
-                    >
-                        OK
-                    </ElementRectangleButton>
-                </div>
-            </div>
-        )
-    }
-
-
     private _ElementControl = () => {
-        const elementRef = React.useRef<HTMLDivElement>(null);
         const [, forceUpdate] = React.useState({});
+        this.updateControlElement = () => { forceUpdate({}) };
+        const isRunning = this.getSeqProgram().getStatus() === "running";
 
         return (
             <div style={{
                 display: "flex",
                 flexDirection: "row",
+                // at the default width of the widget there is no space for all buttons in one line
+                flexWrap: "wrap",
+                rowGap: 5,
                 alignItems: "center",
                 width: "100%",
                 marginBottom: 15,
@@ -836,7 +359,7 @@ export class SeqGraph extends BaseWidget {
 
                 <ElementRectangleButton
                     handleClick={() => {
-                        this.setShowLog(false);
+                        this._logPanel.setShowContent(false);
                         this.setShowConfigPage(true);
                     }}
                     marginLeft={40}
@@ -844,73 +367,31 @@ export class SeqGraph extends BaseWidget {
                     Edit Program Code
                 </ElementRectangleButton>
 
-
                 <ElementRectangleButton
-                    handleClick={
-                        () => {
-                            this.clearSeqProgram();
-                            this.jobsAsOperatingModeBegins();
-                        }
-                    }
+                    handleClick={() => {
+                        this.getSeqProgram().clearLog();
+                        void this.buildSeqProgram();
+                        // the channel in the sidebar stays connected, also if the program cannot be built
+                        g_widgets1.getChannelsManager().connectAllChannels([this.getWidgetKey()]);
+                        this.forceUpdate();
+                    }}
                     marginLeft={10}
                 >
                     Re-build Program
-
                 </ElementRectangleButton>
 
-                {this.getEmulateMode() === true ? "" :
+                {this.getEmulateMode() === true && !isRunning ? "" :
                     <ElementRectangleButton
-                        handleClick={async () => {
+                        handleClick={() => {
                             if (this.getSeqProgram().getStatus() === "running") {
-                                Log.info("stop the program")
-                                await this.stopSeqProgram();
+                                this.stopSeqProgram();
                             } else {
-                                Log.info("start the program")
-                                await this.startSeqProgram();
+                                void this.startSeqProgram();
                             }
-                            const allNodes = this.networkData["nodes"];
-                            const allEdges = this.networkData["edges"];
-
-                            // update the node color
-                            for (const seqSet of this.getSeqProgram().getStateSets()) {
-                                const currentState = seqSet.getCurrentState();
-                                for (const state of seqSet.getStates()) {
-                                    allNodes.update({
-                                        id: state.getId(),
-                                        color: {
-                                            background: state === currentState ? colors["currentState"] : colors["background"],
-                                            highlight: colors["MAJOR"],
-                                        }
-                                    })
-                                }
-                            }
-
-                            // update edge color
-                            for (const seqSet of this.getSeqProgram().getStateSets()) {
-                                const prevCond = seqSet.getPreviousCondition();
-                                for (const state of seqSet.getStates()) {
-                                    for (const condition of state.getConditions()) {
-                                        allEdges.update({
-                                            id: condition.getId(),
-                                            color: {
-                                                color: condition === prevCond ? colors["currentState"] : colors["background"],
-                                                highlight: colors["MAJOR"],
-                                            }
-                                        })
-                                    }
-                                }
-                            }
-
-                            forceUpdate({});
                         }}
                         marginLeft={10}
                     >
-                        {
-                            this.getSeqProgram().getStatus() === "running" ?
-                                "Stop"
-                                :
-                                "Run"
-                        }
+                        {isRunning ? "Stop" : "Run"}
                     </ElementRectangleButton>
                 }
 
@@ -918,649 +399,349 @@ export class SeqGraph extends BaseWidget {
         )
     }
 
+    _ElementMask = () => {
+        return <div style={{
+            position: "absolute",
+            display: "inline-flex",
+            width: "100%",
+            height: "100%",
+            justifyContent: "center",
+            alignItems: "center",
+            backgroundColor: "rgba(0, 0, 0, 0)",
+        }}>
+        </div>
+    }
 
+    // ------------------------------- network -------------------------------
+
+    private createNetwork = (container: HTMLDivElement) => {
+        this.destroyNetwork();
+        const network = new (lazyVisNetwork().Network)(container, this.networkData, this.networkOptions);
+        network.on("click", (params: type_clickedItems) => this.handleClickEdge(params, false));
+        network.on("doubleClick", (params: type_clickedItems) => this.handleClickEdge(params));
+        network.on("dragStart", (params: type_clickedItems) => this.handleClickEdge(params, false));
+        network.on("deselectNode", () => this.networkData.selectNode(undefined));
+        this.network = network;
+    }
+
+    /** A network that is not destroyed listens to the network data for ever. */
+    private destroyNetwork = () => {
+        this.network?.destroy();
+        this.network = undefined;
+    }
 
     /**
-     * (1) find the node that is being clicked
-     * 
-     * (2) find the channel name for this node
-     * 
+     * Highlight the transitions of the clicked state, and show the code of the clicked state or transition.
      */
-    handleClickEdge = async (params: any, showPeek: boolean = true) => {
-
-        const ids = params.edges;
-        const idsNodes = params.nodes;
-
-        // if we click node, show entry, when and exist
-        if (idsNodes.length > 0) {
-            const nodes = this.networkData["nodes"];
-            const clickedNodes = nodes.get(idsNodes);
-            const clickedNode = clickedNodes[0];
-            this.highlightNetworkNode(clickedNode.id);
-
-            if (clickedNode !== undefined && showPeek === true) {
-                const nodeContent = clickedNode.content;
-                this.edgePeekContent = nodeContent;
-                this.setShowEdgePeekContent(true);
-            }
-            return false;
-        } else {
-            const edges = this.networkData["edges"];
-            const clickedEdges = edges.get(ids);
-            const clickedEdge = clickedEdges[0];
-            if (clickedEdge !== undefined && showPeek === true) {
-                const edgeContent = clickedEdge.content;
-                this.edgePeekContent = edgeContent;
-                this.setShowEdgePeekContent(true);
-            }
+    handleClickEdge = (params: type_clickedItems, showPeek: boolean = true) => {
+        const clickedNode = this.networkData.nodes.get(params.nodes)[0];
+        if (clickedNode !== undefined) {
+            this.networkData.selectNode(clickedNode.id);
         }
-        return true;
-    }
-
-
-    prevChannelValues: Record<string, string | number | string[] | number[] | undefined> = {};
-    valueChangedChannelNames: string[] = [];
-
-    mapDbrDataWitNewData = async (channelNames: string[]) => {
-
-        this.valueChangedChannelNames.length = 0;
-
-        // update the this.valueChangedChannelNames
-        for (const name of Object.keys(this.prevChannelValues)) {
-            const currentChannelValue = this.value_of(name);
-            if (channelNames.includes(g_widgets1.getChannelsManager().keyFor(name) ?? "")) {
-                if (this.prevChannelValues[name] !== currentChannelValue) {
-                    this.valueChangedChannelNames.push(name);
-                }
-                this.prevChannelValues[name] = currentChannelValue;
-            }
-        }
-
-        const allNodes = this.networkData["nodes"];
-        const allEdges = this.networkData["edges"];
-
-        // change current state and previous condition
-        if (this.getSeqProgram().getStatus() === "running") {
-            await this.getSeqProgram().checkCurrentStates();
-        } else {
-            return;
-        }
-
-        // update the node color
-        for (const seqSet of this.getSeqProgram().getStateSets()) {
-            const currentState = seqSet.getCurrentState();
-            if (currentState !== undefined) {
-
-                const updatedNodes = allNodes.get().map((node) => ({
-                    id: node.id,
-                    color: {
-                        background: colors["background"],
-                        highlight: colors["MAJOR"],
-                    }
-                }));
-
-                allNodes.update(updatedNodes);
-
-                allNodes.update({
-                    id: currentState.getId(),
-                    color: {
-                        background: colors["currentState"],
-                        highlight: colors["MAJOR"],
-                    }
-                })
-            }
-        }
-
-        // update edge color
-        for (const seqSet of this.getSeqProgram().getStateSets()) {
-            const prevCond = seqSet.getPreviousCondition();
-            if (prevCond !== undefined) {
-
-                const updatedEdges = allEdges.get().map(edge => ({
-                    id: edge.id,
-                    color: {
-                        color: colors["background"],
-                        highlight: colors["MAJOR"],
-                    }
-                }));
-
-                allEdges.update(updatedEdges);
-
-
-                allEdges.update({
-                    id: prevCond.getId(),
-                    color: {
-                        color: colors["currentState"],
-                        highlight: colors["MAJOR"],
-                    }
-                })
-            }
+        const clicked = params.nodes.length > 0 ? clickedNode : this.networkData.edges.get(params.edges)[0];
+        if (clicked !== undefined && showPeek === true) {
+            this.edgePeekContent = clicked.content;
+            this.setShowEdgePeekContent(true);
         }
     }
 
+    // ------------------------------- program -------------------------------
 
-    highlightNetworkNode = (nodeId: string) => {
-        const allNodes = this.networkData["nodes"];
-        const allEdges = this.networkData["edges"];
-
-        const allEdgesArr = allEdges.get();
-
-        // Reset all edges to default color
-        allEdges.update(
-            allEdgesArr.map(edge => ({
-                id: edge.id,
-                color: { color: colors.background, highlight: colors.background }
-            }))
-        );
-
-        // Edges pointing to selected node: blue
-        allEdges.update(
-            allEdgesArr
-                .filter(edge => edge.to === nodeId)
-                .map(edge => ({
-                    id: edge.id,
-                    color: { color: colors.background, highlight: colors.INVALID }
-                }))
-        );
-
-        // Edges starting from selected node: red
-        allEdges.update(
-            allEdgesArr
-                .filter(edge => edge.from === nodeId)
-                .map(edge => ({
-                    id: edge.id,
-                    color: { color: colors.background, highlight: colors.MAJOR }
-                }))
-        );
-        ;
-
+    /**
+     * Build the program and its graph from the source code. A program that exists is stopped and removed first.
+     *
+     * (1) run the preamble, it connects the channels and fills the "global" object
+     *
+     * (2) add all state sets to the program
+     *
+     * (3) add the channels to this widget and connect them
+     *
+     * (4) fill the network graph
+     */
+    buildSeqProgram = () => {
+        this._building = this.build();
+        return this._building;
     }
 
-    buildSeqProgram = async () => {
+    private build = async () => {
+        const buildId = ++this._lastBuildId;
+        this.clearSeqProgram();
+        const program = this.getSeqProgram();
+        const run = program.getRun();
         try {
+            const emulateMode = this.getEmulateMode();
+            const { preamble, stateSets: stateSetsData } = parseSeq(this.replaceMacros(this.getText()["seqContent"]), emulateMode);
 
-            const global: any = {};
+            // (1)
+            const global: Record<string, unknown> = {};
+            if (!emulateMode) {
+                // A function that the preamble keeps in "global" is called by the states of all later runs. After the
+                // next build it still belongs to the first run, which is stopped then. Stop ends such a function when it waits
+                // for delay() or caput(). If it waits for something else, such as fetch(), it goes on when the program runs again.
+                const getRun = () => buildId === this._lastBuildId ? program.getRun() : run;
+                await this.compile(preamble, global, undefined, false, getRun)(run);
+                run.check();
+            }
 
+            // (2)
+            const stateSets = buildStateSets(stateSetsData, program, (code, stateSet, isCondition) => {
+                // in emulation mode the code can be in another language
+                return emulateMode ? () => undefined : this.compile(code, global, stateSet, isCondition);
+            });
+            stateSets.forEach(program.addStateSet);
 
+            // (3)
+            this.getChannelNamesLevel0().push(...program.getChannelNames());
+            this._numProgramChannelNames = program.getChannelNames().length;
+            this.processChannelNames();
+            g_widgets1.getChannelsManager().connectAllChannels([this.getWidgetKey()]);
 
-            let createAsyncFuncFromStr = (code: string) => {
-                const fn = new Function("connect", "caput", "value_of", "delay", "global", "value_is_changed", "alarm_of", "severity_of", "print", `
+            // (4)
+            // vis finds places for the nodes only when it gets a whole graph, nodes that are added later lie on top of each other.
+            // It must not know the new edges before: setData() drops its present edges, but not their listeners.
+            this.network?.setData({ nodes: [], edges: [] });
+            this.networkData.addStateSets(stateSets);
+            this.network?.setData(this.networkData);
+        } catch (e) {
+            if (run.isStopped()) {
+                return; // the display was changed while the preamble was waiting
+            }
+            Log.error(e);
+            this.showErrorMessage(["Error building the seq program.", `${e}`]);
+        }
+    }
+
+    /**
+     * Turn a piece of the user's code into a function. The code can use "await".
+     *
+     * @param global the object that all pieces of a program share
+     * @param stateSet the state set that the code belongs to, undefined for the preamble
+     * @param isCondition in a condition delay() does not wait
+     * @param getRun Tells the run that the code belongs to. The default is the run for which the function is called.
+     */
+    private compile = (
+        code: string,
+        global: Record<string, unknown>,
+        stateSet?: SeqStateSet,
+        isCondition: boolean = false,
+        getRun?: () => SeqRun,
+    ): type_seqCode => {
+        const createFunction = new Function("connect", "caput", "value_of", "delay", "global", "value_is_changed", "alarm_of", "severity_of", "print", `
         return async () => {
           ${code}
         };
       `);
-                return fn(this.connect, this.caput, this.value_of, this.delay, global, this.value_is_changed, this.alarm_of, this.severity_of, this.print);
-            };
-
-            if (this.getEmulateMode() === true) {
-                createAsyncFuncFromStr = (code: string) => {
-                    return async () => { let a: any = 33; return a };
-                };
-            }
-
-
-            const createFuncFromStr = (code: string) => {
-                const fn = new Function(`
-  return (() => {
-    ${code}
-  });
-`)();
-                return fn;
-            };
-
-            let seqContent = this.getText()["seqContent"];
-
-            let seqContent1 = `
-
-global.pv1 = "Input_voltage";
-global.pv2 = "Indicator_light";
-global.a = 37;
-// connect("Input_voltage", "Indicator_light");
-connect(global.pv1, global.pv2, "{SYS}:abc")
-
-
-ss volt_check {
-    state light_off {
-        when(value_of(global.pv1) > 5.0) {
-            caput(global.pv2, 1);
-            print(\`thisi s zhubobofu {SYS1} \${global.a} \`);print(\`thisi s zhubobofu {SYS1} \${global.a} \`);print(\`thisi s zhubobofu {SYS1} \${global.a} \`);print(\`thisi s zhubobofu {SYS1} \${global.a} \`);print(\`thisi s zhubobofu {SYS1} \${global.a} \`);print(\`thisi s zhubobofu {SYS1} \${global.a} \`);
-        } state light_on
-    }
-
-    state light_on {
-        when(value_of(global.pv1) <= 5.0) {
-            caput(global.pv2, 0);
-            print("that is zhubobofu");
-        } state light_off
-    }
-}`;
-
-            seqContent = this.replaceMacros(seqContent);
-            const seq = parseSeq(seqContent, this.getEmulateMode());
-            const preambleStr = seq["preamble"];
-            const stateSetsData = seq["stateSets"];
-            const preambleFunc = createAsyncFuncFromStr(preambleStr);
-            await preambleFunc();
-
-            for (const stateSetData of stateSetsData) {
-                //   const stateSetResult = {};
-                //   stateSetResult["name"] = name;
-                //   stateSetResult["states"] = [];
-
-                // state set name
-                const stateSet = new SeqStateSet(this.getSeqProgram(), stateSetData["name"]);
-                this.getSeqProgram().addStateSet(stateSet);
-
-                // states
-                for (const stateData of stateSetData["states"]) {
-                    //   const stateResult = {};
-                    //   stateResult["name"] = name;
-                    //   stateResult["entryBlocks"] = [];
-                    //   stateResult["conditions"] = [];
-                    //   stateResult["exitBlocks"] = [];
-
-
-                    // entry function
-                    const entryBlocks = stateData["entryBlocks"];
-                    let entryFunc: () => any = () => { };
-                    let entryFuncStr = "";
-                    if (entryBlocks.length > 0) {
-                        entryFunc = createAsyncFuncFromStr(entryBlocks[0].action);
-                        entryFuncStr = entryBlocks[0].action;
-                    }
-
-                    // exit function
-                    const exitBlocks = stateData["exitBlocks"];
-                    let exitFunc: () => any = () => { };
-                    let exitFuncStr = "";
-                    if (exitBlocks.length > 0) {
-                        exitFunc = createAsyncFuncFromStr(exitBlocks[0].action);
-                        exitFuncStr = entryBlocks[0].action;
-                    }
-
-                    // create SeqState object
-                    let state = new SeqState(
-                        stateSet,
-                        stateData["name"],
-                        entryFunc,
-                        exitFunc,
-                        entryFuncStr,
-                        exitFuncStr,
-                    );
-                    stateSet.addState(state);
-                }
-
-                // conditions
-                for (const stateData of stateSetData["states"]) {
-                    const thisStateName = stateData["name"];
-                    const thisState = stateSet.getState(thisStateName);
-                    if (thisState === undefined) {
-                        continue;
-                    }
-
-                    const conditionsData = stateData["conditions"];
-                    let conditionIndex = 1;
-                    for (const conditionData of conditionsData) {
-                        // {
-                        //     booleanCondition: booleanCondition,
-                        //     action: action,
-                        //     nextState: next_state,
-                        // }
-                        const nextStateName = conditionData["nextState"];
-                        const nextState = stateSet.getState(nextStateName);
-
-                        const actionStr = conditionData["action"];
-                        const actionFunc = createAsyncFuncFromStr(actionStr);
-
-                        const booleanConditionStr = conditionData["booleanCondition"];
-                        const booleanConditionFunc = createAsyncFuncFromStr("return " + booleanConditionStr) as any;
-
-                        if (nextState !== undefined) {
-                            const condition = new Condition(
-                                nextState,
-                                booleanConditionFunc,
-                                actionFunc,
-                                // booleanConditionStr.replace(/value_of\((.*?)\)/g, '$1').trim().slice(1, -1),
-                                `[${conditionIndex}] ` + booleanConditionStr,
-                                actionStr);
-                            thisState.addCondition(condition);
-                            conditionIndex++;
-                        }
-                    }
-                }
-            }
-
-
-            // (2) channel names 
-
-
-            this.getChannelNamesLevel0().push(...this.getSeqProgram().getChannelNames());
-            this.processChannelNames();
-            g_widgets1.getChannelsManager().connectAllChannels()
-
-            // (3) prepare data set for plot
-            const prog = this.getSeqProgram();
-
-            const allNodes = this.networkData["nodes"];
-            const allEdges = this.networkData["edges"];
-
-            // add nodes
-            for (const stateSet of prog.getStateSets()) {
-                for (const state of stateSet.getStates()) {
-                    // each state is a node
-                    const stateNode = {
-                        id: state.getId(),
-                        label: state.getName(),
-                        shape: "big ellipse",
-                        physics: false,
-                        content: "// ----- conditions in state " + state.getName() + " -----\n\n" + state.getContentStr() + '\n\n// ----- conditions that transition to this state -----\n\n' + state.getConditionsContentLeadingToThisState(),
-                        // x: x + 100 * (Math.random() - 0.5),
-                        // y: y + 100 * (Math.random() - 0.5),
-                        // no border needed
-                        color: {
-                            // background: source === "IOC" ? colors.background : colors.dbfilenode,
-                            background: colors.background,
-                            highlight: colors.MAJOR,
-                        }
-                    };
-                    allNodes.add(stateNode)
-                }
-            }
-
-            // add edges
-            for (const stateSet of prog.getStateSets()) {
-                for (const state of stateSet.getStates()) {
-                    let selfLoopCount = 0;
-                    let selfRefOption: any = undefined;
-                    // each condition is an edge
-                    for (const condition of state.getConditions()) {
-                        const booleanFuncText = condition.getBooleanFuncText();
-                        const execFuncText = condition.getExecFuncText();
-                        const toState = condition.getNextState();
-
-                        const from = state.getId();
-                        const to = toState.getId();
-
-                        if (from === undefined || to === undefined) {
-                            continue;
-                        }
-
-                        if (from === to) {
-                            // self-loop edge
-                            selfRefOption = {
-                                angle: (selfLoopCount * Math.PI) / 2 + selfLoopCount * 0.1, // slightly change the angle for each self-loop
-                            }
-                            selfLoopCount++;
-
-                        }
-
-                        allEdges.add({
-                            id: condition.getId(),
-                            from: from,
-                            to: to,
-                            label: booleanFuncText,
-                            // content: execFuncText,
-                            content: "// ----- state " + state.getName() + " -----\n\n" + condition.getContentStr(),
-                            arrows: { to: { enabled: true, scaleFactor: 0.5 } },
-                            selfReference: selfRefOption,
-                            color: {
-                                color: colors.background, // default edge color
-                                highlight: colors.MAJOR,
-                            }
-                        })
-
-                    }
-                }
-            }
-
-
-        } catch (e) {
-            Log.error(e);
-            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-            displayWindowClient.getIpcManager().handleDialogShowMessageBox({
-                info: {
-                    messageType: "error",
-                    humanReadableMessages: ["Error building the seq program.", `${e}`],
-                    rawMessages: [],
-                }
-            })
-
-        }
-    }
-
-    delayQueue: { timeout: any, resolve: any, reject: any }[] = [];
-
-    delay = async (dt: number) => {
-
-        const promise = new Promise((resolve, reject) => {
-            const timeOut = setTimeout(() => {
-                resolve("");
-                this.delayQueue = this.delayQueue.filter((item) => item["timeout"] !== timeOut);
-            }, dt * 1000)
-            const timeOutObj = { timeout: timeOut, resolve: resolve, reject: reject };
-            this.delayQueue.push(timeOutObj);
-        })
-        try {
-            await promise;
-        } catch (e) {
-            return false;
-        }
-
-
-        return true;
-    }
-
-    value_of = (channelName: string) => g_widgets1.getChannelsManager().getWidgetValue(channelName);
-
-    value_is_changed = (channelName: string) => this.valueChangedChannelNames.includes(channelName);
-
-    severity_of = (channelName: string) => g_widgets1.getChannelsManager().getWidgetSeverity(channelName);
-
-    alarm_of = (channelName: string) => g_widgets1.getChannelsManager().getStatus(channelName) ?? ChannelAlarmStatus.UDF;
-
-    caput = (channelName: string, value: string | string[] | number | number[]) =>
-        g_widgets1.getChannelsManager().put(channelName, value);
-
-    print = (info: string) => {
-        this.getSeqProgram().prependLog(info);
-    }
-
-
-    connect = (...channelNames: string[]) => {
-        this.getSeqProgram().getChannelNames().length = 0;
-        this.getSeqProgram().getChannelNames().push(...channelNames);
-        for (const name of channelNames) {
-            this.prevChannelValues[name] = undefined;
-        }
-
+        return (calledRun: SeqRun) => {
+            const currentRun = getRun ?? (() => calledRun);
+            this._callingStateSet = stateSet;
+            const currentStateSet = () => stateSet ?? this._callingStateSet;
+            return createFunction(
+                (...channelNames: string[]) => currentRun().perform(() => this.connect(...channelNames)),
+                (channelName: string, value: type_IaValue) => {
+                    const run = currentRun();
+                    const written = run.perform(() => this.caput(channelName, value, currentStateSet()));
+                    // a function of the preamble that waits for the write would belong to the next run afterwards
+                    return getRun === undefined ? written : run.whileRunning(written);
+                },
+                this.value_of,
+                (seconds: number) => {
+                    const run = currentRun();
+                    return isCondition && stateSet ? run.perform(() => stateSet.isDelayOver(seconds)) : run.delay(seconds);
+                },
+                global,
+                // without a state set, for example in a timer of the preamble, it is the last update that counts
+                (channelName: string) => currentStateSet()?.isChanged(channelName) ?? this._lastChangedChannelNames.has(channelName),
+                this.alarm_of,
+                this.severity_of,
+                (info: string) => currentRun().perform(() => this.getSeqProgram().prependLog(info)),
+            )();
+        };
     }
 
     replaceMacros = (code: string) => {
-        const result = code.replace(/(?<!\$)\{([^{}]*)\}/g, (match, key) => {
+        return code.replace(/(?<!\$)\{([^{}]*)\}/g, (_match, key) => {
             for (const macro of this.getMacros().getArr()) {
                 if (macro[0] === key) {
-                    const value = macro[1];
-                    return value;
+                    return macro[1];
                 }
             }
-            return "{" + key + "}"; // Example: convert to uppercase and wrap in []
+            return "{" + key + "}";
         });
-
-        return result;
     }
-
-
-
-    // todo: build the program based on seq source code
-
-    /**
-     * Build the seq program based on the .st file 
-     * 
-     * (1) add all state sets to this._seqProgram in a top-down fashion
-     * 
-     * (2) add channels to BaseWidget._channelNamesLevel0, process channel names, and connect all channels
-     * 
-     * (3) generate the network graph
-     */
 
     startSeqProgram = async () => {
-        Log.info("Start Seq program")
-        await this.getSeqProgram().start();
+        const building = this._building;
+        await building;
+        // the program can have been removed or replaced in the meantime
+        if (building === this._building && !g_widgets1.isEditing()) {
+            Log.info("Start Seq program");
+            await this.getSeqProgram().start();
+        }
     }
 
+    /**
+     * The program stops at once, also in the middle of an action.
+     */
     stopSeqProgram = () => {
-        Log.info("Stop Seq program")
-        // reject all delay Q
-        for (const item of this.delayQueue) {
-            item["reject"]("Program stopped");
+        if (this.getSeqProgram().getStatus() === "running") {
+            Log.info("Stop Seq program");
         }
         this.getSeqProgram().pause();
     }
 
-
-
-
     /**
-     * (1) remove all nodes
-     * 
-     * (2) reset view port
-     * 
-     * (3) clear the seq program data
-     * 
+     * (1) stop the program and remove its state sets and channel names
+     *
+     * (2) remove all nodes and edges
+     *
+     * (3) reset view port
+     *
      * (4) destroy all channels in this widget
-     * 
-     * (5) clear channel names, leaving the first channel, because other field channels were 
-     *     added to channel names list
-     * 
-     * (6) process channel names
-     * 
-     * (7) set the program status to "stopped"
-     * 
-     * (8) force update the widget
+     *
+     * (5) remove the channel names of the program from this widget, the next build adds them again
      */
     clearSeqProgram = () => {
         // (1)
-        const allNodes = this.networkData["nodes"];
-        const allEdges = this.networkData["edges"];
-        allNodes.clear();
-        allEdges.clear();
+        this.getSeqProgram().clear();
+        this._prevSamples.clear();
+        this._lastChangedChannelNames.clear();
+        this._callingStateSet = undefined;
+
         // (2)
+        this.networkData.clear();
+
+        // (3)
         this.network?.moveTo({
             position: { x: 0, y: 0 }, // Default center position
             scale: 1,                 // Default zoom level
             animation: false
         });
 
-        // (3)
-        this.getSeqProgram().clear();
-
         // (4)
         g_widgets1.getChannelsManager().destroyWidgetChannels(this.getWidgetKey());
 
         // (5)
-        this.getChannelNamesLevel0().length = 0;
-
-        // (6)
+        this.removeProgramChannelNames();
         this.processChannelNames();
-
-        // (7)
-        this.getSeqProgram().setStatus("stopped");
-
-        // (8)
-        this.forceUpdate();
-
     }
-    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
-    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
-    _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
 
-    // defined in super class
-    // getElement()
-    // getSidebarElement()
-    // _ElementResizerRaw
-    // _ElementResizer
-
-    // -------------------- helper functions ----------------
-
-    // defined in super class
-    // showSidebar()
-    // showResizers()
-    // _useMemoedElement()
-    // hasChannel()
-    // isInGroup()
-    // isSelected()
-    // _getElementAreaRawOutlineStyle()
-
-    // only for TextUpdate and TextEntry
-    // they are suitable to display array data in various formats,
-    // other types of widgets, such as Meter, Spinner, Tanks, ProgressBar, Thermometer, ScaledSlider are not for array data
-    _getChannelValue = (raw: boolean = false) => {
-        const channelValue = this.getChannelValueForMonitorWidget(raw);
-
-        if (typeof channelValue === "number" || typeof channelValue === "string") {
-            return this.formatScalarValue(channelValue);
-        } else if (Array.isArray(channelValue)) {
-            const result: any[] = [];
-            for (let element of channelValue) {
-                result.push(this.formatScalarValue(element));
-            }
-            if (this.getAllText()["format"] === "string") {
-                return result.join("");
-            } else {
-                return result;
-            }
-        } else {
-            return channelValue;
-        }
-    };
-
-    _getChannelSeverity = () => {
-        return this._getFirstChannelSeverity();
-    };
-
-    _getChannelUnit = () => {
-        const unit = this._getFirstChannelUnit();
-        if (unit === undefined) {
-            return "";
-        } else {
-            return unit;
-        }
-    };
-
-    getSeqFileContent = () => {
-        return this.getText()["seqFileContent"];
+    /** The widget keeps the channel that is set in the sidebar, it decides about the alarm border. */
+    private removeProgramChannelNames = () => {
+        const channelNames = this.getChannelNamesLevel0();
+        channelNames.splice(channelNames.length - this._numProgramChannelNames);
+        this._numProgramChannelNames = 0;
     }
+
+    mapDbrDataWitNewData = (channelNames: string[]) => {
+        const updates: type_seqUpdate[] = [];
+        for (const [channelName, prev] of this._prevSamples) {
+            if (channelNames.includes(this.keyOf(channelName))) {
+                const sample = { value: this.value_of(channelName), severity: this.severity_of(channelName), alarm: this.alarm_of(channelName) };
+                updates.push({
+                    channelName,
+                    hasNewValue: !isSameValue(prev.value, sample.value),
+                    hasNewAlarm: prev.severity !== sample.severity || prev.alarm !== sample.alarm,
+                });
+                this._prevSamples.set(channelName, sample);
+            }
+        }
+        this._lastChangedChannelNames = new Set(updates.filter(({ hasNewValue }) => hasNewValue).map(({ channelName }) => channelName));
+        void this.getSeqProgram().checkCurrentStates(updates);
+    }
+
+    // ------------------------ invoked by the program ------------------------
+
+    /** Invoked by the program when its log has changed. */
+    updateLogElement = () => {
+        this._logPanel.update();
+    }
+
+    /** Invoked by the program whenever a state set goes to another state. */
+    showCurrentStates = () => {
+        this.networkData.showCurrentStates(this.getSeqProgram().getStateSets());
+    }
+
+    /** Invoked by the program when it starts or stops. */
+    showProgramStatus = () => {
+        this.updateControlElement();
+    }
+
+    showErrorMessage = (messages: string[]) => {
+        g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().handleDialogShowMessageBox({
+            info: {
+                messageType: "error",
+                humanReadableMessages: messages,
+                rawMessages: [],
+            }
+        });
+    }
+
+    /** Whether the PV has this value. An enum PV can be written with its text or its number. */
+    hasValue = (channelName: string, value: type_IaValue) => {
+        const channel = g_widgets1.getChannelsManager().findChannel(this.expandName(channelName));
+        return isSameValue(this.value_of(channelName), value) || isSameValue(channel?.getValue(), value);
+    }
+
+    // -------------------- functions for the user's code --------------------
+
+    /**
+     * The macros of this widget, as for the connection of the PV. The channels manager only knows those of the window,
+     * which differ in an EmbeddedDisplay, and the program would write to another PV than the one it is connected to.
+     */
+    private expandName = (channelName: string) => {
+        // the name comes from the user's code, it can be missing
+        return channelName?.includes("$") ? BaseWidget.expandChannelName(channelName, this.getAllMacros()) : channelName;
+    };
+
+    /** Two names with the same key are the same channel. */
+    private keyOf = (channelName: string) => g_widgets1.getChannelsManager().keyFor(this.expandName(channelName)) ?? "";
+
+    value_of = (channelName: string) => g_widgets1.getChannelsManager().getWidgetValue(this.expandName(channelName));
+
+    severity_of = (channelName: string) => g_widgets1.getChannelsManager().getWidgetSeverity(this.expandName(channelName));
+
+    alarm_of = (channelName: string) => g_widgets1.getChannelsManager().getStatus(this.expandName(channelName)) ?? ChannelAlarmStatus.UDF;
+
+    /** The state set whose code writes the PV learns that the program can get an update with the new value. */
+    private caput = (channelName: string, value: type_IaValue, stateSet: SeqStateSet | undefined) => {
+        const name = this.expandName(channelName);
+        if (stateSet !== undefined && g_widgets1.getChannelsManager().findChannel(name)?.isConnected()) {
+            const key = this.keyOf(channelName);
+            // the name in connect() can be another one, for example with a macro
+            const connectedNames = [...this._prevSamples.keys()].filter(connectedName => this.keyOf(connectedName) === key);
+            connectedNames.forEach(connectedName => stateSet.expectNewValue(connectedName, value));
+        }
+        return g_widgets1.getChannelsManager().put(name, value);
+    }
+
+    /** Can be called more than once. */
+    connect = (...channelNames: string[]) => {
+        const connected = this.getSeqProgram().getChannelNames();
+        for (const name of channelNames) {
+            if (!connected.includes(name)) {
+                connected.push(name);
+                this._prevSamples.set(name, {});
+            }
+        }
+    }
+
+    // ------------------------- getters and setters -------------------------
 
     getSeqProgram = () => {
         return this._seqProgram;
     }
-    setMacros = (newMacros: Macros) => {
-        this._macros = newMacros;
-    };
 
-    getMacros = () => {
-        return this._macros;
-    };
-
-
-    getEmulateMode = () => {
-        return this._emulateMode;
+    getEmulateMode = (): boolean => {
+        return this.getText()["emulateMode"] ?? false;
     }
 
+    /** The mode is saved with the display, so the change is an undo step. */
     setEmulateMode = (newMode: boolean) => {
-        this._emulateMode = newMode;
+        this.getText()["emulateMode"] = newMode;
+        g_widgets1.getRoot().getDisplayWindowClient().getActionHistory().registerAction();
     }
 
-
-    // ----------------------- styles -----------------------
-
-    // defined in super class
-    // _resizerStyle
-    // _resizerStyles
-    // StyledToolTipText
-    // StyledToolTip
-
-    // -------------------------- tdl -------------------------------
+    // --------------------------------- tdl ---------------------------------
 
     static generateDefaultTdl = (): type_SeqGraph_tdl => {
         const widgetKey = GlobalMethods.generateWidgetKey(defaultSeqGraphTdl.type);
@@ -1572,70 +753,60 @@ ss volt_check {
 
     generateDefaultTdl: () => any = SeqGraph.generateDefaultTdl;
 
-    // static method for generating a widget tdl with external PV name
-    static generateWidgetTdl = (utilityOptions: Record<string, any>): type_SeqGraph_tdl => {
-        const result = this.generateDefaultTdl();
-        return result;
+    // static method for generating TDL for utility window, which has no options
+    static generateWidgetTdl = (_utilityOptions: Record<string, any>): type_SeqGraph_tdl => {
+        return this.generateDefaultTdl();
     };
 
-    // defined in super class
     getTdlCopy(newKey: boolean = true) {
         const result = super.getTdlCopy(newKey);
         // channels names should be extracted from seq program
         result.channelNames = [];
         result.macros = structuredClone(this.getMacros().getArr());
-        // result.recordTypes = {};
-        // result.menus = {};
         return result;
     }
-    // --------------------- getters -------------------------
 
-    // defined in super class
-    // getType()
-    // getWidgetKey()
-    // getStyle()
-    // getText()
-    // getSidebar()
-    // getGroupName()
-    // getGroupNames()
-    // getUpdateFromWidget()
-    // getResizerStyle()
-    // getResizerStyles()
-    // getRules()
+    // --------------------- undo steps of the program code ---------------------
 
-    // ---------------------- setters -------------------------
+    /**
+     * Make an undo step of the changes in the program code. Each step copies the whole display, so this is not
+     * done for each key, but when the text area loses the focus and before the display is saved or closed.
+     */
+    registerSeqContent = () => {
+        const seqContent = this.getText()["seqContent"];
+        if (seqContent !== this._registeredSeqContent) {
+            this._registeredSeqContent = seqContent;
+            g_widgets1.getRoot().getDisplayWindowClient().getActionHistory().registerAction();
+        }
+    }
 
-    // ---------------------- channels ------------------------
+    /** For all programs of this display, a shortcut or the title bar does not take the focus from the text area. */
+    static registerAllSeqContents = () => {
+        for (const widget of g_widgets1.getWidgets2().values()) {
+            if (widget instanceof SeqGraph) {
+                widget.registerSeqContent();
+            }
+        }
+    }
 
-    // defined in super class
-    // getChannelNames()
-    // expandChannelNames()
-    // getExpandedChannelNames()
-    // setExpandedChannelNames()
-    // expandChannelNameMacro()
+    // ------------------------------- sidebar -------------------------------
 
-    // ------------------------ z direction --------------------------
-
-    // defined in super class
-    // moveInZ()
-    // -------------------------- sidebar ---------------------------
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new SeqGraphSidebar(this);
         }
     }
 
-    // jobsAsEditingModeBegins(): void {
-    //     super.jobsAsEditingModeBegins();
-    //     this.clearGraph();
-    // }
+    // ------------------------------ life cycle ------------------------------
+
+    jobsAsEditingModeBegins(): void {
+        this.stopSeqProgram();
+        this.removeProgramChannelNames();
+        super.jobsAsEditingModeBegins();
+    }
 
     jobsAsOperatingModeBegins() {
-        try {
-            this.buildSeqProgram();
-        } catch (e) {
-            Log.error(e);
-        }
-        super.jobsAsEditingModeBegins();
+        super.jobsAsOperatingModeBegins();
+        void this.buildSeqProgram();
     }
 }

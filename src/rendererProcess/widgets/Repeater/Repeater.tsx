@@ -5,17 +5,23 @@ import { RepeaterSidebar } from "./RepeaterSidebar";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { Canvas } from "../../helperWidgets/Canvas/Canvas";
-import { type_base_widget_tdl, defaultRepeaterTdl, type_macro_tdl, type_macros_tdl, type_Repeater_tdl } from "../../../common/types/type_widget_tdl";
+import { type_base_widget_tdl, defaultRepeaterTdl, type_macros_tdl, type_Repeater_tdl } from "../../../common/types/type_widget_tdl";
 import { v4 as uuidv4 } from "uuid";
 import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { Macros } from "../../../common/Macros";
+import { Log } from "../../../common/Log";
+import { Group } from "../Group/Group";
+import { coversWidget } from "../coversWidget";
+import { renewWidgetKeys } from "../renewWidgetKeys";
+import { setWidgetsHidden } from "../setWidgetsHidden";
+import type { type_widget } from "../WidgetCreator";
 
 export class Repeater extends BaseWidget {
 
     private _templateWidgetKeys: string[] = [];
     private _templateWidgets: BaseWidget[] = [];
     private _dynamicWidgetKeys: string[] = [];
+    private _isSettingMembersHidden = false;
 
     private _widgetsMacros: Macros[] = [];
     private readonly _groupName: string = `repeater_group_${uuidv4()}`;
@@ -30,12 +36,13 @@ export class Repeater extends BaseWidget {
         for (const macros of widgetTdl["widgetsMacros"]) {
             this._widgetsMacros.push(new Macros(macros));
         }
+        // in operating mode the display does not know the template widgets
+        this.addCleanup(() => this.getTemplateWidgets().forEach(widget => widget.dispose()));
     }
 
     // ------------------------------ elements ---------------------------------
 
     _ElementRaw = () => {
-
         // guard the widget from double rendering
         this.widgetBeingRendered = true;
         React.useEffect(() => {
@@ -45,9 +52,11 @@ export class Repeater extends BaseWidget {
 
         this.updateAllStyleAndText();
 
-        // do it once, bring this box to bottom
+        // a mount also happens on every selection, so an order that works is left alone
         React.useEffect(() => {
-            g_widgets1.getWidgetEditor().moveWidgetsInZ([this.getWidgetKey()], "back", false);
+            if (this.isBeingDrawn() || this.isInFrontOfTemplates()) {
+                g_widgets1.getWidgetEditor().moveWidgetsInZ([this.getWidgetKey()], "back", false);
+            }
         }, []);
 
         return (
@@ -62,18 +71,13 @@ export class Repeater extends BaseWidget {
 
     _ElementBodyRaw = (): React.JSX.Element => {
         return (
-            <div
-                style={
-                    this.getElementBodyRawStyle()
-                }
-            >
+            <div style={this.getElementBodyRawStyle()}>
                 <this._ElementArea></this._ElementArea>
                 {this.showResizers() ? <this._ElementResizer /> : null}
             </div>
         );
     };
 
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
     _ElementArea = ({ }: any): React.JSX.Element => {
         React.useEffect(() => {
             this._updateCoverage();
@@ -119,86 +123,215 @@ export class Repeater extends BaseWidget {
 
     // --------------------- GUI related --------------------------
 
-    _handleMouseUpOnResizer(event: globalThis.MouseEvent, index: "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H") {
-        super._handleMouseUpOnResizer(event, index);
+    _handleMouseUpOnResizer(event: globalThis.MouseEvent) {
+        super._handleMouseUpOnResizer(event);
         this._updateCoverage();
     }
 
     /**
      * update the coverage of this Repeater widget. 2 data are updated:
-     * 
+     *
      * (1) Repeater._templateWidgetKeys. It is for expanding the template widgets.
-     * 
-     * (2) BaseWidget._groupNames, where the BaseWidget is a template widget. 
+     *
+     * (2) BaseWidget._groupNames, where the BaseWidget is a template widget.
      *     It is for selecting the template widgets using mouse.
-     * 
+     *
      */
     private _updateCoverage = () => {
         if (!g_widgets1.isEditing()) {
             return;
         }
 
-        // for (1)
-        this.getTemplateWidgetKeys().length = 0;
+        // (1)
+        this.refreshTemplateWidgetKeys();
 
-        // Repeater's boundary
-        const style = this.getAllStyle();
-        let regionLeft = style.left;
-        let regionTop = style.top;
-        let regionRight = regionLeft + style.width;
-        let regionDown = regionTop + style.height;
+        // (2)
+        const widgets = [...g_widgets1.getWidgets2().values()];
+        const coveredWidgets = new Set(this.getCoveredWidgets(widgets));
+        const otherGroupNames = new Set(widgets.map(widget =>
+            widget instanceof Repeater && widget !== this ? widget.getGroupName() : undefined));
+        // The last name is the outermost group: groups that contain this Repeater, for example one that the user made
+        // with other widgets, stay around its own group. All other groups of the templates are inside of it.
+        const outerGroupNames = new Set(this.getGroupNames().filter(name => name !== this.getGroupName()));
 
-        for (let [, widget] of g_widgets1.getWidgets2()) {
+        for (const widget of widgets) {
 
             if (!(widget instanceof BaseWidget)) {
                 continue;
             }
 
-            // widget's boundary
-            let widgetLeft = widget.getStyle().left;
-            let widgetTop = widget.getStyle().top;
-            let widgetRight = widgetLeft + widget.getStyle().width;
-            let widgetDown = widgetTop + widget.getStyle().height;
-
-            // boundary is included
-            const isInside = regionLeft <= widgetLeft && regionTop <= widgetTop && regionDown >= widgetDown && regionRight >= widgetRight;
-
-            // remove this Repeater's group from widget's group 
-            for (let ii = widget.getGroupNames().length - 1; ii >= 0; ii--) {
-                if (widget.getGroupNames()[ii].startsWith("repeater_group_")) {
-                    widget.getGroupNames().splice(ii, 1);
+            // remove this Repeater's group from widget's group. The names are new in every session, so names
+            // from the file belong to no Repeater anymore and are removed, too
+            const groupNames = widget.getGroupNames();
+            for (let ii = groupNames.length - 1; ii >= 0; ii--) {
+                if (groupNames[ii].startsWith("repeater_group_") && !otherGroupNames.has(groupNames[ii])) {
+                    groupNames.splice(ii, 1);
                 }
             }
 
-            if (isInside) {
-                const widgetWidgetKey = widget.getWidgetKey();
-                if (widget.getWidgetKey() !== this.getWidgetKey()) {
-                    // for (1)
-                    this.getTemplateWidgetKeys().push(widgetWidgetKey);
-                }
-                // for (2)
-                widget.getGroupNames().push(this.getGroupName());
+            if (coveredWidgets.has(widget)) {
+                const outerIndex = groupNames.findIndex(name => outerGroupNames.has(name));
+                groupNames.splice(outerIndex === -1 ? groupNames.length : outerIndex, 0, this.getGroupName());
             }
         }
     };
 
+    /**
+     * Find the template widgets again. The user can have created, moved or removed some of them.
+     *
+     * It is needed before the display starts to operate and before it is saved. It goes over all widgets, so it is
+     * not done while a widget is being moved.
+     */
+    refreshTemplateWidgetKeys = () => {
+        const coveredWidgets = this.getCoveredWidgets([...g_widgets1.getWidgets2().values()]);
+        this._templateWidgetKeys = coveredWidgets.filter(widget => widget !== this).map(widget => widget.getWidgetKey());
+    }
+
+    /**
+     * The template widgets as they are now, and the Repeater itself. All of them lie completely inside this Repeater.
+     *
+     * As in a Group, a widget that belongs to it stays, and a new one must be visible: the tabs of a Group can have
+     * Repeaters at the same place, and none of them takes the widgets of another tab.
+     */
+    private getCoveredWidgets = (widgets: type_widget[]): BaseWidget[] => {
+        const insideWidgets = widgets.filter((widget): widget is BaseWidget => widget instanceof BaseWidget && coversWidget(this, widget));
+
+        const coveredKeys = new Set([this.getWidgetKey()]);
+        const templateWidgetKeys = new Set(this.getTemplateWidgetKeys());
+        const neighborKeys = this.getTemplateKeysOfNeighbors(widgets);
+        const otherTabKeys = this.getKeysOnOtherTabs();
+        for (const widget of insideWidgets) {
+            const widgetKey = widget.getWidgetKey();
+            if (templateWidgetKeys.has(widgetKey) || (!neighborKeys.has(widgetKey) && this.isNewTemplate(widget))) {
+                coveredKeys.add(widgetKey);
+                if (widget instanceof Group) {
+                    // also those on its closed tabs
+                    widget.getMemberKeys().forEach(widgetKey => coveredKeys.add(widgetKey));
+                }
+            }
+        }
+        otherTabKeys.forEach(widgetKey => coveredKeys.delete(widgetKey));
+        return insideWidgets.filter(widget => coveredKeys.has(widget.getWidgetKey()));
+    };
+
+    /** A widget inside this Repeater becomes a template if it is visible and if it is not the Group around this Repeater. */
+    private isNewTemplate = (widget: BaseWidget): boolean => {
+        return !this.isHidden() && !widget.isHidden()
+            && !(widget instanceof Group && widget.getMemberKeys().has(this.getWidgetKey()));
+    }
+
+    /**
+     * The template widgets of the Repeaters that lie only partly over this one, such as the original of a copy that was
+     * just pasted beside it. They stay there.
+     */
+    private getTemplateKeysOfNeighbors = (widgets: type_widget[]): Set<string> => {
+        const templateKeys = new Set<string>();
+        for (const repeater of widgets) {
+            if (!(repeater instanceof Repeater) || coversWidget(repeater, this) || coversWidget(this, repeater)) {
+                continue;
+            }
+            for (const widgetKey of repeater.getTemplateWidgetKeys()) {
+                const widget = g_widgets1.getBaseWidget(widgetKey);
+                if (widget !== undefined && coversWidget(repeater, widget)) {
+                    templateKeys.add(widgetKey);
+                }
+            }
+        }
+        return templateKeys;
+    };
+
+    /**
+     * The widgets on the other tabs of a Group around this Repeater. They are never on the screen together with it, but
+     * older files can have them as templates. If the Repeaters of several tabs contain each other, their rows never end.
+     */
+    private getKeysOnOtherTabs = (): Set<string> => {
+        const otherTabKeys = new Set<string>();
+        const ownTabKeys = new Set<string>();
+        for (const group of g_widgets1.getWidgets2().values()) {
+            if (!(group instanceof Group) || !group.getMemberKeys().has(this.getWidgetKey())) {
+                continue;
+            }
+            for (const item of group.getItems()) {
+                const memberKeys = group.getMemberKeys([item]);
+                const keys = memberKeys.has(this.getWidgetKey()) ? ownTabKeys : otherTabKeys;
+                memberKeys.forEach(widgetKey => keys.add(widgetKey));
+            }
+        }
+        ownTabKeys.forEach(widgetKey => otherTabKeys.delete(widgetKey));
+        return otherTabKeys;
+    }
+
+    /** The user is just creating this Repeater with the mouse. */
+    private isBeingDrawn = (): boolean => {
+        return g_widgets1.getRendererWindowStatus() === rendererWindowState.creatingWidget && this.isSelected();
+    }
+
+    /**
+     * In front of its template widgets a Repeater takes their mouse clicks.
+     *
+     * In an EmbeddedDisplay nobody edits them, and the order belongs to the EmbeddedDisplay.
+     */
+    private isInFrontOfTemplates = (): boolean => {
+        if (this.getEmbeddedDisplayWidgetKey() !== "") {
+            return false;
+        }
+        const templateWidgetKeys = new Set(this.getTemplateWidgetKeys());
+        for (const widgetKey of g_widgets1.getBaseWidgets().keys()) {
+            if (widgetKey === this.getWidgetKey()) {
+                return false;
+            }
+            if (templateWidgetKeys.has(widgetKey)) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     // -------------------- widget lifecycle management ----------------
+
+    jobsAsEditingModeBegins(): void {
+        this.restoreTemplateWidgets();
+        this.showHiddenTemplateWidgets();
+        super.jobsAsEditingModeBegins();
+        this.removeDynamicWidgets(true);
+    }
+
+    jobsAsOperatingModeBegins(): void {
+        this.createDynamicWidgets();
+        super.jobsAsOperatingModeBegins();
+    }
 
     /**
      * (1) relocate the template widgets, move them to a temporary array Repeater._templateWidgets
      * 
      * (2) create dynamic widgets based on template widgets and macros
+     *
+     * (3) run their jobsAsOperatingModeBegins(). A Group or Repeater needs its members for that.
      */
     createDynamicWidgets = () => {
 
-        this.getTemplateWidgets().length = 0; // clear temporary storage first
+        // the rows exist already, and the template widgets are only held here
+        if (this.getTemplateWidgets().length > 0) {
+            return;
+        }
 
+        const otherTabKeys = this.getKeysOnOtherTabs();
+        this._templateWidgetKeys = this.getTemplateWidgetKeys().filter(widgetKey => !otherTabKeys.has(widgetKey));
+        this.showHiddenTemplateWidgets();
+
+        // (1)
+        // a Repeater inside this one may have made its rows already, its own templates are needed for the copies
+        for (const templateWidgetKey of this.getTemplateWidgetKeys()) {
+            const templateWidget = g_widgets1.getWidget(templateWidgetKey);
+            if (templateWidget instanceof Repeater) {
+                templateWidget.restoreTemplateWidgets();
+                templateWidget.removeDynamicWidgets(false);
+            }
+        }
         const templateWidgetTdls: Record<string, any>[] = [];
         for (const templateWidgetKey of this.getTemplateWidgetKeys()) {
             const templateWidget = g_widgets1.getWidget(templateWidgetKey);
             if (templateWidget instanceof BaseWidget) {
-                // (1)
                 this.getTemplateWidgets().push(templateWidget);
                 g_widgets1.getBaseWidgets().set(templateWidgetKey, undefined);
                 // get tdl copy for these template widgets
@@ -208,116 +341,94 @@ export class Repeater extends BaseWidget {
 
         const margin = this.getText()["gap"];
 
-        // find the range of all tempalte widgets
+        // find the range of all template widgets
         let overallTop = 100000000;
         let overallBottom = -1;
-        let overallLeft = 10000000;
-        for (const widgetTdlOriginal of templateWidgetTdls) {
-            overallTop = Math.min(widgetTdlOriginal["style"]["top"], overallTop);
-            overallBottom = Math.max(widgetTdlOriginal["style"]["top"] + widgetTdlOriginal["style"]["height"], overallBottom);
-            overallLeft = Math.min(widgetTdlOriginal["style"]["left"], overallLeft);
+        for (const { style } of templateWidgetTdls) {
+            overallTop = Math.min(style["top"], overallTop);
+            overallBottom = Math.max(style["top"] + style["height"], overallBottom);
         }
         const overallHeight = overallBottom - overallTop;
         const dH = overallHeight + margin;
 
-        // create dynamic widgets Tdl
-        for (let ii = 0; ii < this.getWidgetsMacros().length; ii++) {
-
-            const macros = this.getWidgetsMacros()[ii];
-            if (macros.isEmpty()) {
+        // (2)
+        for (const [ii, rowMacros] of this.getWidgetsMacros().entries()) {
+            if (rowMacros.isEmpty()) {
                 continue;
             }
+            const macros = Macros.fromMacros(rowMacros, this.getAllMacros());
 
-            for (const templateWidgetTdl of templateWidgetTdls) {
-
-                const widgetTdl = structuredClone(templateWidgetTdl);
-                // create a new widget JSON
-                const newWidgetKey = GlobalMethods.generateWidgetKey(widgetTdl.type);
-                widgetTdl.key = newWidgetKey;
-                widgetTdl.widgetKey = newWidgetKey;
-                widgetTdl.style.top = this.getStyle()["top"] + dH * ii + margin;
-                // widgetTdl.style.left = widgetTdl.style.left - this.getStyle()["left"] + overallLeft;
+            const widgetTdls = structuredClone(templateWidgetTdls);
+            renewWidgetKeys(widgetTdls);
+            for (const widgetTdl of widgetTdls) {
+                widgetTdl["style"]["top"] = this.getStyle()["top"] + dH * ii + margin;
                 widgetTdl["groupNames"] = [];
-                // tdl[newWidgetKey] = widgetTdl;
+                this.expandWidgetTdl(widgetTdl, rowMacros, macros);
 
-                // replace macros
-                const canvas = g_widgets1.getWidget2("Canvas");
-                if (!(canvas instanceof Canvas)) {
-                    const errMsg = "No Canvas widget";
-                    throw new Error(errMsg);
-                }
+                const widget = g_widgets1.createBaseWidget(widgetTdl as type_base_widget_tdl, false);
+                // a PvTable or SeqGraph has macros of its own
+                widget.setMacros(Macros.fromMacros(macros, widget.getMacros()));
+                widget.setEmbeddedDisplayWidgetKey(this.getEmbeddedDisplayWidgetKey());
+                // not the key in the TDL, an ErrorBox may have its own
+                this.appendDynamicWidgetKey(widget.getWidgetKey());
+            }
+        }
 
-                const widgetMacro = this.getWidgetMacro(ii);
-                if (widgetMacro !== undefined) {
+        // (3)
+        for (const dynamicWidgetKey of this.getDynamicWidgetKeys()) {
+            // The mode controller took its widget snapshot before these rows existed.
+            const widget = g_widgets1.getBaseWidget(dynamicWidgetKey);
+            try {
+                widget?.jobsAsOperatingModeBegins();
+            } catch (e) {
+                Log.error(e);
+            }
+        }
+    }
 
-                    // const macros = GlobalMethods.refineMacros([...widgetMacro, ...this.getAllMacros()]);
-                    const macros = Macros.fromMacros(widgetMacro, this.getAllMacros());
+    /**
+     * Replace the macros in the properties that a widget does not expand itself.
+     *
+     * The channel names in rules are expanded in BaseWidget.processChannelNames().
+     */
+    private expandWidgetTdl = (widgetTdl: Record<string, any>, rowMacros: Macros, macros: Macros) => {
+        // a property may be missing or a number, for example the value of a rule
+        const expandValue = (value: unknown) => typeof value === "string" ? BaseWidget.expandChannelName(value, macros) : value;
+        const expand = (object: Record<string, any>, name: string) => {
+            object[name] = expandValue(object[name]);
+        };
 
-                    if (macros !== undefined) {
+        if (widgetTdl["type"] === "Label" || widgetTdl["type"] === "ActionButton") {
+            expand(widgetTdl["text"], "text");
+        }
 
-                        // replace macros in Label text 
-                        if (widgetTdl["widgetKey"].startsWith("Label_")) {
-                            widgetTdl["text"]["text"] = BaseWidget.expandChannelName(widgetTdl["text"]["text"], macros);
-                        }
+        for (const rule of widgetTdl["rules"] ?? []) {
+            expand(rule, "boolExpression");
+            expand(rule, "propertyValue");
+        }
 
-                        // replace macros in rules
-                        // the channel names in rules are expanded in BaseWidget.processChannelNames()
-                        // {
-                        //     "id": "6831fbe7-0589-481d-ae00-60edbbae5162",
-                        //     "boolExpression": "true",
-                        //     "propertyName": "X",
-                        //     "propertyValue": 923
-                        // }
-                        for (const rule of widgetTdl["rules"]) {
-                            rule["boolExpression"] = BaseWidget.expandChannelName(rule["boolExpression"], macros);
-                            rule["propertyValue"] = BaseWidget.expandChannelName(rule["propertyValue"], macros);
-                        }
-
-                        // replace macros in Action Button
-                        if (widgetTdl["widgetKey"].startsWith("ActionButton_")) {
-
-                            widgetTdl["text"]["text"] = BaseWidget.expandChannelName(widgetTdl["text"]["text"], macros);
-
-                            for (const action of widgetTdl["actions"]) {
-                                action["label"] = BaseWidget.expandChannelName(action["label"], macros);
-
-                                if (action["type"] === "OpenDisplay") {
-                                    action["fileName"] = BaseWidget.expandChannelName(action["fileName"], macros);
-                                    const widgetMacro = this.getWidgetMacro(ii);
-                                    action["externalMacros"] = Macros.fromMacros(widgetMacro, new Macros(action["externalMacros"])).getArr();
-                                } else if (action["type"] === "WritePV") {
-                                    action["channelName"] = BaseWidget.expandChannelName(action["channelName"], macros);
-                                    action["channelValue"] = BaseWidget.expandChannelName(action["channelValue"], macros);
-                                } else if (action["type"] === "ExecuteScript") {
-                                    action["fileName"] = BaseWidget.expandChannelName(action["fileName"], macros);
-                                } else if (action["type"] === "ExecuteCommand") {
-                                    action["command"] = BaseWidget.expandChannelName(action["command"], macros);
-                                } else if (action["type"] === "OpenWebPage") {
-                                    action["url"] = BaseWidget.expandChannelName(action["url"], macros);
-                                }
-                            }
-                        }
-
-                        for (let ii = 0; ii < widgetTdl["channelNames"].length; ii++) {
-                            const channelName = widgetTdl["channelNames"][ii];
-                            const expandedChannelName = BaseWidget.expandChannelName(channelName, macros);
-                            widgetTdl["channelNames"][ii] = expandedChannelName;
-                        }
-                    }
-
-                    // (2)
-                    const widget = g_widgets1.createBaseWidget(widgetTdl as type_base_widget_tdl, false);
-                    if (widget instanceof BaseWidget) {
-                        widget.setMacros(macros);
-                        this.appendDynamicWidgetKey(newWidgetKey);
-                        // The mode controller took its widget snapshot before these rows existed.
-                        widget.jobsAsOperatingModeBegins();
-                        widget.setMode(rendererWindowState.operating, rendererWindowState.editing);
-                    }
+        if (widgetTdl["type"] === "ActionButton") {
+            for (const action of widgetTdl["actions"] ?? []) {
+                expand(action, "label");
+                if (action["type"] === "OpenDisplay") {
+                    // the macros of the action come first, as for a button outside of a Repeater
+                    const actionMacros = new Macros(action["externalMacros"] ?? []).expandValues(macros);
+                    action["fileName"] = BaseWidget.expandChannelName(action["fileName"] ?? "", Macros.fromMacros(actionMacros, macros));
+                    action["externalMacros"] = Macros.fromMacros(actionMacros, rowMacros).getArr();
+                } else if (action["type"] === "WritePV") {
+                    expand(action, "channelName");
+                    expand(action, "channelValue");
+                } else if (action["type"] === "ExecuteScript") {
+                    expand(action, "fileName");
+                } else if (action["type"] === "ExecuteCommand") {
+                    expand(action, "command");
+                } else if (action["type"] === "OpenWebPage") {
+                    expand(action, "url");
                 }
             }
         }
 
+        widgetTdl["channelNames"] = (widgetTdl["channelNames"] ?? []).map(expandValue);
     }
 
     /**
@@ -325,59 +436,45 @@ export class Repeater extends BaseWidget {
      * removeDynamicWidgets(), but they cannot be invoked together. 
      */
     restoreTemplateWidgets = () => {
-        for (const templateWidget of this.getTemplateWidgets()) {
+        const templateWidgets = this.getTemplateWidgets().splice(0);
+        for (const templateWidget of templateWidgets) {
             g_widgets1.getBaseWidgets().set(templateWidget.getWidgetKey(), templateWidget);
-            // run jobsAsEditingModeBegins() for the template widget
-            // the g_widgets1.getRoot().getWindowModeController().setMode() cannot capture the newly added widget
-            const newMode = rendererWindowState.editing;
-            const oldMode = rendererWindowState.operating;
+        }
+        // run jobsAsEditingModeBegins() for the template widgets, a Group among them needs its members for that
+        // the g_widgets1.getRoot().getWindowModeController().setMode() cannot capture the newly added widget
+        for (const templateWidget of templateWidgets) {
             templateWidget.jobsAsEditingModeBegins();
-            templateWidget.setMode(newMode, oldMode);
             g_widgets1.addToForceUpdateWidgets(templateWidget.getWidgetKey());
         }
-        // clear temporary storage for template widgets
-        this.getTemplateWidgets().length = 0;
-
-
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-        g_flushWidgets();
     }
 
-    removeDynamicWidgets = () => {
-        // remove dynamic widgets
+    removeDynamicWidgets = (flush: boolean) => {
         for (const dynamicWidgetKey of this.getDynamicWidgetKeys()) {
             g_widgets1.removeBaseWidget(dynamicWidgetKey, false);
         }
         this.clearDynamicWidgetKeys();
 
         g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-        g_flushWidgets();
+        if (flush) {
+            g_flushWidgets();
+        }
     }
 
+    /**
+     * callback function when this Repeater widget is removed
+     *
+     * In operating mode the slots of its template widgets are empty. Nobody can fill them again.
+     */
+    removeThisWidget = () => {
+        this.removeDynamicWidgets(false);
+        for (const templateWidget of this.getTemplateWidgets()) {
+            g_widgets1.getBaseWidgets().delete(templateWidget.getWidgetKey());
+        }
+    }
 
     hide(flush: boolean) {
         super.hide(false);
-        // hide all children widgets
-        for (const widgetKey of this.getDynamicWidgetKeys()) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey);
-                if (widget instanceof BaseWidget) {
-                    widget.hide(false);
-                }
-            } catch (e) {
-
-            }
-        }
-        for (const widgetKey of this.getTemplateWidgetKeys()) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey);
-                if (widget instanceof BaseWidget) {
-                    widget.hide(false);
-                }
-            } catch (e) {
-
-            }
-        }
+        this.setMembersHidden(true);
         if (flush === true) {
             g_flushWidgets();
         }
@@ -385,32 +482,51 @@ export class Repeater extends BaseWidget {
 
     unhide(flush: boolean) {
         super.unhide(false);
-        // hide all children widgets
-        for (const widgetKey of this.getDynamicWidgetKeys()) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey);
-                if (widget instanceof BaseWidget) {
-                    widget.unhide(false);
-                }
-            } catch (e) {
-
-            }
-        }
-        for (const widgetKey of this.getTemplateWidgetKeys()) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey);
-                if (widget instanceof BaseWidget) {
-                    widget.unhide(false);
-                }
-            } catch (e) {
-
-            }
-        }
+        this.setMembersHidden(false);
         if (flush === true) {
             g_flushWidgets();
         }
     }
 
+    /**
+     * Older versions hid the template widgets in operating mode, and a file that was saved then has them hidden.
+     * Neither they nor the rows made from them would ever be visible.
+     */
+    private showHiddenTemplateWidgets = () => {
+        const templateWidgets = this.getTemplateWidgetKeys().flatMap(widgetKey => g_widgets1.getBaseWidget(widgetKey) ?? []);
+        if (!this.isHidden() && templateWidgets.length > 0 && templateWidgets.every(widget => widget.isHidden())) {
+            this.setMembersHidden(false);
+        }
+    }
+
+    /**
+     * Hide or show the rows and the template widgets.
+     *
+     * A Repeater or Group of the same size and place is a template of this Repeater and contains it, too.
+     */
+    private setMembersHidden = (hidden: boolean) => {
+        if (this._isSettingMembersHidden) {
+            return;
+        }
+        this._isSettingMembersHidden = true;
+        try {
+            const widgetKeys = [...this.getDynamicWidgetKeys(), ...this.getTemplateWidgetKeys()];
+            setWidgetsHidden(widgetKeys, hidden);
+            // in operating mode the display does not know the template widgets
+            for (const templateWidget of this.getTemplateWidgets()) {
+                if (hidden) {
+                    templateWidget.hide(false);
+                } else {
+                    templateWidget.unhide(false);
+                }
+            }
+            if (!hidden) {
+                Group.hideUnselectedItems(widgetKeys);
+            }
+        } finally {
+            this._isSettingMembersHidden = false;
+        }
+    }
 
     // -------------------------- tdl -------------------------------
 
@@ -424,7 +540,6 @@ export class Repeater extends BaseWidget {
 
     generateDefaultTdl: () => any = Repeater.generateDefaultTdl;
 
-    // defined in super class
     getTdlCopy(newKey: boolean) {
         const result = super.getTdlCopy(newKey);
         result["widgetKeys"] = structuredClone(this.getTemplateWidgetKeys());
@@ -436,53 +551,50 @@ export class Repeater extends BaseWidget {
         return result;
     }
 
-    // --------------------- getters -------------------------
+    // --------------------- getters and setters -------------------------
 
     getWidgetsMacros = () => {
         return this._widgetsMacros;
-    }
-
-    getWidgetMacro = (index: number) => {
-        return this.getWidgetsMacros()[index];
     }
 
     setWidgetsMacros = (widgetsMacros: Macros[]) => {
         this._widgetsMacros = widgetsMacros;
     }
 
-
     getTemplateWidgetKeys = () => {
         return this._templateWidgetKeys;
-    }
-
-    setTemplateWidgetKeys = (widgetKeys: string[]) => {
-        this._templateWidgetKeys = structuredClone(widgetKeys);
     }
 
     getTemplateWidgets = () => {
         return this._templateWidgets;
     }
 
-
     getDynamicWidgetKeys = () => {
         return this._dynamicWidgetKeys;
+    }
+
+    /** The keys of all rows, also of the rows of a Repeater inside a row. */
+    getGeneratedWidgetKeys = (): string[] => {
+        return this.getDynamicWidgetKeys().flatMap(widgetKey => {
+            const widget = g_widgets1.getBaseWidget(widgetKey);
+            return widget instanceof Repeater ? [widgetKey, ...widget.getGeneratedWidgetKeys()] : [widgetKey];
+        });
     }
 
     setDynamicWidgetKeys = (newChildWidgetKeys: string[]) => {
         this._dynamicWidgetKeys = newChildWidgetKeys;
     }
 
+    appendDynamicWidgetKey = (newWidgetKey: string) => {
+        this.getDynamicWidgetKeys().push(newWidgetKey);
+    }
+
     clearDynamicWidgetKeys = () => {
         this.setDynamicWidgetKeys([]);
     }
 
-
     getGroupName = () => {
         return this._groupName;
-    }
-
-    appendDynamicWidgetKey = (newWidgetKey: string) => {
-        this.getDynamicWidgetKeys().push(newWidgetKey);
     }
 
     // -------------------------- sidebar ---------------------------
@@ -491,16 +603,5 @@ export class Repeater extends BaseWidget {
         if (this._sidebar === undefined) {
             this._sidebar = new RepeaterSidebar(this);
         }
-    }
-
-    jobsAsEditingModeBegins(): void {
-        this.restoreTemplateWidgets();
-        super.jobsAsEditingModeBegins();
-        this.removeDynamicWidgets();
-    }
-
-    jobsAsOperatingModeBegins(): void {
-        this.createDynamicWidgets();
-        super.jobsAsOperatingModeBegins();
     }
 }

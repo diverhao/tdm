@@ -1,16 +1,16 @@
-import HLS from 'hls.js';
+import { lazyHls } from "../../lazy/lazyLibraries";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { BaseWidget } from "../BaseWidget/BaseWidget";
+import { ChannelSeverity } from "../../../common/Epics";
+import { AlarmOutlineStyle, BaseWidget } from "../BaseWidget/BaseWidget";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { MediaRule } from "./MediaRule";
 import { MediaSidebar } from "./MediaSidebar";
-import * as path from "path";
+import { playHlsStream, retryDelay } from "./playHlsStream";
+import { getCurrentTdlFolder } from "../BaseWidget/currentTdlFolder";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
-import { Log } from "../../../common/Log";
-import { resolvePath } from "react-router-dom";
+import { toFileAddress } from "../../../common/filePath";
 import { type_Media_tdl, defaultMediaTdl } from "../../../common/types/type_widget_tdl";
 
 export class Media extends BaseWidget {
@@ -21,22 +21,22 @@ export class Media extends BaseWidget {
      * in Desktop mode, the `src` or `data` for image or pdf is from text["fileName"], it could be 
      * a relative/absolute/http file name, or a data uri
      * 
-     * in Web mode, the `src` or `data` is from _base64Content, because we may need to fetch
-     * the image everytime the widget is re-rendered, we use _oldFileName (hence the this.fileNameChanged()) 
-     * to indicate if the file name has been modified
+     * in Web mode, the `src` or `data` of a file on the server is from _base64Content, _oldFileName is the
+     * name of the file that was requested last (hence the this.fileNameChanged())
      */
     private _base64Content: string = "";
     private _oldFileName: string = "";
+
+    /** Set while the video of a camera (MJPEG) is shown. The argument is the address of a stream that has ended. */
+    private _streamEndedListener: ((url: string) => void) | undefined = undefined;
 
     constructor(widgetTdl: type_Media_tdl) {
         super(widgetTdl);
         this.initStyle(widgetTdl);
         this.initText(widgetTdl);
-        this.setReadWriteType("read");
 
         this._rules = new BaseWidgetRules(this, widgetTdl, MediaRule);
     }
-
 
     // ------------------------------ elements ---------------------------------
 
@@ -49,6 +49,9 @@ export class Media extends BaseWidget {
         g_widgets1.removeFromForceUpdateWidgets(this.getWidgetKey());
 
         this.updateAllStyleAndText();
+        // the user can start a video and scroll a document, but a picture lets the mouse through
+        const isPicture = this.getMediaType(this.getAllText()["fileName"]) === "image";
+        this.setReadWriteType(isPicture ? "read" : "write");
 
         return (
             <ErrorBoundary style={this.getStyle()} widgetKey={this.getWidgetKey()}>
@@ -100,12 +103,10 @@ export class Media extends BaseWidget {
     _ElementMedia = () => {
         const allText = this.getAllText();
         const fileName = allText["fileName"];
-        const mainProcessMode = g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode();
 
-        // fetch the file from server 
-        if (mainProcessMode === "web") {
-            this.fetchMediaContent();
-        }
+        // in web mode, fetch the file from the server
+        React.useEffect(this.fetchMediaContent, [fileName]);
+
         const mediaType = this.getMediaType(fileName);
 
         if (mediaType === "image") {
@@ -131,10 +132,6 @@ export class Media extends BaseWidget {
     };
 
     _ElementImage = () => {
-
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const mainProcessMode = displayWindowClient.getMainProcessMode();
-
         const allText = this.getAllText();
         const allStyle = this.getAllStyle();
         const stretchToFit = allText["stretchToFit"];
@@ -143,12 +140,9 @@ export class Media extends BaseWidget {
         const opacity = allText["opacity"];
         const objectFit = stretchToFit ? "fill" : "contain";
 
-        const fileName = allText["fileName"];
-        const fullFileName = displayWindowClient.getDisplayWindowFile().resolvePath(fileName);
-        const src = mainProcessMode === "web" ? this.getBase64Content() : fullFileName;
         return (
             <img
-                src={src}
+                src={this.getMediaSource(allText["fileName"])}
                 style={{
                     objectFit: objectFit,
                     opacity: opacity,
@@ -179,20 +173,11 @@ export class Media extends BaseWidget {
             </div>
         )
     }
+
     _ElementPdf = () => {
-
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const mainProcessMode = displayWindowClient.getMainProcessMode();
-
-        const allText = this.getAllText();
-
-        const fileName = allText["fileName"];
-        const fullFileName = displayWindowClient.getDisplayWindowFile().resolvePath(fileName);
-
-        const data = mainProcessMode === "web" ? this.getBase64Content() : fullFileName;
         return (
             <object
-                data={data}
+                data={this.getMediaSource(this.getAllText()["fileName"])}
                 type="application/pdf"
                 width="100%"
                 height="100%"
@@ -210,14 +195,11 @@ export class Media extends BaseWidget {
      *  not supported: .avi, .wmv
      */
     _ElementVideoLocalFile = () => {
+        const src = toFileAddress(this.resolvePath(this.getAllText()["fileName"]));
 
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const allText = this.getAllText();
-        const fileName = allText["fileName"];
-        const src = displayWindowClient.getDisplayWindowFile().resolvePath(fileName);
-
+        // the browser reads the source only once, so another file needs a new video element
         return (
-            <video preload="none" width="100%" height="100%" controls>
+            <video key={src} preload="none" width="100%" height="100%" controls>
                 <source src={src} type="video/mp4"></source>
             </video>
         );
@@ -229,10 +211,6 @@ export class Media extends BaseWidget {
                 width="100%"
                 height="100%"
                 src={this.getAllText()["fileName"]}
-                // frameBorder="0"
-                // allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                // allowFullScreen
-                // title="Embedded video"
                 style={{
                     position: "absolute",
                     top: 0,
@@ -243,19 +221,51 @@ export class Media extends BaseWidget {
         )
     };
 
-
     // MJPEG video stream (Axis, Hikvision cameras)
     _ElementVideoMJPEG = () => {
         const allText = this.getAllText();
         const fileName = allText["fileName"];
+        const pictureRef = React.useRef<HTMLImageElement>(null);
+        const [streamState, setStreamState] = React.useState<"playing" | "ended" | "reconnecting">("playing");
+
+        // Without this the browser goes on loading the stream after the picture is gone. It allows only 6 connections
+        // to one server, then the next camera stays blank.
+        React.useEffect(() => {
+            const picture = pictureRef.current;
+            return () => picture?.removeAttribute("src");
+        }, []);
+
+        // The last picture of a stream that has ended looks like a live one, so it is removed, and the stream is asked
+        // for again. In web mode this works only for a camera that does not answer, nobody tells the end of a stream.
+        React.useEffect(() => {
+            let retryTimer: ReturnType<typeof setTimeout> | undefined = undefined;
+            setStreamState("playing");
+            this._streamEndedListener = (url) => {
+                // the picture has the complete address, like the request
+                if (pictureRef.current?.src !== url) {
+                    return;
+                }
+                setStreamState("ended");
+                clearTimeout(retryTimer);
+                retryTimer = setTimeout(() => setStreamState("reconnecting"), retryDelay);
+            };
+            return () => {
+                clearTimeout(retryTimer);
+                this._streamEndedListener = undefined;
+            };
+        }, [fileName]);
 
         return (
             <img
-                src={fileName}
+                ref={pictureRef}
+                src={streamState === "ended" ? undefined : fileName}
+                onLoad={() => setStreamState("playing")}
+                onError={(event) => this.handleVideoStreamEnded(event.currentTarget.src)}
                 style={{
                     width: '100%',
                     height: '100%',
                     objectFit: 'contain',
+                    outline: AlarmOutlineStyle[streamState === "playing" ? ChannelSeverity.NO_ALARM : ChannelSeverity.NOT_CONNECTED],
                 }}
                 alt="Video camera"
             />
@@ -269,38 +279,19 @@ export class Media extends BaseWidget {
         const fileName = allText["fileName"];
 
         React.useEffect(() => {
-            if (!videoRef.current) return;
-
-            // HLS.js setup
-            if (HLS.isSupported()) {
-                const hls = new HLS({
-                    debug: false,
-                    enableWorker: true,
-                });
-
-                hls.loadSource(fileName);
-                hls.attachMedia(videoRef.current);
-
-                hls.on(HLS.Events.MANIFEST_PARSED, () => {
-                    // Optional: auto-play
-                    // videoRef.current?.play();
-                });
-
-                hls.on(HLS.Events.ERROR, (event, data) => {
-                    if (data.fatal) {
-                        // console.error("HLS fatal error:", data);
-                    }
-                });
-
-                // Cleanup
-                return () => {
-                    hls.destroy();
-                };
-            } else if (videoRef.current?.canPlayType('application/vnd.apple.mpegurl')) {
-                // Fallback for Safari
-                videoRef.current.src = fileName;
+            const video = videoRef.current;
+            if (!video) {
+                return undefined;
             }
-            return;
+            const { Hls } = lazyHls();
+            if (Hls.isSupported()) {
+                return playHlsStream(Hls, video, fileName);
+            }
+            if (video.canPlayType('application/vnd.apple.mpegurl')) {
+                // Fallback for Safari
+                video.src = fileName;
+            }
+            return undefined;
         }, [fileName]);
 
         return (
@@ -328,11 +319,10 @@ export class Media extends BaseWidget {
         )
     }
 
-
     // -------------------- helper functions ----------------
 
     getMediaType = (fileName: string): "image" | "pdf" | "video-local-file" | "video-remote-stream" | "video-mjpeg" | "video-rtsp" | "video-hls" | undefined => {
-        const imageTypes = ["jpg", "jpeg", "bmp", "png", "gif"];
+        const imageTypes = ["jpg", "jpeg", "bmp", "png", "gif", "svg", "webp"];
         const pdfTypes = ["pdf"];
         const localVideoFileTypes = ["mp4", "ogg", "webm", "mp3", "mov", "mkv"];
 
@@ -356,7 +346,6 @@ export class Media extends BaseWidget {
             const mimeType = getDataUriMimeType(dataUri);
             return mimeType.startsWith('image/');
         };
-
 
         const fileNameArray = fileName.split(".");
         const fileType = fileNameArray[fileNameArray.length - 1].toLowerCase();
@@ -400,10 +389,14 @@ export class Media extends BaseWidget {
         return undefined;
     };
 
+    /** Full name of a file. A relative name starts at the folder of the display that contains this widget. */
+    private resolvePath = (fileName: string): string => {
+        const displayWindowFile = g_widgets1.getRoot().getDisplayWindowClient().getDisplayWindowFile();
+        return displayWindowFile.resolvePath(fileName, getCurrentTdlFolder(this));
+    };
+
     /**
-     * Fetch image or pdf file content from server
-     * 
-     * invoked only in web mode
+     * Address of an image or pdf for the browser
      * 
      * the file name might be
      *  - data uri, data:xxx
@@ -411,122 +404,58 @@ export class Media extends BaseWidget {
      *  - absolute path, /abc.jpg
      *  - http/https path, https://abc.org/abc.jpg
      */
-    fetchMediaContent = () => {
-        const allText = this.getAllText();
-        const fileName = allText["fileName"];
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const mainProcessMode = displayWindowClient.getMainProcessMode();
-
-        if (mainProcessMode === "desktop") {
-            return;
+    private getMediaSource = (fileName: string): string => {
+        const mainProcessMode = g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode();
+        // the web browser cannot read the files of the server
+        if (mainProcessMode === "web" && !GlobalMethods.isRemotePath(fileName) && !GlobalMethods.isDataUri(fileName)) {
+            return this._base64Content;
         }
-
-        // in web mode, we proceed to fetch the file content only if the file name is changed, 
-        // it will save quite some network traffic
-        if (!this.fileNameChanged()) {
-            return;
-        } else {
-            this.setOldFileName(fileName);
-        }
-
-        // http..., web browser can directly use it
-        if (GlobalMethods.isRemotePath(fileName)) {
-            this.setBase64Content(fileName);
-            return;
-        }
-
-        // data:xxx, web browser can directly use it
-        if (GlobalMethods.isDataUri(fileName)) {
-            this.setBase64Content(fileName);
-            return;
-        }
-
-        // full image path, /home/ics/xxx.jpg
-        const fullFileName = displayWindowClient.getDisplayWindowFile().resolvePath(fileName);
-
-        // if the file name indicates that is it not an image or pdf file
-        const mediaType = this.getMediaType(fileName);
-        if (mediaType !== "image" && mediaType !== "pdf") {
-            this.setBase64Content("");
-            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-            g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-            g_flushWidgets();
-            return;
-        }
-
-
-        // if the file name is a file name
-
-        if (mainProcessMode === "web") {
-            g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("get-media-content", {
-                fullFileName: fullFileName,
-                widgetKey: this.getWidgetKey(),
-                displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
-            })
-        }
-    }
-
-    /**
-     * todo: do we really need it?
-     */
-    updateFileContents = (contents: string) => {
-        const base64Content = this.getBase64Content();
-        const fileName = this.getAllText()["fileName"];
-        const mediaType = this.getMediaType(fileName);
-        if (base64Content !== `data:image/png;base64,${contents}` && base64Content !== `data:image/svg+xml;utf8,${encodeURIComponent(contents)}` && base64Content !== `data:application/pdf;base64, ${encodeURI(contents)}`) {
-            if (mediaType === "image") {
-                this.setBase64Content(`data:image/png;base64,${contents}`);
-            } else if (this.getMediaType(fileName) === "pdf") {
-                this.setBase64Content(`data:application/pdf;base64, ${encodeURI(contents)}`);
-            } else {
-                this.setBase64Content("");
-            }
-            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-            g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-            g_flushWidgets();
-        } else {
-            Log.debug("image is the same, do not update");
-        }
-    }
-
-
-    handleSelectAFile = (options: Record<string, any>, fileName: string) => {
-        this.getSidebar()?.updateFromWidget(undefined, "select-a-file", fileName);
+        return toFileAddress(this.resolvePath(fileName));
     };
 
     /**
-     * truncate the file name
+     * Fetch image or pdf file content from server, the reply sets _base64Content
+     * 
+     * does nothing in desktop mode
      */
-    trucateText = (text: string) => {
-        return text.substring(0, 120);
-    }
+    fetchMediaContent = () => {
+        const fileName = this.getAllText()["fileName"];
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+
+        // in web mode, we proceed to fetch the file content only if the file name is changed, 
+        // it will save quite some network traffic
+        if (displayWindowClient.getMainProcessMode() !== "web" || !this.fileNameChanged()) {
+            return;
+        }
+        this._oldFileName = fileName;
+
+        const mediaType = this.getMediaType(fileName);
+        const isServerFile = !GlobalMethods.isRemotePath(fileName) && !GlobalMethods.isDataUri(fileName);
+        if (isServerFile && (mediaType === "image" || mediaType === "pdf")) {
+            displayWindowClient.getIpcManager().sendFromRendererProcess("get-media-content", {
+                fullFileName: this.resolvePath(fileName),
+                widgetKey: this.getWidgetKey(),
+                displayWindowId: displayWindowClient.getWindowId(),
+            });
+        }
+    };
 
     fileNameChanged = () => {
-        const allText = this.getAllText();
-        return this._oldFileName !== allText["fileName"];
-    }
-
-    getBase64Content = () => {
-        const mainProcessMode = g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode();
-        if (mainProcessMode === "desktop") {
-            return "";
-        } else {
-            return this._base64Content;
-        }
+        return this._oldFileName !== this.getAllText()["fileName"];
     }
 
     setBase64Content = (newContent: string) => {
-        return this._base64Content = newContent;
+        this._base64Content = newContent;
     }
 
-    getOldFileName = () => {
-        return this._oldFileName;
-    }
+    /** Invoked when the stream of a camera has ended, or when there is no stream at its address. */
+    handleVideoStreamEnded = (url: string) => {
+        this._streamEndedListener?.(url);
+    };
 
-    setOldFileName = (fileName: string) => {
-        this._oldFileName = fileName;
-    }
-
+    handleSelectAFile = (_options: Record<string, any>, fileName: string) => {
+        this.getSidebar()?.updateFromWidget(undefined, "select-a-file", fileName);
+    };
 
     // -------------------------- tdl -------------------------------
 
@@ -540,22 +469,10 @@ export class Media extends BaseWidget {
 
     generateDefaultTdl: () => any = Media.generateDefaultTdl;
 
+    // -------------------------- sidebar ---------------------------
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new MediaSidebar(this);
         }
     };
-
-    jobsAsOperatingModeBegins() {
-        const text = this.getText();
-        const fileName = text["fileName"];
-        const fileType = this.getMediaType(fileName);
-        if (fileType === "image") {
-            this.setReadWriteType("read");
-        } else {
-            this.setReadWriteType("write");
-        }
-        super.jobsAsEditingModeBegins();
-    }
-
 }

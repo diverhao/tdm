@@ -9,7 +9,7 @@ const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { dist, built } = require("../support/main.cjs");
 const { network } = require("../support/network.cjs");
-const { FileReader } = built("mainProcess/file/FileReader");
+const { DbdReader } = built("mainProcess/file/DbdReader");
 const { IpcManagerOnMainProcess } = built("mainProcess/mainProcess/IpcManagerOnMainProcess");
 const { DisplayWindowAgent } = built("mainProcess/windows/DisplayWindow/DisplayWindowAgent");
 const { DisplayWindowChannel } = built("mainProcess/windows/DisplayWindow/DisplayWindowChannel");
@@ -84,7 +84,7 @@ async function run() {
         assert.ok(!readdirSync(dist).includes("rendererProcess"), "unbundled renderer in app archive");
         assert.ok(!readdirSync(join(dist, "webpack")).some(name => name.includes(".hot-update.")));
     }
-    const shared = network(FileReader.readAllDbdFiles());
+    const shared = network(DbdReader.readAllDbdFiles());
     assert.equal(shared.agents.getDbd().getFieldType("ai", "VAL"), "DBF_DOUBLE");
     assert.ok(shared.agents.getDbd().getFieldMenu("ai", "SCAN").includes("Passive"));
     const requests = [], errors = [], logs = [];
@@ -101,7 +101,7 @@ async function run() {
     };
     Object.assign(shared.main, {
         getWindowAgentsManager: () => windows, getMainProcessMode: () => "desktop",
-        getIpcManager: () => ipc, getCaSnooperServer: () => undefined, getCaswServer: () => undefined, quit() {},
+        getIpcManager: () => ipc, getCaSnooperServer: () => undefined, getCaswServer: () => undefined, getWsPvServer: () => scripts, quit() {},
     });
     const ipc = new IpcManagerOnMainProcess(shared.main, 0);
     const wss = ipc.getWsServer();
@@ -118,7 +118,7 @@ async function run() {
     };
     const load = (newTdl, initialModeStr = "operating", tdlFileName = "regression.tdl") => agent.sendFromMainProcess("new-tdl", {
         newTdl, tdlFileName, initialModeStr,
-        editable: true, externalMacros: [], useExternalMacros: false,
+        editable: true, externalMacros: [],
     });
     lifecycle.setWebsocketIpcConnectedResolve(() => {
         lifecycle.setWebsocketIpcConnectedResolve(undefined);
@@ -178,8 +178,8 @@ async function run() {
             return text.includes("37") && text.includes("active") && !text.includes("inactive");
         });
         assert.equal(shared.agents.getChannelAgents().size, 2);
-        await page.executeJavaScript('(() => { const input = document.querySelector("#root form input"); input.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "91"); input.dispatchEvent(new Event("input", { bubbles: true })); })()');
-        await page.executeJavaScript('document.querySelector("#root form input").form.requestSubmit()');
+        await page.executeJavaScript('(() => { const input = document.querySelector("#root input"); input.focus(); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, "91"); input.dispatchEvent(new Event("input", { bubbles: true })); })()');
+        await page.executeJavaScript('document.querySelector("#root input").dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }))');
         await until("TextEntry write reflected in TextUpdate", async () => (await domText()).includes("91"));
         assert.equal(requests.filter(event => event.name === "local-channel-put").length, 1);
 
@@ -198,7 +198,7 @@ async function run() {
         assert.deepEqual(observed.slice(-2), [92, 93]);
         await until("the widget to reflect a script write", async () => (await domText()).includes("93"));
         script.ws.close();
-        await until("script unsubscription", () => !agent.getWebSocketMonitorClient());
+        await until("script unsubscription", () => agent.getDisplayWindowChannelsManager().getScriptMonitors().connections.size === 0);
         assert.equal(shared.agents.getChannelAgents().size, 2);
 
         command("edit-display");
@@ -285,7 +285,7 @@ async function run() {
         await until("grid subscriptions to be released", () => shared.agents.getChannelAgents().size === 0);
 
         // Inspect the shipped displays in edit mode. Their scripts and PV
-        // searches must remain inactive. A fallback ErrorBox changes the key.
+        // searches must remain inactive. A fallback ErrorBox logs an error.
         const examples = join(dist, "test/tdmDemo");
         for (const file of readdirSync(examples).filter(file => file.endsWith(".tdl"))) {
             const path = join(examples, file);
@@ -296,7 +296,11 @@ async function run() {
             const saved = await snapshot();
             assert.equal(saved.mode, "editing");
             assert.deepEqual(Object.keys(saved.tdl), Object.keys(demo), file);
-            for (const key of Object.keys(demo)) assert.equal(saved.tdl[key].type, demo[key].type, key);
+            for (const key of Object.keys(demo)) {
+                // the Repeater had the name Table when some of these displays were made
+                const { type, widgetKeys } = demo[key];
+                assert.equal(saved.tdl[key].type, type === "Table" && widgetKeys ? "Repeater" : type, key);
+            }
             assert.equal(shared.agents.getChannelAgents().size, 0);
             assert.ok(!requests.slice(from).some(event => event.name === "window-attached-script" && event.data.action === "run"));
         }

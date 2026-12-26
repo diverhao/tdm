@@ -1,6 +1,6 @@
 import { ChannelBatch, isInternalChannelData, verifyDbrData } from "../../common/Epics";
+import { Log } from "../../common/Log";
 import type { IpcMainProcToDispWin } from "../../common/types/IpcEventArgType";
-import { ChannelState } from "../global/GlobalVariables";
 import { CaChannel } from "./CaChannel";
 import type { ChannelsManager, RendererChannel } from "./ChannelsManager";
 import { GlbChannel } from "./GlbChannel";
@@ -13,10 +13,15 @@ type Reply = { channelName: string; ioId?: number };
 /**
  * Bind once per IPC client. A TDL reload replaces the Root, so resolve the
  * current registry when a reply arrives, and check the request's original owner.
+ *
+ * @param mapReplacedSample called while a channel holds a sample that the next one of the same batch replaces, for
+ * widgets that show every sample
+ * @param mapWidgetData called when the channels hold the last samples of a batch
  */
 export function registerChannelUpdates(
     on: Register,
     current: () => ChannelsManager | undefined,
+    mapReplacedSample: (key: string, channelName: string) => void,
     mapWidgetData: (key: string, data: ChannelBatch) => void,
     scheduleFrame: (callback: () => void) => void = callback => window.requestAnimationFrame(callback),
 ) {
@@ -42,7 +47,10 @@ export function registerChannelUpdates(
         manager.finishRequest(data.ioId, result);
         if (result === undefined) return;
         const widgets = manager.getRoot().getWidgetsManager();
-        for (const key of channel.getWidgetKeys()) widgets.markForRedraw(key);
+        for (const key of channel.getWidgetKeys()) {
+            // a single read or write also has a key, but no widget that takes its mark away
+            if (widgets.getBaseWidget(key)) widgets.markForRedraw(key);
+        }
         redraw(manager);
     };
 
@@ -63,7 +71,7 @@ export function registerChannelUpdates(
     }));
     on("pva-get-meta-result", data => reply(data, channel => {
         if (!(channel instanceof PvaChannel)) return;
-        channel.handlePvaGetMetaResult(data.pvaType, data.accessRight, data.serverAddr);
+        channel.handlePvaGetMetaResult(data.pvaType, data.serverAddr);
         return true;
     }));
     const internal = (data: IpcMainProcToDispWin["ia-get-result"], meta: boolean) => reply(data, channel => {
@@ -79,32 +87,50 @@ export function registerChannelUpdates(
         if (manager?.channelForReply(channelName, ioId)) manager.finishRequest(ioId, success || undefined);
     });
     on("channel-disconnected", data => reply(data, channel => {
-        channel.setState(ChannelState.NOT_CONNECTED);
+        channel.handleDisconnected();
+        const widgets = current()?.getRoot().getWidgetsManager();
+        for (const key of channel.getWidgetKeys()) widgets?.getBaseWidget(key)?.handleChannelDisconnected();
+        return true;
+    }));
+    on("channel-access-right", data => reply(data, channel => {
+        if (!(channel instanceof CaChannel)) return;
+        channel.setAccessRight(data.accessRight);
         return true;
     }));
 
     on("new-channel-data", ({ newDbrData }) => {
         const manager = current();
         if (!manager) return;
-        const widgets = manager.getRoot().getWidgetsManager();
         const affected = new Map<string, ChannelBatch>();
         for (const [name, samples] of Object.entries(newDbrData)) {
             const channel = manager.getChannel(name);
             if (!channel) continue;
+            const wasConnected = channel.isConnected();
             let updated = false;
+            const beforeReplacement = () => {
+                if (!updated) return;
+                for (const key of channel.getWidgetKeys()) mapReplacedSample(key, name);
+            };
             for (const data of samples) {
+                // the IPC schema does not look into the samples
                 if (channel instanceof CaChannel && verifyDbrData(data)) {
-                    channel.handleGetResult(data);
+                    beforeReplacement();
+                    channel.handleMonitorResult(data);
                 } else if ((channel instanceof LocChannel || channel instanceof GlbChannel) && isInternalChannelData(data)) {
+                    beforeReplacement();
                     channel.handleMonitorResult(data.secondsSinceEpoch, data.nanoSeconds, data.enumChoices, data.value);
                 } else if (channel instanceof PvaChannel) {
+                    beforeReplacement();
                     channel.handlePvaGetResult(data);
                 } else {
+                    Log.error("Ignored a wrong sample for", name);
                     continue;
                 }
                 updated = true;
             }
             if (updated) {
+                // A sample has no limits, unit or labels, and after a reconnect these may have changed.
+                if (channel.needsMetadata()) manager.refreshMetadata(channel, !wasConnected);
                 for (const key of channel.getWidgetKeys()) {
                     let batch = affected.get(key);
                     if (!batch) {
@@ -117,10 +143,22 @@ export function registerChannelUpdates(
         }
         // Update caches first. Multi-channel plots see a consistent batch and redraw once.
         if (affected.size === 0) return;
+        const widgets = manager.getRoot().getWidgetsManager();
+        let isRedrawNeeded = false;
         for (const [key, batch] of affected) {
-            widgets.markForRedraw(key);
-            mapWidgetData(key, batch);
+            const widget = widgets.getBaseWidget(key);
+            // a widget on an unselected Group tab is marked when the tab is selected
+            if (widget && !widget.isHidden() && widget.isChangedByNewData() !== false) {
+                widgets.markForRedraw(key);
+                isRedrawNeeded = true;
+            }
+            try {
+                mapWidgetData(key, batch);
+            } catch (error) {
+                // the other widgets of this batch must still be updated
+                Log.error("Widget", key, "cannot handle the new data", error);
+            }
         }
-        redraw(manager);
+        if (isRedrawNeeded) redraw(manager);
     });
 }

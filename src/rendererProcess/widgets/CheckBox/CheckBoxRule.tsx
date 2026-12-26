@@ -29,6 +29,7 @@ export class CheckBoxRule extends BaseWidgetRule {
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));
+		this.removeRuleComponentTypes(["Show Unit"]);
 		this.renewRuleComponent(false);
 	}
 }

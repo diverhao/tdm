@@ -1,6 +1,11 @@
 import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
 import * as React from "react";
+import { SidebarBlockBody, SidebarBlockTitle, SidebarHorizontalLine } from "../SharedElements/SidebarBlocks";
 
+/**
+ * One setting, or a group of settings, of a widget in its sidebar. It draws the setting, writes a change from the sidebar
+ * to the widget, and shows a change that was made in the widget.
+ */
 export abstract class SidebarComponent {
     _sidebar: BaseWidgetSidebar;
 
@@ -8,21 +13,23 @@ export abstract class SidebarComponent {
         this._sidebar = sidebar;
     }
 
-    // --------------------------- JSX ---------------------
-
     // when the widget is changed, e.g. by mouse move, the sidebar values should be updated
-    // must be overloaded inside _Element
-    _updateFromWidget = (propertyValue: any) => { };
+    // assigned inside _Element
+    _updateFromWidget: (propertyValue: any) => void = () => { };
     getUpdateFromWidget = () => {
         return this._updateFromWidget;
     };
 
-    abstract _Element: ({ hideText }: any) => React.JSX.Element;
-
-    // update widget's apperance from sidebar
+    // update widget's appearance from sidebar
     abstract updateWidget: (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined) => void;
 
-    // --------------------- getters ---------------------
+    // --------------------------- JSX ---------------------
+
+    abstract _Element: () => React.JSX.Element;
+
+    _BlockTitle = SidebarBlockTitle;
+    _BlockBody = SidebarBlockBody;
+    _HorizontalLine = SidebarHorizontalLine;
 
     _ElementInputLabel = ({ value, setValue, children, readableText, updater }: any) => {
         return (
@@ -36,9 +43,11 @@ export abstract class SidebarComponent {
         )
     }
 
-    getElement = (hideText: boolean = false) => {
-        return <this._Element hideText={hideText}></this._Element>;
+    getElement = () => {
+        return <this._Element></this._Element>;
     };
+
+    // --------------------- getters ---------------------
 
     getSidebar = () => {
         return this._sidebar;
@@ -70,46 +79,5 @@ export abstract class SidebarComponent {
 
     getWidgetKey = () => {
         return this.getMainWidget().getWidgetKey();
-    };
-
-
-    _BlockTitle = ({ children }: any) => {
-        return (
-            <div
-                style={{
-                    marginTop: 2,
-                    marginBottom: 2,
-                    width: "100%",
-                    display: "inline-flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                }}
-            >
-                {children}
-            </div>
-        );
-    };
-
-
-    _HorizontalLine = () => {
-        return <div>&nbsp;</div>;
-    };
-
-    _BlockBody = ({ children }: any) => {
-        return (
-            <div
-                style={{
-                    display: "inline-flex",
-                    flexDirection: "column",
-                    justifyContent: "center",
-                    marginTop: 2,
-                    marginBottom: 2,
-                    width: "100%",
-                }}
-            >
-                {" "}
-                {children}
-            </div>
-        );
     };
 }

@@ -2,8 +2,8 @@ import { SidebarComponent } from "./SidebarComponent";
 import * as React from "react";
 import { SidebarGroupItem } from "./SidebarGroupItem";
 import { Group } from "../../widgets/Group/Group";
-import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../Root/Root";
+import { getBasePath } from "../../global/GlobalVariables";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { ElementButton } from "../SharedElements/MacrosTable";
 import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
 import { GroupItem } from "../../widgets/Group/GroupItem";
@@ -63,7 +63,7 @@ export class SidebarGroupItems extends SidebarComponent {
                             position: "relative",
                         }}
                     >
-                        {this.getMembers().map((member: SidebarGroupItem, index: number) => {
+                        {this.getMembers().map((member: SidebarGroupItem) => {
                             return member.getElement();
                         })}
                     </div>
@@ -72,9 +72,7 @@ export class SidebarGroupItems extends SidebarComponent {
         );
     };
 
-
     _BlockTitle = this.getSidebar()._BlockTitle;
-    _BlockBody = this.getSidebar()._BlockBody;
 
     updateWidgetAppendItem = (event: React.SyntheticEvent | null | undefined) => {
         if (event) {
@@ -93,29 +91,22 @@ export class SidebarGroupItems extends SidebarComponent {
             widgetKeys: [],
         };
 
-        const newItem = new GroupItem(mainWidget, newItemTdl)
+        const newItem = new GroupItem(newItemTdl);
         mainWidget.getItems().push(newItem);
         mainWidget.getSelectedItem().hideWidgets(false);
         mainWidget.setSelectedItem(newItem);
         mainWidget.updateCoverage();
-        // mainWidget.shuffleWidgets();
         mainWidget.updateAppearance();
 
         this.getMembers().push(new SidebarGroupItem(this, newIndex));
 
         this._forceUpdate();
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(mainWidget.getWidgetKey());
     };
 
     // no need to update widget from this sidebar component
-    updateWidget = (event: React.SyntheticEvent | null | undefined, propertyValue: string | number | boolean | number[] | string[] | undefined) => { };
+    updateWidget = () => { };
 
     getMembers = () => {
         return this._members;

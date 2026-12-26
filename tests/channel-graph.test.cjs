@@ -1,0 +1,255 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { setImmediate: nextTurn } = require("node:timers/promises");
+// must be loaded without a page, it would add its style sheet to the stand-in
+require("../dist/rendererProcess/lazy/visNetwork");
+const { openDisplay, widgetTdl, editing, operating } = require("./support/renderer.cjs");
+const { openPage } = require("./support/browser-page.cjs");
+const { ChannelSeverity } = require("../dist/common/Epics");
+const { describeLink, formatNodeValue, getBaseName, isPvLink } = require("../dist/rendererProcess/widgets/ChannelGraph/channelLinks");
+
+const links = names => Object.fromEntries(names.map(([name, type]) => [name, { NAME: name, TYPE: `DBF_${type}LINK` }]));
+const recordTypes = {
+    calc: { fields: links([["INPA", "IN"], ["INPB", "IN"], ["INPC", "IN"], ["FLNK", "FWD"]]) },
+    ai: { fields: links([["INP", "IN"], ["FLNK", "FWD"]]) },
+    ao: { fields: links([["OUT", "OUT"], ["FLNK", "FWD"]]) },
+};
+
+/** A display with one Channel Graph. fields: what the IOC answers. */
+async function open(channelNames, fields, { hasDbd = true } = {}) {
+    const values = {}, severities = {}, reads = [];
+    const display = openDisplay([widgetTdl("ChannelGraph", "ChannelGraph_1", { channelNames })], { values, mode: editing });
+    const graph = display.get("ChannelGraph_1");
+    const manager = display.root.getChannelsManager();
+    const bare = key => key.replace(/^ca:\/\//, "");
+    let hold = Promise.resolve();
+    const read = async name => { reads.push(name); await hold; return fields[bare(name)]; };
+    Object.assign(manager, {
+        getWidgetValue: name => values[bare(name)],
+        getWidgetSeverity: name => bare(name) in values ? severities[bare(name)] ?? 0 : ChannelSeverity.NOT_CONNECTED,
+        getChannel: name => ({ isConnected: () => bare(name) in values }),
+        connectAllChannels() {}, destroyWidgetChannels() {},
+        readChannel: read,
+        createChannel: name => ({
+            getMeta: async () => true, get: () => read(name), getValueForDisplay: () => fields[name], destroy() {},
+        }),
+    });
+    const settle = async () => { for (let i = 0; i < 4; i++) await nextTurn(); };
+    await display.setMode(operating);
+    if (hasDbd) graph.processDbd({ menus: {}, recordTypes });
+    await settle();
+    const { nodes, edges } = graph.networkData;
+    return {
+        ...display, graph, values, severities, reads, settle, nodes,
+        setMode: async mode => { display.setMode(mode); await settle(); },
+        labels: () => nodes.get().map(node => node.label),
+        edges: () => edges.get().map(edge => edge.label).sort(),
+        border: name => nodes.get().find(node => node.name === name).color.border,
+        click: async name => { graph.handleClickNode({ nodes: [nodes.get().find(node => node.name === name).id] }); await settle(); },
+        expand: async name => { void graph.expandNode(name); await settle(); },
+        /** New data of these PVs */
+        change: newValues => {
+            Object.assign(values, newValues);
+            graph.mapDbrDataWitNewData(Object.keys(newValues).map(name => "ca://" + name));
+        },
+        /** Let the IOC answer later */
+        delayReads: () => { let release; hold = new Promise(resolve => { release = resolve; }); return async () => { release(); await settle(); }; },
+    };
+}
+
+const ioc = {
+    "B.RTYP": "calc", "B.SCAN": "Passive", "B.CALC": "A+1", "B.INPA": "A.HIHI NPP NMS", "B.INPB": "0.5", "B.INPC": "13IDA:m1 CP MS", "B.FLNK": "",
+    "A.RTYP": "ai", "A.SCAN": "7 seconds", "A.INP": "@asyn(PORT,0)V.x", "A.FLNK": "",
+    "13IDA:m1.RTYP": "ao", "13IDA:m1.SCAN": "Passive", "13IDA:m1.OUT": "#C0 S1 @", "13IDA:m1.FLNK": "B",
+};
+
+test("a link is a PV, a constant or an address", () => {
+    for (const link of ["pv1", "13IDA:m1.VAL NPP", "5VPS:Current", "pva://x", " A CP MS"]) assert.ok(isPvLink(link), link);
+    for (const link of ["", "0.5", "-1e3", "0x10", "1", "@dev3 c5 s7", "#C0 S1 @", '{pva:"x"}', "[1, 2]"]) assert.ok(!isPvLink(link), link);
+    assert.equal(getBaseName("pv1.VAL3 NPP MS"), "pv1");
+    assert.deepEqual(describeLink("INPA", "pv1.VAL3 NPP MS", true), { nodeName: "pv1", isPv: true, edgeLabel: "INPA: .VAL3 NPP MS" });
+    assert.deepEqual(describeLink("INPA", "pv1 NPP", true), { nodeName: "pv1", isPv: true, edgeLabel: "INPA: .VAL NPP" });
+    assert.deepEqual(describeLink("INPB", "0.5", false), { nodeName: "0.5", isPv: false, edgeLabel: "INPB: 0.5" });
+});
+
+test("a value is one short line", () => {
+    assert.equal(formatNodeValue(NaN), "NaN");
+    assert.equal(formatNodeValue([1, 2, 3]), "1,2,3");
+    assert.equal(formatNodeValue(Array(100000).fill(7)), "7,7,7,7,7,... (100000 elements)");
+    assert.equal(formatNodeValue("x".repeat(1000)).length, 203);
+    assert.equal(formatNodeValue(Array(6).fill("x".repeat(1000))), "x".repeat(200) + "...,... (6 elements)");
+});
+
+test("a record is shown with its type and its links", async () => {
+    const graph = await open([" ca://B.VAL "], ioc);
+    assert.deepEqual(graph.labels(), ["B\n(calc) (Passive) (A+1)", "A", "0.5", "13IDA:m1"]);
+    assert.deepEqual(graph.edges(), ["INPA: .HIHI NPP NMS", "INPB: 0.5", "INPC: .VAL CP MS"]);
+    await graph.click("0.5");
+    await graph.click("13IDA:m1");
+    await graph.click("B");
+    await graph.click("A");
+    assert.deepEqual(graph.labels(), [
+        "B\n(calc) (Passive) (A+1)", "A\n(ai) (7 seconds)", "0.5", "13IDA:m1\n(ao) (Passive)", "#C0 S1 @", "@asyn(PORT,0)V.x",
+    ]);
+    assert.equal(graph.edges().length, 6);
+    assert.ok(!graph.reads.includes("A.CALC"), "only a calc record has this field");
+    await graph.expand("nothing");
+    assert.equal(graph.nodes.length, 6);
+    const requests = graph.requests.length;
+    graph.graph.handleDoubleClickNode({ nodes: [graph.nodes.get().find(node => node.name === "0.5").id] });
+    assert.equal(graph.requests.length, requests);
+    graph.graph.handleDoubleClickNode({ nodes: [graph.nodes.get().find(node => node.name === "13IDA:m1").id] });
+    assert.deepEqual(graph.requests.at(-1).data.utilityOptions, { channelNames: ["13IDA:m1"] });
+});
+
+test("long links are read in full if the IOC can send them as characters, otherwise as plain strings", async () => {
+    const link = `area:${"device:".repeat(8)}readback.VAL CP MS`;
+    const characters = text => [...Buffer.from(text), 0];
+    const plain = { "L.RTYP": "calc", "L.SCAN": "Passive", "L.CALC": "A+1", "L.INPA": link.slice(0, 39), "L.INPB": "", "L.INPC": "", "L.FLNK": "" };
+    const full = { ...plain, "L.NAME$": characters("L"), "L.CALC$": characters(`A+${"0+".repeat(30)}1`), "L.INPA$": characters(link), "L.FLNK$": [0] };
+
+    const graph = await open(["L"], full);
+    assert.deepEqual(graph.edges(), ["INPA: .VAL CP MS"]);
+    assert.deepEqual(graph.nodes.get().map(node => node.name), ["L", link.split(".")[0]]);
+    assert.ok(graph.labels()[0].includes(`A+${"0+".repeat(30)}1`));
+    assert.ok(!graph.reads.some(name => name.endsWith("L.INPA")));
+
+    const old = await open(["L"], plain);
+    assert.deepEqual(old.nodes.get().map(node => node.name), ["L", link.slice(0, 39)]);
+    // a PVA server gives the link as a string
+    const pva = await open(["pva://L"], Object.fromEntries(Object.entries(full).map(([name, value]) => [`pva://${name}`, value])));
+    assert.equal(pva.nodes.get().length, 2);
+    assert.ok(!pva.reads.some(name => name.endsWith("$")));
+});
+
+test("the label keeps name, type and value apart, and an update sends only what changes", async () => {
+    const graph = await open(["A"], ioc);
+    graph.change({ A: 5 });
+    await graph.expand("B");
+    assert.deepEqual(graph.labels().slice(0, 2), ["A\n(ai) (7 seconds)\n5", "@asyn(PORT,0)V.x"]);
+    const events = [];
+    graph.nodes.on("update", (_, { data }) => events.push(data));
+    graph.change({ A: 5, B: 6 });
+    assert.equal(events.length, 1);
+    assert.equal(events[0].length, 1);
+    assert.ok(!("physics" in events[0][0]) && !("x" in events[0][0]));
+    graph.severities.A = ChannelSeverity.MAJOR;
+    graph.change({ A: "On", B: 7 });
+    assert.equal(events.length, 2);
+    assert.equal(graph.labels()[0], "A\n(ai) (7 seconds)\nOn");
+    assert.equal(graph.border("A"), "rgba(255,0,0,1)");
+    assert.equal(graph.labels().find(label => label.startsWith("B")), "B\n(calc) (Passive) (A+1)\n7");
+});
+
+test("a prefix is not a part of the name if it stands for the default protocol", async () => {
+    const graph = await open([""], { ...ioc, "pva://A.RTYP": "ai", "ca://A.RTYP": "ai" });
+    await graph.expand("ca://A.VAL");
+    await graph.expand("pva://A");
+    assert.deepEqual(graph.nodes.get().filter(node => node.isPv).map(node => node.name), ["A", "pva://A"]);
+    graph.graph.clearGraph();
+    graph.root.getDisplayWindowClient().getProfileEntry = () => "PVA";
+    await graph.expand("pva://A");
+    await graph.expand("ca://A");
+    assert.deepEqual(graph.nodes.get().filter(node => node.isPv).map(node => node.name), ["A", "ca://A"]);
+});
+
+test("a value that arrived before the node is shown, also for a record that is not expanded", async () => {
+    const graph = await open(["A"], ioc);
+    graph.graph.clearGraph();
+    graph.values.A = 5;
+    graph.values.B = 7;
+    await graph.expand("B");
+    assert.deepEqual(graph.labels().slice(0, 2), ["B\n(calc) (Passive) (A+1)\n7", "A\n5"]);
+    await graph.click("A");
+    assert.equal(graph.labels()[1], "A\n(ai) (7 seconds)\n5");
+});
+
+test("a PV that disconnects loses its value and gets another border", async () => {
+    const graph = await open(["A"], ioc);
+    graph.graph.showLostConnections();
+    assert.equal(graph.border("A"), undefined);
+    graph.change({ A: 5 });
+    delete graph.values.A;
+    graph.graph.showLostConnections();
+    assert.equal(graph.labels()[0], "A\n(ai) (7 seconds)");
+    assert.equal(graph.border("A"), "rgba(200,0,200,1)");
+    graph.change({ A: 6 });
+    assert.equal(graph.border("A"), "rgba(25, 218, 0, 0)");
+});
+
+test("the first record waits for the record definitions", async () => {
+    const graph = await open(["B"], ioc, { hasDbd: false });
+    assert.deepEqual(graph.labels(), []);
+    assert.equal(graph.requests.at(-1).event, "request-epics-dbd");
+    graph.graph.processDbd({ menus: {}, recordTypes });
+    await graph.settle();
+    assert.equal(graph.edges().length, 3);
+});
+
+test("clearing the graph or switching the mode forgets a record that is still being read", async () => {
+    const graph = await open([""], ioc);
+    for (const leave of [async () => graph.graph.clearGraph(), async () => graph.setMode(editing)]) {
+        const answer = graph.delayReads();
+        void graph.graph.expandNode("B");
+        await leave();
+        await answer();
+        assert.deepEqual(graph.labels(), []);
+        assert.deepEqual(graph.graph.getChannelNamesLevel0(), [""]);
+    }
+    await graph.setMode(operating);
+    await graph.expand("B");
+    assert.equal(graph.edges().length, 3);
+});
+
+test("a record of a db file is not read from the IOC, and the file can be loaded again by its name", async () => {
+    const graph = await open([""], {});
+    graph.graph.loadDbFile("/a.db", [{ NAME: "D", RTYP: "ai", INP: "E CP" }, { NAME: "E", RTYP: "ao", SCAN: "1 second", OUT: "$(P)x PP" }]);
+    await graph.expand("D");
+    await graph.click("E");
+    assert.deepEqual(graph.labels(), ["D\n(ai) (Passive)", "E\n(ao) (1 second)", "$(P)x PP"]);
+    assert.deepEqual(graph.reads, []);
+    graph.graph.openDbFile("/a.db");
+    graph.graph.openDbFile();
+    assert.deepEqual(graph.requests.slice(-2).map(({ data }) => data.dbFileName), ["/a.db", undefined]);
+});
+
+/** The graph on a page. The drawing itself is not tested, it only records what it is told. */
+async function show(t, channelNames, fields) {
+    const network = { handlers: {}, on(name, handler) { this.handlers[name] = handler; }, destroy() { this.isDestroyed = true; }, moveTo() {}, getViewPosition: () => ({ x: 0, y: 0 }) };
+    const graph = await open(channelNames, fields);
+    t.mock.method(graph.graph, "createNetwork", () => { graph.graph.network = network; });
+    const page = openPage(t, graph.root.getElement());
+    await new Promise(resolve => setTimeout(resolve, 1));
+    await page.settle();
+    return { ...graph, page, nameBox: () => page.inputOf("Channel Graph for"), act: async action => { page.act(action); await graph.settle(); } };
+}
+
+test("the name box shows the first PV, and the Enter key adds another record to the graph", async t => {
+    const { page, nameBox, nodes, settle } = await show(t, ["A"], ioc);
+    assert.equal(nameBox().value, "A");
+    page.type(nameBox(), "B");
+    await settle();
+    assert.ok(!nodes.get().some(node => node.name === "B"));
+    page.enter(nameBox(), "B.VAL");
+    await settle();
+    assert.deepEqual(nodes.get().filter(node => node.isPv).map(node => node.name), ["A", "B", "13IDA:m1"]);
+});
+
+test("the db files of the graph are listed, loaded again, opened and removed", async t => {
+    const { page, graph, requests, act } = await show(t, [""], {});
+    await act(() => graph.setShowConfigPage(true));
+    assert.ok(page.text().includes("No db file opened."));
+    page.click("Open db file");
+    await act(() => graph.loadDbFile("/ioc/a.db", [{ NAME: "D", RTYP: "ai" }]));
+    await act(() => graph.loadDbFile("/ioc/b.db", []));
+    const button = (file, picture) => page.click(page.all("img", page.around(file, "tr")).find(({ attributes }) => attributes.src.includes(picture)));
+    button("/ioc/b.db", "refresh");
+    button("/ioc/b.db", "modify");
+    const sent = requests.slice(-3).map(({ event, data }) => [event, data.dbFileName ?? data.utilityOptions?.fileName]);
+    assert.deepEqual(sent, [["load-db-file-contents", undefined], ["load-db-file-contents", "/ioc/b.db"], ["create-utility-display-window", "/ioc/b.db"]]);
+    button("/ioc/a.db", "delete");
+    assert.deepEqual([page.has("/ioc/a.db"), page.has("/ioc/b.db")], [false, true]);
+    page.click("OK");
+    assert.equal(page.has("/ioc/b.db"), false);
+    assert.deepEqual(Object.keys(graph.dbFiles), ["/ioc/b.db"]);
+});

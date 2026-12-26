@@ -1,5 +1,5 @@
-import { type_options_createDisplayWindow, WindowAgentsManager } from "../../windows/WindowAgentsManager";
-import { WebSocket } from "ws";
+import { type_options_createDisplayWindow, WindowAgentsManager } from "../WindowAgentsManager";
+import path from "path";
 import { v4 as uuidv4 } from "uuid";
 import { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 import { DisplayWindowAttachedScript } from "./DisplayWindowAttachedScript";
@@ -13,7 +13,8 @@ import { DisplayWindowLifeCycleManager } from "./DisplayWindowLifeCycleManager";
 import { DisplayWindowTerminal } from "./DisplayWindowTerminal";
 import { DisplayWindowTextEditor } from "./DisplayWindowTextEditor";
 import { DisplayWindowUtilities } from "./DisplayWindowUtilities";
-import { type_macro_tdl, type_macros_tdl } from "../../../common/types/type_widget_tdl";
+import { type_macros_tdl } from "../../../common/types/type_widget_tdl";
+import type { type_processUsage } from "../../mainProcess/processUsage";
 
 /**
  * Owns the main-process state and coordination for a single display window.
@@ -28,7 +29,7 @@ import { type_macro_tdl, type_macros_tdl } from "../../../common/types/type_widg
  */
 export class DisplayWindowAgent {
     /**
-     * tdl JSON object, read only
+     * The display as it was opened or saved last. The page has its own copy, which the user edits.
      */
     private _tdl: Record<string, any> = {};
 
@@ -38,27 +39,19 @@ export class DisplayWindowAgent {
      * If the display window (tdl file) is saved as another file, this field is updated.
      */
     private _tdlFileName: string;
+    // see type_options_createDisplayWindow
+    private _baseFolder: string | undefined;
     private _windowName: string = "";
 
-    /**
-     * UUID, read only
-     */
+    /** see WindowAgentsManager.obtainDisplayWindowId() */
     private readonly _id: string;
 
     /**
      * Manager of this agent
      */
-    private _windowAgentsManager: WindowAgentsManager;
-
-    /**
-     * External macros and other options. The internal macros are defined in tdl file.
-     */
-    private readonly _options: Record<string, any>;
+    private readonly _windowAgentsManager: WindowAgentsManager;
 
     private _modified: boolean = false;
-
-    private forFileBrowserWindowId: string = '';
-    private forFileBrowserWidgetKey: string = '';
 
     private readonly _displayWindowAttachedScript: DisplayWindowAttachedScript;
 
@@ -82,61 +75,29 @@ export class DisplayWindowAgent {
 
     private readonly _displayWindowUtilities: DisplayWindowUtilities;
 
-    // private _htmlIndex: string = "";
-
-    /**
-     * EmbeddedDisplay stuff
-     */
-    // _parentDisplayWindowId: string | undefined = undefined;
-    // _parentWidgetKey: string | undefined = undefined;
-    // -100 means it is a regular display window
-    // -1 means it is an embedded display mask
-    // >= 0 means it is a regular embedded display
-    // 10000 means it is the preloaded embedded display
-    // _embeddedDisplayIndex: number = -100;
-    _isWebpage: boolean = false;
-    _boundValues: { x: number; y: number; width: number; height: number } = {
-        x: 0,
-        y: 0,
-        width: 1,
-        height: 1,
-    };
-
-    // private _mainProcessId: string;
-
-    _macros: type_macros_tdl;
-    _isUtilityWindow: boolean;
+    private _macros: type_macros_tdl;
+    private _isUtilityWindow: boolean;
 
     private _editable: boolean;
     // if this display window is reloadable, if not, the "Reload" in context menu is gone
     private _reloadable: boolean = true;
 
-    creationResolve: any;
-    creationReject: any;
-    creationPromise: Promise<string> = new Promise((resolve, reject) => {
-        this.creationResolve = resolve;
-        this.creationReject = reject;
-    });
-
-
-    _initialMode: "operating" | "editing";
-    _replaceMacros: boolean;
-    _utilityType: string | undefined;
-    _utilityOptions: Record<string, any> | undefined;
-    _hash: string = uuidv4();
+    private _initialMode: "operating" | "editing";
+    private _utilityType: string | undefined;
+    private _utilityOptions: Record<string, any> | undefined;
+    private _hash: string = uuidv4();
 
     constructor(windowAgentsManager: WindowAgentsManager, options: type_options_createDisplayWindow, id: string) {
         this._windowAgentsManager = windowAgentsManager;
-        this._tdl = structuredClone(options)["tdl"];
+        this._tdl = structuredClone(options["tdl"]);
         this._isUtilityWindow = this._tdl["Canvas"]["isUtilityWindow"] === undefined ? false : this._tdl["Canvas"]["isUtilityWindow"];
 
         this._initialMode = options["mode"];
-        this._replaceMacros = options["replaceMacros"];
         this._utilityType = options["utilityType"];
         this._utilityOptions = options["utilityOptions"];
 
-
-        this._tdlFileName = structuredClone(options)["tdlFileName"];
+        this._tdlFileName = options["tdlFileName"];
+        this._baseFolder = options["baseFolder"];
         this._macros = structuredClone(options["macros"]);
         this.updateHash();
 
@@ -150,7 +111,6 @@ export class DisplayWindowAgent {
             this._editable = true;
         }
 
-        this._options = options;
         this._displayWindowLifeCycleManager = new DisplayWindowLifeCycleManager(this);
         this.hiddenWindow = options["hide"];
         this._displayWindowAttachedScript = new DisplayWindowAttachedScript(this);
@@ -163,16 +123,11 @@ export class DisplayWindowAgent {
         this._displayWindowTerminal = new DisplayWindowTerminal(this);
         this._displayWindowTextEditor = new DisplayWindowTextEditor(this);
         this._displayWindowUtilities = new DisplayWindowUtilities(this);
-        // this._mainProcessId = this.getWindowAgentsManager().getMainProcess().getProcessId();
-        // obtain and assign display window ID
-        // this.setHtmlIndex(this.getWindowAgentsManager().getMainProcess().obtainDisplayWindowHtmlIndex());
-        // if (id === undefined) {
-        // 	this._id = this.getHtmlIndex();
-        // } else {
         this._id = id;
-        // }
-        this._displayWindowChannelsManager.startChannelsDataInterval();
-
+        if (options["utilityType"] !== undefined) {
+            // a utility window has no file to reload
+            this.setReloadable(false);
+        }
     }
 
     // --------------------- options ------------------
@@ -184,15 +139,6 @@ export class DisplayWindowAgent {
     setInitialMode = (newMode: "operating" | "editing") => {
         this._initialMode = newMode;
     }
-
-    getReplaceMacros = () => {
-        return this._replaceMacros;
-    };
-
-
-    setReplaceMacros = (replace: boolean) => {
-        this._replaceMacros = replace;
-    };
 
     getUtilityType = () => {
         return this._utilityType;
@@ -210,58 +156,10 @@ export class DisplayWindowAgent {
         this._utilityOptions = newOptions;
     };
 
-    // --------------------- embedded display ---------
-
-    getBoundValues = () => {
-        return this._boundValues;
-    };
-
-    setBoundValues = (newValues: { x: number; y: number; width: number; height: number }) => {
-        this._boundValues = structuredClone(newValues);
-    };
-
-    setIsWebpage = () => {
-        this._isWebpage = true;
-    };
-
-    isWebpage = () => {
-        return this._isWebpage;
-    };
-
     // --------------------- attached script ----------
-
-    createWebSocketClientThread = (port: number, script: string) => {
-        this.getDisplayWindowAttachedScript().createWebSocketClientThread(port, script);
-    };
 
     terminateWebSocketClientThread = () => {
         this.getDisplayWindowAttachedScript().terminateWebSocketClientThread();
-    };
-
-    // --------------------- web socket monitor ------
-
-    setWebSocketMonitorClient = (webSocketMonitorClient: WebSocket | undefined) => {
-        this.getDisplayWindowIpc().setWebSocketMonitorClient(webSocketMonitorClient);
-    };
-
-    getWebSocketMonitorClient = () => {
-        return this.getDisplayWindowIpc().getWebSocketMonitorClient();
-    };
-
-    getWebSocketMonitorChannelNames = () => {
-        return this.getDisplayWindowIpc().getWebSocketMonitorChannelNames();
-    };
-
-    setWebSocketMonitorChannelNames = (newNames: string[]) => {
-        this.getDisplayWindowIpc().setWebSocketMonitorChannelNames(newNames);
-    };
-
-    addWebSocketMonitorChannelName = (newName: string) => {
-        this.getDisplayWindowIpc().addWebSocketMonitorChannelName(newName);
-    };
-
-    removeWebSocketMonitorChannels = () => {
-        this.getDisplayWindowIpc().removeWebSocketMonitorChannels();
     };
 
     // --------------------- context menu --------------
@@ -270,12 +168,8 @@ export class DisplayWindowAgent {
         this.getDisplayWindowUtilities().showContextMenu(mode, widgetKeys, options);
     };
 
-    showContextMenuSidebar = (mode: string, widgetKeys: string[], options: Record<string, any>) => {
-        this.getDisplayWindowUtilities().showContextMenuSidebar(mode, widgetKeys, options);
-    };
-
-    getContextMenu = () => {
-        return this.getDisplayWindowUtilities().getContextMenu();
+    showContextMenuSidebar = (options: Record<string, any>) => {
+        this.getDisplayWindowUtilities().showContextMenuSidebar(options);
     };
 
     // --------------------- utilities ----------------
@@ -284,36 +178,16 @@ export class DisplayWindowAgent {
         await this.getDisplayWindowUtilities().printToPdf();
     };
 
-    showNotification = (info: IpcMainProcToDispWin["dialog-show-message-box"]["info"]): void => {
-        this.getDisplayWindowUtilities().showNotification(info);
-    };
-
     showInputBox = (info: IpcMainProcToDispWin["dialog-show-input-box"]["info"]): void => {
         this.getDisplayWindowUtilities().showInputBox(info);
     };
 
-    showError = (
-        humanReadableMessages: string[],
-        rawMessages: string[] = [],
-        extraInfo: Omit<Partial<IpcMainProcToDispWin["dialog-show-message-box"]["info"]>, "messageType" | "humanReadableMessages" | "rawMessages"> = {},
-    ): void => {
-        this.getDisplayWindowUtilities().showError(humanReadableMessages, rawMessages, extraInfo);
+    showError = (humanReadableMessages: string[], rawMessages: string[] = []): void => {
+        this.getDisplayWindowUtilities().showError(humanReadableMessages, rawMessages);
     };
 
-    showInfo = (
-        humanReadableMessages: string[],
-        rawMessages: string[] = [],
-        extraInfo: Omit<Partial<IpcMainProcToDispWin["dialog-show-message-box"]["info"]>, "messageType" | "humanReadableMessages" | "rawMessages"> = {},
-    ): void => {
-        this.getDisplayWindowUtilities().showInfo(humanReadableMessages, rawMessages, extraInfo);
-    };
-
-    showWarning = (
-        humanReadableMessages: string[],
-        rawMessages: string[] = [],
-        extraInfo: Omit<Partial<IpcMainProcToDispWin["dialog-show-message-box"]["info"]>, "messageType" | "humanReadableMessages" | "rawMessages"> = {},
-    ): void => {
-        this.getDisplayWindowUtilities().showWarning(humanReadableMessages, rawMessages, extraInfo);
+    showInfo = (humanReadableMessages: string[]): void => {
+        this.getDisplayWindowUtilities().showInfo(humanReadableMessages);
     };
 
     takeScreenshot = () => {
@@ -328,33 +202,12 @@ export class DisplayWindowAgent {
         this.getDisplayWindowUtilities().takeScreenshotToClipboard();
     };
 
-    updateThumbnail = (
-        displayWindowId: string,
-        imageBase64: string | undefined,
-        windowName: string | undefined = undefined,
-        tdlFileName: string | undefined = undefined
-    ) => {
-        this.getDisplayWindowUtilities().updateThumbnail(displayWindowId, imageBase64, windowName, tdlFileName);
-    };
-
-    removeThumbnail = (displayWindowId: string) => {
-        this.getDisplayWindowUtilities().removeThumbnail(displayWindowId);
-    };
-
-    getThumbnail = () => {
-        return this.getDisplayWindowUtilities().getThumbnail();
-    };
-
     takeThumbnail = async (windowName: string | undefined = undefined, tdlFileName: string | undefined = undefined) => {
         await this.getDisplayWindowUtilities().takeThumbnail(windowName, tdlFileName);
     };
 
     startThumbnailInterval = () => {
         this.getDisplayWindowUtilities().startThumbnailInterval();
-    };
-
-    stopThumbnailInterval = () => {
-        this.getDisplayWindowUtilities().stopThumbnailInterval();
     };
 
     print = () => {
@@ -377,43 +230,27 @@ export class DisplayWindowAgent {
         this.getDisplayWindowUtilities().startRecordVideo();
     };
 
-    getProcessInfo = async (withThumbnail: boolean) => {
-        return await this.getDisplayWindowUtilities().getProcessInfo(withThumbnail);
+    getProcessInfo = async (withThumbnail: boolean, pid: number, usage: type_processUsage) => {
+        return await this.getDisplayWindowUtilities().getProcessInfo(withThumbnail, pid, usage);
     };
 
     // ---------------------- IPC ----------------------
 
     /**
-     * send a message from main process IPC websocket server to renderer process websocket client
-     * 
-     * It is invoked by Logs.sendToLogViewers(), we have to temporarily disable the log mechanism 
-     * to avoid stack overflow. In this case, we only send the message out to the renderer process.
-    */
-
+     * Send a message to the page of this window.
+     */
     sendFromMainProcess = <T extends keyof IpcMainProcToDispWin>(channel: T, arg: IpcMainProcToDispWin[T]): void => {
         this.getDisplayWindowIpc().sendFromMainProcess(channel, arg);
     };
 
     // --------------------- window lifecycle ---------
 
-    updateHeartBeat = () => {
-        this.getDisplayWindowLifeCycleManager().updateHeartBeat();
-    }
-    
     createBrowserWindow = async (options: any = undefined) => {
         await this.getDisplayWindowLifeCycleManager().createBrowserWindow(options);
     };
 
     createWebBrowserWindow = async (url: string) => {
         await this.getDisplayWindowLifeCycleManager().createWebBrowserWindow(url);
-    };
-
-    handleWindowClose = () => {
-        this.getDisplayWindowLifeCycleManager().handleWindowClose();
-    };
-
-    handleWindowClosed = () => {
-        this.getDisplayWindowLifeCycleManager().handleWindowClosed();
     };
 
     // --------------------- window visibility --------
@@ -455,6 +292,19 @@ export class DisplayWindowAgent {
         this.updateHash();
     };
 
+    setBaseFolder = (newFolder: string | undefined) => {
+        this._baseFolder = newFolder;
+    };
+
+    /**
+     * The folder where this display looks for files with a relative name.
+     *
+     * @returns undefined if the display has never been in a file
+     */
+    getTdlFolder = (): string | undefined => {
+        return this._tdlFileName === "" ? this._baseFolder : path.dirname(this._tdlFileName);
+    };
+
     getMacros = () => {
         return this._macros;
     };
@@ -485,10 +335,6 @@ export class DisplayWindowAgent {
         return this.getDisplayWindowLifeCycleManager().getBrowserWindow();
     };
 
-    setBrowserWindow = (newBrowserWindow: any) => {
-        this.getDisplayWindowLifeCycleManager().setBrowserWindow(newBrowserWindow);
-    };
-
     /**
      * This window is hidden. It is changed to false by this.show()
      */
@@ -509,34 +355,6 @@ export class DisplayWindowAgent {
         }
     };
 
-    setForFileBrowserWindowId = (newId: string) => {
-        this.forFileBrowserWindowId = newId;
-    };
-
-    getForFileBrowserWindowId = () => {
-        return this.forFileBrowserWindowId;
-    };
-
-    setForFileBrowserWidgetKey = (newKey: string) => {
-        this.forFileBrowserWidgetKey = newKey;
-    };
-
-    getForFileBrowserWidgetKey = () => {
-        return this.forFileBrowserWidgetKey;
-    };
-
-    // getMainProcessId = () => {
-    //     return this._mainProcessId;
-    // };
-
-    // getHtmlIndex = () => {
-    // 	return this._htmlIndex;
-    // };
-
-    // setHtmlIndex = (newIndex: string) => {
-    // 	this._htmlIndex = newIndex;
-    // };
-
     // --------------------- state flags --------------
 
     isEditable = () => {
@@ -549,12 +367,10 @@ export class DisplayWindowAgent {
 
     setEditable = (editable: boolean) => {
         this._editable = editable;
-        this.getContextMenu().updateEditable();
     };
 
     setReloadable = (reloadable: boolean) => {
         this._reloadable = reloadable;
-        this.getContextMenu().updateReloadable();
     };
 
     isModified = () => {

@@ -3,26 +3,25 @@ import { GroupSelection2 } from "./GroupSelection2";
 import { defaultFontSize, defaultFontFamily } from "../../../common/GlobalVariables";
 import { g_widgets1, sidebarBorderWidth, calcSidebarWidth } from "../../global/GlobalVariables";
 import { Log } from "../../../common/Log";
-import { ElementRectangleButton } from "../SharedElements/RectangleButton";
 import { g_flushWidgets } from "../Root/Root";
-import { BaseWidget } from "../../widgets/BaseWidget/BaseWidget";
+import { sidebarFormStyle, SidebarBlockBody, SidebarHorizontalLine, SidebarSectionTitle } from "../SharedElements/SidebarBlocks";
 
 export class GroupSelectionSidebar2 {
     private _widgetKey: string;
     private _mainWidget: GroupSelection2;
     // assigned inside _Element
-    // mock up definition to silence TypeScript 
-    updateFromWidget = (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean) => { };
+    updateFromWidget: (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean) => void = () => { };
 
-    constructor(textUpdate: GroupSelection2) {
-        this._mainWidget = textUpdate;
+    constructor(groupSelection2: GroupSelection2) {
+        this._mainWidget = groupSelection2;
         this._widgetKey = this._mainWidget.getWidgetKey() + "-sidebar";
     }
+
     // ------------------------------------- elements --------------------------------------
 
     private _Element = () => {
-        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous 
-        // calculation of window size, 
+        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous
+        // calculation of window size,
         // check the window vertical scrollbar width one more time to have a correct sidebar width
         const [sidebarWidthUpdater, setSidebarWidthUpdater] = React.useState<number>(calcSidebarWidth());
         React.useEffect(() => {
@@ -33,14 +32,14 @@ export class GroupSelectionSidebar2 {
         })
 
         // this element is always rendered after the GroupSelection2.calcSize(), the _leftShown is always up-to-date
-        const [left, setLeft] = React.useState<number>(this._mainWidget._leftShown);
-        const [top, setTop] = React.useState<number>(this._mainWidget._topShown);
-        const [width, setWidth] = React.useState<number>(this._mainWidget._widthShown);
-        const [height, setHeight] = React.useState<number>(this._mainWidget._heightShown);
+        // the fields hold the text while it is typed
+        const [left, setLeft] = React.useState<number | string>(this._mainWidget._leftShown);
+        const [top, setTop] = React.useState<number | string>(this._mainWidget._topShown);
+        const [width, setWidth] = React.useState<number | string>(this._mainWidget._widthShown);
+        const [height, setHeight] = React.useState<number | string>(this._mainWidget._heightShown);
 
-        // useCallback
         const updateFromWidget = React.useCallback(
-            (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean) => {
+            (_event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean) => {
                 switch (propertyName) {
                     case "left":
                         setLeft(propertyValue as number);
@@ -64,117 +63,51 @@ export class GroupSelectionSidebar2 {
 
         this.updateFromWidget = updateFromWidget;
 
-        const updateValue = React.useCallback((event: React.ChangeEvent<HTMLInputElement>) => {
-            const newVal = event.target.value;
-            switch (event.target.name) {
-                case "left":
-                    setLeft(parseInt(newVal));
-                    break;
-                case "top":
-                    setTop(parseInt(newVal));
-                    break;
-                case "width":
-                    setWidth(parseInt(newVal));
-                    break;
-                case "height":
-                    setHeight(parseInt(newVal));
-                    break;
-                //illegal values
-                default:
-                    Log.error("Sidebar illegal value");
-                    throw new Error();
-            }
-        }, []);
-
         return (
             <div style={{ ...this._sidebarStyle, width: calcSidebarWidth() }}>
                 <h3>{this._mainWidget.getWidgets().size} Widgets Selected</h3>
                 {/* ---------------- positions -------------------------- */}
-                <this._BlockTitle>
-                    <b>Position</b>
-                </this._BlockTitle>
-                <this._BlockBody>
-                    <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "left", left)}
-                        style={this._defaultFormStyle}
-                    >
-                        <div>X:</div>
-                        <input
-                            style={this._defaultInputStyle}
-                            type="number"
-                            name="left"
-                            value={left}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => updateValue(event)}
-                            // must use enter to change the value
-                            onBlur={(event) => {
-                                setLeft(this._mainWidget._leftShown);
-                            }}
-                        />
-                    </form>{" "}
-                    <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "top", top)}
-                        style={this._defaultFormStyle}
-                    >
-                        <div>Y:</div>
-                        <input
-                            style={this._defaultInputStyle}
-                            type="number"
-                            name="top"
-                            value={top}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => updateValue(event)}
-                            // must use enter to change the value
-                            onBlur={(event) => {
-                                setTop(this._mainWidget._topShown);
-                            }}
-                        />
-                    </form>
-                    <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "width", width)}
-                        style={this._defaultFormStyle}
-                    >
-                        <div>Width:</div>
-                        <input
-                            style={this._defaultInputStyle}
-                            type="number"
-                            name="width"
-                            value={width}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => updateValue(event)}
-                            // must use enter to change the value
-                            onBlur={(event) => {
-                                setWidth(this._mainWidget._widthShown);
-                            }}
-                        />
-                    </form>
-                    <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "height", height)}
-                        style={this._defaultFormStyle}
-                    >
-                        <div>Height:</div>
-                        <input
-                            style={this._defaultInputStyle}
-                            type="number"
-                            name="height"
-                            value={height}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => updateValue(event)}
-                            // must use enter to change the value
-                            onBlur={(event) => {
-                                setHeight(this._mainWidget._heightShown);
-                            }}
-                        />
-                    </form>
-                    {/* {this.getSidebarWidgetsList().getElement()} */}
-                    <this._HorizontalLine></this._HorizontalLine>
-                    <this._BlockTitle>
-                        <b>Font size</b>
-                    </this._BlockTitle>
-                    <this._BlockBody>
+                <SidebarSectionTitle>Position</SidebarSectionTitle>
+                <SidebarBlockBody>
+                    {this.renderNumberField("X:", "left", left, setLeft, () => this._mainWidget._leftShown)}
+                    {this.renderNumberField("Y:", "top", top, setTop, () => this._mainWidget._topShown)}
+                    {this.renderNumberField("Width:", "width", width, setWidth, () => this._mainWidget._widthShown)}
+                    {this.renderNumberField("Height:", "height", height, setHeight, () => this._mainWidget._heightShown)}
+                    <SidebarHorizontalLine />
+                    <SidebarSectionTitle>Font size</SidebarSectionTitle>
+                    <SidebarBlockBody>
                         <this._ElementChangeFontSize dSize={1}></this._ElementChangeFontSize>
                         <this._ElementChangeFontSize dSize={-1}></this._ElementChangeFontSize>
-                    </this._BlockBody>
-
-
-                </this._BlockBody>
+                    </SidebarBlockBody>
+                </SidebarBlockBody>
             </div>
+        );
+    };
+
+    /** A field for the position or the size. Enter applies the number, leaving the field shows the present one again. */
+    private renderNumberField = (
+        label: string,
+        name: string,
+        value: number | string,
+        setValue: (newValue: number | string) => void,
+        getPresentValue: () => number,
+    ) => {
+        return (
+            <form
+                onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, name, parseInt(`${value}`))}
+                style={sidebarFormStyle}
+            >
+                <div>{label}</div>
+                <input
+                    style={this._defaultInputStyle}
+                    type="number"
+                    name={name}
+                    value={value}
+                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => setValue(event.target.value)}
+                    // must use enter to change the value
+                    onBlur={() => setValue(getPresentValue())}
+                />
+            </form>
         );
     };
 
@@ -182,31 +115,26 @@ export class GroupSelectionSidebar2 {
         return <this._Element key={this._widgetKey} />;
     };
 
-
-    private _HorizontalLine = () => {
-        return <div>&nbsp;</div>;
-    };
-
     changeFontSize = (dSize: number) => {
         if (!g_widgets1.isEditing()) {
             return;
         }
-        const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-        for (let selectedWidgetKey of selectedWidgetKeys) {
-            const widget = g_widgets1.getWidget2(selectedWidgetKey);
-            if (widget instanceof BaseWidget) {
-                const style = widget.getStyle();
-                let fontSize = style["fontSize"];
-                if (typeof fontSize === "string") {
-                    fontSize = parseInt(fontSize.replaceAll("px", ""));
-                    if (isNaN(fontSize)) {
-                        continue;
-                    }
-                }
-                fontSize = fontSize + dSize;
-                style["fontSize"] = fontSize;
-                g_widgets1.addToForceUpdateWidgets(selectedWidgetKey);
+        let changed = false;
+        for (const [widgetKey, widget] of this._mainWidget.getWidgets()) {
+            const style = widget.getStyle();
+            // either a number or a text with px. A shape may not have a font.
+            const fontSize = parseFloat(`${style["fontSize"]}`);
+            // a text of less than one pixel cannot be seen, and a negative size is not valid
+            const newFontSize = Math.max(1, fontSize + dSize);
+            if (!Number.isFinite(fontSize) || newFontSize === fontSize) {
+                continue;
             }
+            style["fontSize"] = newFontSize;
+            changed = true;
+            g_widgets1.addToForceUpdateWidgets(widgetKey);
+        }
+        if (changed) {
+            g_widgets1.getRoot().getDisplayWindowClient().getActionHistory().registerAction();
         }
         g_widgets1.addToForceUpdateWidgets("GroupSelection2");
         g_flushWidgets();
@@ -245,9 +173,10 @@ export class GroupSelectionSidebar2 {
             {dSize > 0 ? "Increase" : "Decrease"} {Math.abs(dSize)} px
         </div>
     }
+
     // ----------------------------------- styles ----------------------------
 
-    _sidebarStyle: Record<string, any> = {
+    private _sidebarStyle: Record<string, any> = {
         // inline-flex
         display: "inline-flex",
         justifyContent: "flex-start",
@@ -261,49 +190,18 @@ export class GroupSelectionSidebar2 {
         margin: 0,
         padding: sidebarBorderWidth,
         borderWidth: 0,
-        // width: sidebarWidth,
         width: 100, // replace by calcSidebarWidth()
         height: "100%",
         overflowX: "hidden",
         overflowY: "scroll",
         userSelect: "none",
-        // background 
+        // background
         backgroundColor: "rgba(255,255,255,1)",
         // separator
         borderStyle: "solid",
         borderLeftWidth: sidebarBorderWidth,
         borderColor: "red",
         boxSizing: "border-box",
-    };
-    private _BlockBody = ({ children }: any) => {
-        return (
-            <div
-                style={{
-                    display: "inline-flex",
-                    flexDirection: "column",
-                    justifyContent: "center",
-                    marginTop: 2,
-                    marginBottom: 2,
-                    width: "100%",
-                }}
-            >
-                {" "}
-                {children}
-            </div>
-        );
-    };
-
-    private _BlockTitle = ({ children }: any) => {
-        return (
-            <div
-                style={{
-                    marginTop: 2,
-                    marginBottom: 2,
-                }}
-            >
-                {children}
-            </div>
-        );
     };
 
     private _defaultInputStyle: Record<string, any> = {
@@ -312,22 +210,9 @@ export class GroupSelectionSidebar2 {
         fontSize: defaultFontSize,
     };
 
-    private _defaultFormStyle: Record<string, any> = {
-        display: "inline-flex",
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        marginTop: 2,
-        marginBottom: 2,
-    };
-
     // -------------------------------- getters ------------------------------
 
     getUpdateFromSidebar = (): ((event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean) => void) => {
         return this._mainWidget.updateFromSidebar;
     };
-
-    getSidebarWidgetsList = () => {
-        return g_widgets1.getWidgetsSidebar().getSidebarWidgetsList();
-    }
 }

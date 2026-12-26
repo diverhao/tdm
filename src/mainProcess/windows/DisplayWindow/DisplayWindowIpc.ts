@@ -4,11 +4,22 @@ import { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 import { stringifyChannelData } from "../../../common/Epics";
 import type { DisplayWindowAgent } from "./DisplayWindowAgent";
 
+/** The events that carry PV values, which plain JSON cannot represent: NaN, Infinity and 64-bit integers. */
+const channelDataEvents: ReadonlySet<keyof IpcMainProcToDispWin> = new Set([
+    "new-channel-data", "ca-get-result", "ca-get-meta-result", "ia-get-result", "ia-get-meta-result",
+    "pva-get-result", "pva-get-meta-result",
+]);
+
+/** Several large images. More than this means that the window or script does not read its messages. */
+const MAX_UNSENT_BYTES = 16 * 1024 * 1024;
+
+export const isReadyForData = (client: WebSocket | undefined): boolean => {
+    return client !== undefined && client.readyState === WebSocket.OPEN && client.bufferedAmount < MAX_UNSENT_BYTES;
+};
+
 export class DisplayWindowIpc {
 
     private readonly _displayWindowAgent: DisplayWindowAgent;
-    private _webSocketMonitorClient: WebSocket | undefined;
-    private _webSocketMonitorChannelNames: string[] = [];
 
     constructor(displayWindowAgent: DisplayWindowAgent) {
         this._displayWindowAgent = displayWindowAgent;
@@ -23,65 +34,23 @@ export class DisplayWindowIpc {
         const wsClient = ipcManager.getClients()[displayWindowAgent.getId()];
 
         try {
-            if (wsClient !== undefined && typeof wsClient !== "string") {
+            if (wsClient !== undefined) {
                 const message = { processId: "0", windowId: displayWindowAgent.getId(), eventName: channel, data: arg };
-                // Only PVA samples need the 64-bit integer replacer.
-                wsClient.send(channel === "new-channel-data" || channel === "pva-get-result"
-                    ? stringifyChannelData(message) : JSON.stringify(message));
-            }
-
-            const script = this.getWebSocketMonitorClient();
-            if (channel === "new-channel-data" && script?.readyState === WebSocket.OPEN) {
-                const { newDbrData } = arg as IpcMainProcToDispWin["new-channel-data"];
-                const agents = displayWindowAgent.getWindowAgentsManager().getMainProcess().getChannelAgentsManager();
-                // Preserve the script's requested names and deliver every sample in order.
-                for (const channelName of this.getWebSocketMonitorChannelNames()) {
-                    const key = agents.normalizeName(channelName);
-                    if (!key) continue;
-                    for (const sample of newDbrData[key] ?? []) {
-                        const fields = typeof sample === "object" && !Array.isArray(sample) ? sample : { value: sample };
-                        const dbrDataObj = { [channelName]: { ...fields, channelName } };
-                        script.send(stringifyChannelData({ command: "MONITOR", dbrDataObj }));
-                    }
-                }
+                wsClient.send(channelDataEvents.has(channel) ? stringifyChannelData(message) : JSON.stringify(message));
             }
         } catch (e) {
             Log.error(e);
         }
     };
 
-    // ------------------- web socket monitor ------------------
-
-    addWebSocketMonitorChannelName = (newName: string) => {
-        this.setWebSocketMonitorChannelNames([...new Set([...this._webSocketMonitorChannelNames, newName])]);
-    };
-
-    removeWebSocketMonitorChannels = () => {
+    /**
+     * Whether new PV samples can be sent to the window now. They would be lost without a connection, and
+     * would pile up in the memory of the main process while a window hangs or is on a slow line.
+     */
+    isReadyForChannelData = (): boolean => {
         const displayWindowAgent = this.getDisplayWindowAgent();
-        for (const channelName of this.getWebSocketMonitorChannelNames()) {
-            const agents = displayWindowAgent.getWindowAgentsManager().getMainProcess().getChannelAgentsManager();
-            const key = agents.normalizeName(channelName);
-            if (key) displayWindowAgent.getDisplayWindowChannelsManager().removeChannel(key, "script");
-        }
-        this.setWebSocketMonitorChannelNames([]);
-    };
-
-    // ------------------- setters and getters ------------------
-
-    setWebSocketMonitorClient = (webSocketMonitorClient: WebSocket | undefined) => {
-        this._webSocketMonitorClient = webSocketMonitorClient;
-    };
-
-    getWebSocketMonitorClient = () => {
-        return this._webSocketMonitorClient;
-    };
-
-    setWebSocketMonitorChannelNames = (newNames: string[]) => {
-        this._webSocketMonitorChannelNames = newNames;
-    };
-
-    getWebSocketMonitorChannelNames = () => {
-        return this._webSocketMonitorChannelNames;
+        const ipcManager = displayWindowAgent.getWindowAgentsManager().getMainProcess().getIpcManager();
+        return isReadyForData(ipcManager.getClients()[displayWindowAgent.getId()]);
     };
 
     getDisplayWindowAgent = () => {

@@ -5,8 +5,10 @@ import { ActionButtonSidebar } from "./ActionButtonSidebar";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { ActionButtonRule } from "./ActionButtonRule";
-import path from "path";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { calcButtonOutline } from "../calcButtonOutline";
+import { calcTextAlign } from "../calcTextAlign";
+import { isHotSpot } from "../isHotSpot";
 import { Log } from "../../../common/Log";
 import {
     type_ActionButton_tdl,
@@ -14,12 +16,14 @@ import {
     type_action_opendisplay_tdl,
     type_action_writepv_tdl,
     type_action_executecommand_tdl,
-    type_action_executescript_tdl,
     type_action_openwebpage_tdl,
     type_action_closedisplaywindow,
     defaultActionButtonTdl,
 } from "../../../common/types/type_widget_tdl";
 import { Macros } from "../../../common/Macros";
+import { confirmAction } from "../BaseWidget/confirmAction";
+import { getCurrentTdlFolder } from "../BaseWidget/currentTdlFolder";
+import type { ChannelsManager } from "../../channel/ChannelsManager";
 
 export class ActionButton extends BaseWidget {
 
@@ -30,9 +34,11 @@ export class ActionButton extends BaseWidget {
     // more than a regular component. That means if a display has 500 such components,
     // it may cost 1 second to render them, which is unacceptable.
     // In here we delay the render of <select /> components until all widgets are rendered
-    setDropDownActivated: React.Dispatch<React.SetStateAction<boolean>> = (value: React.SetStateAction<boolean>) => { };
+    private dropDownActivated: boolean = false;
+    private setDropDownActivated: (activated: boolean) => void = () => { };
 
     _actions: type_actions_tdl;
+
     constructor(widgetTdl: type_ActionButton_tdl) {
         super(widgetTdl);
         this.initStyle(widgetTdl);
@@ -43,7 +49,6 @@ export class ActionButton extends BaseWidget {
 
         this._actions = structuredClone(widgetTdl.actions);
     }
-
 
     // ------------------------------ elements ---------------------------------
 
@@ -121,18 +126,13 @@ export class ActionButton extends BaseWidget {
      * If there are more than 1 action, show getAllText()["text"]. Click the button will show the dropdown menu, after clicking the
      * dropdown menu item, the action is executed, and the button continue showing getAllText()["text"] <br>
      */
-
     _ElementActionButton = () => {
-        // const [showDropDown, setShowDropDown] = React.useState(false);
         const elementRef = React.useRef<HTMLDivElement>(null);
 
-        // 3D shadow
-        const threeDStyle = this.get3dButtonStyle(false);
+        // 3D shadow, its color covers the background of the outer element
+        const threeDStyle = this.get3dButtonStyle(false, this._getElementAreaRawBackgroundStyle());
 
-        const outline = this.calcOutline();
-
-        // ----------------------
-        const backgroundColor = this.getAllStyle()["backgroundColor"];
+        const outline = calcButtonOutline(this.getAllText()["appearance"]);
 
         return (
             <div
@@ -159,11 +159,12 @@ export class ActionButton extends BaseWidget {
                 }}
             >
 
-                < this._ElementActionButtonText ></this._ElementActionButtonText>
+                <this._ElementActionButtonText></this._ElementActionButtonText>
                 <this._ElementActionButtonMulti></this._ElementActionButtonMulti>
             </div>
         );
     };
+
     /** 
      * label text, 
      * 
@@ -175,7 +176,7 @@ export class ActionButton extends BaseWidget {
         const allText = this.getAllText();
         const appearance = allText["appearance"];
         const numActions = this.getActions().length;
-        const dropDownArrowDisplay = appearance === "contemporary" && numActions > 1 ? "inline-flex" : "none";
+        const showDropDownArrow = appearance === "contemporary" && numActions > 1;
         const justifyContent = allText["horizontalAlign"];
         const alignItems = allText["verticalAlign"];
 
@@ -197,6 +198,8 @@ export class ActionButton extends BaseWidget {
                     overflow: "hidden",
                     justifyContent: justifyContent,
                     alignItems: alignItems,
+                    // a text with several lines
+                    textAlign: calcTextAlign(justifyContent),
                 }}
                 onMouseDown={(event: React.MouseEvent) => {
                     if (numActions !== 1) {
@@ -208,14 +211,16 @@ export class ActionButton extends BaseWidget {
                 {/* text */}
                 {buttonText}
                 {/* dropdown arrow */}
-                <img src={`${getBasePath()}/webpack/resources/webpages/arrowDown-thin.svg`}
-                    style={{
-                        width: this.getAllStyle()["fontSize"] * 0.7,
-                        height: this.getAllStyle()["fontSize"] * 0.7,
-                        marginLeft: 5,
-                        display: dropDownArrowDisplay,
-                    }}
-                ></img>
+                {showDropDownArrow ?
+                    <img src={`${getBasePath()}/webpack/resources/webpages/arrowDown-thin.svg`}
+                        style={{
+                            width: this.getAllStyle()["fontSize"] * 0.7,
+                            height: this.getAllStyle()["fontSize"] * 0.7,
+                            marginLeft: 5,
+                            display: "inline-flex",
+                        }}
+                    ></img>
+                    : null}
             </div>
 
         )
@@ -223,7 +228,8 @@ export class ActionButton extends BaseWidget {
 
     _ElementActionButtonMulti = () => {
         const selectRef = React.useRef<HTMLSelectElement>(null);
-        const [dropDownActivated, setDropDownActivated] = React.useState(false);
+        // the widget may have been activated before its first render
+        const [dropDownActivated, setDropDownActivated] = React.useState(this.dropDownActivated);
         this.setDropDownActivated = setDropDownActivated;
         const numActions = this.getActions().length;
 
@@ -251,6 +257,7 @@ export class ActionButton extends BaseWidget {
                     MozAppearance: "none",
                     WebkitAppearance: "none",
                     overflow: "hidden",
+                    cursor: "inherit",
                 }}
                 onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
                     this.handleChangeOnSelect(event);
@@ -268,38 +275,28 @@ export class ActionButton extends BaseWidget {
                 ></option>
 
                 {/* actions */}
-                {(
-                    Array.isArray(this.getActions())
-                        ? (this.getActions() as unknown as (
-                            | type_action_executecommand_tdl
-                            | type_action_opendisplay_tdl
-                            | type_action_openwebpage_tdl
-                            | type_action_writepv_tdl
-                            | type_action_executescript_tdl
-                            | type_action_closedisplaywindow
-                        )[])
-                        : []
-                ).map(
-                    (
-                        action,
-                        index: number
-                    ) => {
-                        return (
-                            <option
-                                key={`${action["type"]}-${action["label"]}-${index}`}
-                                value={`${index}`}
-                            >
-                                {action["label"]}
-                            </option>
-                        );
-                    }
-                )}
+                {this.getActions().map((action, index) => {
+                    return (
+                        <option
+                            key={`${action["type"]}-${action["label"]}-${index}`}
+                            value={`${index}`}
+                        >
+                            {this.expandMacros(action["label"])}
+                        </option>
+                    );
+                })}
             </select>
 
         )
     }
 
-    // -------------------- helper functions ----------------
+    // -------------------- mouse and dropdown menu ----------------
+
+    /** Render the dropdown menu, a button with one action or no action has none. */
+    activateDropDown = () => {
+        this.dropDownActivated = true;
+        this.setDropDownActivated(true);
+    }
 
     handleMouseDownOnSingleButton = (event: React.MouseEvent) => {
         event.preventDefault();
@@ -322,6 +319,8 @@ export class ActionButton extends BaseWidget {
         this.executeAction(index);
     }
 
+    // -------------------- actions ----------------
+
     executeAction = (index: number) => {
 
         const tdl = this.getActions()[index];
@@ -340,64 +339,91 @@ export class ActionButton extends BaseWidget {
             this.executeCommand(index);
         } else if (type === "CloseDisplayWindow") {
             this.closeDisplayWindow(index);
-        } else {
-            // do nothing
         }
     }
 
-
     openDisplay = (index: number) => {
         const displayConfig = this.getActions()[index] as type_action_opendisplay_tdl;
-        let tdlFileName = displayConfig["fileName"];
+        const { tdlFileName, macros } = this.resolveDisplayFile(displayConfig);
         // the display must be in "operating" mode to open another display
         const mode = "operating";
         const editable = g_widgets1.getRoot().getEditable();
 
-        // external macros is composed of 2 parts:
-        // (1) macros defined by ActionButton widget for this display
-        // (2) all macros that is held by this ActionButton widget
-        // let externalMacros = [...displayConfig["externalMacros"]]
-        let externalMacros = new Macros(displayConfig["externalMacros"]);
-        if (displayConfig["useParentMacros"]) {
-            const parentMacros = this.getAllMacros();
-            externalMacros = Macros.fromMacros(externalMacros, parentMacros);
-        }
-
-        // tdl file name may contain macros
-        tdlFileName = BaseWidget.expandChannelName(tdlFileName, externalMacros)
-
-        const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
-
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const currentTdlFileName = displayWindowClient.getTdlFileName();
-        const currentTdlFolder = path.dirname(currentTdlFileName);
-        if (g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "desktop") {
-            ipcManager.sendFromRendererProcess("open-tdl-file", {
+        const currentTdlFolder = getCurrentTdlFolder(this);
+        const options = { macros: macros, currentTdlFolder: currentTdlFolder, editable: editable };
+        if (displayConfig["openInSameWindow"] === true) {
+            displayWindowClient.getDisplayWindowFile().openTdlFileInThisWindow(tdlFileName, options);
+        } else if (displayWindowClient.getMainProcessMode() === "desktop") {
+            displayWindowClient.getIpcManager().sendFromRendererProcess("open-tdl-file", {
                 tdlFileNames: [tdlFileName],
                 mode: mode,
-                editable: editable,
-                macros: externalMacros.getArr(),
-                replaceMacros: true, // not used
-                currentTdlFolder: currentTdlFolder,
-                windowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
+                windowId: displayWindowClient.getWindowId(),
+                ...options,
             });
         } else {
             // web mode
-            displayWindowClient.getDisplayWindowFile().openServerTdlFileInWebMode(tdlFileName);
+            displayWindowClient.getDisplayWindowFile().openServerTdlFileInWebMode(tdlFileName, options);
         }
     };
 
-    writePv = async (index: number) => {
+    /**
+     * The file name and the macros of a linked display, both are filled in with all macros of this widget.
+     *
+     * The new display gets the macros of the action. With "Use parent macros" it also gets all macros of this
+     * widget, the macros of the action come first.
+     */
+    resolveDisplayFile = (action: type_action_opendisplay_tdl) => {
+        const parentMacros = this.getAllMacros();
+        // a hand-written file can lack the macros
+        const actionMacros = new Macros(action["externalMacros"] ?? []).expandValues(parentMacros);
+        const allMacros = Macros.fromMacros(actionMacros, parentMacros);
+        return {
+            tdlFileName: BaseWidget.expandChannelName(action["fileName"], allMacros),
+            macros: (action["useParentMacros"] ? allMacros : actionMacros).getArr(),
+        };
+    }
+
+    writePv = (index: number) => {
         const tdl = this.getActions()[index] as type_action_writepv_tdl;
-        const channelName = tdl["channelName"];
-        const channelValue = tdl["channelValue"];
-        this.putChannelValue(channelName, channelValue, this.getActions()[index]);
+        // the macros of this widget, they can differ from those of the window inside an EmbeddedDisplay
+        const channelName = this.expandMacros(tdl["channelName"]).trim();
+        const channelValue = this.expandMacros(tdl["channelValue"]);
+        if (channelName === "") {
+            Log.error("There is no PV name in the action", tdl["label"]);
+            return;
+        }
+        const channelsManager = g_widgets1.getChannelsManager();
+        const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
+        confirmAction(ipcManager, tdl, `You are about to change ${channelName} to ${channelValue}`, () => {
+            void this.writeToChannel(channelsManager, channelName, channelValue);
+        });
+    };
+
+    /** The PV of an action is not a channel of this widget, so connect to it for this write. */
+    private writeToChannel = async (channelsManager: ChannelsManager, channelName: string, value: string | number) => {
+        // the display can be replaced or edited while the user is asked or while the PV is searched
+        const isOver = () => channelsManager !== g_widgets1.getChannelsManager() || g_widgets1.isEditing();
+        if (isOver()) {
+            return;
+        }
+        const problem = await channelsManager.writeOnce(channelName, value, this.getWidgetKey());
+        if (problem === undefined || isOver()) {
+            return;
+        }
+        g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().handleDialogShowMessageBox({
+            info: {
+                messageType: "error",
+                humanReadableMessages: [`Failed to change ${channelName} to ${value}: ${problem}.`],
+                rawMessages: [],
+            },
+        });
     };
 
     openWebpage = (index: number) => {
         const mainProcessMode = g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode();
         const tdl = this.getActions()[index] as type_action_openwebpage_tdl;
-        const url = tdl["url"];
+        const url = this.expandMacros(tdl["url"]);
         if (mainProcessMode === "desktop") {
             const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
             ipcManager.sendFromRendererProcess("open-webpage", { url: url });
@@ -408,7 +434,7 @@ export class ActionButton extends BaseWidget {
 
     executeCommand = (index: number) => {
         const text = this.getActions()[index] as type_action_executecommand_tdl;
-        const command = text["command"];
+        const command = this.expandMacros(text["command"]);
         if (command === undefined || command === null || command.trim() === "") {
             Log.error("Cannot execute command", command);
             return;
@@ -416,133 +442,33 @@ export class ActionButton extends BaseWidget {
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
         const ipcManager = displayWindowClient.getIpcManager();
         const displayWindowId = displayWindowClient.getWindowId();
-
-
-
-        // intercepted by confirm write
-        if (text["confirmOnWrite"] === true) {
-            const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
-            const humanReadableMessage1 = "You are about to execute command " + command;
-            // requires password
-            if (text["confirmOnWriteUsePassword"] === true) {
-                const humanReadableMessage2 = "A password is required."
-                const password = text["confirmOnWritePassword"];
-                ipcManager.handleDialogShowInputBox({
-                        info: {
-                            command: "write-pv-confirmation-with-password",
-                            humanReadableMessages: [humanReadableMessage1, humanReadableMessage2],
-                            buttons: [
-                                {
-                                    text: "OK",
-                                    handleClick: (dialogInputText?: string) => {
-                                        if (dialogInputText !== password) {
-                                            // password does not match
-                                            ipcManager.handleDialogShowMessageBox({
-                                                    info: {
-                                                        command: "write-pv-confirmation-wit-password-failed",
-                                                        humanReadableMessages: ["Wrong password."],
-                                                        buttons: [
-                                                            {
-                                                                text: "OK",
-                                                                handleClick: () => {
-                                                                },
-                                                            },
-                                                        ],
-                                                        messageType: "error",
-                                                        rawMessages: [],
-                                                        attachment: undefined,
-                                                    }
-                                                }
-                                            )
-
-                                            return;
-                                        }
-                                        // password is correct, execute the command
-                                        ipcManager.sendFromRendererProcess("execute-command", {
-                                            displayWindowId: displayWindowId,
-                                            command: command,
-                                        })
-                                    },
-                                }
-                            ],
-                            defaultInputText: "",
-                            attachment: undefined,
-                        }
-                    }
-                )
-            } else {
-                // password not required, but need confirm
-                const humanReadableMessage2 = "Are you sure to continue?"
-                ipcManager.handleDialogShowMessageBox({
-                        info: {
-                            command: "write-pv-confirmation-without-password",
-                            humanReadableMessages: [humanReadableMessage1, humanReadableMessage2],
-                            buttons: [
-                                {
-                                    text: "Yes",
-                                    handleClick: () => {
-
-                                        ipcManager.sendFromRendererProcess("execute-command", {
-                                            displayWindowId: displayWindowId,
-                                            command: command,
-                                        })
-                                    },
-                                },
-                                {
-                                    text: "No",
-                                    handleClick: () => {
-                                    },
-                                }
-                            ],
-                            messageType: "info",
-                            rawMessages: [],
-                            attachment: undefined,
-                        }
-                    }
-                )
-
-            }
-            return;
-        }
-
-
-
-
-
-
-        ipcManager.sendFromRendererProcess("execute-command", {
-            displayWindowId: displayWindowId,
-            command: command,
-        })
+        confirmAction(ipcManager, text, "You are about to execute command " + command, () => {
+            ipcManager.sendFromRendererProcess("execute-command", {
+                displayWindowId: displayWindowId,
+                command: command,
+            });
+        });
     };
 
+    /** In web mode TDM runs on the server for all visitors, so only the page of this display can be closed. */
     closeDisplayWindow = (index: number) => {
         const tdl = this.getActions()[index] as type_action_closedisplaywindow;
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
         const ipcManager = displayWindowClient.getIpcManager();
-        const displayWindowId = displayWindowClient.getWindowId();
-        ipcManager.sendFromRendererProcess("close-window", { displayWindowId: displayWindowId });
-    };
-
-
-    handleSelectAFile = (options: Record<string, any>, fileName: string) => {
-        const itemIndex = options["itemIndex"];
-        const sidebar = this.getSidebar();
-        if (typeof itemIndex === "number" && sidebar !== undefined) {
-            (sidebar as ActionButtonSidebar).setBeingUpdatedItemIndex(itemIndex);
-            sidebar.updateFromWidget(undefined, "select-a-file", fileName);
-        }
-    };
-
-    calcOutline = () => {
-        const allText = this.getAllText();
-        const appearance = allText["appearance"];
-        if (appearance === "traditional") {
-            return "solid 1px rgba(100, 100, 100, 0.5)";
+        if (displayWindowClient.getMainProcessMode() === "web") {
+            displayWindowClient.getDisplayWindowFile().askBeforeReplacing("Save changes to this display before closing?", () => window.close());
+        } else if (tdl["quitTDM"] === true) {
+            // the main process asks first if there are modified displays
+            ipcManager.sendFromRendererProcess("quit-tdm-process", { confirmToQuit: false });
         } else {
-            return "none";
+            ipcManager.sendFromRendererProcess("close-window", { displayWindowId: displayWindowClient.getWindowId() });
         }
-    }
+    };
+
+    /** Fill in the macros of this widget. Unknown macros stay as they are, a command may have a "$(...)" of the shell. */
+    private expandMacros = (text: string): string => {
+        return BaseWidget.expandChannelName(text, this.getAllMacros());
+    };
 
     // -------------------------- tdl -------------------------------
 
@@ -562,6 +488,12 @@ export class ActionButton extends BaseWidget {
         return result;
     }
 
+    // -------------------- mouse while invisible ----------------
+
+    protected reactsWhileInvisible(): boolean {
+        return isHotSpot(this);
+    }
+
     // --------------------- getters -------------------------
 
     getActions = () => {
@@ -569,20 +501,29 @@ export class ActionButton extends BaseWidget {
     };
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new ActionButtonSidebar(this);
         }
     };
 
+    handleSelectAFile = (options: Record<string, any>, fileName: string) => {
+        const itemIndex = options["itemIndex"];
+        const sidebar = this.getSidebar();
+        if (typeof itemIndex === "number" && sidebar !== undefined) {
+            (sidebar as ActionButtonSidebar).setBeingUpdatedItemIndex(itemIndex);
+            sidebar.updateFromWidget(undefined, "select-a-file", fileName);
+        }
+    };
+
+    // -------------------- editing and operating mode ----------------
+
     jobsAsOperatingModeBegins() {
         super.jobsAsOperatingModeBegins();
         // for newly created widget, the dropdown can only be activated here
-        setTimeout(() => {
-            this.setDropDownActivated((oldValue: boolean) => {
-                return true;
-            })
-        }, 50 + Math.random() * 150)
+        if (this.getActions().length > 1 && !this.dropDownActivated) {
+            this.addSchedule(setTimeout(this.activateDropDown, 50 + Math.random() * 150));
+        }
     }
-
 }

@@ -1,15 +1,16 @@
 import { SeqProgram } from "./SeqProgram";
+import type { type_seqCode } from "./SeqRun";
 import type { SeqState } from "./SeqState";
 
 export class Condition {
     _id: number = SeqProgram.nextId();
     _nextState: SeqState;
-    // _booleanFunc: () => Promise<boolean> = async () => { return new Promise((resolve) => { resolve(false) }) };
-    _booleanFunc: () => boolean = () => { return false };
-    _booleanFuncText: string = "";
-    _execFunc: () => void = () => { };
-    _execFuncText: string = "";
-    constructor(nextState: SeqState, booleanFunc: () => boolean, execFunc: () => void, booleanFuncText: string, execFuncText: string) {
+    _booleanFunc: type_seqCode;
+    _booleanFuncText: string;
+    _execFunc: type_seqCode;
+    _execFuncText: string;
+
+    constructor(nextState: SeqState, booleanFunc: type_seqCode, execFunc: type_seqCode, booleanFuncText: string, execFuncText: string) {
         this._nextState = nextState;
         this._booleanFunc = booleanFunc;
         this._execFunc = execFunc;
@@ -30,16 +31,12 @@ export class Condition {
             result = result + token + " ";
         });
 
-
         result = result + "{\n";
-        this.getExecFuncText().split("\n").forEach((line) => {
-            if (line.trim() !== "") {
-                result = result + "    " + line.trim() + "\n";
-            }
-        });
-        // result = result + this.getExecFuncText() + "\n";
+        for (const line of this.getExecFuncLines()) {
+            result = result + "    " + line + "\n";
+        }
         result = result + "}";
-        result = result + " state " + this.getNextState().getName() + "\n\n";
+        result = result + (this.getNextState().isEnd ? " exit" : " state " + this.getNextState().getName()) + "\n\n";
         return result;
     }
 
@@ -51,6 +48,11 @@ export class Condition {
         return this._booleanFunc;
     }
 
+    /** Whether the code of the condition can call delay(). */
+    usesDelay = () => {
+        return /\bdelay\b/.test(this._booleanFuncText);
+    }
+
     getExecFunc = () => {
         return this._execFunc;
     }
@@ -59,26 +61,12 @@ export class Condition {
         return this._booleanFuncText;
     }
 
-    getExecFuncText = () => {
-        const execFuncTextArray = this._execFuncText.split("\n");
-        const resultArray: string[] = [];
-        for (const text of execFuncTextArray) {
-            if (text.trim() === "") {
-                continue;
-            }
-            if (text.trim().startsWith("//")) {
-                continue;
-            }
-            resultArray.push(text.trim());
-        }
-        return resultArray.join("\n");
+    /** The code without blank lines and without indentation. */
+    private getExecFuncLines = () => {
+        return this._execFuncText.split("\n").map(line => line.trim()).filter(line => line !== "");
     }
 
     getId = () => {
         return this._id;
-    }
-
-    clear = () => {
-        // nothing to do
     }
 }

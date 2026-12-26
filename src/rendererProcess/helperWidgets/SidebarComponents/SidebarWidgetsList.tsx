@@ -1,9 +1,6 @@
 import * as React from "react";
-import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
-import * as GlobalMethods from "../../../common/GlobalMethods"
+import { g_flushWidgets } from "../Root/Root";
 import { BaseWidget } from "../../widgets/BaseWidget/BaseWidget";
-import { GroupSelectionSidebar2 } from "../GroupSelection/GroupSelectionSidebar2";
 import type { type_widget } from "../../widgets/WidgetCreator";
 import { g_widgets1, getBasePath, sidebarBorderWidth, calcScrollBarWidth, calcSidebarWidth } from "../../global/GlobalVariables";
 
@@ -13,8 +10,6 @@ import { g_widgets1, getBasePath, sidebarBorderWidth, calcScrollBarWidth, calcSi
 export class SidebarWidgetsList {
     _status: "expanded" | "collapsed" = "collapsed";
     _scrollPosition: number = 0;
-    constructor() {
-    }
 
     /**
      * place holder for space at the bottom of the sidebar
@@ -42,11 +37,11 @@ export class SidebarWidgetsList {
         const titleRef = React.useRef<HTMLDivElement>(null);
         const elementRef = React.useRef<HTMLDivElement>(null);
         // subtract Canvas, GroupSelection2
-        let totalNumWidgets = [...g_widgets1.getWidgets().keys()].length - 2;
+        let totalNumWidgets = g_widgets1.getWidgets().size - 2;
         if (g_widgets1.getWidget("MouseSelectionRegion") !== undefined) {
             totalNumWidgets = totalNumWidgets - 1;
         }
-        const selectedNumWidgets = [...g_widgets1.getGroupSelection2().getWidgets().keys()].length;
+        const selectedNumWidgets = g_widgets1.getGroupSelection2().getWidgets().size;
         // restore the scrolling position each time it is re-rendered
         React.useEffect(() => {
             if (elementRef.current !== null) {
@@ -66,19 +61,13 @@ export class SidebarWidgetsList {
                         width: calcSidebarWidth() - sidebarBorderWidth,
                         height: this.getStatus() === "expanded" ? "100%" : 55, // hard coded
                         backgroundColor: this.getStatus() === "expanded" ? "rgba(255, 255, 255, 1)" : "rgba(255, 255, 255, 0)",
-                        // overflowY: "scroll",
-                        // boxSizing: "border-box",
-
+                        // the list takes the rest of the height, so that its last entries can be scrolled into the window
+                        display: this.getStatus() === "expanded" ? "flex" : "block",
+                        flexDirection: "column",
                     }}
-                    onMouseDown={(event: React.MouseEvent) => {
+                    onMouseDown={() => {
                         g_widgets1.deselectAllWidgets(true);
                         g_widgets1.updateSidebar(true);
-                    }}
-                    // save scroll position each time we scroll using mouse
-                    onScroll={() => {
-                        if (elementRef.current !== null) {
-                            this._scrollPosition = elementRef.current["scrollTop"];
-                        }
                     }}
                 >
                     {/* title */}
@@ -104,18 +93,17 @@ export class SidebarWidgetsList {
                             event.stopPropagation();
                             if (this.getStatus() === "collapsed") {
                                 this.setStatus("expanded");
-
                             } else {
                                 this.setStatus("collapsed");
                             }
                             g_widgets1.updateSidebar(true);
                         }}
-                        onMouseEnter={(event) => {
+                        onMouseEnter={() => {
                             if (titleRef.current !== null) {
                                 titleRef.current.style["backgroundColor"] = "rgb(230, 230, 230, 1)";
                             }
                         }}
-                        onMouseLeave={(event) => {
+                        onMouseLeave={() => {
                             if (titleRef.current !== null) {
                                 titleRef.current.style["backgroundColor"] = "rgb(255, 255, 255, 1)";
                             }
@@ -134,7 +122,6 @@ export class SidebarWidgetsList {
                             {/* description */}
                             <div
                                 style={{
-                                    // width: "100%",
                                     width: `calc(100% - ${calcScrollBarWidth()}px)`,
                                     backgroundColor: "rgba(255, 255, 255, 1)",
                                     boxSizing: "border-box",
@@ -154,18 +141,25 @@ export class SidebarWidgetsList {
                             </div>
                             {/* list */}
                             <div style={{
-                                height: "100%",
+                                flex: 1,
+                                minHeight: 0,
                                 overflowY: "scroll",
                                 width: "100%",
                                 boxSizing: "border-box",
                                 backgroundColor: "rgba(255, 255, 255, 1)",
                             }}
                                 ref={elementRef}
+                                // save scroll position each time we scroll using mouse
+                                onScroll={() => {
+                                    if (elementRef.current !== null) {
+                                        this._scrollPosition = elementRef.current["scrollTop"];
+                                    }
+                                }}
                             >
                                 {[...g_widgets1.getWidgets()].map(([widgetKey, widget]: [string, type_widget | undefined]) => {
                                     if (widget instanceof BaseWidget) {
                                         return (
-                                            <div style={{
+                                            <div key={widgetKey} style={{
                                                 ...this.itemStyle,
                                             }}
                                                 onMouseDown={(event: React.MouseEvent) => {
@@ -180,7 +174,7 @@ export class SidebarWidgetsList {
                                         const validWidget = g_widgets1.getWidget2(widgetKey);
                                         // selected
                                         return (
-                                            <div style={{
+                                            <div key={widgetKey} style={{
                                                 ...this.itemStyle,
                                                 backgroundColor: "rgba(172, 206, 247, 1)",
                                             }}
@@ -263,10 +257,6 @@ export class SidebarWidgetsList {
         return <this._Element key={"SidebarWidgetsList"}></this._Element>
     }
 
-    getElementPlaceHolder = () => {
-        return <this._ElementPlaceHolder key={"SidebarWidgetsListPlaceHolder"}></this._ElementPlaceHolder>
-    }
-
     getStatus = () => {
         return this._status;
     }
@@ -274,5 +264,4 @@ export class SidebarWidgetsList {
     setStatus = (newStatus: "expanded" | "collapsed") => {
         this._status = newStatus;
     }
-
 }

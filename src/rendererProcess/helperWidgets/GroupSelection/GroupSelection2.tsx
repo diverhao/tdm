@@ -1,24 +1,34 @@
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { GroupSelectionSidebar2 } from "./GroupSelectionSidebar2";
-import { TextUpdate } from "../../widgets/TextUpdate/TextUpdate";
 import { g_flushWidgets } from "../Root/Root";
 import { BaseWidget } from "../../widgets/BaseWidget/BaseWidget";
-import type { type_widget } from "../../widgets/WidgetCreator";
 import { Group } from "../../widgets/Group/Group";
 import { Log } from "../../../common/Log";
-import { Canvas } from "../Canvas/Canvas";
+import { parseCSSAngle } from "../../../common/GlobalMethods";
+import type { type_resizer_name } from "../../widgets/BaseWidget/resizerStyles";
 import { type_GroupSelection2_tdl } from "../../../common/types/type_widget_tdl";
 
+/** Which edges a resizer moves: -1 is the left or top edge, 1 is the right or bottom edge, 0 is none. */
+const resizeDirections: Record<type_resizer_name, { x: -1 | 0 | 1; y: -1 | 0 | 1 }> = {
+    A: { x: -1, y: -1 },
+    B: { x: 0, y: -1 },
+    C: { x: 1, y: -1 },
+    D: { x: 1, y: 0 },
+    E: { x: 1, y: 1 },
+    F: { x: 0, y: 1 },
+    G: { x: -1, y: 1 },
+    H: { x: -1, y: 0 },
+};
+
 /**
- * Rerpesents the selected widgets. These widgets are grouped inside this virtual widget. <br>
+ * Represents the selected widgets. These widgets are grouped inside this virtual widget. <br>
  * A widget must be a BaseWidget to be selected. <br>
  * Whenever a widget is selected, it is moved to this group. The entry value in g_widgets1._widgets is set to null. <br>
  * This widget is always the last entry in g_widgets1._widgets. In this way, the selected widgets are on top of others. <br>
  * This widget is not in JSON object of the display window.
  */
 export class GroupSelection2 {
-    private _type: string;
     private _widgetKey: string;
 
     // style for this widget, not about the virtual widget
@@ -49,21 +59,20 @@ export class GroupSelection2 {
     public _widthShown: number = -10000;
     public _heightShown: number = -10000;
 
-    // snap to nearest widget edge
-    private _snapTop: number = 0;
-    private _snapLeft: number = 0;
-    private _snapRight: number = 0;
-    private _snapBottom: number = 0;
+    // the edge of another widget to which this group snaps, undefined when there is none nearby
+    private _snapTop: number | undefined;
+    private _snapLeft: number | undefined;
+    private _snapRight: number | undefined;
+    private _snapBottom: number | undefined;
 
     // the "implicit" group top and left when we use the grid move
-    _leftImplicitShown = 0;
-    _topImplicitShown = 0;
-    // total cursor move coordinates since mouse down
-    _moveTotalX = 0;
-    _moveTotalY = 0;
+    private _leftImplicitShown = 0;
+    private _topImplicitShown = 0;
+    // the part of the cursor movement that is not applied yet, because the group snaps to something
+    private _moveTotalX = 0;
+    private _moveTotalY = 0;
 
     constructor(widgetTdl: Record<string, any>) {
-        this._type = widgetTdl.type;
         this._widgetKey = widgetTdl.widgetKey;
         //todo: combine with default style
         this._style = structuredClone(widgetTdl.style);
@@ -84,27 +93,15 @@ export class GroupSelection2 {
             return;
         }
         if (widget instanceof BaseWidget) {
-            // speical treatment for Group widget: move this widget to the bottom of this._widgets 
-            // so that all its inbound widgets can be shown. This solves the problem that 
-            // when we selecte a Group widget by moving mouse, the Group widget background is
+            // special treatment for Group widget: move this widget to the bottom of this._widgets
+            // so that all its inbound widgets can be shown. This solves the problem that
+            // when we select a Group widget by moving mouse, the Group widget background is
             // always the last to be selected, making it on the top, masking all its inbound widgets.
-            if (widget instanceof Group) {
-                const keys = [...this.getWidgets().keys()];
-                const values = [...this.getWidgets().values()];
-                keys.unshift(widgetKey);
-                values.unshift(widget);
-                this.getWidgets().clear();
-                for (let ii = 0; ii < keys.length; ii++) {
-                    const key = keys[ii];
-                    const value = values[ii];
-                    this.getWidgets().set(key, value);
-                }
-                // this.getWidgets().set(widgetKey, widget);
-                g_widgets1.getBaseWidgets().set(widgetKey, undefined);
-            } else {
-                this.getWidgets().set(widgetKey, widget);
-                g_widgets1.getBaseWidgets().set(widgetKey, undefined);
-            }
+            const others = widget instanceof Group ? [...this.getWidgets()] : [];
+            others.forEach(([key]) => this.getWidgets().delete(key));
+            this.getWidgets().set(widgetKey, widget);
+            others.forEach(([key, other]) => this.getWidgets().set(key, other));
+            g_widgets1.getBaseWidgets().set(widgetKey, undefined);
         } else {
             const errMsg = `${widget.getWidgetKey()} should not be selected.`;
             throw new Error(errMsg);
@@ -132,86 +129,32 @@ export class GroupSelection2 {
     // (2) add this widget to  forceUpdate
     // (3) flush
     move = (dx: number, dy: number, flush: boolean) => {
-        Log.info("Group moved by", dx, dy)
         // (1)
         if (dx === 0 && dy === 0) {
             return;
         }
 
-        // snap to grid line or closest widget
-        let dx1 = dx;
-        let dy1 = dy;
-        try {
-            if (g_widgets1.getWidgets().size > 1000) {
-                throw new Error("Too many widgets, do not snap to anything");
-            }
-            const canvas = g_widgets1.getWidget2("Canvas");
-            if (canvas instanceof Canvas) {
-                const xGridSize = canvas.getXGridSize();
-                const yGridSize = canvas.getYGridSize();
-                this.calcSizes2();
-                if (!(xGridSize !== undefined && xGridSize > 1.5) || !(yGridSize !== undefined && yGridSize > 1.5)) {
-                    this.calcSnapLines();
-                }
-                if (xGridSize !== undefined && xGridSize > 1.5) {
-                    // snap to grid
-                    // disable X snap
-                    this._snapLeft = 0;
-                    this._snapRight = 0;
+        // snap to grid line or closest widget, but not in a very large display
+        if (g_widgets1.getBaseWidgets().size <= 1000) {
+            const canvas = g_widgets1.getCanvasWidget();
+            const xGridSize = canvas.getXGridSize();
+            const yGridSize = canvas.getYGridSize();
+            this._moveTotalX += dx;
+            this._moveTotalY += dy;
 
-                    this._moveTotalX = this._moveTotalX + dx;
-                    dx1 = - (this._leftImplicitShown) + Math.round((this._leftImplicitShown + this._moveTotalX) / xGridSize) * xGridSize;
-                    if (dx1 !== 0) {
-                        this._moveTotalX = this._moveTotalX - dx1;
-                    }
-                } else {
-                    // snap to nearest widget edge
-                    // Preserve unapplied mouse movement while the widget is snapped.
-                    this._moveTotalX += dx;
+            const { left, top } = this._calcBounds();
+            this._leftImplicitShown = left + this.getStyle().left;
+            this._topImplicitShown = top + this.getStyle().top;
+            this.calcSnapLines(xGridSize <= 1.5, yGridSize <= 1.5);
 
-                    if (this._snapLeft !== 0) {
-                        dx1 = this._snapLeft - this._leftImplicitShown;
-                    } else if (this._snapRight !== 0) {
-                        dx1 = this._snapRight - this._widthShown - this._leftImplicitShown;
-                    }
-                    else {
-                        dx1 = this._moveTotalX;
-                    }
-
-                    this._moveTotalX -= dx1;
-                }
-                if (yGridSize !== undefined && yGridSize > 1.5) {
-                    // snap to grid
-                    // disable Y snap
-                    this._snapTop = 0;
-                    this._snapBottom = 0;
-                    this._moveTotalY = this._moveTotalY + dy;
-                    dy1 = - (this._topImplicitShown) + Math.round((this._topImplicitShown + this._moveTotalY) / yGridSize) * yGridSize;
-                    if (dy1 !== 0) {
-                        this._moveTotalY = this._moveTotalY - dy1;
-                    }
-                } else {
-                    // snap to nearest widget edge
-                    // Preserve unapplied mouse movement while the widget is snapped.
-                    this._moveTotalY += dy;
-
-                    if (this._snapTop !== 0) {
-                        dy1 = this._snapTop - this._topImplicitShown;
-                    } else if (this._snapBottom !== 0) {
-                        dy1 = this._snapBottom - this._heightShown - this._topImplicitShown;
-                    } else {
-                        dy1 = this._moveTotalY;
-                    }
-
-                    this._moveTotalY -= dy1;
-                }
-            }
-        } catch (e) {
-            // Log.error(e);
+            dx = this._calcSnappedMove(this._leftImplicitShown, this._moveTotalX, this._widthShown, xGridSize, this._snapLeft, this._snapRight);
+            dy = this._calcSnappedMove(this._topImplicitShown, this._moveTotalY, this._heightShown, yGridSize, this._snapTop, this._snapBottom);
+            this._moveTotalX -= dx;
+            this._moveTotalY -= dy;
         }
 
-        this.getStyle().left = this.getStyle().left + dx1;
-        this.getStyle().top = this.getStyle().top + dy1;
+        this.getStyle().left += dx;
+        this.getStyle().top += dy;
 
         // (2)
         g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
@@ -221,18 +164,33 @@ export class GroupSelection2 {
         }
     };
 
-
-    calcSnapLines = () => {
-        this._snapLeft = 0;
-        this._snapRight = 0;
-        this._snapBottom = 0;
-        this._snapTop = 0;
-
-        if (!g_widgets1.isEditing()) {
-            return;
+    /** The distance to move in one direction: to the next grid line, to the edge of another widget, or with the cursor. */
+    private _calcSnappedMove = (position: number, moveTotal: number, size: number, gridSize: number, snapStart: number | undefined, snapEnd: number | undefined): number => {
+        if (gridSize > 1.5) {
+            return Math.round((position + moveTotal) / gridSize) * gridSize - position;
         }
+        if (snapStart !== undefined) {
+            return snapStart - position;
+        }
+        if (snapEnd !== undefined) {
+            return snapEnd - size - position;
+        }
+        return moveTotal;
+    };
 
-        if (this.getWidgets().size === 0) {
+    /**
+     * Find the nearest widget edges in the snap distance, at most one for each direction.
+     *
+     * @param snapX Find a vertical edge. The grid is used instead when it is on.
+     * @param snapY Find a horizontal edge. The grid is used instead when it is on.
+     */
+    private calcSnapLines = (snapX: boolean, snapY: boolean) => {
+        this._snapLeft = undefined;
+        this._snapRight = undefined;
+        this._snapBottom = undefined;
+        this._snapTop = undefined;
+
+        if (!g_widgets1.isEditing() || this.getWidgets().size === 0) {
             return;
         }
 
@@ -241,77 +199,60 @@ export class GroupSelection2 {
             return;
         }
 
-        let distance = 0;
-        const canvas = g_widgets1.getWidget("Canvas");
-        if (canvas instanceof Canvas) {
-            distance = canvas.getWidgetEdgeSnapSize();
-        }
         // do not snap
+        const distance = g_widgets1.getCanvasWidget().getWidgetEdgeSnapSize();
         if (distance < 2 || distance > 50) {
             return;
         }
 
-        for (const widget of g_widgets1.getWidgets().values()) {
-            if (widget instanceof BaseWidget) {
-                const widgetLeft = widget.getAllStyle()["left"];
-                const widgetTop = widget.getAllStyle()["top"];
-                const widgetRight = widget.getAllStyle()["left"] + widget.getAllStyle()["width"];
-                const widgetBottom = widget.getAllStyle()["top"] + widget.getAllStyle()["height"];
-                if (Math.abs(this._leftImplicitShown + this._moveTotalX - widgetLeft) < distance) {
-                    this._snapLeft = widgetLeft;
-                }
+        const left = this._leftImplicitShown + this._moveTotalX;
+        const top = this._topImplicitShown + this._moveTotalY;
+        const right = left + this._widthShown;
+        const bottom = top + this._heightShown;
+        const nearest = (position: number, edge: number, found: number | undefined) => {
+            const limit = found === undefined ? distance : Math.abs(position - found);
+            return Math.abs(position - edge) < limit ? edge : found;
+        };
 
-                if (Math.abs(this._leftImplicitShown + this._moveTotalX + this._widthShown - widgetRight) < distance) {
-                    this._snapRight = widgetRight;
-                }
-
-                if (Math.abs(this._topImplicitShown + this._moveTotalY - widgetTop) < distance) {
-                    this._snapTop = widgetTop;
-                }
-                if (Math.abs(this._topImplicitShown + this._moveTotalY + this._heightShown - widgetBottom) < distance) {
-                    this._snapBottom = widgetBottom;
-                }
+        for (const widget of g_widgets1.getBaseWidgets().values()) {
+            // a widget on a closed Group tab is not visible
+            if (widget === undefined || widget.isHidden()) {
+                continue;
+            }
+            const style = widget.getAllStyle();
+            if (snapX) {
+                this._snapLeft = nearest(left, style["left"], this._snapLeft);
+                this._snapRight = nearest(right, style["left"] + style["width"], this._snapRight);
+            }
+            if (snapY) {
+                this._snapTop = nearest(top, style["top"], this._snapTop);
+                this._snapBottom = nearest(bottom, style["top"] + style["height"], this._snapBottom);
             }
         }
 
         // one line for each direction
-        if (this._snapLeft !== 0) {
-            this._snapRight = 0;
+        if (this._snapLeft !== undefined) {
+            this._snapRight = undefined;
         }
-        if (this._snapTop !== 0) {
-            this._snapBottom = 0;
+        if (this._snapTop !== undefined) {
+            this._snapBottom = undefined;
         }
     }
 
-    /**
-     * Calculate the size 
-     */
-    calcSizes2 = () => {
-        let groupLeft = 10000;
-        let groupTop = 10000;
-        let groupRight = -10000;
-        let groupDown = -10000;
-        // (1)
-        for (let widget1 of this.getWidgets().values()) {
-            //todo: more generic
-            const widget = widget1 as BaseWidget;
-
-            let widgetLeft = widget.getStyle().left;
-            let widgetTop = widget.getStyle().top;
-            let widgetRight = widgetLeft + widget.getStyle().width;
-            let widgetDown = widgetTop + widget.getStyle().height;
-
-            groupLeft = Math.min(groupLeft, widgetLeft);
-            groupTop = Math.min(groupTop, widgetTop);
-            groupRight = Math.max(groupRight, widgetRight);
-            groupDown = Math.max(groupDown, widgetDown);
+    /** The rectangle around the selected widgets, without the movement of this group. */
+    private _calcBounds = () => {
+        let left = 10000;
+        let top = 10000;
+        let right = -10000;
+        let bottom = -10000;
+        for (const widget of this.getWidgets().values()) {
+            const style = widget.getStyle();
+            left = Math.min(left, style.left);
+            top = Math.min(top, style.top);
+            right = Math.max(right, style.left + style.width);
+            bottom = Math.max(bottom, style.top + style.height);
         }
-
-        // (2)
-        // this is the only place to change this._xxxShown, they are the absolute boundaries of widgets
-        // currently shown on the screen
-        this._leftImplicitShown = groupLeft + this.getStyle().left;
-        this._topImplicitShown = groupTop + this.getStyle().top;
+        return { left, top, right, bottom };
     };
 
     // (1) calculate
@@ -320,41 +261,25 @@ export class GroupSelection2 {
     //     (iii) how many widgets inside this group
     // (2) update absolute boundaries of all widgets inside GroupSelection2
     calcSizes = () => {
-        let groupLeft = 10000;
-        let groupTop = 10000;
-        let groupRight = -10000;
-        let groupDown = -10000;
         // (1)
-        for (let widget1 of this.getWidgets().values()) {
-            const widget = widget1 as BaseWidget;
-
-            let widgetLeft = widget.getStyle().left;
-            let widgetTop = widget.getStyle().top;
-            let widgetRight = widgetLeft + widget.getStyle().width;
-            let widgetDown = widgetTop + widget.getStyle().height;
-
-            groupLeft = Math.min(groupLeft, widgetLeft);
-            groupTop = Math.min(groupTop, widgetTop);
-            groupRight = Math.max(groupRight, widgetRight);
-            groupDown = Math.max(groupDown, widgetDown);
-        }
+        const { left, top, right, bottom } = this._calcBounds();
 
         // (2)
         // this is the only place to change this._xxxShown, they are the absolute boundaries of widgets
         // currently shown on the screen
-        this._leftShown = groupLeft + this.getStyle().left;
-        this._topShown = groupTop + this.getStyle().top;
-        this._widthShown = groupRight - groupLeft;
-        this._heightShown = groupDown - groupTop;
+        this._leftShown = left + this.getStyle().left;
+        this._topShown = top + this.getStyle().top;
+        this._widthShown = right - left;
+        this._heightShown = bottom - top;
 
         return {
             // which widget's sidebar should be displayed
             widgetKey: this.getWidgets().size === 0 ? "Canvas" : this.getWidgets().size === 1 ? [...this.getWidgets().keys()][0] : "GroupSelection2",
             count: this.getWidgets().size,
-            left: groupLeft + this.getStyle().left,
-            top: groupTop + this.getStyle().top,
-            width: groupRight - groupLeft,
-            height: groupDown - groupTop,
+            left: this._leftShown,
+            top: this._topShown,
+            width: this._widthShown,
+            height: this._heightShown,
         };
     };
 
@@ -368,13 +293,14 @@ export class GroupSelection2 {
      * (2) set the sidebar depending on which widgets are selected <br>
      * (3) update sidebar <br>
      * (4) add this widget to g_widgets1.forceUpdateWidgets() <br>
-     * (5) if there was only one widget selected, we must render this widget again to hide its sidebar <br>
+     * (5) if the sidebar of another widget was shown, we must render this widget again to hide its sidebar <br>
      * (6) flush
      */
     calcAndSetSidebar = (doFlush: boolean) => {
         // (1)
         const result = this.calcSizes();
         // (2)
+        const previousWidgetKey = g_widgets1.getWidgetsSidebar().getSidebarWidgetKey();
         g_widgets1.getWidgetsSidebar().setSidebarWidgetKey(result.widgetKey, false);
         // (3)
         if (result.count >= 1) {
@@ -392,9 +318,9 @@ export class GroupSelection2 {
         // (4)
         g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
         // (5)
-        // it is OK for "key" to be undefined, the g_flushWidgets() can handle this
-        const key = [...this.getWidgets().keys()][0];
-        g_widgets1.addToForceUpdateWidgets(key);
+        if (previousWidgetKey !== result.widgetKey && g_widgets1.getBaseWidget(previousWidgetKey) !== undefined) {
+            g_widgets1.addToForceUpdateWidgets(previousWidgetKey);
+        }
         // (6)
         if (doFlush) {
             g_flushWidgets();
@@ -429,10 +355,10 @@ export class GroupSelection2 {
         this._moveTotalX = 0;
         this._moveTotalY = 0;
 
-        this._snapTop = 0;
-        this._snapBottom = 0;
-        this._snapLeft = 0
-        this._snapRight = 0;
+        this._snapTop = undefined;
+        this._snapBottom = undefined;
+        this._snapLeft = undefined;
+        this._snapRight = undefined;
 
         // (4)
         if (flush) {
@@ -441,320 +367,190 @@ export class GroupSelection2 {
     };
 
     saveInitValues = (cursorX: number, cursorY: number) => {
-        for (let widget of [...this.getWidgets().values()]) {
-            const widgetLeft = widget.getStyle().left;
-            const widgetTop = widget.getStyle().top;
-            const widgetRight = widget.getStyle().left + widget.getStyle().width;
-            const widgetBottom = widget.getStyle().top + widget.getStyle().height;
-            this._left0 = Math.min(widgetLeft, this._left0);
-            this._top0 = Math.min(widgetTop, this._top0);
-            this._right0 = Math.max(widgetRight, this._right0);
-            this._bottom0 = Math.max(widgetBottom, this._bottom0);
-            this._membersLeft0[widget.getWidgetKey()] = widget.getStyle().left;
-            this._membersTop0[widget.getWidgetKey()] = widget.getStyle().top;
-            this._membersWidth0[widget.getWidgetKey()] = widget.getStyle().width;
-            this._membersHeight0[widget.getWidgetKey()] = widget.getStyle().height;
+        for (const [widgetKey, widget] of this.getWidgets()) {
+            const { left, top, width, height } = widget.getStyle();
+            this._membersLeft0[widgetKey] = left;
+            this._membersTop0[widgetKey] = top;
+            this._membersWidth0[widgetKey] = width;
+            this._membersHeight0[widgetKey] = height;
         }
+        const { left, top, right, bottom } = this._calcBounds();
+        this._left0 = left;
+        this._top0 = top;
+        this._right0 = right;
+        this._bottom0 = bottom;
         this._width0 = this._right0 - this._left0;
         this._height0 = this._bottom0 - this._top0;
         this._cursorX0 = cursorX;
         this._cursorY0 = cursorY;
     };
 
-    // (1) calcualte the new left, top, width and height for all the widgets inside GroupSelection2,
+    // (1) calculate the new left, top, width and height for all the widgets inside GroupSelection2,
     //     the saved boundaries before resizing are used
     // (2) set the new left, top, width and height in each selected widget,
     //     add the selected widgets to forceUpdateWidgets list, do not flush
     // (3) flush
-    resize = (cursorX: number, cursorY: number, index: "A" | "B" | "C" | "D" | "E" | "F" | "G" | "H", flush: boolean) => {
-
-
-        let diffX = 0;
-        let diffY = 0;
-
-        if (index === "C" || index === "D" || index === "E") {
-            diffX = this._width0 + this._left0 - this._cursorX0;
-        } else if (index === "A" || index === "G" || index === "H") {
-            diffX = this._left0 - this._cursorX0;
+    // The dragged edge snaps to the grid, a size that was typed in the sidebar does not.
+    resize = (cursorX: number, cursorY: number, index: type_resizer_name, flush: boolean, snapToGrid: boolean = true) => {
+        const widgets = this.getResizedWidgets();
+        const angle = widgets.length === 1 ? parseCSSAngle(widgets[0].getStyle().transform) : 0;
+        if (angle % 360 !== 0) {
+            this._resizeRotatedWidget(widgets[0], angle, cursorX, cursorY, index);
+        } else {
+            this._resizeWidgets(widgets, cursorX, cursorY, index, snapToGrid);
         }
-
-        if (index === "A" || index === "B" || index === "C") {
-            diffY = this._top0 - this._cursorY0;
-        } else if (index === "E" || index === "F" || index === "G") {
-            diffY = this._height0 + this._top0 - this._cursorY0;
-        }
-
-        let cursorX1 = cursorX;
-        let cursorY1 = cursorY;
-        try {
-            const canvas = g_widgets1.getWidget2("Canvas");
-            if (canvas instanceof Canvas) {
-                const xGridSize = canvas.getXGridSize();
-                const yGridSize = canvas.getYGridSize();
-                if (xGridSize !== undefined && yGridSize !== undefined && xGridSize > 1.5 && yGridSize > 1.5) {
-                    // grid resize
-                    cursorX1 = Math.round((cursorX) / xGridSize) * xGridSize - diffX;
-                    cursorY1 = Math.round(cursorY / yGridSize) * yGridSize - diffY;
-                }
-            }
-        } catch (e) {
-            Log.error(e);
-        }
-
-        // (1)
-        const ratioX = 1 + ((cursorX1 - this._cursorX0) / this._width0) * this._resizeFactors[index].dWidth;
-        const ratioY = 1 + ((cursorY1 - this._cursorY0) / this._height0) * this._resizeFactors[index].dHeight;
-
-        for (let widget of [...this.getWidgets().values()]) {
-            // (1) continued
-            let dx = 0;
-            if (index === "A" || index === "H" || index === "G") {
-                const x10 = this._membersLeft0[widget.getWidgetKey()];
-                const x00 = this._left0;
-                const x31 = this._right0;
-                const x30 = this._right0;
-                const x01 = x00 + cursorX1 - this._cursorX0;
-                dx = ((x10 - x00) * (x31 - x01)) / (x30 - x00) + x01 - x10;
-            } else if (index === "C" || index === "D" || index === "E") {
-                const x10 = this._membersLeft0[widget.getWidgetKey()];
-                const x00 = this._left0;
-                const x31 = this._right0 + cursorX1 - this._cursorX0; // diff
-                const x30 = this._right0;
-                const x01 = x00; // diff
-                dx = ((x10 - x00) * (x31 - x01)) / (x30 - x00) + x01 - x10;
-            } else {
-                dx = 0;
-            }
-
-            let dy = 0;
-            if (index === "A" || index === "B" || index === "C") {
-                const y10 = this._membersTop0[widget.getWidgetKey()];
-                const y00 = this._top0;
-                const y31 = this._bottom0;
-                const y30 = this._bottom0;
-                const y01 = y00 + cursorY1 - this._cursorY0;
-                dy = ((y10 - y00) * (y31 - y01)) / (y30 - y00) + y01 - y10;
-            } else if (index === "E" || index === "F" || index === "G") {
-                const y10 = this._membersTop0[widget.getWidgetKey()];
-                const y00 = this._top0;
-                const y31 = this._bottom0 + cursorY1 - this._cursorY0; // diff
-                const y30 = this._bottom0;
-                const y01 = y00; // diff
-                dy = ((y10 - y00) * (y31 - y01)) / (y30 - y00) + y01 - y10;
-            } else {
-                dy = 0;
-            }
-
-            let left = Math.round(this._membersLeft0[widget.getWidgetKey()] + dx);
-            let top = Math.round(this._membersTop0[widget.getWidgetKey()] + dy);
-            let width = Math.round(this._membersWidth0[widget.getWidgetKey()] * ratioX);
-            let height = Math.round(this._membersHeight0[widget.getWidgetKey()] * ratioY);
-
-            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-
-            // (2)
-            (widget as BaseWidget).resize(left, top, width, height, false);
-        }
+        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
         // (3)
         if (flush) {
             g_flushWidgets();
         }
     };
 
-    private _resizeFactors: Record<string, Record<string, number>> = {
-        A: {
-            dWidth: -1,
-            dHeight: -1,
-        },
-        B: {
-            dWidth: 0,
-            dHeight: -1,
-        },
-        C: {
-            dWidth: 1,
-            dHeight: -1,
-        },
-        D: {
-            dWidth: 1,
-            dHeight: 0,
-        },
-        E: {
-            dWidth: 1,
-            dHeight: 1,
-        },
-        F: {
-            dWidth: 0,
-            dHeight: 1,
-        },
-        G: {
-            dWidth: -1,
-            dHeight: 1,
-        },
-        H: {
-            dWidth: -1,
-            dHeight: 0,
-        },
+    /** The selected widgets that were there when the resizing began. A key can select or paste others before it ends. */
+    getResizedWidgets = (): BaseWidget[] => {
+        return [...this.getWidgets().values()].filter(widget => this._membersWidth0[widget.getWidgetKey()] !== undefined);
+    };
+
+    private _resizeWidgets = (widgets: BaseWidget[], cursorX: number, cursorY: number, index: type_resizer_name, snapToGrid: boolean) => {
+        const canvas = g_widgets1.getCanvasWidget();
+        const direction = resizeDirections[index];
+        const shiftX = this._calcEdgeShift(cursorX, this._cursorX0, this._left0, this._right0, direction.x, snapToGrid ? canvas.getXGridSize() : 0);
+        const shiftY = this._calcEdgeShift(cursorY, this._cursorY0, this._top0, this._bottom0, direction.y, snapToGrid ? canvas.getYGridSize() : 0);
+
+        // (1)
+        // a damaged group without a size cannot be scaled
+        const ratioX = this._width0 > 0 ? 1 + (shiftX / this._width0) * direction.x : 1;
+        const ratioY = this._height0 > 0 ? 1 + (shiftY / this._height0) * direction.y : 1;
+        const groupLeft = direction.x === -1 ? this._left0 + shiftX : this._left0;
+        const groupTop = direction.y === -1 ? this._top0 + shiftY : this._top0;
+        const minWidth = direction.x === 0 ? -Infinity : 1;
+        const minHeight = direction.y === 0 ? -Infinity : 1;
+
+        for (const widget of widgets) {
+            const widgetKey = widget.getWidgetKey();
+            const left = Math.round(groupLeft + (this._membersLeft0[widgetKey] - this._left0) * ratioX);
+            const top = Math.round(groupTop + (this._membersTop0[widgetKey] - this._top0) * ratioY);
+            const width = Math.max(minWidth, Math.round(this._membersWidth0[widgetKey] * ratioX));
+            const height = Math.max(minHeight, Math.round(this._membersHeight0[widgetKey] * ratioY));
+            // (2)
+            widget.resize(left, top, width, height, false);
+        }
+    };
+
+    /**
+     * A single rotated widget is resized along its own sides, which do not follow the grid. The opposite side or corner
+     * stays where it is, although the widget turns around its new center.
+     */
+    private _resizeRotatedWidget = (widget: BaseWidget, angle: number, cursorX: number, cursorY: number, index: type_resizer_name) => {
+        const direction = resizeDirections[index];
+        const cos = Math.cos(angle * Math.PI / 180);
+        const sin = Math.sin(angle * Math.PI / 180);
+        const dx = cursorX - this._cursorX0;
+        const dy = cursorY - this._cursorY0;
+        const shiftX = this._calcEdgeShift(dx * cos + dy * sin, 0, this._left0, this._right0, direction.x, 0);
+        const shiftY = this._calcEdgeShift(dy * cos - dx * sin, 0, this._top0, this._bottom0, direction.y, 0);
+        const width = Math.round(this._width0 + shiftX * direction.x);
+        const height = Math.round(this._height0 + shiftY * direction.y);
+        const centerX = this._left0 + (this._width0 + shiftX * cos - shiftY * sin) / 2;
+        const centerY = this._top0 + (this._height0 + shiftX * sin + shiftY * cos) / 2;
+        widget.resize(Math.round(centerX - width / 2), Math.round(centerY - height / 2), width, height, false);
+    };
+
+    /** How far the dragged edge moves. It stops one pixel before the opposite edge. */
+    private _calcEdgeShift = (cursor: number, cursor0: number, start0: number, end0: number, direction: -1 | 0 | 1, gridSize: number): number => {
+        if (direction === 0 || end0 <= start0) {
+            return 0;
+        }
+        let shift = cursor - cursor0;
+        if (gridSize > 1.5) {
+            shift = Math.round(cursor / gridSize) * gridSize - (direction === 1 ? end0 : start0);
+        }
+        const maxShrink = Math.max(end0 - start0 - 1, 0);
+        return direction === 1 ? Math.max(shift, -maxShrink) : Math.min(shift, maxShrink);
     };
 
     // -------------------------- sidebar ----------------------------------
 
     // defined in widget, invoked in sidebar
-    // (1) determine which style should be updated
-    // (2) calculate new value
-    // (3) assign new value
-    // (4) reset the intermediate quantities (not including this._leftShown, this._widthShown ...)
-    // (5) update sidebar (basically update this._leftShown ...) and flush
+    // (1) calculate and assign the new values, the _xxxShown are the current virtual boundary
+    // (2) reset the intermediate quantities (not including this._leftShown, this._widthShown ...)
+    // (3) update sidebar (basically update this._leftShown ...) and flush
+    // (4) save history
     public updateFromSidebar = (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean) => {
-        if (event) {
-            // do not perventDefault for checkbox
-            if (propertyName !== "text-wrap-word") {
-                event.preventDefault();
-            }
+        event?.preventDefault();
+        const newVal = propertyValue as number;
+        const isSize = propertyName === "width" || propertyName === "height";
+        if (!Number.isFinite(newVal) || (isSize && newVal < 1)) {
+            // an empty field, or a size that leaves nothing to see: show the present value again
+            this.calcAndSetSidebar(true);
+            return;
         }
-        let styleName = "";
-        let newVal = undefined;
-        let oldVal = undefined;
 
         // (1)
-        // (2)
+        let change = 0;
         switch (propertyName) {
             case "left":
-                // (3)
-                styleName = "left";
-                newVal = propertyValue as number;
-                // _leftShown stores the current virtual boundary
-                oldVal = this._leftShown;
-                if (newVal === oldVal) {
-                    return;
-                }
-                // (4)
-                const dx = newVal - oldVal;
-                [...this.getWidgets().values()].map((widget: BaseWidget) => {
-                    widget.move(dx, 0, false);
-                });
+                change = newVal - this._leftShown;
+                this.getWidgets().forEach(widget => widget.move(change, 0, false));
                 break;
             case "top":
-                // (3)
-                styleName = "top";
-                newVal = propertyValue as number;
-                // _leftShown stores the current virtual boundary
-                oldVal = this._topShown;
-                if (newVal === oldVal) {
-                    return;
-                }
-                // (4)
-                const dy = newVal - oldVal;
-                [...this.getWidgets().values()].map((widget: BaseWidget) => {
-                    widget.move(0, dy, false);
-                });
+                change = newVal - this._topShown;
+                this.getWidgets().forEach(widget => widget.move(0, change, false));
                 break;
             case "width":
-                // (3)
-                styleName = "width";
-                newVal = propertyValue as number;
-                // _leftShown stores the current virtual boundary
-                oldVal = this._widthShown;
-                if (newVal === oldVal) {
-                    return;
-                }
-                // (4)
-                // simulate mouse-down-on-resizer --> mouse-move-on-resize
-                this.reset(false);
-                this.saveInitValues(0, 0);
-                this.resize(newVal - oldVal, 0, "D", false);
+                change = newVal - this._widthShown;
+                this._resizeFromSidebar(change, 0, "D");
                 break;
             case "height":
-                // (3)
-                styleName = "height";
-                newVal = propertyValue as number;
-                // _leftShown stores the current virtual boundary
-                oldVal = this._heightShown;
-                if (newVal === oldVal) {
-                    return;
-                }
-                // (4)
-                // simulate mouse-down-on-resizer --> mouse-move-on-resize
-                // the mouse cursor position is moved from (0,0) to (0,newVal-oldVal)
-                this.reset(false);
-                this.saveInitValues(0, 0);
-                this.resize(0, newVal - oldVal, "F", false);
+                change = newVal - this._heightShown;
+                this._resizeFromSidebar(0, change, "F");
                 break;
             default:
                 Log.error("Unknown property from sidebar: ", propertyName);
                 return;
         }
-        // simulate mouse-up-on-resizer
+        if (change === 0) {
+            return;
+        }
+        // (2)
         this.reset(false);
+        // (3)
         this.calcAndSetSidebar(true);
+        // (4)
+        g_widgets1.getRoot().getDisplayWindowClient().getActionHistory().registerAction();
+    };
+
+    // simulate mouse-down-on-resizer --> mouse-move-on-resizer, the cursor moves from (0, 0) to (dx, dy)
+    private _resizeFromSidebar = (dx: number, dy: number, index: type_resizer_name) => {
+        if (dx === 0 && dy === 0) {
+            return;
+        }
+        this.reset(false);
+        this.saveInitValues(0, 0);
+        this.resize(dx, dy, index, false, false);
     };
 
     // --------------------- elements --------------------------
 
     private _ElementSnapLines = () => {
-
-        let width = 0;
-        let height = 0;
-        const canvas = g_widgets1.getWidget("Canvas");
-        if (canvas instanceof Canvas) {
-            width = canvas.getStyle()["width"];
-            height = canvas.getStyle()["height"];
-            if (canvas.getWidgetEdgeSnapSize() < 2.5) {
-                return null;
-            }
+        const canvas = g_widgets1.getCanvasWidget();
+        if (canvas.getWidgetEdgeSnapSize() < 2.5) {
+            return null;
         }
-
+        const { width, height } = canvas.getShownSize();
         return (
             <>
-                <div style={{
-                    display: this._snapLeft === 0 ? "none" : "",
-                    left: this._snapLeft - 1,
-                    top: 0,
-                    height: height,
-                    width: 0,
-                    position: "absolute",
-                    borderLeft: this._snapLeft === 0 ? "" : "1px dashed red",
-                }}>
-                </div>
-                <div style={{
-                    display: this._snapRight === 0 ? "none" : "",
-                    left: this._snapRight,
-                    top: 0,
-                    height: height,
-                    width: 0,
-                    position: "absolute",
-                    borderLeft: this._snapRight === 0 ? "" : "1px dashed red",
-                }}>
-                </div>
-                <div style={{
-                    display: this._snapTop === 0 ? "none" : "",
-                    left: 0,
-                    top: this._snapTop - 1,
-                    height: 0,
-                    width: width,
-                    position: "absolute",
-                    borderTop: this._snapTop === 0 ? "" : "1px dashed red",
-                }}>
-                </div>
-
-                <div style={{
-                    display: this._snapBottom === 0 ? "none" : "",
-                    left: 0,
-                    top: this._snapBottom,
-                    height: 0,
-                    width: width,
-                    position: "absolute",
-                    borderTop: this._snapBottom === 0 ? "" : "1px dashed red",
-                }}>
-
-                </div>
+                {this._snapLeft === undefined ? null : <div style={{ position: "absolute", left: this._snapLeft - 1, top: 0, width: 0, height, borderLeft: "1px dashed red" }}></div>}
+                {this._snapRight === undefined ? null : <div style={{ position: "absolute", left: this._snapRight, top: 0, width: 0, height, borderLeft: "1px dashed red" }}></div>}
+                {this._snapTop === undefined ? null : <div style={{ position: "absolute", left: 0, top: this._snapTop - 1, width, height: 0, borderTop: "1px dashed red" }}></div>}
+                {this._snapBottom === undefined ? null : <div style={{ position: "absolute", left: 0, top: this._snapBottom, width, height: 0, borderTop: "1px dashed red" }}></div>}
             </>
-        )
-    }
+        );
+    };
 
     private _ElementRaw = () => {
-        React.useEffect(() => {
-            g_widgets1.removeFromForceUpdateWidgets(this.getWidgetKey());
-        });
+        // not in an effect: it could run after the next change and take away the mark of that change
+        g_widgets1.removeFromForceUpdateWidgets(this.getWidgetKey());
 
         return (
             <>
@@ -770,7 +566,7 @@ export class GroupSelection2 {
     };
 
     private _useMemoedElement = (): boolean => {
-        return g_widgets1.getForceUpdateWidgets().has(this.getWidgetKey()) ? false : true;
+        return !g_widgets1.getForceUpdateWidgets().has(this.getWidgetKey());
     };
 
     private _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
@@ -786,10 +582,7 @@ export class GroupSelection2 {
     // -------------------- helper functions --------------------
 
     private showSidebar = (): boolean => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-
-        const result = g_widgets1.isEditing() && g_widgets1.getWidgetsSidebar().getSidebarWidgetKey() === this.getWidgetKey();
-        return result;
+        return g_widgets1.isEditing() && g_widgets1.getWidgetsSidebar().getSidebarWidgetKey() === this.getWidgetKey();
     };
 
     getUpdateFromWidget = () => {
@@ -797,10 +590,6 @@ export class GroupSelection2 {
     };
 
     // --------------------- getters ----------------------------
-    getType = (): string => {
-        return this._type;
-    };
-
     getWidgetKey = (): string => {
         return this._widgetKey;
     };
@@ -824,6 +613,7 @@ export class GroupSelection2 {
     getCursorX0 = () => {
         return this._cursorX0;
     };
+
     getCursorY0 = () => {
         return this._cursorY0;
     };
@@ -847,13 +637,5 @@ export class GroupSelection2 {
     // do not produce a new key
     static generateDefaultTdl = (): type_GroupSelection2_tdl => {
         return structuredClone(this._defaultTdl);
-    };
-
-    getTdlCopy = (newKey: boolean = true) => {
-        return {};
-    };
-
-    getChannelNames = (): string[] => {
-        return [];
     };
 }

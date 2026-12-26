@@ -1,18 +1,15 @@
 import * as React from "react";
 import { EmbeddedDisplay } from "./EmbeddedDisplay";
 import { BaseWidgetSidebar } from "../BaseWidget/BaseWidgetSidebar";
-// import { SidebarEmbeddedDisplayTdlFileName } from "../../helperWidgets/SidebarComponents/SidebarEmbeddedDisplayTdlFileName";
+import { useSidebarUpdates } from "../BaseWidget/useSidebarUpdates";
 import { SidebarEmbeddedDisplayItems } from "../../helperWidgets/SidebarComponents/SidebarEmbeddedDisplayItems";
 import { SidebarStringChoices } from "../../helperWidgets/SidebarComponents/SidebarStringChoices";
 import { SidebarNumberInput } from "../../helperWidgets/SidebarComponents/SidebarNumberInput";
 import { SidebarColor } from "../../helperWidgets/SidebarComponents/SidebarColor";
 import { SidebarCheckBox } from "../../helperWidgets/SidebarComponents/SidebarCheckBox";
-import { Log } from "../../../common/Log";
-import { g_widgets1, calcSidebarWidth } from "../../global/GlobalVariables";
 
 export class EmbeddedDisplaySidebar extends BaseWidgetSidebar {
 
-    // _sidebarEmbeddedDisplayTdlFileName: SidebarEmbeddedDisplayTdlFileName;
     _sidebarEmbeddedDisplayItems: SidebarEmbeddedDisplayItems;
     _sidebarEmbeddedDisplayTabPosition;
     _sidebarEmbeddedDisplayTabSelectedColor;
@@ -27,9 +24,8 @@ export class EmbeddedDisplaySidebar extends BaseWidgetSidebar {
     constructor(embeddedDisplay: EmbeddedDisplay) {
         super(embeddedDisplay);
         const text = this.getMainWidget().getText();
-        // this._sidebarEmbeddedDisplayTdlFileName = new SidebarEmbeddedDisplayTdlFileName(this);
         this._sidebarEmbeddedDisplayItems = new SidebarEmbeddedDisplayItems(this);
-        this._sidebarEmbeddedDisplayTabPosition = new SidebarStringChoices(this, text, "tabPostion", "Position", {top: "top", left: "left", bottom: "bottom", right: "right"});
+        this._sidebarEmbeddedDisplayTabPosition = new SidebarStringChoices(this, text, "tabPosition", "Position", {top: "top", left: "left", bottom: "bottom", right: "right"});
         this._sidebarEmbeddedDisplayTabSelectedColor = new SidebarColor(this, text, "tabSelectedColor", "Selected color");
         this._sidebarEmbeddedDisplayTabDefaultColor = new SidebarColor(this, text, "tabDefaultColor", "Default color");
         this._sidebarEmbeddedDisplayTabWidth = new SidebarNumberInput(this, text, "tabWidth", "Width");
@@ -39,48 +35,12 @@ export class EmbeddedDisplaySidebar extends BaseWidgetSidebar {
     }
 
     // ------------------------------------- elements --------------------------------------
-    // mockup definition to let TypeScript stop complaining
-    updateFromWidget = (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => { };
+    /** Defined by useSidebarUpdates(). */
+    updateFromWidget: BaseWidgetSidebar["updateFromWidget"] = () => { };
 
     _Element = (): React.JSX.Element => {
-        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous 
-        // calculation of window size, 
-        // check the window vertical scrollbar width one more time to have a correct sidebar width
-        const [sidebarWidthUpdater, setSidebarWidthUpdater] = React.useState<number>(calcSidebarWidth());
-        React.useEffect(() => {
-            if (sidebarWidthUpdater !== calcSidebarWidth()) {
-                setSidebarWidthUpdater(calcSidebarWidth());
-                g_widgets1.updateSidebar(true);
-            }
-        })
+        useSidebarUpdates(this);
 
-        // formally defined in main widget, actually defined in sidebar, invoked from main widget
-        const _updateFromWidget = React.useCallback(
-            (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => {
-                switch (propertyName) {
-                    case "left":
-                        this.getSidebarX().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "top":
-                        this.getSidebarY().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "width":
-                        this.getSidebarWidth().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "height":
-                        this.getSidebarHeight().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "select-a-file":
-                        this.getSidebarEmbeddedDisplayItems().getUpdateFromWidget()(propertyValue as string);
-                        break;
-                    default:
-                        Log.error("Unknown property from sidebar: ", propertyName);
-                }
-            },
-            []
-        );
-        // update every time
-        this.updateFromWidget = _updateFromWidget;
         return (
             <div style={{ ...this.getStyle() }}
                 onMouseDown={this.handleMouseDown}
@@ -125,9 +85,6 @@ export class EmbeddedDisplaySidebar extends BaseWidgetSidebar {
                     {/* color */}
                     {this.getSidebarTextColor().getElement()}
                     {this.getSidebarXAlign().getElement()}
-                    {/* {this.getSidebarYAlign().getElement()} */}
-                    {/* {this.getSidebarWrapWord().getElement()} */}
-                    {/* {this.getSidebarEmbeddedDisplayTdlFileName().getElement()} */}
                 </this._BlockBody>
                 <this._HorizontalLine />
                 {/* ---------------------------- tab ------------------------ */}
@@ -178,29 +135,7 @@ export class EmbeddedDisplaySidebar extends BaseWidgetSidebar {
         );
     };
 
-    // defined in super class
-    // getElement()
-    // _HorizontalLine()
-    // _BlockBody()
-    // _BlockTitle()
-
     // ---------------------- getters --------------------------
-
-    // defined in super class
-    // getWidgetKey()
-    // getMainWidget()
-    // getUpdateFromSidebar()
-    // getStyle()
-    // getFormStyle()
-    // getInputStyle()
-
-    // getSidebarEmbeddedDisplayTdlFileName =() => {
-    //     return this._sidebarEmbeddedDisplayTdlFileName;
-    // }
-
-    setBeingUpdatedItemIndex = (newIndex: number) => {
-        this.beingUpdatedItemIndex = newIndex;
-    };
 
     getSidebarEmbeddedDisplayItems = () => {
         return this._sidebarEmbeddedDisplayItems;
@@ -221,6 +156,7 @@ export class EmbeddedDisplaySidebar extends BaseWidgetSidebar {
     getSidebarEmbeddedDisplayTabWidth = () => {
         return this._sidebarEmbeddedDisplayTabWidth;
     }
+
     getSidebarEmbeddedDisplayTabHeight = () => {
         return this._sidebarEmbeddedDisplayTabHeight;
     }
@@ -232,11 +168,4 @@ export class EmbeddedDisplaySidebar extends BaseWidgetSidebar {
     getSidebarEmbeddedDisplayResize = () => {
         return this._sidebarEmbeddedDisplayResize;
     }
-
-    // ------------------------- style -------------------------
-
-    // defined in super class
-    // _style
-    // _inputStyle
-    // _formStyle
 }

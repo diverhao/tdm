@@ -1,10 +1,12 @@
 import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { convertBobPvName } from "../../convertBobPvName";
 import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import { EdlConverter } from "../../EdlConverter";
 import { v4 as uuidv4 } from "uuid";
-import { defaultTextEntryTdl, type_TextEntry_tdl } from "../../../../common/types/type_widget_tdl";
+import { defaultTextEntryTdl, type_TextEntry_tdl, type_TextUpdate_tdl } from "../../../../common/types/type_widget_tdl";
 import { generateWidgetKey } from "../../../../common/GlobalMethods";
+import { TextUpdateHelper } from "../TextUpdate/TextUpdateHelper";
 
 export class TextEntryHelper extends BaseWidgetHelper {
 
@@ -358,8 +360,8 @@ export class TextEntryHelper extends BaseWidgetHelper {
     };
 
 
-    static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_TextEntry_tdl => {
-        Log.info("\n------------", `Parsing "textentry"`, "------------------\n");
+    static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_TextEntry_tdl | type_TextUpdate_tdl => {
+        Log.debug("\n------------", `Parsing "textentry"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -385,7 +387,7 @@ export class TextEntryHelper extends BaseWidgetHelper {
             "show_units",
             "horizontal_alignment",
             "vertical_alignment",
-            "enabled", // not in tdm
+            "enabled",
             "wrap_words", // not in tdm
             "multi_line", // not in tdm
             "border_width",
@@ -396,15 +398,12 @@ export class TextEntryHelper extends BaseWidgetHelper {
         tdl["style"]["left"] = 0;
         tdl["style"]["width"] = 100;
         tdl["style"]["height"] = 20;
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -412,23 +411,17 @@ export class TextEntryHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "border_alarm_sensitive") {
-                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "font") {
-                    const data = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = data["fontSize"];
-                    tdl["style"]["fontFamily"] = data["fontFamily"];
-                    tdl["style"]["fontStyle"] = data["fontStyle"];
-                    tdl["style"]["fontWeight"] = data["fontWeight"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "background_color") {
@@ -436,9 +429,9 @@ export class TextEntryHelper extends BaseWidgetHelper {
                 } else if (propertyName === "format") {
                     tdl["text"]["format"] = BobPropertyConverter.convertBobDigitFormat(propertyValue);
                 } else if (propertyName === "precision") {
-                    tdl["text"]["scale"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["text"]["scale"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["scale"]);
                 } else if (propertyName === "show_units") {
-                    tdl["text"]["showUnit"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["showUnit"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "horizontal_alignment") {
                     tdl["text"]["horizontalAlign"] = BobPropertyConverter.convertBobAlignment(propertyValue);
                 } else if (propertyName === "vertical_alignment") {
@@ -448,9 +441,19 @@ export class TextEntryHelper extends BaseWidgetHelper {
                 } else if (propertyName === "border_color") {
                     tdl["style"]["borderColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
+        }
+
+        if (BobPropertyConverter.isBobDisabled(bobWidgetJson)) {
+            // it only shows the value
+            const { format, scale, showUnit, horizontalAlign, verticalAlign, alarmBorder, invisibleInOperation } = tdl["text"];
+            const textUpdateTdl = TextUpdateHelper.generateDefaultTdl();
+            Object.assign(textUpdateTdl["style"], tdl["style"]);
+            Object.assign(textUpdateTdl["text"], { format, scale, showUnit, horizontalAlign, verticalAlign, alarmBorder, invisibleInOperation });
+            textUpdateTdl["channelNames"] = tdl["channelNames"];
+            return textUpdateTdl;
         }
 
         return tdl;

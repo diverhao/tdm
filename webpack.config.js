@@ -18,7 +18,6 @@
 
 const path = require("path");
 const webpack = require("webpack");
-const { BundleAnalyzerPlugin } = require("webpack-bundle-analyzer");
 const TerserPlugin = require("terser-webpack-plugin");
 
 const windowClientsConfig = {
@@ -30,13 +29,6 @@ const windowClientsConfig = {
 		new webpack.ProvidePlugin({
 			process: "process/browser.js",
 		}),
-		new webpack.HotModuleReplacementPlugin(),
-
-		// new BundleAnalyzerPlugin({
-		// 	analyzerMode: "server", // opens a web server
-		// 	analyzerPort: 8888, // port for the report
-		// 	openAnalyzer: true, // automatically open report in browser
-		// }),
 	],
 	//HH ------------ javascript -----------------
 	//HH the webpack inject this file's transpilation to generated html file: dist/index.html
@@ -79,6 +71,9 @@ const windowClientsConfig = {
 						loader: "ts-loader",
 						options: {
 							transpileOnly: true,
+							// Webpack can leave out the unused parts of a library only when it sees ES modules.
+							// The main process and the unit tests keep the CommonJS setting of tsconfig.json.
+							compilerOptions: { module: "esnext" },
 						},
 					},
 				],
@@ -90,8 +85,7 @@ const windowClientsConfig = {
 					{
 						loader: "css-loader",
 						options: {
-							url: false,
-							sourceMap: true, // This ensures that URLs in CSS are treated relative
+							url: false, // keep the URLs in the CSS files as they are
 						},
 					},
 				],
@@ -108,10 +102,11 @@ const windowClientsConfig = {
 	},
 	resolve: {
 		extensions: [".tsx", ".ts", ".js"],
-		fallback: {
-			// fs: require.resolve("browserify-fs"),
-			// os: require.resolve("os-browserify/browser"),
+		alias: {
+			// also when some package has brought its own copy of "path" into node_modules
 			path: require.resolve("path-browserify"),
+		},
+		fallback: {
 			fs: false,
 			os: false,
 			// path: false,

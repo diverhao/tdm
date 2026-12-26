@@ -1,57 +1,22 @@
 import * as React from "react";
-import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
-import { SidebarComponent } from "./SidebarComponent";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { CanvasSidebar } from "../Canvas/CanvasSidebar";
-import { defaultFontSize, defaultFontFamily } from "../../../common/GlobalVariables";
+import { SidebarBlockBody, SidebarBlockTitle, sidebarFormStyle, sidebarInputStyle } from "../SharedElements/SidebarBlocks";
 
 /**
- * Represents the X component in sidebar. <br>
- *
- * It provides: (1) the JSX element, (2) the method to udpate the widget from sidebar, and (3) the method to
- * update this sidebar component from widget.
+ * Represents the script of the display in the sidebar.
  */
-// export class SidebarCanvasScript extends SidebarComponent {
 export class SidebarCanvasScript {
     _sidebar: CanvasSidebar;
-    _updateFromWidget = (propertyValue: any) => { };
-    _ElementInputLabel: any;
-    getUpdateFromWidget = () => {
-        return this._updateFromWidget;
-    };
+    // assigned inside _Element
+    _updateFromWidget: (newFileName: string) => void = () => { };
+    _ElementInputLabel: CanvasSidebar["_ElementInputLabel"];
+
     constructor(sidebar: CanvasSidebar) {
         this._sidebar = sidebar;
         this._ElementInputLabel = this._sidebar._ElementInputLabel;
     }
-
-    getElement = () => {
-        return <this._Element></this._Element>;
-    };
-
-    getSidebar = () => {
-        return this._sidebar;
-    };
-
-    getMainWidget = () => {
-        return this.getSidebar().getMainWidget();
-    };
-
-    getStyle = () => {
-        return this.getMainWidget().getStyle();
-    };
-
-    // getFormStyle = () => {
-    // 	return this.getSidebar().getFormStyle();
-    // };
-
-    // getInputStyle = () => {
-    // 	return this.getSidebar().getInputStyle();
-    // };
-
-    getWidgetKey = () => {
-        return this.getMainWidget().getWidgetKey();
-    };
 
     _Element = () => {
         const [script, setScript] = React.useState<string>(`${this.getMainWidget().getScript()}`);
@@ -60,18 +25,12 @@ export class SidebarCanvasScript {
             this.getMainWidget().setScript(newFileName);
             setScript(newFileName);
 
-            const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-            history.registerAction();
-
-            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-            g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-            g_flushWidgets();
+            commitSidebarEdit(this.getWidgetKey());
         };
 
         return (
             <>
-                <this._BlockTitle>
+                <SidebarBlockTitle>
                     <div
                         style={{
                             display: "inline-flex",
@@ -82,14 +41,7 @@ export class SidebarCanvasScript {
                         }}
                     >
                         <b>Script</b>
-                        {/* <div style={{
-                            // display: g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web" ? "inline-flex": "none",
-                            color: "red",
-                        }}>
-                            NA in web browser.
-                        </div> */}
                         <div style={{
-                            // display: g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web" ? "none" : "inline-flex"
                             display: "inline-flex",
                         }}>
                             <div
@@ -141,9 +93,9 @@ export class SidebarCanvasScript {
                             </div>
                         </div>
                     </div>
-                </this._BlockTitle>
-                <this._BlockBody>
-                    <form onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.updateWidget(event, script)} style={this._formStyle}>
+                </SidebarBlockTitle>
+                <SidebarBlockBody>
+                    <form onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.updateWidget(event, script)} style={sidebarFormStyle}>
                         <this._ElementInputLabel
                             value={`${script}`}
                             setValue={setScript}
@@ -153,29 +105,23 @@ export class SidebarCanvasScript {
                             Script:
                         </this._ElementInputLabel>
                         <input
-                            // the same with as dropdown menu in SidebarLineStyle, which is an <input /> element with 70% width
-                            style={{
-                                ...this._inputStyle, width: "70%",
-                                // color: g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web" ? "rgba(150,150,150,1)" : "rgba(0,0,0,1)" 
-                            }
-                            }
+                            style={sidebarInputStyle}
                             type="string"
                             name="script"
                             value={script}
-                            // readOnly={g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web" ? true : false}
                             onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                                 const newVal = event.target.value;
                                 setScript(newVal);
                             }}
                             // must use enter to change the value
-                            onBlur={(event) => {
+                            onBlur={() => {
                                 if (this.getMainWidget().getScript() !== script) {
                                     setScript(`${this.getMainWidget().getScript()}`);
                                 }
                             }}
                         />
                     </form>
-                </this._BlockBody>
+                </SidebarBlockBody>
             </>
         );
     };
@@ -190,66 +136,28 @@ export class SidebarCanvasScript {
             this.getMainWidget().setScript(`${propertyValue}`);
         }
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(this.getWidgetKey());
     };
 
-    _BlockTitle = ({ children }: any) => {
-        return (
-            <div
-                style={{
-                    marginTop: 2,
-                    marginBottom: 2,
-                    width: "100%",
-                    display: "inline-flex",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                }}
-            >
-                {children}
-            </div>
-        );
+    // --------------------- getters ---------------------
+
+    getElement = () => {
+        return <this._Element></this._Element>;
     };
 
-    _HorizontalLine = () => {
-        return <div>&nbsp;</div>;
+    getUpdateFromWidget = () => {
+        return this._updateFromWidget;
     };
 
-    _BlockBody = ({ children }: any) => {
-        return (
-            <div
-                style={{
-                    display: "inline-flex",
-                    flexDirection: "column",
-                    justifyContent: "center",
-                    marginTop: 2,
-                    marginBottom: 2,
-                    width: "100%",
-                }}
-            >
-                {" "}
-                {children}
-            </div>
-        );
+    getSidebar = () => {
+        return this._sidebar;
     };
 
-    _inputStyle: Record<string, any> = {
-        width: "70%",
-        fontFamily: defaultFontFamily,
-        fontSize: defaultFontSize,
+    getMainWidget = () => {
+        return this.getSidebar().getMainWidget();
     };
 
-    _formStyle: Record<string, any> = {
-        display: "inline-flex",
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        marginTop: 2,
-        marginBottom: 2,
+    getWidgetKey = () => {
+        return this.getMainWidget().getWidgetKey();
     };
 }

@@ -1,15 +1,19 @@
 import * as React from "react";
-import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
+import { useChannelNameHint } from "../ChannelNameHint/useChannelNameHint";
 
 export class SidebarChannelName extends SidebarComponent {
-    setChannelName = (newName: string) => {};
+    // show another name, assigned inside _Element
+    setChannelName: (newName: string) => void = () => { };
 
-    constructor(sidebar: BaseWidgetSidebar) {
-        super(sidebar);
-    }
+    /**
+     * Channel name in the TDL, a new widget does not have one.
+     */
+    private getChannelName = (): string => {
+        return this.getMainWidget().getChannelNamesLevel0()[0] ?? "";
+    };
 
     private channelKey = (name: string) => {
         const expanded = this.getMainWidget().getAllMacros().apply(name);
@@ -17,37 +21,40 @@ export class SidebarChannelName extends SidebarComponent {
     };
 
     _Element = () => {
-        const channelNameRaw = this.getMainWidget().getChannelNamesLevel0()[0];
-        const [channelName, setChannelName] = React.useState<string>(channelNameRaw === undefined ? "" : channelNameRaw);
+        const [channelName, setChannelName] = React.useState<string>(this.getChannelName());
         this.setChannelName = setChannelName;
-
-        const [channeNameColor, setChanneNameColor] = React.useState<string>(
-            this.channelKey(channelName) !== undefined ? "black" : "red"
-        );
+        const channelNameColor = this.channelKey(channelName) !== undefined ? "black" : "red";
 
         const inputElementRef = React.useRef<HTMLInputElement>(null);
         const formElementRef = React.useRef<HTMLFormElement>(null);
 
-        // channel name hint
-        const [showChannelNameHint, setShowChannelNameHint] = React.useState(false);
-        const ChannelNameHintElement = g_widgets1.getRoot().getDisplayWindowClient().getChannelNameHint()._Element;
-        const [channelNameHintElementDimension, setChannelNameHintElementDimension] = React.useState({ width: 0, maxHeight: 0, left: 0, top: 0 });
-        const [channelNameHintData, setChannelNameHintData] = React.useState<string[]>([]);
-
-        const selectHint = (channelName: string) => {
-            this.updateWidget(undefined, channelName);
-            setChannelName(channelName);
-            setShowChannelNameHint(false)
-        }
+        const channelNameHint = useChannelNameHint(
+            () => {
+                if (inputElementRef.current === null || formElementRef.current === null) {
+                    return undefined;
+                }
+                const rectInput = inputElementRef.current.getBoundingClientRect();
+                const rectForm = formElementRef.current.getBoundingClientRect();
+                return {
+                    left: 0,
+                    top: rectInput.top - rectForm.top + rectInput.height,
+                    width: rectForm.width - 5,
+                    maxHeight: 200,
+                };
+            },
+            (newChannelName: string) => {
+                this.updateWidget(undefined, newChannelName);
+                setChannelName(newChannelName);
+                channelNameHint.hide();
+            }
+        );
 
         return (
             <form
                 ref={formElementRef}
                 onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
                     this.updateWidget(event, channelName);
-                    // setChanneNameColor(GlobalMethods.validateChannelName(channelName) ? "black" : "red");
-                    setChanneNameColor(this.channelKey(channelName) !== undefined ? "black" : "red");
-                    setShowChannelNameHint(false);
+                    channelNameHint.hide();
                 }}
                 style={{ ...this.getFormStyle(), position: "relative" }}
             >
@@ -62,62 +69,22 @@ export class SidebarChannelName extends SidebarComponent {
 
                 <input
                     ref={inputElementRef}
-                    style={{ ...this.getInputStyle(), color: channeNameColor }}
+                    style={{ ...this.getInputStyle(), color: channelNameColor }}
                     type="string"
                     name="channel-name"
                     value={channelName}
                     onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                        const newVal = event.target.value;
-                        setChannelName(newVal);
-                        setChanneNameColor(this.channelKey(newVal) !== undefined ? "black" : "red");
-
-                        // send query for channel name if there are more than 1 character input
-                        if (newVal.trim().length >= 2) {
-                            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                            const queryStr = displayWindowClient.generateChannelLookupQuery(newVal);
-                            if (queryStr !== "") {
-                                fetch(queryStr)
-                                    .then(res => res.json())
-                                    .then((data: any) => {
-                                        if (Object.keys(data).length > 0 && inputElementRef.current !== null && formElementRef.current !== null) {
-
-                                            const rectInput = inputElementRef.current.getBoundingClientRect();
-                                            const recForm = formElementRef.current.getBoundingClientRect();
-                                            setChannelNameHintElementDimension({
-                                                left: 0,// rectInput.left - recForm.left,
-                                                top: rectInput.top - recForm.top + rectInput.height,
-                                                width: recForm.width - 5,
-                                                maxHeight: 200,
-                                            })
-                                            setChannelNameHintData(Object.keys(data));
-                                            setShowChannelNameHint(true);
-                                        } else {
-                                            setChannelNameHintData(data);
-                                            setShowChannelNameHint(false);
-                                        }
-                                    })
-                            }
-                        }
+                        setChannelName(event.target.value);
+                        channelNameHint.search(event.target.value);
                     }}
                     // must use enter to change the value
-                    onBlur={(event) => {
-                        setShowChannelNameHint(false);
-                        setChannelNameHintData([]);
-
-                        const orig = this.getMainWidget().getChannelNamesLevel0()[0];
-                        if (orig !== channelName) {
-                            setChannelName(orig);
-                            setChanneNameColor(this.channelKey(orig) !== undefined ? "black" : "red");
-                        }
+                    onBlur={() => {
+                        channelNameHint.hide();
+                        setChannelName(this.getChannelName());
                     }}
                 />
-                <ChannelNameHintElement
-                    show={showChannelNameHint}
-                    additionalStyle={channelNameHintElementDimension}
-                    channelNames={channelNameHintData}
-                    selectHint={selectHint}
-                ></ChannelNameHintElement>
-            </form >
+                {channelNameHint.element}
+            </form>
         );
     };
 
@@ -128,25 +95,16 @@ export class SidebarChannelName extends SidebarComponent {
             return;
         }
 
-        const orig = this.getMainWidget().getChannelNamesLevel0()[0];
-
-        if (propertyValue === orig) {
+        if (propertyValue === this.getChannelName()) {
             return;
         } else {
             this.setPropertyValue(propertyValue);
         }
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(this.getWidgetKey());
     };
 
     setPropertyValue = (newValue: string) => {
         this.getMainWidget().getChannelNamesLevel0()[0] = newValue;
     }
-    
 }

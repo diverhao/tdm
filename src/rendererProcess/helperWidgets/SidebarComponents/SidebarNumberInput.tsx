@@ -1,7 +1,6 @@
 import * as React from "react";
 import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
-import { g_widgets1 } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
 
 export class SidebarNumberInput extends SidebarComponent {
@@ -10,13 +9,16 @@ export class SidebarNumberInput extends SidebarComponent {
     private readonly _label: string;
     private readonly _isUpdatedFromWidget: boolean;
     private readonly _extraStyle: Record<string, any>;
-    constructor(sidebar: BaseWidgetSidebar, obj: Record<string, any>, propertyName: string, label: string, isUpdatedFromWidget: boolean = false, extraStyle: Record<string, any> = {}) {
+    private readonly _minimum: number;
+
+    constructor(sidebar: BaseWidgetSidebar, obj: Record<string, any>, propertyName: string, label: string, isUpdatedFromWidget: boolean = false, extraStyle: Record<string, any> = {}, minimum: number = -Infinity) {
         super(sidebar);
         this._obj = obj;
         this._propertyName = propertyName;
         this._label = label;
         this._isUpdatedFromWidget = isUpdatedFromWidget;
         this._extraStyle = extraStyle;
+        this._minimum = minimum;
     }
 
     _Element = () => {
@@ -31,24 +33,22 @@ export class SidebarNumberInput extends SidebarComponent {
         return (
             <form
                 onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
+                    // always, otherwise the browser submits the form and reloads the window
+                    event.preventDefault();
                     const num = parseFloat(numStr);
-                    if (isNaN(num)) {
-                        const orig = this.getPropertyValue();
-                        setNumStr(`${orig}`);
-                        return;
-                    } else {
+                    if (Number.isFinite(num) && num >= this._minimum) {
                         this.updateWidget(event, num);
+                    } else {
+                        setNumStr(`${this.getPropertyValue()}`);
                     }
                 }}
-                // todo
                 style={this.getFormStyle()}
             >
-                <div
-                >
+                <div>
                     {this.getLabel()}
                 </div>
                 <input
-                    style={{ ...this.getInputStyle(), width: "65.6%",  ...this.getExtraStyle() }}
+                    style={{ ...this.getInputStyle(), width: "65.6%", ...this.getExtraStyle() }}
                     type="string"
                     name="text"
                     value={numStr}
@@ -57,7 +57,7 @@ export class SidebarNumberInput extends SidebarComponent {
                         setNumStr(newVal);
                     }}
                     // must use enter to change the value
-                    onBlur={(event) => {
+                    onBlur={() => {
                         const orig = this.getPropertyValue();
                         if (`${orig}` !== numStr) {
                             setNumStr(`${orig}`);
@@ -83,13 +83,7 @@ export class SidebarNumberInput extends SidebarComponent {
             this.setPropertyValue(propertyValue);
         }
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(this.getWidgetKey());
     };
 
     getObj = () => {

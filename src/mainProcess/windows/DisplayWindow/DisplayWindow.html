@@ -6,24 +6,14 @@
 
 	<body style="-webkit-print-color-adjust: exact; width: 100%; height: 100%;">
 		<div id="root"></div>
-		<!-- one solution for Electron's "exports is not defined" error -->
-		<!-- We must also change "nodeIntegration" and "contextIsolation" in "app.js" -->
-		<!-- https://stackoverflow.com/questions/54619111/typescript-electron-exports-is-not-defined -->
-		<!-- another solution for Electron's "exports is not defined" error -->
-		<!-- manually define a global variable "exports" -->
+		<!-- CommonJS code needs the global variable "exports", otherwise "exports is not defined" -->
 		<script>
 			var exports = {};
 		</script>
 
-		<!-- load from webpack package  -->
-		<!-- the webpack package is transpiled to ESM module type (import/export), it can be loade by both -->
-		<!-- electron.js and browser. The embedded display (iframe) can be correctly displayed in this way. -->
-		<!-- it takes a significant amount of time to bundle the stuff -->
-		<!-- one significant difference between bundled and un-bundled versions is the __dirname is always / in bundled -->
-		<!-- version. In un-bundled version, the __dirname is the .js file's path on hard drive -->
-		<!-- The relative path for img (e.g. "../../abc.svg") is w.r.t. this html file. The "file://" prefix should always -->
-		<!-- come with absolute path -->
-		<!-- it is recommended to use for production -->
+		<!-- The bundle is an ES module, so this page works in Electron and in a web browser. -->
+		<!-- In the bundle __dirname is always "/". A relative image path, e.g. "../../abc.svg", starts at this html file. -->
+		<!-- A "file://" path must be absolute. -->
 		<script type="module" src="../../../webpack/DisplayWindowClient.js"></script>
 
 		<script type="module">
@@ -32,7 +22,6 @@
 			const displayWindowId = urlParams.get("displayWindowId");
 			const hostnameRaw = urlParams.get("hostname"); // might be null
 			const hostname = hostnameRaw === null ? undefined : hostnameRaw;
-            console.log("ipcServerPort", ipcServerPort, "displayWindowAgentId", displayWindowId);
 			new window.DisplayWindowClientClass(displayWindowId, parseInt(ipcServerPort), hostname);
 		</script>
 	</body>

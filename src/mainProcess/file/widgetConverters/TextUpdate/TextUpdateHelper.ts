@@ -1,4 +1,5 @@
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { convertBobPvName } from "../../convertBobPvName";
 import { Log } from "../../../../common/Log";
 import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import { generateWidgetKey, rgbaArrayToRgbaStr, rgbaStrToRgbaArray } from "../../../../common/GlobalMethods";
@@ -476,7 +477,7 @@ export class TextUpdateHelper extends BaseWidgetHelper {
     };
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_TextUpdate_tdl => {
-        Log.info("\n------------", `Parsing "textupdate"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "textupdate"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -516,16 +517,13 @@ export class TextUpdateHelper extends BaseWidgetHelper {
         tdl["style"]["width"] = 100;
         tdl["style"]["height"] = 20;
         tdl["style"]["backgroundColor"] = "rgba(240,240,240,1)";
-
+        tdl["text"]["wrapWord"] = true;
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -533,23 +531,17 @@ export class TextUpdateHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "border_alarm_sensitive") {
-                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "font") {
-                    const data = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = data["fontSize"];
-                    tdl["style"]["fontFamily"] = data["fontFamily"];
-                    tdl["style"]["fontStyle"] = data["fontStyle"];
-                    tdl["style"]["fontWeight"] = data["fontWeight"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "background_color") {
@@ -557,15 +549,15 @@ export class TextUpdateHelper extends BaseWidgetHelper {
                 } else if (propertyName === "format") {
                     tdl["text"]["format"] = BobPropertyConverter.convertBobDigitFormat(propertyValue);
                 } else if (propertyName === "precision") {
-                    tdl["text"]["scale"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["text"]["scale"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["scale"]);
                 } else if (propertyName === "show_units") {
-                    tdl["text"]["showUnit"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["showUnit"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "horizontal_alignment") {
                     tdl["text"]["horizontalAlign"] = BobPropertyConverter.convertBobAlignment(propertyValue);
                 } else if (propertyName === "vertical_alignment") {
                     tdl["text"]["verticalAlign"] = BobPropertyConverter.convertBobAlignment(propertyValue);
                 } else if (propertyName === "wrap_words") {
-                    tdl["text"]["wrapWord"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["wrapWord"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "rotation_step") {
                     tdl["style"]["transform"] = BobPropertyConverter.convertBobAngle(propertyValue);
                 } else if (propertyName === "border_width") {
@@ -573,34 +565,20 @@ export class TextUpdateHelper extends BaseWidgetHelper {
                 } else if (propertyName === "border_color") {
                     tdl["style"]["borderColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "transparent") {
-                    isTransparent = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    isTransparent = BobPropertyConverter.convertBobBoolean(propertyValue, false);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
 
 
         if (isTransparent) {
-            const originalRgbaColor = tdl["style"]["backgroundColor"];
-            const rgbaColorArray = originalRgbaColor.split(",");
-            rgbaColorArray[3] = "0)";
-            tdl["style"]["backgroundColor"] = rgbaColorArray.join(",");
+            tdl["style"]["backgroundColor"] = BobPropertyConverter.makeTransparent(tdl["style"]["backgroundColor"]);
         }
 
-        if (tdl["style"]["transform"].includes("rotate(270deg)") || tdl["style"]["transform"].includes("rotate(90deg)")) {
-            // modify the x, y, width and height
-            const x = tdl["style"]["left"];
-            const y = tdl["style"]["top"];
-            const w = tdl["style"]["width"];
-            const h = tdl["style"]["height"];
-
-            tdl["style"]["width"] = h
-            tdl["style"]["height"] = w;
-            tdl["style"]["left"] = x + (w - h) / 2;
-            tdl["style"]["top"] = y - (w - h) / 2;
-        }
-
+        BobPropertyConverter.swapSizeForRotation(tdl["style"]);
+        BobPropertyConverter.unwrapSingleLine(tdl);
 
         return tdl;
     };

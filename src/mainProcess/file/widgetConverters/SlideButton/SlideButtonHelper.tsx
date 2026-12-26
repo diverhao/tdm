@@ -1,5 +1,6 @@
 import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { convertBobPvName } from "../../convertBobPvName";
 import { BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import * as GlobalMethods from "../../../../common/GlobalMethods";
 import { defaultSlideButtonTdl, type_SlideButton_tdl } from "../../../../common/types/type_widget_tdl";
@@ -15,7 +16,7 @@ export class SlideButtonHelper extends BaseWidgetHelper {
     };
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_SlideButton_tdl => {
-        Log.info("\n------------", `Parsing "slide_button"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "slide_button"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -40,10 +41,10 @@ export class SlideButtonHelper extends BaseWidgetHelper {
             "font",
             "foreground_color",
             "auto_size", // not in tdm
-            "enabled", // not in tdm
-            "confirm_dialog", // not in tdm
+            "enabled",
+            "show_confirm_dialog",
             "confirm_message", // not in tdm
-            "password", // not in tdm
+            "password",
         ];
 
         tdl["style"]["left"] = 0;
@@ -51,15 +52,16 @@ export class SlideButtonHelper extends BaseWidgetHelper {
         tdl["style"]["width"] = 100;
         tdl["style"]["height"] = 30;
         tdl["text"]["useChannelItems"] = false;
+        // 37 pixels with the border
+        tdl["text"]["boxWidth"] = 35;
+        tdl["itemColors"][0] = "rgba(210, 210, 210, 1)";
+        let label = "Label";
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -67,38 +69,43 @@ export class SlideButtonHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "border_alarm_sensitive") {
-                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "bit") {
                     tdl["text"]["bit"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "label") {
-                    tdl["text"]["text"] = BobPropertyConverter.convertBobString(propertyValue);
+                    label = BobPropertyConverter.convertBobString(propertyValue);
                 } else if (propertyName === "on_color") {
                     tdl["itemColors"][1] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "off_color") {
                     tdl["itemColors"][0] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "font") {
-                    const data = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = data["fontSize"];
-                    tdl["style"]["fontFamily"] = data["fontFamily"];
-                    tdl["style"]["fontStyle"] = data["fontStyle"];
-                    tdl["style"]["fontWeight"] = data["fontWeight"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
+                } else if (propertyName === "show_confirm_dialog") {
+                    tdl["text"]["confirmOnWrite"] = BobPropertyConverter.convertBobConfirmDialog(propertyValue);
+                } else if (propertyName === "password") {
+                    Object.assign(tdl["text"], BobPropertyConverter.convertBobPassword(propertyValue));
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
+
+        // Phoebus shows the label for every value of the PV, and also without a value
+        tdl["text"]["text"] = label;
+        tdl["itemNames"] = [label, label];
+        tdl["text"]["fallbackText"] = label;
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
+        tdl["rules"].push(...BobPropertyConverter.convertBobWholeValue(tdl));
 
         return tdl;
     };

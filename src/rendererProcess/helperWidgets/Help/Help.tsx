@@ -1,7 +1,5 @@
-
-import { Log } from "../../../common/Log";
 import * as React from "react";
-import { HashRouter, Routes, Route, useNavigate, createBrowserRouter, RouterProvider, Outlet } from 'react-router-dom';
+import { HashRouter, Routes, Route, useLocation, useNavigate, useNavigationType, Outlet } from 'react-router-dom';
 
 import { Overview } from "./contents/Overview";
 import { TechnicalOverview } from "./contents/TechnicalOverview";
@@ -12,12 +10,11 @@ import { Operation } from "./contents/Operation";
 import { Edit } from "./contents/Edit";
 import { Macro } from "./contents/Macro";
 import { ConfigureWebServer } from "./contents/ConfigureWebServer";
-import { FontsData } from "../../global/FontsData";
 
 export type type_article = {
     articleName: string,
     linkPath: string,
-    element: (widget: Help, linkPath: string) => React.JSX.Element,
+    element: (linkPath: string) => React.JSX.Element,
 }
 
 export type type_chapter = {
@@ -34,8 +31,8 @@ export class Help {
     selectedLinkPath = "/Overview";
     selectedChapter = "";
     expandedChapter = "";
-    navigationUpdaters: Record<string, any> = {};
-    forceUpdate: any = undefined;
+    // redraw an article or a chapter in the sidebar, by the link path of the article or the name of the chapter
+    navigationUpdaters: Record<string, React.Dispatch<React.SetStateAction<{}>>> = {};
 
     data: (type_article | type_chapter)[] = [
         {
@@ -124,7 +121,7 @@ export class Help {
                     element: Dummy,
                 },
                 {
-                    articleName: "Editing Hisotry",
+                    articleName: "Editing History",
                     linkPath: "/EditingHistory",
                     element: Dummy,
                 },
@@ -192,7 +189,7 @@ export class Help {
                 },
                 {
                     articleName: "Calculator",
-                    linkPath: "/Symbol",
+                    linkPath: "/Calculator",
                     element: Dummy,
                 },
                 {
@@ -326,7 +323,7 @@ export class Help {
                 },
                 {
                     articleName: "Boolean Button",
-                    linkPath: "/Boolean Button",
+                    linkPath: "/BooleanButton",
                     element: Dummy,
                 },
                 {
@@ -426,8 +423,6 @@ export class Help {
             ]
 
         },
-
-
     ];
 
     constructor() {
@@ -455,33 +450,37 @@ export class Help {
         }, { passive: false });
     }
 
-    _Element = () => {
-
-        return (
-            <this._ElementBody></this._ElementBody>
-        );
-    };
-
     getElment = () => {
-        return <this._Element></this._Element>;
+        return <this._ElementHelp></this._ElementHelp>;
     }
 
+    // ------------------------- navigation ----------------------------------
 
-    _ElementBody = (): React.JSX.Element => {
-        return (
-            <this._ElementArea></this._ElementArea>
-        );
-    };
+    private updateNavigation = (...names: string[]) => {
+        for (const name of new Set(names)) {
+            this.navigationUpdaters[name]?.({});
+        }
+    }
 
+    /**
+     * Mark an article in the sidebar. Its chapter is the only one that is expanded then.
+     */
+    private selectArticle = (linkPath: string) => {
+        const chapter = this.data.find((content): content is type_chapter => {
+            return "articles" in content && content.articles.some(article => article.linkPath === linkPath);
+        });
+        const chapterName = chapter?.chapterName ?? "";
+        const { selectedLinkPath, selectedChapter, expandedChapter } = this;
+        if (selectedLinkPath === linkPath && expandedChapter === chapterName) {
+            return;
+        }
+        this.selectedLinkPath = linkPath;
+        this.selectedChapter = chapterName;
+        this.expandedChapter = chapterName;
+        this.updateNavigation(selectedLinkPath, linkPath, selectedChapter, expandedChapter, chapterName);
+    }
 
-    _ElementArea = ({ }: any): React.JSX.Element => {
-
-        return (<this._ElementHelp></this._ElementHelp>);
-    };
-    // ------------------------------------------------------
-
-
-    NavigationItem = ({ articleName, linkPath, element, isSelected, insideChapter, chapterName }: any) => {
+    NavigationItem = ({ articleName, linkPath, insideChapter }: { articleName: string, linkPath: string, insideChapter: boolean }) => {
         const navigate = useNavigate();
         const elementRef = React.useRef<HTMLDivElement>(null);
         const [, forceUpdate] = React.useState({});
@@ -492,52 +491,20 @@ export class Help {
                 ref={elementRef}
                 style={{
                     width: "100%",
-                    // backgroundColor: "red",
                     borderLeft: insideChapter === true ? "none" : this.selectedLinkPath === linkPath ? "solid 1px rgba(0, 120, 51, 1)" : "solid 1px rgba(220, 220, 220, 1)",
                     color: this.selectedLinkPath === linkPath ? "rgba(0,120,51,1)" : "rgba(47,47,47,1)",
                     height: insideChapter ? 25 : 30,
                     display: "inline-flex",
                     justifyContent: "center",
                     alignItems: "center",
-                    fontSize: insideChapter ? 12 : 12,
+                    fontSize: 12,
                     fontWeight: 500,
                     flexShrink: 0,
 
                 }}
                 onClick={() => {
-                    const oldSelectedLinkPath = this.selectedLinkPath;
-                    this.selectedLinkPath = linkPath;
-                    // update old selected link
-                    if (this.navigationUpdaters[oldSelectedLinkPath] !== undefined) {
-                        this.navigationUpdaters[oldSelectedLinkPath]({});
-                    }
-                    // no need to update sidebar appearance, only navigate to 
+                    this.selectArticle(linkPath);
                     navigate(linkPath);
-
-                    const oldSelectedChapter = this.selectedChapter;
-                    const oldExpandedChapter = this.expandedChapter;
-                    if (!insideChapter) {
-                        this.selectedChapter = "";
-                        this.expandedChapter = "";
-                    } else {
-                        this.selectedChapter = chapterName;
-                        this.expandedChapter = chapterName;
-                    }
-                    if (this.navigationUpdaters[this.selectedChapter] !== undefined) {
-                        this.navigationUpdaters[this.selectedChapter]({});
-                    }
-                    if (this.navigationUpdaters[oldSelectedChapter] !== undefined) {
-                        this.navigationUpdaters[oldSelectedChapter]({});
-                    }
-                    if (this.navigationUpdaters[this.expandedChapter] !== undefined) {
-                        this.navigationUpdaters[this.expandedChapter]({});
-                    }
-                    if (this.navigationUpdaters[oldExpandedChapter] !== undefined) {
-                        this.navigationUpdaters[oldExpandedChapter]({});
-                    }
-                    if (this.navigationUpdaters[chapterName] !== undefined) {
-                        this.navigationUpdaters[chapterName]();
-                    }
                 }}
                 onMouseEnter={() => {
                     if (elementRef.current !== null) {
@@ -568,30 +535,19 @@ export class Help {
                     paddingLeft: insideChapter ? 10 : 15,
                     boxSizing: "border-box",
                 }}>
-                    {
-                        (() => {
-                            if (insideChapter) {
-                                return articleName;
-                            } else {
-                                return articleName;
-                            }
-                        })()
-                    }
+                    {articleName}
                 </div>
             </div>
         )
     }
 
-
-    NavigationChapter = ({ chapterName, chapterLinkPath, articles, isSelected }: any) => {
+    NavigationChapter = ({ chapterName, articles }: { chapterName: string, articles: type_article[] }) => {
 
         const elementRef = React.useRef<HTMLDivElement>(null);
         const elementTitleRef = React.useRef<HTMLDivElement>(null);
         const elementDownArrowRef = React.useRef<HTMLDivElement>(null);
 
-        const linkPaths = articles.map((article: type_article) => {
-            return article["linkPath"];
-        })
+        const linkPaths = articles.map(article => article.linkPath);
 
         const [, forceUpdate] = React.useState({});
         this.navigationUpdaters[chapterName] = forceUpdate;
@@ -639,7 +595,6 @@ export class Help {
                         flexDirection: "row",
                         fontWeight: 500,
                         color: "rgba(47,47,47,1)",
-                        // opacity: 0.4,
                         paddingRight: 5,
                         fontSize: 12,
                         flexShrink: 0,
@@ -649,7 +604,6 @@ export class Help {
                         if (elementTitleRef.current !== null) {
                             elementTitleRef.current.style["cursor"] = "pointer";
                             elementTitleRef.current.style["color"] = "rgba(30,30,30,1)";
-                            // elementTitleRef.current.style["opacity"] = 0.8;
                         }
                         if (elementDownArrowRef.current !== null && this.expandedChapter !== chapterName) {
                             elementDownArrowRef.current.style["display"] = "inline-flex";
@@ -659,7 +613,6 @@ export class Help {
                         if (elementTitleRef.current !== null) {
                             elementTitleRef.current.style["cursor"] = "default";
                             elementTitleRef.current.style["color"] = "rgba(47,47,47,1)";
-                            // elementTitleRef.current.style["opacity"] = 0.4;
                         }
                         if (elementDownArrowRef.current !== null && this.expandedChapter !== chapterName) {
                             elementDownArrowRef.current.style["display"] = "none";
@@ -667,22 +620,10 @@ export class Help {
                     }}
 
                     onClick={() => {
-                        // collapse the other chapter
+                        // open this chapter and collapse the other one, or collapse this one if it is open
                         const oldExpandedChapter = this.expandedChapter;
-                        this.expandedChapter = chapterName;
-                        if (oldExpandedChapter !== this.expandedChapter) {
-                            if (this.navigationUpdaters[oldExpandedChapter] !== undefined) {
-                                this.navigationUpdaters[oldExpandedChapter]({});
-                            }
-                            if (this.navigationUpdaters[this.expandedChapter] !== undefined) {
-                                this.navigationUpdaters[this.expandedChapter]({});
-                            }
-                        } else {
-                            this.expandedChapter = "";
-                            if (this.navigationUpdaters[oldExpandedChapter] !== undefined) {
-                                this.navigationUpdaters[oldExpandedChapter]({});
-                            }
-                        }
+                        this.expandedChapter = oldExpandedChapter === chapterName ? "" : chapterName;
+                        this.updateNavigation(oldExpandedChapter, this.expandedChapter);
                     }}
                 >
                     {/* chapter name */}
@@ -714,16 +655,11 @@ export class Help {
                     {articles.map((article: type_article, index: number) => {
                         const articleName = article["articleName"];
                         const linkPath = article["linkPath"];
-                        const element = article["element"];
-                        const insideChapter = true;
                         return <this.NavigationItem
                             key={`${articleName}-${linkPath}-${index}`}
                             articleName={articleName}
                             linkPath={linkPath}
-                            element={element}
-                            insideChapter={insideChapter}
-                            isSelected={false}
-                            chapterName={chapterName}
+                            insideChapter={true}
                         ></this.NavigationItem>
                     })}
                 </div>
@@ -756,7 +692,6 @@ export class Help {
                     maxWidth: 200,
                     boxSizing: "border-box",
                     display: showSidebar === true ? "inline-flex" : "none",
-                    // position: "relative",
                     flexDirection: "column",
                     whiteSpace: "nowrap", // keep text in one line
                     backgroundColor: "rgba(240, 240, 0, 0)",
@@ -772,88 +707,63 @@ export class Help {
             >
                 {this.data.map((content: type_article | type_chapter, index: number) => {
                     if ("articleName" in content) {
-                        const article = content;
-                        const articleName = article["articleName"];
-                        const linkPath = article["linkPath"];
-                        const element = article["element"];
+                        const { articleName, linkPath } = content;
                         return <this.NavigationItem
                             key={`${articleName}-${index}`}
                             articleName={articleName}
                             linkPath={linkPath}
-                            element={element}
-                            insideChapter={false} >
-                        </this.NavigationItem>
-                    } else if ("chapterName" in content) {
-                        const chapter = content;
-                        const chapterName = chapter["chapterName"];
-                        const articles = chapter["articles"];
-                        return <this.NavigationChapter
-                            key={`${chapterName}-${index}`}
-                            chapterName={chapterName}
-                            articles={articles}
-                            chapterLinkPath={chapter["linkPath"]}
-                        ></this.NavigationChapter>
-                    } else {
-                        return <></>
+                            insideChapter={false}
+                        ></this.NavigationItem>
                     }
-
+                    const { chapterName, articles } = content;
+                    return <this.NavigationChapter
+                        key={`${chapterName}-${index}`}
+                        chapterName={chapterName}
+                        articles={articles}
+                    ></this.NavigationChapter>
                 })}
             </div>
         )
     }
 
+    // ------------------------- page ----------------------------------
+
     _ElementHelp = () => {
         // HashRouter does not use createBrowserRouter, so we use <HashRouter> and <Routes>/<Route>
-        const routes = this.data.map((content: type_article | type_chapter, index: number) => {
-            if ("articleName" in content) {
-                const article = content;
-                return (
-                    <Route
-                        key={`article-${article.linkPath}-${index}`}
-                        path={article.linkPath}
-                        element={<this._ElementArticleOrChapter {...article} />}
-                    />
-                );
-            } else if ("chapterName" in content) {
-                const chapter = content;
-                return (
-                    chapter.articles.map((article: type_article, index: number) => {
-                        return (
-                            <Route
-                                key={`article-${article.linkPath}-${index}`}
-                                path={article.linkPath}
-                                element={<this._ElementArticleOrChapter {...article} />}
-                            />
-                        );
-                    })
-                );
-            } else {
-                Log.error("Help.tsx", "Invalid content type in data", content);
-                return (
-                    <Route
-                        key={`invalid-${index}`}
-                        path="/404"
-                        element={<div>Not Found</div>}
-                    />
-                );
-            }
-        });
+        const articles = this.data.flatMap(content => "articles" in content ? content.articles : [content]);
 
         return (
             <HashRouter>
                 {/* static parts */}
                 <Routes>
                     <Route path="/" element={<this.Layout />}>
-                        <Route index element={<this._ElementArticleOrChapter articleName="Overview" linkPath="/Overview" element={Overview} />} />
-                        {routes}
+                        <Route index element={<this._ElementArticle articleName="Overview" linkPath="/Overview" element={Overview} />} />
+                        {articles.map((article) => {
+                            return (
+                                <Route
+                                    key={article.linkPath}
+                                    path={article.linkPath}
+                                    element={<this._ElementArticle {...article} />}
+                                />
+                            );
+                        })}
                     </Route>
                 </Routes>
             </HashRouter>
         );
     };
 
-
     Layout = () => {
+        const location = useLocation();
+        const navigationType = useNavigationType();
+
+        React.useLayoutEffect(() => {
+            // A new article starts at its top. The link to a heading scrolls by itself, and so does the browser when the user goes back.
+            if (navigationType !== "POP" && location.hash === "") {
+                window.scrollTo(0, 0);
+            }
+        }, [location]);
+
         return (
             <div style={{
                 fontFamily: "Inter, sans-serif",
@@ -863,12 +773,8 @@ export class Help {
                 justifyContent: "flex-start",
                 alignItems: "center",
                 flexDirection: "column",
-                // overflowY: "hidden", // do not hide
-                // overflowX: "hidden",
                 boxSizing: "border-box",
                 backgroundColor: "rgba(0, 255, 255, 0)",
-
-
             }}>
                 {/* banner */}
                 <this._ElementTopBar></this._ElementTopBar>
@@ -937,9 +843,13 @@ export class Help {
         );
     }
 
+    // content for router
+    _ElementArticle = ({ linkPath, element }: type_article) => {
+        // The article can also be opened by a link in another article, by a reload or by the history of the browser.
+        React.useLayoutEffect(() => {
+            this.selectArticle(linkPath);
+        }, [linkPath]);
 
-    // content for router, chapter or article
-    _ElementArticleOrChapter = ({ articleName, linkPath, element }: any) => {
         return (
             <div
                 style={{
@@ -952,7 +862,7 @@ export class Help {
                     alignItems: "center",
                 }}
             >
-                {element(this, linkPath)}
+                {element(linkPath)}
             </div>
         );
     }

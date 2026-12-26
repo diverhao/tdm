@@ -21,9 +21,7 @@ export class MainWindowIpc {
         }
 
         try {
-            if (typeof wsClient !== "string") {
-                wsClient.send(JSON.stringify({ processId: "0", windowId: mainWindowAgent.getId(), eventName: channel, data: [arg] }));
-            }
+            wsClient.send(JSON.stringify({ processId: "0", windowId: mainWindowAgent.getId(), eventName: channel, data: [arg] }));
         } catch (e) {
             Log.error(e);
         }

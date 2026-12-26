@@ -1,0 +1,279 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { copyFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const { join, resolve } = require("node:path");
+const { startTdm, until, electron, built } = require("./support/tdm.cjs");
+const { FileReader } = built("mainProcess/file/FileReader");
+const { DisplayWindowFile } = built("mainProcess/windows/DisplayWindow/DisplayWindowFile");
+const { DisplayWindowTextEditor } = built("mainProcess/windows/DisplayWindow/DisplayWindowTextEditor");
+const { dialog } = electron;
+
+/** Answer the native file dialogs like a user, and record what they show. */
+function answerDialogs(t, { save, open }) {
+    const shown = [];
+    t.mock.method(dialog, "showSaveDialog", async options => {
+        shown.push(options);
+        const filePath = typeof save === "function" ? await save(options) : save;
+        return { canceled: !filePath, filePath: filePath ?? "" };
+    });
+    t.mock.method(dialog, "showOpenDialog", async options => {
+        shown.push(options);
+        return { canceled: !open, filePaths: open ? [open] : [] };
+    });
+    return shown;
+}
+
+/** The files of a display window without the window. */
+function createFiles({ mode = "desktop", profile = {} } = {}) {
+    const sent = [], errors = [];
+    const main = { getMainProcessMode: () => mode, getProfiles: () => ({ getSelectedProfile: () => profile }) };
+    const opened = [];
+    const agent = {
+        getId: () => "1-1",
+        getWindowAgentsManager: () => ({
+            getMainProcess: () => main,
+            createDisplayWindows: (...args) => opened.push(args),
+            getUtilityWindowFactory: () => ({ createUtilityDisplayWindow: (...args) => opened.push(args) }),
+        }),
+        getDisplayWindowFile: () => files,
+        showError: (messages, details) => errors.push([...messages, ...details ?? []].join(" ")),
+        showInputBox: info => sent.push({ event: "dialog-show-input-box", data: info }),
+        sendFromMainProcess: (event, data) => sent.push({ event, data }),
+        setTdlFileName: name => { agent.tdlFileName = name; },
+        setTdl: tdl => { agent.tdl = tdl; },
+    };
+    const files = new DisplayWindowFile(agent);
+    const events = name => sent.filter(({ event }) => event === name).map(({ data }) => data);
+    return { files, textEditor: new DisplayWindowTextEditor(agent), agent, errors, events, opened };
+}
+
+const temporaryFolder = t => {
+    const { mkdtempSync, rmSync } = require("node:fs");
+    const folder = mkdtempSync(join(require("node:os").tmpdir(), "tdm-files-"));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    return folder;
+};
+
+const bobFile = resolve(__dirname, "../src/mainProcess/file/bobs/3dViewer.bob");
+
+test("a converted Phoebus display never replaces its original file", async t => {
+    const folder = temporaryFolder(t);
+    const original = join(folder, "pump.bob"), converted = join(folder, "pump.tdl");
+    copyFileSync(bobFile, original);
+    const before = readFileSync(original);
+    const { tdl, fullTdlFileName } = await FileReader.readTdlFile(original);
+    const request = { windowId: "1-1", tdl, tdlFileName1: fullTdlFileName, saveId: 7 };
+
+    const answers = [undefined, original, converted];
+    const shown = answerDialogs(t, { save: () => answers.shift() });
+    const { files, agent, errors, events } = createFiles();
+    await files.saveTdlFile(request); // cancelled
+    assert.deepEqual(errors, []);
+    await files.saveTdlFile(request); // the user insists on the .bob file
+    assert.equal(errors.length, 1);
+    assert.deepEqual(events("tdl-file-saved"), []);
+    await files.saveTdlFile(request);
+    assert.deepEqual(shown.map(({ defaultPath }) => defaultPath), [converted, converted, converted]);
+    assert.deepEqual(events("tdl-file-saved"), [{ newTdlFileName: converted, saveId: 7 }]);
+    assert.equal(agent.tdlFileName, converted);
+    assert.deepEqual((await FileReader.readTdlFile(converted)).tdl, JSON.parse(JSON.stringify(tdl)));
+
+    const web = createFiles({ mode: "web" });
+    await web.files.saveTdlFile(request);
+    assert.equal(web.errors.length, 1);
+    assert.equal(shown.length, 3);
+    assert.deepEqual(readFileSync(original), before);
+
+    // the Text Editor can still write such a file
+    assert.equal((await files.saveFile(original, "<display/>", "text")).status, true);
+    assert.equal(readFileSync(original, "utf-8"), "<display/>");
+});
+
+test("a display is saved with one property on each line, other names than .tdl are kept", async t => {
+    const folder = temporaryFolder(t);
+    const { files, errors } = createFiles();
+    const tdl = FileReader.getBlankWhiteTdl();
+    for (const name of ["a.tdl", "a.json", "a"]) {
+        await files.saveTdlFile({ windowId: "1-1", tdl, tdlFileName1: join(folder, name) });
+        assert.equal(readFileSync(join(folder, name), "utf-8"), JSON.stringify(tdl, null, 4));
+    }
+    await files.saveTdlFile({ windowId: "1-1", tdl, tdlFileName1: join(folder, "no/such/folder/a.tdl") });
+    assert.equal(errors.length, 1);
+});
+
+test("a cancelled dialog is not an error", async t => {
+    for (const save of [undefined, ""]) {
+        answerDialogs(t, { save });
+        const { files, textEditor, errors, events } = createFiles();
+        assert.deepEqual(await files.saveFile("", "x", "tdl"), { status: false, fileName: "", reason: "" });
+        await files.saveDataToFile({ displayWindowId: "1-1", fileName: "", data: {} });
+        assert.equal(await textEditor.handleSaveTextFile({ displayWindowId: "1-1", widgetKey: "TextEditor_1", fileName: "", fileContents: "x" }), false);
+        await files.selectAFile({ options: { filterType: "media" } });
+        assert.deepEqual([errors, events("select-a-file-reply")], [[], []]);
+        t.mock.restoreAll();
+    }
+});
+
+test("a window shows one file dialog at a time", async t => {
+    const folder = temporaryFolder(t);
+    let answer;
+    const shown = answerDialogs(t, { save: () => new Promise(resolve => { answer = resolve; }) });
+    const { files, errors, events } = createFiles();
+    const file = join(folder, "a.json");
+    const first = files.saveFile("", "first", "data-viewer");
+    assert.equal((await files.saveFile("", "second", "data-viewer")).status, false);
+    assert.equal(shown.length, 1);
+    answer(file);
+    assert.equal((await first).status, true);
+    assert.equal(readFileSync(file, "utf-8"), "first");
+
+    // the user edits the display and saves it again while the dialog is open: the file gets the newer contents
+    const older = files.saveTdlFile({ windowId: "1-1", tdl: { Canvas: 1 }, tdlFileName1: "" });
+    const newer = files.saveTdlFile({ windowId: "1-1", tdl: { Canvas: 2 }, tdlFileName1: "" });
+    assert.equal((await files.saveFile("", "data", "data-viewer")).status, false);
+    assert.equal(shown.length, 2);
+    answer(file);
+    await Promise.all([older, newer]);
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf-8")), { Canvas: 2 });
+    assert.deepEqual([errors.length, events("tdl-file-saved").length], [0, 1]);
+});
+
+test("in web mode an unanswered question for a file name ends as cancelled", async () => {
+    const { files, events } = createFiles({ mode: "web" });
+    const access = files.getFileAccess();
+    const first = access.selectFileToOpen("tdl"), second = access.selectFileToOpen("tdl");
+    assert.equal(await first, undefined);
+    access.answerPrompt("/ops/a.tdl");
+    assert.equal(await second, "/ops/a.tdl");
+    for (const noAnswer of [undefined, ""]) {
+        const question = access.selectFileToOpen("tdl");
+        access.answerPrompt(noAnswer);
+        assert.equal(await question, undefined);
+    }
+    access.answerPrompt("/too/late.tdl");
+    assert.equal(events("dialog-show-input-box").length, 4);
+});
+
+test("the Text Editor does not change the bytes of a file that is not UTF-8", async t => {
+    const folder = temporaryFolder(t);
+    const latin1 = join(folder, "latin1.db"), utf8 = join(folder, "utf8.db"), copy = join(folder, "copy.db");
+    const bytes = Buffer.from([0x45, 0x47, 0x55, 0x20, 0xb0, 0x43, 0x0d, 0x0a]);
+    writeFileSync(latin1, bytes);
+    writeFileSync(utf8, "EGU \u00b0C\r\n");
+    const shown = answerDialogs(t, { save: copy });
+    const { textEditor, events } = createFiles();
+    const open = async (widgetKey, fileName) => {
+        await textEditor.handleOpenTextFile({ displayWindowId: "1-1", widgetKey, openNewWindow: false, fileName, fileContent: "", manualOpen: false });
+        return events("text-file-contents").at(-1);
+    };
+    const save = (widgetKey, fileName, fileContents) => textEditor.handleSaveTextFile({ displayWindowId: "1-1", widgetKey, fileName, fileContents });
+
+    const { fileContent } = await open("TextEditor_1", latin1);
+    assert.equal(fileContent, "EGU \u00b0C\r\n");
+    assert.equal((await open("TextEditor_2", utf8)).fileContent, "EGU \u00b0C\r\n");
+    // the editor keeps its text when another file cannot be read
+    assert.equal((await open("TextEditor_1", "relative.db")).readable, false);
+    await save("TextEditor_1", latin1, "A" + fileContent);
+    await save("TextEditor_2", utf8, "A" + fileContent);
+    assert.deepEqual(readFileSync(latin1), Buffer.concat([Buffer.from("A"), bytes]));
+    assert.equal(readFileSync(utf8, "utf-8"), "AEGU \u00b0C\r\n");
+
+    // Save As, and a character that latin1 does not have
+    await save("TextEditor_1", "", fileContent);
+    assert.equal(shown.length, 1);
+    assert.deepEqual(readFileSync(copy), bytes);
+    assert.equal(events("update-text-editor-file-name").at(-1).fileName, copy);
+    await save("TextEditor_1", latin1, "\u03a9 \u00b0C");
+    assert.equal(readFileSync(latin1, "utf-8"), "\u03a9 \u00b0C");
+});
+
+test("a text file that cannot be read is reported to the editor, a new one can be written", async t => {
+    const folder = temporaryFolder(t);
+    const large = join(folder, "large.db"), missing = join(folder, "new.db");
+    writeFileSync(large, Buffer.alloc(20 * 1024 * 1024));
+    const { textEditor, errors, events } = createFiles();
+    for (const [fileName, readable] of [[large, false], ["relative.py", false], [missing, true]]) {
+        await textEditor.handleOpenTextFile({
+            displayWindowId: "1-1", widgetKey: "TextEditor_1", openNewWindow: false, fileName, fileContent: "", manualOpen: false,
+        });
+        const { fileContent, ...reply } = events("text-file-contents").at(-1);
+        assert.deepEqual(reply, { displayWindowId: "1-1", widgetKey: "TextEditor_1", fileName, readable, writable: readable });
+    }
+    assert.equal(errors.length, 3);
+});
+
+test("a file chosen in the open dialog follows the setting for manually opened displays", async t => {
+    answerDialogs(t, { open: "/ops/a.tdl" });
+    for (const [manuallyEditable, mode, expected] of [[true, "operating", true], [false, "operating", false], [false, "editing", true]]) {
+        const profile = {
+            getEditable: () => !manuallyEditable, getManuallyOpenedTdlEditable: () => manuallyEditable, getManuallyOpenedTdlMode: () => mode,
+        };
+        const { files, opened } = createFiles({ profile });
+        await files.openTdlFiles({ windowId: "1-1", mode: "operating", editable: false, macros: [] });
+        assert.deepEqual(opened[0].slice(0, 3), [["/ops/a.tdl"], mode, expected]);
+    }
+});
+
+test("a media file that cannot be read clears the previous picture, the replies keep the order", async t => {
+    const folder = temporaryFolder(t);
+    const picture = join(folder, "a.png");
+    writeFileSync(picture, "png");
+    const { files, events } = createFiles({ mode: "web" });
+    await Promise.all([picture, join(folder, "missing.png"), "", join(folder, "a.exe"), picture].map(fullFileName =>
+        files.getMediaContent({ fullFileName, widgetKey: "Media_1", displayWindowId: "1-1" })));
+    const content = "data:image/png;base64," + Buffer.from("png").toString("base64");
+    assert.deepEqual(events("get-media-content-reply").map(reply => reply.content), [content, "", "", "", content]);
+});
+
+test("a failed reload is shown and leaves the display as it is", async t => {
+    const tdm = await startTdm(t);
+    const file = join(tdm.folder, "a.tdl");
+    const tdl = FileReader.getBlankWhiteTdl();
+    writeFileSync(file, JSON.stringify(tdl));
+    const display = await tdm.open(file, tdl);
+    const page = display.getBrowserWindow().page;
+    const reload = () => page.send("reload-tdl-file", {
+        displayWindowId: display.getId(), tdlFileName: file, mode: "operating", editable: true, externalMacros: [],
+    });
+    const updates = page.events("new-tdl").length;
+
+    writeFileSync(file, "{ not a display");
+    reload();
+    await until("the message", () => page.events("dialog-show-message-box").length === 1);
+    assert.equal(page.events("dialog-show-message-box")[0].info.messageType, "error");
+    assert.equal(page.events("new-tdl").length, updates);
+    assert.deepEqual(display.getTdl(), tdl);
+
+    writeFileSync(file, JSON.stringify(tdl));
+    reload();
+    await until("the display", () => page.events("new-tdl").length === updates + 1);
+});
+
+test("the main window learns the name of the saved profiles file", async t => {
+    const tdm = await startTdm(t);
+    const page = tdm.mainWindow().page;
+    const file = join(tdm.folder, "new.json");
+    const shown = answerDialogs(t, { save: file });
+    page.send("save-profiles-as", { modifiedProfiles: { "For All Profiles": {}, Ops: {}, Physics: {} } });
+    await until("the reply", () => page.events("log-file-name").length === 1);
+    assert.equal(page.events("log-file-name")[0].profilesFileName, file);
+    assert.equal(tdm.main.getProfiles().getFilePath(), file);
+    assert.ok("Physics" in JSON.parse(readFileSync(file, "utf-8")));
+
+    // the user goes on editing the profiles while the dialog is open: the file gets the newest ones
+    let answer;
+    t.mock.method(dialog, "showSaveDialog", () => new Promise(resolve => { answer = resolve; }));
+    const files = tdm.windows.getMainWindowAgent().getMainWindowFile();
+    const older = files.saveProfilesAs({ modifiedProfiles: { "For All Profiles": {}, Ops: {} } });
+    const newer = files.saveProfilesAs({ modifiedProfiles: { "For All Profiles": {}, Ops: {}, Linac: {} } });
+    answer({ canceled: false, filePath: file });
+    assert.deepEqual(await Promise.all([older, newer]), [false, true]);
+    assert.ok("Linac" in JSON.parse(readFileSync(file, "utf-8")));
+
+    // the next save goes to the new file without a question
+    page.send("save-profiles", { modifiedProfiles: { "For All Profiles": {}, Ops: {} } });
+    await until("the last reply", () => page.events("log-file-name").length === 3);
+    assert.equal(shown.length, 1);
+    assert.ok(!("Physics" in JSON.parse(readFileSync(file, "utf-8"))));
+    assert.ok(existsSync(tdm.settings));
+});

@@ -23,7 +23,6 @@ export const getBasePath = () => {
 export const sidebarBorderWidth: number = 3;
 
 
-
 /**
  * "window inner width" = "canvas width" + calcSidebarWidth() + "window scroll bar width"
  *
@@ -38,30 +37,21 @@ export const calcSidebarWidth = () => {
     return 200 - getWindowVerticalScrollBarWidth();
 }
 
-let scrollBarWidth = 0.0123;
+let scrollBarWidth: number | undefined = undefined;
 
-export const calcScrollBarWidth = () => {
-    if (scrollBarWidth === 0.0123) {
-        // Create the measurement node
-        var scrollDiv = document.createElement("div");
-        // scrollDiv.className = "scrollbar-measure";
+/** The width of the scroll bars on this computer, 0 if they are drawn over the contents. It is measured once. */
+export const calcScrollBarWidth = (): number => {
+    if (scrollBarWidth === undefined) {
+        const scrollDiv = document.createElement("div");
         scrollDiv.style["width"] = "100px";
         scrollDiv.style["height"] = "100px";
         scrollDiv.style["overflow"] = "scroll";
         scrollDiv.style["position"] = "absolute";
         scrollDiv.style["top"] = "-9999px";
-
-
         document.body.appendChild(scrollDiv);
-
-        // Get the scrollbar width
         scrollBarWidth = scrollDiv.offsetWidth - scrollDiv.clientWidth;
-        console.warn(scrollBarWidth); // Mac:  15
-
-        // Delete the DIV
         document.body.removeChild(scrollDiv);
     }
-    // return window.innerWidth - document.documentElement.clientWidth;
     return scrollBarWidth;
 }
 
@@ -82,21 +72,6 @@ export const getWindowHorizontalScrollBarWidth = () => {
 }
 
 
-export const getElementVerticalScrollBarWidth = (element: HTMLElement) => {
-    if (element.scrollHeight > element.clientHeight) {
-        return calcScrollBarWidth();
-    } else {
-        return 0;
-    }
-}
-export const getElementHorizontalScrollBarWidth = (element: HTMLElement) => {
-    if (element.scrollWidth > element.clientWidth) {
-        return calcScrollBarWidth();
-    } else {
-        return 0;
-    }
-}
-
 export const getScrollTop = () => {
     return document.documentElement.scrollTop;
 }
@@ -114,6 +89,9 @@ export const getMouseEventClientY = (event: any) => {
     return event.clientY + getScrollTop();
 }
 
+// The local channel that CA Snooper, Casw and Profiles Viewer write once per second for the plot in their window
+export const lastSecondCountChannelName = "loc://lastSecondCount";
+
 
 // --------------------- glass style background drop --------------
 
@@ -122,27 +100,10 @@ export const liquidGlassStyleDark = {
     color: "rgba(252, 252, 253, 0.98)",
     border: "2px solid rgba(100, 100, 100, 0.0)",
     outline: "0.5px solid rgba(50, 50, 50, 0.8)",
-    // separatorColor: "rgba(255, 255, 255, 0.15)",
-    // hoverBackgroundColor: "rgba(10, 132, 255, 0.96)",
-    // hoverColor: "rgba(255, 255, 255, 1)",
     boxShadow: "0 18px 44px rgba(0, 0, 0, 0.34), 0 4px 12px rgba(0, 0, 0, 0.24)",
     backdropFilter: "blur(4px) saturate(110%)",
     WebkitBackdropFilter: "blur(4px) saturate(110%)",
     fontFamily: defaultFontFamily,
-    // fontSize: 13.5,
-    // fontWeight: 500,
-    // borderRadius: 10,
-    // menuPaddingX: 5,
-    // menuPaddingY: 5,
-    // itemPaddingX: 11,
-    // itemPaddingY: 3,
-    // itemMinHeight: 24,
-    // itemBorderRadius: 6,
-    // separatorInset: 24,
-    // separatorHeight: 12,
-    // submenuOffsetX: -3,
-    // submenuOffsetY: -8,
-    // submenuIndicatorWidth: 16,
 }
 
 
@@ -152,26 +113,9 @@ export const liquidGlassStyle = {
     boxShadow: "0 10px 30px rgba(0, 0, 0, 0.15)", /* Soft shadow */
     color: "rgba(18, 18, 20, 0.98)",
     border: "0.5px solid rgba(230, 230, 230, 0.72)",
-    // separatorColor: "rgba(60, 60, 67, 0.16)",
-    // hoverBackgroundColor: "rgba(92, 161, 255, 1)",
-    // hoverColor: "rgba(255, 255, 255, 1)",
     backdropFilter: "blur(4px) saturate(110%)",
     WebkitBackdropFilter: "blur(4px) saturate(110%)",
     fontFamily: defaultFontFamily,
-    // fontSize: 13.5,
-    // fontWeight: 500,
-    // borderRadius: 10,
-    // menuPaddingX: 5,
-    // menuPaddingY: 5,
-    // itemPaddingX: 11,
-    // itemPaddingY: 3,
-    // itemMinHeight: 24,
-    // itemBorderRadius: 6,
-    // separatorInset: 24,
-    // separatorHeight: 12,
-    // submenuOffsetX: -3,
-    // submenuOffsetY: -8,
-    // submenuIndicatorWidth: 16,
 }
 
 /**

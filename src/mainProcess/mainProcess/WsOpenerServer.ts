@@ -1,13 +1,32 @@
+import { app } from "electron";
 import { IncomingMessage } from "http";
 import { WebSocket, WebSocketServer, RawData } from "ws";
-import { FileReader } from "../file/FileReader";
 import { MainProcess } from "../mainProcess/MainProcess";
 import { Log } from "../../common/Log";
 import { type_input_args } from "../../common/types/IpcEventArgType";
-import { openTdlFileAsRequestedByAnotherInstance } from "../global/GlobalMethods";
+import { bringUpMainWindowAsRequestedByAnotherInstance, openTdlFilesAsRequestedByAnotherInstance } from "../global/tdmInstances";
+import { createOriginVerifier, isLocalProgramOrigin } from "./webSocketOrigin";
 
-// this class is part of MainProcesses, it has nothing to do with the runtime MainProcess
-// it runs before any MainProcess or profile selection
+const isStringArray = (value: unknown): value is string[] => {
+    return Array.isArray(value) && value.every((item) => typeof item === "string");
+};
+
+/**
+ * Check the fields that are used to open the files. The others are ignored by this TDM.
+ */
+const isInputArgs = (message: unknown): message is type_input_args => {
+    if (typeof message !== "object" || message === null) {
+        return false;
+    }
+    const args = message as Partial<type_input_args>;
+    return isStringArray(args["fileNames"])
+        && Array.isArray(args["macros"]) && args["macros"].every((macro) => isStringArray(macro) && macro.length === 2)
+        && typeof args["cwd"] === "string"
+        && typeof args["profile"] === "string"
+        && typeof args["alsoOpenDefaults"] === "boolean";
+};
+
+// it runs before any profile selection
 // it accepts the request from other TDM command line to open tdl files
 // in this process.
 export class WsOpenerServer {
@@ -32,64 +51,64 @@ export class WsOpenerServer {
     createServer = () => {
         Log.info(`Creating WebSocket opener server on port ${this.getPort()}`);
 
-        const mainProcess = this.getMainProcess();
-
-        this.server = new WebSocket.Server({
+        this.server = new WebSocketServer({
             host: "127.0.0.1",
             port: this.getPort(),
+            verifyClient: createOriginVerifier("WebSocket opener server", (request) => isLocalProgramOrigin(request.headers["origin"], request.socket.localPort)),
         });
 
         this.server.on("error", (err: Error) => {
-            if (err["message"].includes("EADDRINUSE")) {
-                if (this._flexibleAttach === true) {
-                    Log.info(`WebSocket opener port ${this.getPort()} is occupied, try port ${this.getPort() + 1}`);
-                    let newPort = this.getPort() + 1;
-                    this.setPort(newPort);
-                    this.updatePort();
-                    this.createServer();
-                } else {
-                    Log.fatal(`WebSocket opener port ${this.getPort()} is occupied, and flexibleAttach is false, quit TDM.`);
-                    mainProcess.quit();
-                }
+            if (!err["message"].includes("EADDRINUSE")) {
+                Log.error("WebSocket opener server error:", err);
+            } else if (this._flexibleAttach === true) {
+                Log.info(`WebSocket opener port ${this.getPort()} is occupied, try port ${this.getPort() + 1}`);
+                this.setPort(this.getPort() + 1);
+                this.updatePort();
+                this.createServer();
+            } else {
+                Log.fatal(`WebSocket opener port ${this.getPort()} is occupied, and flexibleAttach is false, quit TDM.`);
+                // the port is opened at the very beginning, there is no window and no data yet
+                app.exit(1);
             }
         });
 
-        // when the display window becomes operating mode
+        // each client is another TDM instance that was started with the "--attach" option
         this.server.on("connection", (wsClient: WebSocket, request: IncomingMessage) => {
             Log.info(`WebSocket Opener Server got a connection`);
-            wsClient.on("message", async (messageBuffer: RawData) => {
-                const message = JSON.parse(messageBuffer.toString());
-                this.handleMessage(message);
-                // if the message is of type_input_args, then tell the other instance that
-                // you have successfully delivered the message, then you can quit
-                if (message["attach"] !== undefined &&
-                    message["macros"] !== undefined &&
-                    message["settings"] !== undefined &&
-                    message["profile"] !== undefined &&
-                    message["alsoOpenDefaults"] !== undefined &&
-                    message["fileNames"] !== undefined &&
-                    message["attach"] !== undefined &&
-                    message["cwd"] !== undefined &&
-                    message["mainProcessMode"] !== undefined &&
-                    message["httpServerPort"] !== undefined &&
-                    message["site"] !== undefined
-                ) {
+            wsClient.on("message", (messageBuffer: RawData) => {
+                try {
+                    const message: unknown = JSON.parse(messageBuffer.toString());
+                    if (!isInputArgs(message)) {
+                        Log.error("WebSocket Opener Server received an invalid message");
+                        return;
+                    }
+                    if (this.getMainProcess().getMainProcessMode() !== "desktop") {
+                        // no answer, otherwise the other instance would quit as if its files were open
+                        Log.error("Cannot open TDL files for another TDM instance, a web server has no window on this computer.");
+                        return;
+                    }
+                    this.handleMessage(message);
+                    // tell the other instance that it has successfully delivered the message, then it can quit
                     wsClient.send(JSON.stringify({ messageDelivered: "success" }));
+                } catch (e) {
+                    Log.error("WebSocket Opener Server cannot handle the message", e);
                 }
             });
 
-            // when the websocket client quits, un-MONITOR
+            // without this listener, an invalid WebSocket frame is an uncaught exception
+            wsClient.on("error", (err: Error) => {
+                Log.error("WebSocket Opener Server client error:", err);
+            });
+
             wsClient.on("close", () => {
                 Log.info(`WebSocket Opener Server disconnects with client.`);
             });
         });
     };
 
-    // tell all MainProcess the new WS opener port
+    // tell the main window the new WS opener port
     updatePort = () => {
-        const mainProcess = this.getMainProcess();
-
-        const mainWindowAgent = mainProcess.getWindowAgentsManager().getMainWindowAgent();
+        const mainWindowAgent = this.getMainProcess().getWindowAgentsManager().getMainWindowAgent();
         if (mainWindowAgent !== undefined) {
             mainWindowAgent.sendFromMainProcess("update-ws-opener-port",
                 {
@@ -97,15 +116,20 @@ export class WsOpenerServer {
                 }
             );
         } else {
-            Log.error("Main window agent does not exist");
+            // normal during startup, the main window reads the port after it is created
+            Log.debug("Main window agent does not exist");
         }
 
     };
 
     // the argv must have contained "--attach" option
     handleMessage = (args: type_input_args) => {
-        // file names in args will be used 
-        openTdlFileAsRequestedByAnotherInstance("", this.getMainProcess(), args);
+        if (args["fileNames"].length === 0) {
+            bringUpMainWindowAsRequestedByAnotherInstance(this.getMainProcess());
+            return;
+        }
+        // file names in args will be used
+        openTdlFilesAsRequestedByAnotherInstance([], this.getMainProcess(), args);
     };
 
     getMainProcess = () => {

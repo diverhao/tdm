@@ -2,14 +2,6 @@ import { getTypeCheckError } from "./type_checker";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../GlobalVariables";
 import { TypeSchema, InferType, Mutable, ArrayOfSchema } from "./type_schema";
 
-// Re-export schema infra so existing consumers don't break
-export { TypeSchema, FieldType, PrimitiveFieldType, ArrayOfSchema, ArrayOfUnionSchema, TupleSchema, ArrayOfTupleSchema, LiteralUnionSchema, DictionaryOfSchema, InferType, Mutable, typeSchemaAdditionalProperties } from "./type_schema";
-
-export type type_utilityWindowType =
-    "Probe" | "PvTable" | "DataViewer" | "ProfilesViewer" | "LogViewer" | "TdlViewer" | "TextEditor" |
-    "Terminal" | "Calculator" | "ChannelGraph" | "CaSnooper" | "Casw" | "PvMonitor" | "Help" |
-    "FileConverter" | "Talhk" | "FileBrowser" | "SeqGraph";
-
 // ======================== Main Process Mode ========================
 
 export type type_MainProcessMode = "desktop" | "web";
@@ -41,8 +33,6 @@ export const type_style_tdl_schema = {
     boxSizing: "string",
 } as const satisfies TypeSchema;
 
-export type type_style_tdl = Mutable<InferType<typeof type_style_tdl_schema>>;
-
 // ======================== Widget Rule Schema ========================
 
 export const type_rule_tdl_schema = {
@@ -52,16 +42,12 @@ export const type_rule_tdl_schema = {
     id: "string",
 } as const satisfies TypeSchema;
 
-export type type_rule_tdl = InferType<typeof type_rule_tdl_schema>;
-
 // A field descriptor ("list of rules"): use it as a field's value inside a schema,
 // e.g. `rules: type_rules_tdl_schema`. Not a top-level schema for InferType or isOfType.
 export const type_rules_tdl_schema = { arrayOf: type_rule_tdl_schema } as const satisfies ArrayOfSchema;
-export type type_rules_tdl = type_rule_tdl[];
 
 // ======================== Macro Schema ========================
 
-export const type_macro_tdl_schema = { tuple: ["string", "string"] } as const;
 export type type_macro_tdl = [string, string];
 
 export const type_macros_tdl_schema = { arrayOfTuple: ["string", "string"] } as const;
@@ -99,7 +85,6 @@ export const type_Canvas_tdl_schema = {
     isUtilityWindow: "boolean",
 } as const satisfies TypeSchema;
 
-export type type_Canvas_style_tdl = Mutable<InferType<typeof type_Canvas_style_tdl_schema>>;
 export type type_Canvas_tdl = Omit<Mutable<InferType<typeof type_Canvas_tdl_schema>>, "macros"> & {
     macros: type_macros_tdl;
 };
@@ -158,7 +143,6 @@ export const type_MouseSelectionRegion_tdl_schema = {
     style: type_MouseSelectionRegion_style_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_MouseSelectionRegion_style_tdl = Mutable<InferType<typeof type_MouseSelectionRegion_style_tdl_schema>>;
 export type type_MouseSelectionRegion_tdl = Mutable<InferType<typeof type_MouseSelectionRegion_tdl_schema>>;
 
 // ======================== GroupSelection2 Schema ========================
@@ -182,7 +166,6 @@ export const type_GroupSelection2_tdl_schema = {
     style: type_GroupSelection2_style_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_GroupSelection2_style_tdl = Mutable<InferType<typeof type_GroupSelection2_style_tdl_schema>>;
 export type type_GroupSelection2_tdl = Mutable<InferType<typeof type_GroupSelection2_tdl_schema>>;
 
 // ======================== Scale Schema ========================
@@ -215,7 +198,6 @@ export const type_Label_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Label_text_tdl = Mutable<InferType<typeof type_Label_text_tdl_schema>>;
 export type type_Label_tdl = Mutable<InferType<typeof type_Label_tdl_schema>>;
 
 export const defaultLabelTdl: type_Label_tdl = {
@@ -269,6 +251,7 @@ export const type_EmbeddedDisplay_text_tdl_schema = {
     showUnit: "boolean",
     alarmBorder: "boolean",
     useParentMacros: "boolean",
+    // without effect: the macros of the caller always win. It is kept because the files have it.
     useExternalMacros: "boolean",
     tabPosition: "string",
     tabWidth: "number",
@@ -299,7 +282,6 @@ export const type_EmbeddedDisplay_tdl_schema = {
     displays: { arrayOf: type_EmbeddedDisplay_display_tdl_schema },
 } as const satisfies TypeSchema;
 
-export type type_EmbeddedDisplay_text_tdl = Mutable<InferType<typeof type_EmbeddedDisplay_text_tdl_schema>>;
 export type type_EmbeddedDisplay_display_tdl = Omit<Mutable<InferType<typeof type_EmbeddedDisplay_display_tdl_schema>>, "macros"> & {
     macros: type_macros_tdl;
 };
@@ -358,29 +340,6 @@ export const defaultEmbeddedDisplayTdl: type_EmbeddedDisplay_tdl = {
 
 // ======================== Group TDL Schema ========================
 
-export const type_Group_style_tdl_schema = {
-    position: "string",
-    display: "string",
-    left: "number",
-    top: "number",
-    width: "number",
-    height: "number",
-    backgroundColor: "string",
-    transform: "string",
-    borderStyle: "string",
-    borderWidth: "number",
-    borderColor: "string",
-    color: "string",
-    fontFamily: "string",
-    fontSize: "number",
-    fontStyle: "string",
-    fontWeight: "string",
-    outlineStyle: "string",
-    outlineWidth: "number",
-    outlineColor: "string",
-    boxSizing: "string",
-} as const satisfies TypeSchema;
-
 export const type_Group_text_tdl_schema = {
     horizontalAlign: "string",
     verticalAlign: "string",
@@ -407,7 +366,7 @@ export const type_Group_tdl_schema = {
     type: { literalUnion: ["Group"] },
     widgetKey: "string",
     key: "string",
-    style: type_Group_style_tdl_schema,
+    style: type_style_tdl_schema,
     text: type_Group_text_tdl_schema,
     channelNames: "string[]",
     groupNames: "string[]",
@@ -415,8 +374,6 @@ export const type_Group_tdl_schema = {
     items: { arrayOf: type_Group_item_tdl_schema },
 } as const satisfies TypeSchema;
 
-export type type_Group_style_tdl = Mutable<InferType<typeof type_Group_style_tdl_schema>>;
-export type type_Group_text_tdl = Mutable<InferType<typeof type_Group_text_tdl_schema>>;
 export type type_Group_item_tdl = Mutable<InferType<typeof type_Group_item_tdl_schema>>;
 export type type_Group_tdl = Omit<Mutable<InferType<typeof type_Group_tdl_schema>>, "items"> & {
     items: type_Group_item_tdl[];
@@ -475,29 +432,6 @@ export const defaultGroupTdl: type_Group_tdl = {
 
 // ======================== Repeater TDL Schema ========================
 
-export const type_Repeater_style_tdl_schema = {
-    position: "string",
-    display: "string",
-    left: "number",
-    top: "number",
-    width: "number",
-    height: "number",
-    backgroundColor: "string",
-    transform: "string",
-    borderStyle: "string",
-    borderWidth: "number",
-    borderColor: "string",
-    color: "string",
-    fontFamily: "string",
-    fontSize: "number",
-    fontStyle: "string",
-    fontWeight: "string",
-    outlineStyle: "string",
-    outlineWidth: "number",
-    outlineColor: "string",
-    boxSizing: "string",
-} as const satisfies TypeSchema;
-
 export const type_Repeater_text_tdl_schema = {
     horizontalAlign: "string",
     verticalAlign: "string",
@@ -519,7 +453,7 @@ export const type_Repeater_tdl_schema = {
     type: { literalUnion: ["Repeater"] },
     widgetKey: "string",
     key: "string",
-    style: type_Repeater_style_tdl_schema,
+    style: type_style_tdl_schema,
     text: type_Repeater_text_tdl_schema,
     channelNames: "string[]",
     groupNames: "string[]",
@@ -528,8 +462,6 @@ export const type_Repeater_tdl_schema = {
     widgetsMacros:  { arrayOf: type_macros_tdl_schema },
 } as const satisfies TypeSchema;
 
-export type type_Repeater_style_tdl = Mutable<InferType<typeof type_Repeater_style_tdl_schema>>;
-export type type_Repeater_text_tdl = Mutable<InferType<typeof type_Repeater_text_tdl_schema>>;
 export type type_Repeater_tdl = Omit<Mutable<InferType<typeof type_Repeater_tdl_schema>>, "widgetsMacros"> & {
     widgetsMacros: type_macros_tdl[];
 };
@@ -599,6 +531,7 @@ export const type_Polyline_text_tdl_schema = {
     fillColor: "string",
     invisibleInOperation: "boolean",
     alarmBorder: "boolean",
+    alarmShape: "boolean",
     alarmFill: "boolean",
     alarmBackground: "boolean",
     alarmText: "boolean",
@@ -618,7 +551,6 @@ export const type_Polyline_tdl_schema = {
     pointsY: "number[]",
 } as const satisfies TypeSchema;
 
-export type type_Polyline_text_tdl = Mutable<InferType<typeof type_Polyline_text_tdl_schema>>;
 export type type_Polyline_tdl = Mutable<InferType<typeof type_Polyline_tdl_schema>>;
 
 export const defaultPolylineTdl: type_Polyline_tdl = {
@@ -661,6 +593,7 @@ export const defaultPolylineTdl: type_Polyline_tdl = {
         fillColor: "rgba(50,50,255,1)",
         invisibleInOperation: false,
         alarmBorder: false,
+        alarmShape: false,
         alarmFill: false,
         alarmBackground: false,
         alarmText: false,
@@ -702,7 +635,6 @@ export const type_Rectangle_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Rectangle_text_tdl = Mutable<InferType<typeof type_Rectangle_text_tdl_schema>>;
 export type type_Rectangle_tdl = Mutable<InferType<typeof type_Rectangle_tdl_schema>>;
 
 export const defaultRectangleTdl: type_Rectangle_tdl = {
@@ -785,7 +717,6 @@ export const type_Arc_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Arc_text_tdl = Mutable<InferType<typeof type_Arc_text_tdl_schema>>;
 export type type_Arc_tdl = Mutable<InferType<typeof type_Arc_tdl_schema>>;
 
 export const defaultArcTdl: type_Arc_tdl = {
@@ -874,7 +805,6 @@ export const type_Tank_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Tank_text_tdl = Omit<Mutable<InferType<typeof type_Tank_text_tdl_schema>>, "displayScale"> & { displayScale: type_scale_tdl };
 export type type_Tank_tdl = Mutable<InferType<typeof type_Tank_tdl_schema>>;
 
 export const defaultTankTdl: type_Tank_tdl = {
@@ -931,29 +861,6 @@ export const defaultTankTdl: type_Tank_tdl = {
 
 // ======================== Meter TDL Schema ========================
 
-export const type_Meter_style_tdl_schema = {
-    position: "string",
-    display: "string",
-    left: "number",
-    top: "number",
-    width: "number",
-    height: "number",
-    backgroundColor: "string",
-    transform: "string",
-    borderStyle: "string",
-    borderWidth: "number",
-    borderColor: "string",
-    color: "string",
-    fontFamily: "string",
-    fontSize: "number",
-    fontStyle: "string",
-    fontWeight: "string",
-    outlineStyle: "string",
-    outlineWidth: "number",
-    outlineColor: "string",
-    boxSizing: "string",
-} as const satisfies TypeSchema;
-
 export const type_Meter_text_tdl_schema = {
     showPvValue: "boolean",
     horizontalAlign: "string",
@@ -988,15 +895,13 @@ export const type_Meter_tdl_schema = {
     type: { literalUnion: ["Meter"] },
     widgetKey: "string",
     key: "string",
-    style: type_Meter_style_tdl_schema,
+    style: type_style_tdl_schema,
     text: type_Meter_text_tdl_schema,
     channelNames: "string[]",
     groupNames: "string[]",
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Meter_style_tdl = Mutable<InferType<typeof type_Meter_style_tdl_schema>>;
-export type type_Meter_text_tdl = Mutable<InferType<typeof type_Meter_text_tdl_schema>>;
 export type type_Meter_tdl = Mutable<InferType<typeof type_Meter_tdl_schema>>;
 
 export const defaultMeterTdl: type_Meter_tdl = {
@@ -1061,29 +966,6 @@ export const defaultMeterTdl: type_Meter_tdl = {
 
 // ======================== Thermometer TDL Schema ========================
 
-export const type_Thermometer_style_tdl_schema = {
-    position: "string",
-    display: "string",
-    backgroundColor: "string",
-    left: "number",
-    top: "number",
-    width: "number",
-    height: "number",
-    outlineStyle: "string",
-    outlineWidth: "number",
-    outlineColor: "string",
-    transform: "string",
-    color: "string",
-    borderStyle: "string",
-    borderWidth: "number",
-    borderColor: "string",
-    fontFamily: "string",
-    fontSize: "number",
-    fontStyle: "string",
-    fontWeight: "string",
-    boxSizing: "string",
-} as const satisfies TypeSchema;
-
 export const type_Thermometer_text_tdl_schema = {
     wrapWord: "boolean",
     showUnit: "boolean",
@@ -1114,14 +996,13 @@ export const type_Thermometer_tdl_schema = {
     type: { literalUnion: ["Thermometer"] },
     widgetKey: "string",
     key: "string",
-    style: type_Thermometer_style_tdl_schema,
+    style: type_style_tdl_schema,
     text: type_Thermometer_text_tdl_schema,
     channelNames: "string[]",
     groupNames: "string[]",
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Thermometer_style_tdl = Mutable<InferType<typeof type_Thermometer_style_tdl_schema>>;
 export type type_Thermometer_text_tdl = Omit<Mutable<InferType<typeof type_Thermometer_text_tdl_schema>>, "displayScale"> & {
     displayScale: type_scale_tdl;
 };
@@ -1187,29 +1068,6 @@ export const defaultThermometerTdl: type_Thermometer_tdl = {
 
 // ======================== Spinner TDL Schema ========================
 
-export const type_Spinner_style_tdl_schema = {
-    position: "string",
-    display: "string",
-    backgroundColor: "string",
-    left: "number",
-    top: "number",
-    width: "number",
-    height: "number",
-    outlineStyle: "string",
-    outlineWidth: "number",
-    outlineColor: "string",
-    transform: "string",
-    color: "string",
-    borderStyle: "string",
-    borderWidth: "number",
-    borderColor: "string",
-    fontFamily: "string",
-    fontSize: "number",
-    fontStyle: "string",
-    fontWeight: "string",
-    boxSizing: "string",
-} as const satisfies TypeSchema;
-
 export const type_Spinner_text_tdl_schema = {
     horizontalAlign: "string",
     verticalAlign: "string",
@@ -1233,15 +1091,13 @@ export const type_Spinner_tdl_schema = {
     type: { literalUnion: ["Spinner"] },
     widgetKey: "string",
     key: "string",
-    style: type_Spinner_style_tdl_schema,
+    style: type_style_tdl_schema,
     text: type_Spinner_text_tdl_schema,
     channelNames: "string[]",
     groupNames: "string[]",
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Spinner_style_tdl = Mutable<InferType<typeof type_Spinner_style_tdl_schema>>;
-export type type_Spinner_text_tdl = Mutable<InferType<typeof type_Spinner_text_tdl_schema>>;
 export type type_Spinner_tdl = Mutable<InferType<typeof type_Spinner_tdl_schema>>;
 
 export const defaultSpinnerTdl: type_Spinner_tdl = {
@@ -1295,29 +1151,6 @@ export const defaultSpinnerTdl: type_Spinner_tdl = {
 
 // ======================== ThumbWheel TDL Schema ========================
 
-export const type_ThumbWheel_style_tdl_schema = {
-    position: "string",
-    display: "string",
-    backgroundColor: "string",
-    left: "number",
-    top: "number",
-    width: "number",
-    height: "number",
-    outlineStyle: "string",
-    outlineWidth: "number",
-    outlineColor: "string",
-    transform: "string",
-    color: "string",
-    borderStyle: "string",
-    borderWidth: "number",
-    borderColor: "string",
-    fontFamily: "string",
-    fontSize: "number",
-    fontStyle: "string",
-    fontWeight: "string",
-    boxSizing: "string",
-} as const satisfies TypeSchema;
-
 export const type_ThumbWheel_text_tdl_schema = {
     horizontalAlign: "string",
     verticalAlign: "string",
@@ -1333,15 +1166,13 @@ export const type_ThumbWheel_tdl_schema = {
     type: { literalUnion: ["ThumbWheel"] },
     widgetKey: "string",
     key: "string",
-    style: type_ThumbWheel_style_tdl_schema,
+    style: type_style_tdl_schema,
     text: type_ThumbWheel_text_tdl_schema,
     channelNames: "string[]",
     groupNames: "string[]",
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_ThumbWheel_style_tdl = Mutable<InferType<typeof type_ThumbWheel_style_tdl_schema>>;
-export type type_ThumbWheel_text_tdl = Mutable<InferType<typeof type_ThumbWheel_text_tdl_schema>>;
 export type type_ThumbWheel_tdl = Mutable<InferType<typeof type_ThumbWheel_tdl_schema>>;
 
 export const defaultThumbWheelTdl: type_ThumbWheel_tdl = {
@@ -1416,7 +1247,6 @@ export const type_LED_tdl_schema = {
     itemValues: "number[]",
 } as const satisfies TypeSchema;
 
-export type type_LED_text_tdl = Mutable<InferType<typeof type_LED_text_tdl_schema>>;
 export type type_LED_tdl = Mutable<InferType<typeof type_LED_tdl_schema>>;
 
 export const defaultLEDTdl: type_LED_tdl = {
@@ -1500,7 +1330,6 @@ export const type_LEDMultiState_tdl_schema = {
     itemValues: "number[]",
 } as const satisfies TypeSchema;
 
-export type type_LEDMultiState_text_tdl = Mutable<InferType<typeof type_LEDMultiState_text_tdl_schema>>;
 export type type_LEDMultiState_tdl = Mutable<InferType<typeof type_LEDMultiState_tdl_schema>>;
 
 export const defaultLEDMultiStateTdl: type_LEDMultiState_tdl = {
@@ -1586,7 +1415,6 @@ export const type_ByteMonitor_tdl_schema = {
     itemColors: "string[]",
 } as const satisfies TypeSchema;
 
-export type type_ByteMonitor_text_tdl = Mutable<InferType<typeof type_ByteMonitor_text_tdl_schema>>;
 export type type_ByteMonitor_tdl = Mutable<InferType<typeof type_ByteMonitor_tdl_schema>>;
 
 export const defaultByteMonitorTdl: type_ByteMonitor_tdl = {
@@ -1669,7 +1497,6 @@ export const type_Symbol_tdl_schema = {
     itemValues: "number[]",
 } as const satisfies TypeSchema;
 
-export type type_Symbol_text_tdl = Mutable<InferType<typeof type_Symbol_text_tdl_schema>>;
 export type type_Symbol_tdl = Mutable<InferType<typeof type_Symbol_tdl_schema>>;
 
 export const defaultSymbolTdl: type_Symbol_tdl = {
@@ -1753,7 +1580,6 @@ export const type_TextSymbol_tdl_schema = {
     itemColors: "string[]",
 } as const satisfies TypeSchema;
 
-export type type_TextSymbol_text_tdl = Mutable<InferType<typeof type_TextSymbol_text_tdl_schema>>;
 export type type_TextSymbol_tdl = Mutable<InferType<typeof type_TextSymbol_tdl_schema>>;
 
 export const defaultTextSymbolTdl: type_TextSymbol_tdl = {
@@ -1834,7 +1660,6 @@ export const type_TextUpdate_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_TextUpdate_text_tdl = Mutable<InferType<typeof type_TextUpdate_text_tdl_schema>>;
 export type type_TextUpdate_tdl = Mutable<InferType<typeof type_TextUpdate_tdl_schema>>;
 
 export const defaultTextUpdateTdl: type_TextUpdate_tdl = {
@@ -1913,7 +1738,6 @@ export const type_TextEntry_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_TextEntry_text_tdl = Mutable<InferType<typeof type_TextEntry_text_tdl_schema>>;
 export type type_TextEntry_tdl = Mutable<InferType<typeof type_TextEntry_tdl_schema>>;
 
 export const defaultTextEntryTdl: type_TextEntry_tdl = {
@@ -1967,29 +1791,6 @@ export const defaultTextEntryTdl: type_TextEntry_tdl = {
 
 // ======================== Table TDL Schema ========================
 
-export const type_Table_style_tdl_schema = {
-    position: "string",
-    display: "string",
-    left: "number",
-    top: "number",
-    width: "number",
-    height: "number",
-    backgroundColor: "string",
-    transform: "string",
-    borderStyle: "string",
-    borderWidth: "number",
-    borderColor: "string",
-    color: "string",
-    fontFamily: "string",
-    fontSize: "number",
-    fontStyle: "string",
-    fontWeight: "string",
-    outlineStyle: "string",
-    outlineWidth: "number",
-    outlineColor: "string",
-    boxSizing: "string",
-} as const satisfies TypeSchema;
-
 export const type_Table_text_tdl_schema = {
     horizontalAlign: "string",
     verticalAlign: "string",
@@ -2008,15 +1809,13 @@ export const type_Table_tdl_schema = {
     type: { literalUnion: ["Table"] },
     widgetKey: "string",
     key: "string",
-    style: type_Table_style_tdl_schema,
+    style: type_style_tdl_schema,
     text: type_Table_text_tdl_schema,
     channelNames: "string[]",
     groupNames: "string[]",
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Table_style_tdl = Mutable<InferType<typeof type_Table_style_tdl_schema>>;
-export type type_Table_text_tdl = Mutable<InferType<typeof type_Table_text_tdl_schema>>;
 export type type_Table_tdl = Mutable<InferType<typeof type_Table_tdl_schema>>;
 
 export const defaultTableTdl: type_Table_tdl = {
@@ -2098,7 +1897,6 @@ export const type_ScaledSlider_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_ScaledSlider_text_tdl = Mutable<InferType<typeof type_ScaledSlider_text_tdl_schema>>;
 export type type_ScaledSlider_tdl = Mutable<InferType<typeof type_ScaledSlider_tdl_schema>>;
 
 export const defaultScaledSliderTdl: type_ScaledSlider_tdl = {
@@ -2191,7 +1989,6 @@ export const type_BooleanButton_tdl_schema = {
     itemValues: { arrayOf: ["number", "string"] },
 } as const satisfies TypeSchema;
 
-export type type_BooleanButton_text_tdl = Mutable<InferType<typeof type_BooleanButton_text_tdl_schema>>;
 export type type_BooleanButton_tdl = Mutable<InferType<typeof type_BooleanButton_tdl_schema>>;
 
 export const defaultBooleanButtonTdl: type_BooleanButton_tdl = {
@@ -2284,7 +2081,6 @@ export const type_CheckBox_tdl_schema = {
     itemValues: "number[]",
 } as const satisfies TypeSchema;
 
-export type type_CheckBox_text_tdl = Mutable<InferType<typeof type_CheckBox_text_tdl_schema>>;
 export type type_CheckBox_tdl = Mutable<InferType<typeof type_CheckBox_tdl_schema>>;
 
 export const defaultCheckBoxTdl: type_CheckBox_tdl = {
@@ -2373,7 +2169,6 @@ export const type_SlideButton_tdl_schema = {
     itemValues: "number[]",
 } as const satisfies TypeSchema;
 
-export type type_SlideButton_text_tdl = Mutable<InferType<typeof type_SlideButton_text_tdl_schema>>;
 export type type_SlideButton_tdl = Mutable<InferType<typeof type_SlideButton_tdl_schema>>;
 
 export const defaultSlideButtonTdl: type_SlideButton_tdl = {
@@ -2466,7 +2261,6 @@ export const type_ChoiceButton_tdl_schema = {
     itemValues: "number[]",
 } as const satisfies TypeSchema;
 
-export type type_ChoiceButton_text_tdl = Mutable<InferType<typeof type_ChoiceButton_text_tdl_schema>>;
 export type type_ChoiceButton_tdl = Mutable<InferType<typeof type_ChoiceButton_tdl_schema>>;
 
 export const defaultChoiceButtonTdl: type_ChoiceButton_tdl = {
@@ -2557,7 +2351,6 @@ export const type_ComboBox_tdl_schema = {
     itemValues: "number[]",
 } as const satisfies TypeSchema;
 
-export type type_ComboBox_text_tdl = Mutable<InferType<typeof type_ComboBox_text_tdl_schema>>;
 export type type_ComboBox_tdl = Mutable<InferType<typeof type_ComboBox_tdl_schema>>;
 
 export const defaultComboBoxTdl: type_ComboBox_tdl = {
@@ -2645,7 +2438,6 @@ export const type_RadioButton_tdl_schema = {
     itemValues: "number[]",
 } as const satisfies TypeSchema;
 
-export type type_RadioButton_text_tdl = Mutable<InferType<typeof type_RadioButton_text_tdl_schema>>;
 export type type_RadioButton_tdl = Mutable<InferType<typeof type_RadioButton_tdl_schema>>;
 
 export const defaultRadioButtonTdl: type_RadioButton_tdl = {
@@ -2869,7 +2661,6 @@ export const type_Media_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Media_text_tdl = Mutable<InferType<typeof type_Media_text_tdl_schema>>;
 export type type_Media_tdl = Mutable<InferType<typeof type_Media_tdl_schema>>;
 
 export const defaultMediaTdl: type_Media_tdl = {
@@ -2978,7 +2769,6 @@ export const type_DataViewer_tdl_schema = {
     yAxes: { arrayOf: type_DataViewer_yAxis_schema },
 } as const satisfies TypeSchema;
 
-export type type_DataViewer_text_tdl = Mutable<InferType<typeof type_DataViewer_text_tdl_schema>>;
 export type type_DataViewer_tdl = Omit<Mutable<InferType<typeof type_DataViewer_tdl_schema>>, "yAxes"> & {
     yAxes: type_DataViewer_yAxis[];
 };
@@ -3092,7 +2882,6 @@ export const type_ProfilesViewer_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_ProfilesViewer_style_tdl = Mutable<InferType<typeof type_ProfilesViewer_style_tdl_schema>>;
 export type type_ProfilesViewer_text_tdl = Record<string, any>;
 export type type_ProfilesViewer_tdl = Omit<Mutable<InferType<typeof type_ProfilesViewer_tdl_schema>>, "text"> & {
     text: type_ProfilesViewer_text_tdl;
@@ -3158,7 +2947,6 @@ export const type_TdlViewer_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_TdlViewer_style_tdl = Mutable<InferType<typeof type_TdlViewer_style_tdl_schema>>;
 export type type_TdlViewer_text_tdl = Record<string, any>;
 export type type_TdlViewer_tdl = Omit<Mutable<InferType<typeof type_TdlViewer_tdl_schema>>, "text"> & {
     text: type_TdlViewer_text_tdl;
@@ -3238,8 +3026,6 @@ export const type_Terminal_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Terminal_style_tdl = Mutable<InferType<typeof type_Terminal_style_tdl_schema>>;
-export type type_Terminal_text_tdl = Mutable<InferType<typeof type_Terminal_text_tdl_schema>>;
 export type type_Terminal_tdl = Mutable<InferType<typeof type_Terminal_tdl_schema>>;
 
 export const defaultTerminalTdl: type_Terminal_tdl = {
@@ -3319,6 +3105,8 @@ export const type_SeqGraph_text_tdl_schema = {
     scale: "number",
     seqContent: "string",
     seqFileContent: ["string", "undefined"],
+    // the program is only shown, not run, so it can be written in SNL
+    emulateMode: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_SeqGraph_tdl_schema = {
@@ -3333,8 +3121,6 @@ export const type_SeqGraph_tdl_schema = {
     macros: type_macros_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_SeqGraph_style_tdl = Mutable<InferType<typeof type_SeqGraph_style_tdl_schema>>;
-export type type_SeqGraph_text_tdl = Mutable<InferType<typeof type_SeqGraph_text_tdl_schema>>;
 export type type_SeqGraph_tdl = Omit<Mutable<InferType<typeof type_SeqGraph_tdl_schema>>, "macros"> & {
     macros: type_macros_tdl;
 };
@@ -3376,6 +3162,7 @@ export const defaultSeqGraphTdl: type_SeqGraph_tdl = {
         scale: -1,
         seqContent: "",
         seqFileContent: undefined,
+        emulateMode: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -3456,7 +3243,6 @@ export const type_XYPlot_tdl_schema = {
     yAxes: { arrayOf: type_XYPlot_yAxis_schema },
 } as const satisfies TypeSchema;
 
-export type type_XYPlot_text_tdl = Mutable<InferType<typeof type_XYPlot_text_tdl_schema>>;
 export type type_XYPlot_tdl = Omit<Mutable<InferType<typeof type_XYPlot_tdl_schema>>, "xAxis" | "yAxes"> & {
     xAxis: type_XYPlot_xAxis;
     yAxes: type_XYPlot_yAxis[];
@@ -3565,7 +3351,6 @@ export const type_Probe_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Probe_text_tdl = Mutable<InferType<typeof type_Probe_text_tdl_schema>>;
 export type type_Probe_tdl = Mutable<InferType<typeof type_Probe_tdl_schema>>;
 
 export const defaultProbeTdl: type_Probe_tdl = {
@@ -3660,8 +3445,6 @@ export const type_PvTable_tdl_schema = {
     channelSelects: "boolean[]",
 } as const satisfies TypeSchema;
 
-export type type_PvTable_style_tdl = Mutable<InferType<typeof type_PvTable_style_tdl_schema>>;
-export type type_PvTable_text_tdl = Mutable<InferType<typeof type_PvTable_text_tdl_schema>>;
 export type type_PvTable_tdl = Omit<Mutable<InferType<typeof type_PvTable_tdl_schema>>, "macros"> & {
     macros: type_macros_tdl;
 };
@@ -3736,7 +3519,6 @@ export const type_Calculator_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Calculator_text_tdl = Mutable<InferType<typeof type_Calculator_text_tdl_schema>>;
 export type type_Calculator_tdl = Mutable<InferType<typeof type_Calculator_tdl_schema>>;
 
 export const defaultCalculatorTdl: type_Calculator_tdl = {
@@ -3804,7 +3586,6 @@ export const type_ChannelGraph_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_ChannelGraph_text_tdl = Mutable<InferType<typeof type_ChannelGraph_text_tdl_schema>>;
 export type type_ChannelGraph_tdl = Mutable<InferType<typeof type_ChannelGraph_tdl_schema>>;
 
 export const defaultChannelGraphTdl: type_ChannelGraph_tdl = {
@@ -3898,8 +3679,6 @@ export const type_CaSnooper_tdl_schema = {
     macros: type_macros_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_CaSnooper_style_tdl = Mutable<InferType<typeof type_CaSnooper_style_tdl_schema>>;
-export type type_CaSnooper_text_tdl = Mutable<InferType<typeof type_CaSnooper_text_tdl_schema>>;
 export type type_CaSnooper_tdl = Omit<Mutable<InferType<typeof type_CaSnooper_tdl_schema>>, "macros"> & {
     macros: type_macros_tdl;
 };
@@ -3998,8 +3777,6 @@ export const type_Casw_tdl_schema = {
     macros: type_macros_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Casw_style_tdl = Mutable<InferType<typeof type_Casw_style_tdl_schema>>;
-export type type_Casw_text_tdl = Mutable<InferType<typeof type_Casw_text_tdl_schema>>;
 export type type_Casw_tdl = Omit<Mutable<InferType<typeof type_Casw_tdl_schema>>, "macros"> & {
     macros: type_macros_tdl;
 };
@@ -4100,8 +3877,6 @@ export const type_FileBrowser_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_FileBrowser_style_tdl = Mutable<InferType<typeof type_FileBrowser_style_tdl_schema>>;
-export type type_FileBrowser_text_tdl = Mutable<InferType<typeof type_FileBrowser_text_tdl_schema>>;
 export type type_FileBrowser_tdl = Mutable<InferType<typeof type_FileBrowser_tdl_schema>>;
 
 export const defaultFileBrowserTdl: type_FileBrowser_tdl = {
@@ -4200,8 +3975,6 @@ export const type_FileConverter_tdl_schema = {
     macros: type_macros_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_FileConverter_style_tdl = Mutable<InferType<typeof type_FileConverter_style_tdl_schema>>;
-export type type_FileConverter_text_tdl = Mutable<InferType<typeof type_FileConverter_text_tdl_schema>>;
 export type type_FileConverter_tdl = Omit<Mutable<InferType<typeof type_FileConverter_tdl_schema>>, "macros"> & {
     macros: type_macros_tdl;
 };
@@ -4300,8 +4073,6 @@ export const type_PvMonitor_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_PvMonitor_style_tdl = Mutable<InferType<typeof type_PvMonitor_style_tdl_schema>>;
-export type type_PvMonitor_text_tdl = Mutable<InferType<typeof type_PvMonitor_text_tdl_schema>>;
 export type type_PvMonitor_tdl = Mutable<InferType<typeof type_PvMonitor_tdl_schema>>;
 
 export const defaultPvMonitorTdl: type_PvMonitor_tdl = {
@@ -4393,8 +4164,6 @@ export const type_LogViewer_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_LogViewer_style_tdl = Mutable<InferType<typeof type_LogViewer_style_tdl_schema>>;
-export type type_LogViewer_text_tdl = Mutable<InferType<typeof type_LogViewer_text_tdl_schema>>;
 export type type_LogViewer_tdl = Mutable<InferType<typeof type_LogViewer_tdl_schema>>;
 
 export const defaultLogViewerTdl: type_LogViewer_tdl = {
@@ -4454,7 +4223,6 @@ export const type_TextEditor_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_TextEditor_text_tdl = Mutable<InferType<typeof type_TextEditor_text_tdl_schema>>;
 export type type_TextEditor_tdl = Mutable<InferType<typeof type_TextEditor_tdl_schema>>;
 
 export const defaultTextEditorTdl: type_TextEditor_tdl = {
@@ -4515,7 +4283,6 @@ export const type_BinaryImage_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_BinaryImage_text_tdl = Mutable<InferType<typeof type_BinaryImage_text_tdl_schema>>;
 export type type_BinaryImage_tdl = Mutable<InferType<typeof type_BinaryImage_tdl_schema>>;
 
 export const defaultBinaryImageTdl: type_BinaryImage_tdl = {
@@ -4682,7 +4449,6 @@ export const type_ErrorBox_tdl_schema = {
     originalTdl: {},
 } as const satisfies TypeSchema;
 
-export type type_ErrorBox_text_tdl = Mutable<InferType<typeof type_ErrorBox_text_tdl_schema>>;
 export type type_ErrorBox_tdl = Omit<Mutable<InferType<typeof type_ErrorBox_tdl_schema>>, "originalTdl"> & {
     originalTdl: Record<string, any>;
 };
@@ -4719,7 +4485,6 @@ export const defaultErrorBoxTdl: type_ErrorBox_tdl = {
     rules: [],
     originalTdl: {},
 };
-
 
 // ======================== Talhk TDL Schema ========================
 
@@ -4772,8 +4537,6 @@ export const type_Talhk_tdl_schema = {
     rules: type_rules_tdl_schema,
 } as const satisfies TypeSchema;
 
-export type type_Talhk_style_tdl = Mutable<InferType<typeof type_Talhk_style_tdl_schema>>;
-export type type_Talhk_text_tdl = Mutable<InferType<typeof type_Talhk_text_tdl_schema>>;
 export type type_Talhk_tdl = Mutable<InferType<typeof type_Talhk_tdl_schema>>;
 
 export const defaultTalhkTdl: type_Talhk_tdl = {
@@ -4881,17 +4644,6 @@ export type type_base_widget_tdl =
     | type_XYPlot_tdl;
 
 /**
- * Selection widgets: MouseSelectionRegion and GroupSelection2. They exist only while
- * editing a display and are never saved to a TDL file.
- */
-export type type_selection_widget_tdl = type_MouseSelectionRegion_tdl | type_GroupSelection2_tdl;
-
-/**
- * Any widget's TDL: Canvas, base widgets and selection widgets.
- */
-export type type_widget_tdl = type_Canvas_tdl | type_base_widget_tdl | type_selection_widget_tdl;
-
-/**
  * A complete display definition. The Canvas entry is required; every other
  * string-keyed entry must be a recognized base widget TDL.
  */
@@ -4955,29 +4707,12 @@ export const type_widget_tdl_schema_registry = {
     XYPlot: type_XYPlot_tdl_schema,
 } as const satisfies Record<string, TypeSchema>;
 
-
-/**
- * Type name of the Canvas widget. Derived from {@link type_Canvas_tdl}.
- */
-export type type_Canvas_type_name = type_Canvas_tdl["type"];
-
-/**
- * Type names of the selection widgets. Derived from {@link type_selection_widget_tdl}.
- */
-export type type_selection_widget_type_name = type_selection_widget_tdl["type"];
-
 /**
  * Type names of the base widgets, i.e. those that extend BaseWidget.
  * Derived from {@link type_base_widget_tdl}: adding a widget's TDL type
  * there adds its name here.
  */
 export type type_base_widget_type_name = type_base_widget_tdl["type"];
-
-/**
- * All widget type names: Canvas, selection widgets and base widgets.
- */
-export type type_widget_type_name = type_widget_tdl["type"];
-
 
 /**
  * throw an error if verification fails
@@ -5001,56 +4736,5 @@ export function verifyWidgetTdl(tdl: any): void {
         throw new Error(
             `TDL verification failed for ${widgetLabel || "widget"} at "${typeCheckError.path}": expected ${typeCheckError.expected}, got ${typeCheckError.received} (${typeCheckError.valuePreview}).`
         );
-    }
-}
-
-/**
- * Throw an error if the value is not a complete TDL object. A valid TDL has
- * exactly one Canvas entry and zero or more registered base widgets. Each
- * object's map key must agree with its internal key and widgetKey fields.
- */
-export function verifyTdl(tdl: unknown): asserts tdl is type_tdl {
-    if (typeof tdl !== "object" || tdl === null || Array.isArray(tdl)) {
-        throw new Error("TDL verification failed at the root: expected an object.");
-    }
-
-    const tdlRecord = tdl as Record<string, unknown>;
-    if (!Object.prototype.hasOwnProperty.call(tdlRecord, "Canvas")) {
-        throw new Error('TDL verification failed: missing required "Canvas" entry.');
-    }
-
-    for (const [entryKey, widgetTdl] of Object.entries(tdlRecord)) {
-        if (typeof widgetTdl !== "object" || widgetTdl === null || Array.isArray(widgetTdl)) {
-            throw new Error(
-                `TDL verification failed at ${JSON.stringify(entryKey)}: expected a widget TDL object.`
-            );
-        }
-
-        const widgetTdlRecord = widgetTdl as Record<string, unknown>;
-        const widgetType = widgetTdlRecord.type;
-
-        if (entryKey === "Canvas" && widgetType !== "Canvas") {
-            throw new Error(
-                `TDL verification failed at "Canvas": expected widget type "Canvas", got ${JSON.stringify(widgetType)}.`
-            );
-        }
-        if (entryKey !== "Canvas" && widgetType === "Canvas") {
-            throw new Error(
-                `TDL verification failed at ${JSON.stringify(entryKey)}: a Canvas TDL is only allowed under the "Canvas" key.`
-            );
-        }
-
-        verifyWidgetTdl(widgetTdl);
-
-        if (widgetTdlRecord.widgetKey !== entryKey) {
-            throw new Error(
-                `TDL verification failed at ${JSON.stringify(entryKey)}.widgetKey: expected ${JSON.stringify(entryKey)}, got ${JSON.stringify(widgetTdlRecord.widgetKey)}.`
-            );
-        }
-        if (widgetTdlRecord.key !== entryKey) {
-            throw new Error(
-                `TDL verification failed at ${JSON.stringify(entryKey)}.key: expected ${JSON.stringify(entryKey)}, got ${JSON.stringify(widgetTdlRecord.key)}.`
-            );
-        }
     }
 }

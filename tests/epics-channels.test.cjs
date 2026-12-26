@@ -8,18 +8,6 @@ const { PvaChannel } = require("../dist/rendererProcess/channel/PvaChannel");
 const { ReadWriteIos } = require("../dist/rendererProcess/channel/ReadWriteIos");
 const { CaChannelAgent } = require("../dist/mainProcess/channel/CaChannelAgent");
 const { PvaChannelAgent } = require("../dist/mainProcess/channel/PvaChannelAgent");
-const { searchAddressList } = require("../dist/mainProcess/channel/ChannelAgentsManager");
-
-test("profile addresses preserve explicit ports, implicit defaults and automatic broadcasts", () => {
-    const list = searchAddressList("127.0.0.1:5100, 127.0.0.1:5200 127.0.0.1:5100 ioc ioc:5076");
-    assert.equal(list.hosts, "127.0.0.1 ioc");
-    assert.deepEqual(list.withPorts([[5076, "127.0.0.1"], [5076, "ioc"], [5076, "10.0.0.255"]]), [
-        [5100, "127.0.0.1"], [5200, "127.0.0.1"], [5076, "ioc"], [5076, "10.0.0.255"],
-    ]);
-    for (const invalid of [undefined, "DO NOT SET", "ioc:0", "ioc:65536", "host:unknown"]) {
-        assert.equal(searchAddressList(invalid), undefined);
-    }
-});
 
 test("same bare PV has four distinct agents, explicit protocols override the default", async t => {
     const n = network();
@@ -67,7 +55,7 @@ test("CA severity view shares a monitor, batched samples keep their original val
     assert.deepEqual(w.mapped.at(-1).batch["ca://PV"].map(item => item.value), [1, 7, 9]);
     assert.equal(c.getWidgetValue("PV"), 9);
     assert.equal(c.getPrecision("PV"), 2);
-    assert.equal(c.getServerAddr("PV"), "127.0.0.1:1234");
+    assert.equal(pv.getServerAddr(), "127.0.0.1:1234");
     ca.monitors.get("")();
     ca.destroySoftCallback();
     await w.flush();
@@ -92,8 +80,7 @@ test("a CA severity view reads the alarm and cannot write through to the record 
     await w.flush();
     assert.equal(await c.readChannel(severity, "probe"), ChannelSeverity.MINOR);
     assert.equal(c.getAccessRight(severity), Channel_ACCESS_RIGHTS.READ_ONLY);
-    assert.equal(c.getAccessRightStr(severity), "READ_ONLY");
-    assert.equal(c.getValueForDisplay(severity), ChannelSeverity.MINOR);
+    assert.equal(c.getWidgetValue(severity), ChannelSeverity.MINOR);
     assert.equal(c.getValue(severity), ChannelSeverity.MINOR);
     assert.equal(c.getSnapshot(severity).value, ChannelSeverity.MINOR);
     assert.equal(await c.put(severity, 0), false);
@@ -138,8 +125,8 @@ test("PVA subfields share one transport but keep separate monitors and relative 
     const n = network();
     const w = createDisplay(t, n);
     const c = w.renderer;
-    const full = "pva://PV";
-    const child = "pva://PV/display/precision";
+    const full = "pva://CUSTOM";
+    const child = "pva://CUSTOM/display/precision";
     c.connectChannel(full, "first");
     c.connectChannel(child, "second");
     await w.flush();
@@ -168,14 +155,15 @@ test("script writes resolve PVA value, nested and enum fields and reject lossy i
     const n = network();
     const w = createDisplay(t, n);
     assert.ok(await w.server.put("pva://PV", 1.5));
-    assert.ok(await w.server.put("pva://PV/display/precision", 4));
+    assert.ok(await w.server.put("pva://CUSTOM/display/precision", 4));
+    assert.equal(await w.server.put("pva://PV/display/precision", 4), false);
     assert.ok(await w.server.put("pva://STATE", 1));
     assert.ok(await w.server.put("pva://LONG", Number.MAX_SAFE_INTEGER));
     assert.equal(await w.server.put("pva://LONG", Number.MAX_SAFE_INTEGER + 1), false);
     assert.equal(await w.server.put("pva://PV/missing", 1), false);
     assert.deepEqual(n.writes, [
         { key: "pva://PV", path: "value", value: 1.5 },
-        { key: "pva://PV", path: "display.precision", value: 4 },
+        { key: "pva://CUSTOM", path: "display.precision", value: 4 },
         { key: "pva://STATE", path: "value.index", value: 1 },
         { key: "pva://LONG", path: "value", value: Number.MAX_SAFE_INTEGER },
     ]);
@@ -183,7 +171,7 @@ test("script writes resolve PVA value, nested and enum fields and reject lossy i
     assert.equal(n.agents.getChannelAgents().size, 0);
 });
 
-test("CA and PVA enum labels and raw values are distinct and writes wait for acknowledgement", async t => {
+test("CA and PVA enum labels and raw values are distinct, and a write that cannot be sent is reported", async t => {
     const n = network();
     const w = createDisplay(t, n);
     const c = w.renderer;
@@ -196,13 +184,14 @@ test("CA and PVA enum labels and raw values are distinct and writes wait for ack
     assert.ok(await c.put("STATE", "Closed"));
     assert.ok(await c.put("pva://STATE", "Open"));
     await w.flush();
+    // the PVA server answers each write, the CA server must not: see "a CA write is not acknowledged" in pv-connection
     assert.deepEqual(n.writes, [
-        { key: "ca://STATE", value: 0, waitNotify: true },
+        { key: "ca://STATE", value: 0, waitNotify: undefined },
         { key: "pva://STATE", path: "value.index", value: 1 },
     ]);
     assert.equal(c.getWidgetValue("STATE"), "Closed");
     assert.equal(c.getWidgetValue("pva://STATE"), "Open");
-    n.connections.get("ca://STATE").put = async () => 0;
+    n.connections.get("ca://STATE").put = async () => undefined;
     assert.equal(await c.put("STATE", 1), false);
 });
 

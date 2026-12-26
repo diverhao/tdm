@@ -2,10 +2,8 @@ import * as React from "react";
 import { defaultFontSize, defaultFontFamily } from "../../../common/GlobalVariables";
 
 export class ChannelNameHint {
-    constructor() { }
 
-    _Element = ({ show, additionalStyle, channelNames, selectHint}: { show: boolean, additionalStyle: Record<string, any>, channelNames: string[], selectHint: any}) => {
-
+    _Element = ({ show, additionalStyle, channelNames, selectHint }: { show: boolean, additionalStyle: Record<string, any>, channelNames: string[], selectHint: (channelName: string) => void }) => {
         if (show === true) {
             return (
                 <div
@@ -27,7 +25,7 @@ export class ChannelNameHint {
                 >
                     {channelNames.map((channelName: string) => {
                         return (
-                            <this._ElementLine channelName={channelName} selectHint={selectHint}></this._ElementLine>
+                            <this._ElementLine key={channelName} channelName={channelName} selectHint={selectHint}></this._ElementLine>
                         )
                     })}
                 </div>
@@ -37,7 +35,7 @@ export class ChannelNameHint {
         }
     }
 
-    _ElementLine = ({ channelName , selectHint}: { channelName: string, selectHint: any }) => {
+    _ElementLine = ({ channelName, selectHint }: { channelName: string, selectHint: (channelName: string) => void }) => {
         const elementRef = React.useRef<HTMLDivElement>(null);
         return (
             <div
@@ -66,13 +64,14 @@ export class ChannelNameHint {
                         elementRef.current.style["backgroundColor"] = "rgba(200, 200, 200, 0)";
                     }
                 }}
-                onMouseDown={() => {
-                    selectHint(channelName)
+                onMouseDown={(event) => {
+                    if (event.button === 0) {
+                        selectHint(channelName);
+                    }
                 }}
             >
                 {channelName}
             </div>
         )
     }
-
 }

@@ -2,16 +2,7 @@ import { MainProcess } from "./MainProcess";
 import dgram from "dgram";
 import { Log } from "../../common/Log";
 import { DisplayWindowAgent } from "../windows/DisplayWindow/DisplayWindowAgent";
-
-type type_CaUdpMessage = {
-    command: number,
-    payloadSize: number,
-    dataType: number,
-    dataCount: number,
-    parameter1: number,
-    parameter2: number,
-    payload: string,
-}
+import { CA_PROTO_SEARCH, decodeCaMessages } from "./caMessages";
 
 type type_CaProtoSearchData = {
     msSinceEpoch: number,
@@ -20,47 +11,20 @@ type type_CaProtoSearchData = {
     port: number, // source port
 }
 
-const CA_MSG_HEADER_OFFSETS: Record<string, number> = {
-    command: 0,
-    payloadSize: 2,
-    dataType: 4,
-    dataCount: 6,
-    parameter1: 8,
-    parameter2: 12,
-};
+/** Milliseconds. There may be thousands of packets per second. */
+const SEND_PERIOD = 100;
 
 /**
- * This object is attached to a display window. It is part of a DisplayWindowAgent. 
+ * Listens to the CA search requests in the network for all CA Snooper windows.
  */
 export class CaSnooperServer {
     epicsCaServerPort: number = 5064;
     udpServer: dgram.Socket | undefined = undefined;
     _displayWindowIds: string[] = [];
     _mainProcess: MainProcess;
-
-    getMainProcess = () => {
-        return this._mainProcess;
-    }
-    getDisplayWindowIds = () => {
-        return this._displayWindowIds;
-    }
-    addDisplayWindowId = (displayWindowId: string) => {
-        if (!this.getDisplayWindowIds().includes(displayWindowId)) {
-            this.getDisplayWindowIds().push(displayWindowId);
-        }
-    }
-    stopCaSnooperServer = (displayWindowId: string, forceClose: boolean = false) => {
-        const index = this.getDisplayWindowIds().indexOf(displayWindowId);
-        if (index !== -1) {
-            this.getDisplayWindowIds().splice(index, 1);
-        }
-        if (this.getDisplayWindowIds().length === 0 || forceClose === true) {
-            Log.info("close snooper server ---------------------------- ")
-            this.closeServer();
-        } else {
-            Log.error("not close snooper server ---------------------------- ")
-        }
-    }
+    // received since the last message to the windows
+    private _newData: type_CaProtoSearchData[] = [];
+    private _sendTimer: NodeJS.Timeout | undefined = undefined;
 
     constructor(mainProcess: MainProcess, displayWindowId: string) {
         this._mainProcess = mainProcess;
@@ -69,15 +33,9 @@ export class CaSnooperServer {
         if (selectedProfile !== undefined) {
             const context = this.getMainProcess().getChannelAgentsManager().getContext();
             if (context !== undefined) {
-                const port = context.getEnv("EPICS_CA_SERVER_PORT");
-                if (typeof port === "number" ) {
-                    this.epicsCaServerPort = port;
-                    this.addDisplayWindowId(displayWindowId);
-                    return;
-                } else {
-                    errMsg = "EPICS_CA_SERVER_PORT " + `${port}` + " cannot be used.";
-                }
-
+                this.epicsCaServerPort = context.getEnv("EPICS_CA_SERVER_PORT");
+                this.addDisplayWindowId(displayWindowId);
+                return;
             } else {
                 errMsg = "EPICS Context not created."
             }
@@ -90,65 +48,41 @@ export class CaSnooperServer {
         if (displayWindowAgent instanceof DisplayWindowAgent) {
             displayWindowAgent.showError([`Failed to start CA snooper service`], [errMsg]);
         }
-
     }
 
+    // ------------------------- windows --------------------------
 
-    /**
-     * We should see one or more CA_PROTO_SEARCH messages. They may be packaged in one UDP frame.
-     */
-    decodeCaUdpMessage = (message: Buffer, rinfo: dgram.RemoteInfo): type_CaProtoSearchData[] => {
-        let offset = 0;
-        const messageLength = message.length;
-        const result: type_CaProtoSearchData[] = [];
-        while (true) {
-            const command = message.readUInt16BE(offset + CA_MSG_HEADER_OFFSETS.command)
-            const payloadSize = message.readUInt16BE(offset + CA_MSG_HEADER_OFFSETS.payloadSize)
-            const dataType = message.readUInt16BE(offset + CA_MSG_HEADER_OFFSETS.dataType)
-            const dataCount = message.readUInt16BE(offset + CA_MSG_HEADER_OFFSETS.dataCount)
-            const parameter1 = message.readUInt32BE(offset + CA_MSG_HEADER_OFFSETS.parameter1)
-            const parameter2 = message.readUInt32BE(offset + CA_MSG_HEADER_OFFSETS.parameter2)
-            let payload = "";
-            if (payloadSize > 0) {
-                payload = message.toString("utf-8", offset + 16, offset + 16 + payloadSize).replace(/\x00+$/, '');
-            }
-            // CA_PROTO_SEARCH
-            if (command === 6) {
-                result.push(
-                    {
-                        msSinceEpoch: Date.now(),
-                        ip: rinfo.address,
-                        port: rinfo.port,
-                        channelName: payload,
-                    }
-                    // {
-                    //     command: command,
-                    //     payloadSize: payloadSize,
-                    //     dataType: dataType,
-                    //     dataCount: dataCount,
-                    //     parameter1: parameter1,
-                    //     parameter2: parameter2,
-                    //     payload: payload,
-                    // }
-                )
-            }
-
-            const playloadPaddedSize = Math.ceil(payloadSize / 8) * 8;
-            offset = offset + 16 + playloadPaddedSize;
-            if (offset >= messageLength) {
-                break;
-            }
+    addDisplayWindowId = (displayWindowId: string) => {
+        if (!this.getDisplayWindowIds().includes(displayWindowId)) {
+            this.getDisplayWindowIds().push(displayWindowId);
         }
-        return result;
     }
+
+    stopCaSnooperServer = (displayWindowId: string, forceClose: boolean = false) => {
+        const index = this.getDisplayWindowIds().indexOf(displayWindowId);
+        if (index !== -1) {
+            this.getDisplayWindowIds().splice(index, 1);
+        } else if (forceClose === false) {
+            // it is called for every window that is closed
+            return;
+        }
+        if (this.getDisplayWindowIds().length === 0 || forceClose === true) {
+            Log.info("close snooper server ---------------------------- ")
+            this.closeServer();
+        } else {
+            Log.debug("not close snooper server ---------------------------- ")
+        }
+    }
+
+    // -------------------------- socket --------------------------
 
     createServer = () => {
-        // muse reuse address
+        // the IOCs on this computer use the same port
         this.udpServer = dgram.createSocket({ type: 'udp4', reuseAddr: true });
 
         this.udpServer.on('error', (err) => {
             Log.error(`Server error:\n${err.stack}`);
-            this.udpServer?.close();
+            this.closeServer();
         });
 
         this.udpServer.on("close", () => {
@@ -156,19 +90,9 @@ export class CaSnooperServer {
         })
 
         this.udpServer.on('message', (msg: Buffer, rinfo: dgram.RemoteInfo) => {
-            Log.debug(`Server received: ${msg} from ${rinfo.address}:${rinfo.port}`);
-            Log.debug("raw message", msg, rinfo)
-            const data = this.decodeCaUdpMessage(msg, rinfo);
-            for (let displayWindowId of this.getDisplayWindowIds()) {
-                const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
-                if (displayWindowAgent instanceof DisplayWindowAgent) {
-                    displayWindowAgent.sendFromMainProcess("ca-snooper-data", {
-                        data: data,
-                    });
-                } else {
-                    // there is no display window agent, the window may have been closed!
-                    this.stopCaSnooperServer(displayWindowId);
-                }
+            this._newData.push(...this.decodeCaUdpMessage(msg, rinfo));
+            if (this._newData.length > 0) {
+                this._sendTimer ??= setTimeout(this.sendNewData, SEND_PERIOD);
             }
         });
 
@@ -180,16 +104,65 @@ export class CaSnooperServer {
         });
         this.udpServer.bind(this.epicsCaServerPort);
     }
+
+    /**
+     * MainProcess creates a new server when there is no socket and a window asks for the data again.
+     */
     closeServer = () => {
+        clearTimeout(this._sendTimer);
+        this._sendTimer = undefined;
+        this._newData = [];
+        const udpServer = this.udpServer;
+        this.udpServer = undefined;
         try {
-            this.udpServer?.close();
+            udpServer?.close();
         } catch (e) {
             Log.error(e);
         }
     }
 
-    // getMainProcessId = () => {
-    //     return this.getMainProcess().getProcessId();
-    // }
+    // ------------------------- messages -------------------------
 
+    /**
+     * We should see one or more CA_PROTO_SEARCH messages. They may be packaged in one UDP frame.
+     */
+    decodeCaUdpMessage = (message: Buffer, rinfo: dgram.RemoteInfo): type_CaProtoSearchData[] => {
+        return decodeCaMessages(message)
+            .filter(({ command }) => command === CA_PROTO_SEARCH)
+            .map(({ payload }) => ({
+                msSinceEpoch: Date.now(),
+                ip: rinfo.address,
+                port: rinfo.port,
+                channelName: payload.toString("utf-8").replace(/\x00+$/, ''),
+            }));
+    }
+
+    private sendNewData = () => {
+        this._sendTimer = undefined;
+        const data = this._newData;
+        this._newData = [];
+        // a copy, because a window may be removed in the loop
+        for (const displayWindowId of [...this.getDisplayWindowIds()]) {
+            const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
+            if (displayWindowAgent instanceof DisplayWindowAgent) {
+                // the data would pile up while the page does not read them
+                if (displayWindowAgent.getDisplayWindowIpc().isReadyForChannelData()) {
+                    displayWindowAgent.sendFromMainProcess("ca-snooper-data", { data });
+                }
+            } else {
+                // there is no display window agent, the window may have been closed!
+                this.stopCaSnooperServer(displayWindowId);
+            }
+        }
+    }
+
+    // ------------------------- getters --------------------------
+
+    getMainProcess = () => {
+        return this._mainProcess;
+    }
+
+    getDisplayWindowIds = () => {
+        return this._displayWindowIds;
+    }
 }

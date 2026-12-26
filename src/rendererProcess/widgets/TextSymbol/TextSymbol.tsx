@@ -6,7 +6,7 @@ import { TextSymbolSidebar } from "./TextSymbolSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { TextSymbolRule } from "./TextSymbolRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { deepMerge } from "../../../common/GlobalMethods";
+import { calcTextAlign } from "../calcTextAlign";
 import { type_TextSymbol_tdl, defaultTextSymbolTdl } from "../../../common/types/type_widget_tdl";
 
 export class TextSymbol extends BaseWidget {
@@ -23,10 +23,10 @@ export class TextSymbol extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("read");
 
-        const defaultTdl = this.generateDefaultTdl();
-        this._itemNames = deepMerge(defaultTdl.itemNames, widgetTdl.itemNames);
-        this._itemColors = deepMerge(defaultTdl.itemColors, widgetTdl.itemColors);
-        this._itemValues = deepMerge(defaultTdl.itemValues, widgetTdl.itemValues);
+        // a list that is shorter than the default is complete: the user removed the other states
+        this._itemNames = [...widgetTdl.itemNames];
+        this._itemColors = [...widgetTdl.itemColors];
+        this._itemValues = [...widgetTdl.itemValues];
         // ensure the same number of states
         const numStates = Math.min(this._itemNames.length, this._itemColors.length, this._itemValues.length);
         this._itemNames.splice(numStates);
@@ -99,7 +99,6 @@ export class TextSymbol extends BaseWidget {
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
-
     _ElementTextSymbol = () => {
         const justifyContent = this.getAllText().horizontalAlign;
         const alignItems = this.getAllText().verticalAlign;
@@ -117,6 +116,7 @@ export class TextSymbol extends BaseWidget {
                     height: "100%",
                     justifyContent: justifyContent,
                     alignItems: alignItems,
+                    textAlign: calcTextAlign(justifyContent),
                     backgroundColor: backgroundColor,
                 }}
             >
@@ -147,16 +147,18 @@ export class TextSymbol extends BaseWidget {
 
     // --------------------- getters -------------------------
 
-    // override
     getItemNames() {
         return this._itemNames;
     };
+
     getItemColors() {
         return this._itemColors;
     };
+
     getItemValues() {
         return this._itemValues;
     };
+
     // -------------------------- sidebar ---------------------------
     createSidebar = () => {
         if (this._sidebar === undefined) {

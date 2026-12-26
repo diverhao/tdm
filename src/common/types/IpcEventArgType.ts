@@ -4,11 +4,15 @@
 
 import {
     ChannelBatch, ChannelProtocol, channelKey, isIaValue, normalizeChannelName,
-    type_dbrData, type_IaValue, type_pva_value, verifyChannelName, verifyDbrData,
+    type_dbrData, type_IaValue, type_pva_value, verifyDbrData,
 } from "../Epics";
-import { type_tdl } from "../GlobalVariables";
-import { Log } from "../Log";
-import { type_macros_tdl, verifyTdl } from "./type_widget_tdl";
+import type { type_tdl } from "../GlobalVariables";
+import { utilityWindowTypes } from "./type_utilityWindow";
+import {
+    hasOwnIpcEvent, InferIpcEventMap, ipcArray, ipcBoolean, ipcCustom, ipcLiteral, ipcNumber, ipcObject, ipcOptional,
+    ipcRecord, ipcString, ipcTuple, ipcUnion, ipcUnknown, type_IpcValueSchema, verifyIpcEvent,
+} from "./ipcSchema";
+import type { type_macros_tdl } from "./type_widget_tdl";
 
 /**
  * Input argument types for command line.
@@ -33,6 +37,8 @@ export type type_input_args = {
     mainProcessMode: "desktop" | "web";
     httpServerPort: number;
     httpServerBasePath: string;
+    // web mode: the visitors can run commands and use all files, see src/mainProcess/mainProcess/webRequests.ts
+    webFullAccess?: boolean;
     site: string;
 };
 
@@ -60,7 +66,6 @@ export type type_single_file_folder = {
 };
 
 export type type_logData = {
-    widgetKey: string,
     timeMsSinceEpoch: number,
     profileName: string,
     type: "fatal" | "error" | "warn" | "info" | "debug" | "trace",
@@ -88,240 +93,6 @@ export type type_DialogInputBox = {
 };
 
 
-// ======================== IPC runtime schema ========================
-
-type type_IpcValidationError = {
-    path: string;
-    expected: string;
-    received: string;
-    value: unknown;
-};
-
-type type_IpcValueSchema<T = unknown> = {
-    kind: "string" | "number" | "boolean" | "literal" | "optional" | "array" | "tuple" | "record" | "object" | "union" | "custom" | "unknown";
-    expected: string;
-    values?: readonly unknown[];
-    item?: type_IpcValueSchema;
-    items?: readonly type_IpcValueSchema[];
-    fields?: Readonly<Record<string, type_IpcValueSchema>>;
-    alternatives?: readonly type_IpcValueSchema[];
-    allowUnknownFields?: boolean;
-    validator?: (value: unknown) => boolean;
-    /** Compile-time-only carrier for the value represented by this schema. */
-    readonly __type?: T;
-};
-
-type InferIpcValueSchema<S extends type_IpcValueSchema<any>> =
-    S extends type_IpcValueSchema<infer T> ? T : never;
-
-type type_IpcOptionalValueSchema<T> = type_IpcValueSchema<T | undefined> & {
-    kind: "optional";
-};
-
-type IpcOptionalFieldKeys<F extends Readonly<Record<string, type_IpcValueSchema<any>>>> = {
-    [K in keyof F]-?: F[K] extends type_IpcOptionalValueSchema<any> ? K : never;
-}[keyof F];
-
-type InferIpcObjectFields<F extends Readonly<Record<string, type_IpcValueSchema<any>>>> =
-    keyof F extends never
-    ? Record<string, never>
-    : {
-        [K in Exclude<keyof F, IpcOptionalFieldKeys<F>>]: InferIpcValueSchema<F[K]>;
-    } & {
-        [K in IpcOptionalFieldKeys<F>]?: InferIpcValueSchema<F[K]>;
-    };
-
-type InferIpcEventMap<R extends Readonly<Record<string, type_IpcValueSchema<any>>>> = {
-    [K in keyof R]: InferIpcValueSchema<R[K]>;
-};
-
-const ipcString = (): type_IpcValueSchema<string> => ({ kind: "string", expected: "string" });
-const ipcNumber = (): type_IpcValueSchema<number> => ({ kind: "number", expected: "finite number" });
-const ipcBoolean = (): type_IpcValueSchema<boolean> => ({ kind: "boolean", expected: "boolean" });
-
-const ipcLiteral = <const T extends readonly (string | number | boolean | null)[]>(...values: T): type_IpcValueSchema<T[number]> => ({
-    kind: "literal",
-    expected: values.map((value) => JSON.stringify(value)).join(" | "),
-    values: values,
-});
-
-const ipcOptional = <T>(item: type_IpcValueSchema<T>): type_IpcOptionalValueSchema<T> => ({
-    kind: "optional",
-    expected: `${item.expected} | undefined`,
-    item: item,
-});
-
-const ipcArray = <S extends type_IpcValueSchema<any>>(item: S): type_IpcValueSchema<InferIpcValueSchema<S>[]> => ({
-    kind: "array",
-    expected: `Array<${item.expected}>`,
-    item: item,
-});
-
-const ipcTuple = <const S extends readonly type_IpcValueSchema<any>[]>(items: S): type_IpcValueSchema<{
-    -readonly [K in keyof S]: InferIpcValueSchema<S[K]>;
-}> => ({
-    kind: "tuple",
-    expected: `[${items.map((item) => item.expected).join(", ")}]`,
-    items: items,
-});
-
-const ipcRecord = <S extends type_IpcValueSchema<any>>(item: S): type_IpcValueSchema<Record<string, InferIpcValueSchema<S>>> => ({
-    kind: "record",
-    expected: `Record<string, ${item.expected}>`,
-    item: item,
-});
-
-const ipcObject = <const F extends Readonly<Record<string, type_IpcValueSchema<any>>>>(
-    fields: F,
-    allowUnknownFields: boolean = false,
-): type_IpcValueSchema<InferIpcObjectFields<F>> => ({
-    kind: "object",
-    expected: `object {${Object.keys(fields).join(", ")}}`,
-    fields: fields,
-    allowUnknownFields: allowUnknownFields,
-});
-
-const ipcUnion = <const S extends readonly type_IpcValueSchema<any>[]>(...alternatives: S): type_IpcValueSchema<InferIpcValueSchema<S[number]>> => ({
-    kind: "union",
-    expected: alternatives.map((alternative) => alternative.expected).join(" | "),
-    alternatives: alternatives,
-});
-
-const ipcCustom = <T>(expected: string, validator: (value: unknown) => boolean): type_IpcValueSchema<T> => ({
-    kind: "custom",
-    expected: expected,
-    validator: validator,
-});
-
-/**
- * Explicit escape hatch for fields currently declared as `any` or for complex
- * imported library values that do not yet have their own runtime schema.
- */
-const ipcUnknown = <T = unknown>(expected: string = "any value"): type_IpcValueSchema<T> => ({
-    kind: "unknown",
-    expected: expected,
-});
-
-const describeIpcValue = (value: unknown): string => {
-    if (value === null) {
-        return "null";
-    }
-    if (Array.isArray(value)) {
-        return "array";
-    }
-    if (value === undefined) {
-        return "undefined";
-    }
-    return typeof value;
-};
-
-const createIpcValidationError = (path: string, schema: type_IpcValueSchema, value: unknown): type_IpcValidationError => ({
-    path: path === "" ? "(root)" : path,
-    expected: schema.expected,
-    received: describeIpcValue(value),
-    value: value,
-});
-
-const getIpcValueValidationError = (
-    value: unknown,
-    schema: type_IpcValueSchema,
-    path: string = "",
-): type_IpcValidationError | undefined => {
-    switch (schema.kind) {
-        case "unknown":
-            return undefined;
-        case "string":
-            return typeof value === "string" ? undefined : createIpcValidationError(path, schema, value);
-        case "number":
-            return typeof value === "number" && Number.isFinite(value) ? undefined : createIpcValidationError(path, schema, value);
-        case "boolean":
-            return typeof value === "boolean" ? undefined : createIpcValidationError(path, schema, value);
-        case "literal":
-            return schema.values?.some((allowedValue) => Object.is(allowedValue, value)) === true
-                ? undefined
-                : createIpcValidationError(path, schema, value);
-        case "optional":
-            return value === undefined
-                ? undefined
-                : getIpcValueValidationError(value, schema.item!, path);
-        case "array": {
-            if (!Array.isArray(value)) {
-                return createIpcValidationError(path, schema, value);
-            }
-            for (let index = 0; index < value.length; index++) {
-                const error = getIpcValueValidationError(value[index], schema.item!, `${path}[${index}]`);
-                if (error !== undefined) {
-                    return error;
-                }
-            }
-            return undefined;
-        }
-        case "tuple": {
-            if (!Array.isArray(value) || value.length !== schema.items?.length) {
-                return createIpcValidationError(path, schema, value);
-            }
-            for (let index = 0; index < value.length; index++) {
-                const error = getIpcValueValidationError(value[index], schema.items![index], `${path}[${index}]`);
-                if (error !== undefined) {
-                    return error;
-                }
-            }
-            return undefined;
-        }
-        case "record": {
-            if (typeof value !== "object" || value === null || Array.isArray(value)) {
-                return createIpcValidationError(path, schema, value);
-            }
-            for (const [key, item] of Object.entries(value)) {
-                const error = getIpcValueValidationError(item, schema.item!, path === "" ? key : `${path}.${key}`);
-                if (error !== undefined) {
-                    return error;
-                }
-            }
-            return undefined;
-        }
-        case "object": {
-            if (typeof value !== "object" || value === null || Array.isArray(value)) {
-                return createIpcValidationError(path, schema, value);
-            }
-            const record = value as Record<string, unknown>;
-            const fields = schema.fields ?? {};
-            for (const [key, fieldSchema] of Object.entries(fields)) {
-                const error = getIpcValueValidationError(record[key], fieldSchema, path === "" ? key : `${path}.${key}`);
-                if (error !== undefined) {
-                    return error;
-                }
-            }
-            if (schema.allowUnknownFields !== true) {
-                for (const key of Object.keys(record)) {
-                    if (!Object.prototype.hasOwnProperty.call(fields, key)) {
-                        return {
-                            path: path === "" ? key : `${path}.${key}`,
-                            expected: "no additional field",
-                            received: describeIpcValue(record[key]),
-                            value: record[key],
-                        };
-                    }
-                }
-            }
-            return undefined;
-        }
-        case "union": {
-            const alternatives = schema.alternatives ?? [];
-            return alternatives.some((alternative) => getIpcValueValidationError(value, alternative, path) === undefined)
-                ? undefined
-                : createIpcValidationError(path, schema, value);
-        }
-        case "custom":
-            try {
-                return schema.validator?.(value) === true ? undefined : createIpcValidationError(path, schema, value);
-            } catch {
-                return createIpcValidationError(path, schema, value);
-            }
-    }
-};
-
-
 // ================= Renderer-to-main IPC schema registries =================
 
 const ipcAnyRecord = (): type_IpcValueSchema<Record<string, any>> => ipcRecord(ipcUnknown<any>("JSON-compatible value"));
@@ -331,16 +102,11 @@ const ipcMacrosSchema: type_IpcValueSchema<type_macros_tdl> = ipcArray(
     ipcTuple([ipcString(), ipcString()])
 );
 
-const ipcTdlSchema: type_IpcValueSchema<type_tdl> = ipcCustom<type_tdl>("valid TDL", (value) => {
-    try {
-        // do not verify TDL here, let the Widget do it
-        // verifyTdl(value);
-        return true;
-    } catch (e) {
-        Log.error(e);
-        return false;
-    }
-});
+// The whole display is not checked here. Each widget is checked when it is created, so that one bad widget
+// becomes an error box and does not stop the display.
+const ipcTdlSchema = ipcUnknown<type_tdl>("TDL");
+
+const ipcUtilityTypeSchema = ipcLiteral(...utilityWindowTypes);
 
 const ipcInputArgsSchema: type_IpcValueSchema<type_input_args> = ipcObject({
     macros: ipcMacrosSchema,
@@ -354,6 +120,7 @@ const ipcInputArgsSchema: type_IpcValueSchema<type_input_args> = ipcObject({
     mainProcessMode: ipcLiteral("desktop", "web"),
     httpServerPort: ipcNumber(),
     httpServerBasePath: ipcString(),
+    webFullAccess: ipcOptional(ipcBoolean()),
     site: ipcString(),
 });
 
@@ -384,18 +151,15 @@ const ipcOpenTdlFileSchema = ipcObject({
     mode: ipcLiteral("editing", "operating"),
     editable: ipcBoolean(),
     macros: ipcMacrosSchema,
-    replaceMacros: ipcBoolean(),
     currentTdlFolder: ipcOptional(ipcString()),
     windowId: ipcString(),
     sendContentsToWindow: ipcOptional(ipcBoolean()),
+    // show the display in the window that asks for it, not in a new one
+    inSameWindow: ipcOptional(ipcBoolean()),
 });
 
 const ipcCreateUtilityDisplayWindowSchema = ipcObject({
-    utilityType: ipcLiteral(
-        "Probe", "PvTable", "DataViewer", "ProfilesViewer", "LogViewer", "TdlViewer", "TextEditor", "Terminal",
-        "Calculator", "ChannelGraph", "CaSnooper", "Casw", "Help", "PvMonitor", "FileConverter", "Talhk",
-        "FileBrowser", "SeqGraph"
-    ),
+    utilityType: ipcUtilityTypeSchema,
     utilityOptions: ipcAnyRecord(),
     windowId: ipcString(),
 });
@@ -407,19 +171,24 @@ const ipcOpenWebpageSchema = ipcObject({
 // Requests carry the bare PV name, including a PVA field path if present.
 // The event determines the protocol, and the envelope determines the window.
 // Replies and monitor batches use protocol-prefixed keys, without a window suffix.
-const ipcName = ipcCustom<string>("bare channel name", value => typeof value === "string" && verifyChannelName(value));
-const ipcPvaName = ipcCustom<string>("bare PVA name and optional field path", value =>
-    typeof value === "string" && channelKey(ChannelProtocol.PVA, value) !== undefined);
+const ipcBareName = (expected: string, protocol: ChannelProtocol) => ipcCustom<string>(expected, value =>
+    typeof value === "string" && channelKey(protocol, value) !== undefined);
+const ipcCaName = ipcBareName("bare CA name", ChannelProtocol.CA);
+const ipcPvaName = ipcBareName("bare PVA name and optional field path", ChannelProtocol.PVA);
+// local and global channels share the name rules
+const ipcIaName = ipcBareName("bare internal channel name", ChannelProtocol.LOC);
 const isChannelKey = (value: unknown) => typeof value === "string" && normalizeChannelName(value) === value;
 const ipcKey = ipcCustom<string>("normalized channel key", isChannelKey);
 const ipcIoId = ipcCustom<number>("non-negative integer I/O ID", value =>
     typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
 const ipcTimeout = ipcCustom<number>("non-negative timeout", value =>
     typeof value === "number" && Number.isFinite(value) && value >= 0);
-const ipcChannel = ipcObject({ channelName: ipcName });
+const ipcCaChannel = ipcObject({ channelName: ipcCaName });
 const ipcPvaChannel = ipcObject({ channelName: ipcPvaName });
-const channelRequest = { channelName: ipcName, ioId: ipcOptional(ipcIoId) };
-const pvaRequest = { ...channelRequest, channelName: ipcPvaName };
+const ipcIaChannel = ipcObject({ channelName: ipcIaName });
+const caRequest = { channelName: ipcCaName, ioId: ipcOptional(ipcIoId) };
+const pvaRequest = { channelName: ipcPvaName, ioId: ipcOptional(ipcIoId) };
+const iaRequest = { channelName: ipcIaName, ioId: ipcOptional(ipcIoId) };
 const channelReply = { channelName: ipcKey, ioId: ipcOptional(ipcIoId) };
 const ipcPvaInput = ipcCustom<type_pva_value>("PVA scalar or array", value =>
     isIaValue(value) || typeof value === "boolean" || (Array.isArray(value) && value.every(item => typeof item === "boolean")));
@@ -430,11 +199,11 @@ const ipcBatch = ipcCustom<ChannelBatch>("channel keys with arrays of samples", 
     && Object.entries(value).every(([key, samples]) => isChannelKey(key) && Array.isArray(samples)));
 const ipcIaValue = ipcCustom<type_IaValue>("number, string or homogeneous array", isIaValue);
 const ipcIaMetadata = ipcObject({
-    ...channelRequest,
+    ...iaRequest,
     initialValue: ipcOptional(ipcIaValue),
     enumChoices: ipcOptional(ipcArray(ipcString())),
 });
-const ipcIaPut = ipcObject({ ...channelRequest, value: ipcIaValue, process: ipcOptional(ipcBoolean()) });
+const ipcIaPut = ipcObject({ ...iaRequest, value: ipcIaValue, process: ipcOptional(ipcBoolean()) });
 const ipcIaResult = ipcObject({
     ...channelReply,
     value: ipcIaValue,
@@ -443,6 +212,8 @@ const ipcIaResult = ipcObject({
     nanoSeconds: ipcNumber(),
 });
 const ipcDbr = ipcCustom<type_dbrData>("DBR data", verifyDbrData);
+// an IOC may send NaN or Infinity, but a client writes only finite numbers
+const ipcDbrInput = ipcCustom<type_dbrData>("DBR data without NaN or Infinity", value => verifyDbrData(value) && isIaValue(value.value));
 
 const IpcDispWinToMainProcSchema = {
     "input-file-path": ipcInputFilePathSchema,
@@ -497,32 +268,20 @@ const IpcDispWinToMainProcSchema = {
         dx: ipcNumber(),
         dy: ipcNumber(),
     }),
-    "set-window-always-on-top": ipcObject({
-        displayWindowId: ipcString(),
-        state: ipcBoolean(),
-    }),
     "open-tdl-file": ipcOpenTdlFileSchema,
-    "open-display-from-tdl": ipcObject({
-        tdl: ipcOptional(ipcTdlSchema),
-        mode: ipcLiteral("editing", "operating"),
-        editable: ipcBoolean(),
-        macros: ipcMacrosSchema,
-        replaceMacros: ipcBoolean(),
-        windowId: ipcString(),
-        sendContentsToWindow: ipcOptional(ipcBoolean()),
-    }),
     "reload-tdl-file": ipcObject({
         displayWindowId: ipcString(),
         tdlFileName: ipcString(),
         mode: ipcLiteral("editing", "operating"),
         editable: ipcBoolean(),
         externalMacros: ipcMacrosSchema,
-        replaceMacros: ipcBoolean(),
     }),
     "save-tdl-file": ipcObject({
         windowId: ipcString(),
         tdl: ipcTdlSchema,
         tdlFileName1: ipcString(),
+        // comes back in "tdl-file-saved"
+        saveId: ipcNumber(),
     }),
     "save-data-to-file": ipcObject({
         displayWindowId: ipcString(),
@@ -535,21 +294,23 @@ const IpcDispWinToMainProcSchema = {
         windowName: ipcString(),
         tdlFileName: ipcString(),
         mode: ipcString(),
+        // the number of the "new-tdl" message that was rendered
+        updateId: ipcOptional(ipcNumber()),
     }),
     "window-attached-script": ipcObject({
         displayWindowId: ipcString(),
         action: ipcLiteral("run", "terminate"),
         script: ipcString(),
     }),
-    "ca-get": ipcObject({ ...channelRequest, ioTimeout: ipcTimeout }),
+    "ca-get": ipcObject({ ...caRequest, ioTimeout: ipcTimeout }),
     "pva-get": ipcObject({ ...pvaRequest, ioTimeout: ipcTimeout }),
-    "local-channel-get": ipcObject(channelRequest),
-    "global-channel-get": ipcObject(channelRequest),
-    "ca-get-meta": ipcObject({ ...channelRequest, ioTimeout: ipcOptional(ipcTimeout) }),
+    "local-channel-get": ipcObject(iaRequest),
+    "global-channel-get": ipcObject(iaRequest),
+    "ca-get-meta": ipcObject({ ...caRequest, ioTimeout: ipcOptional(ipcTimeout) }),
     "pva-get-meta": ipcObject({ ...pvaRequest, ioTimeout: ipcOptional(ipcTimeout) }),
     "local-channel-get-meta": ipcIaMetadata,
     "global-channel-get-meta": ipcIaMetadata,
-    "ca-put": ipcObject({ ...channelRequest, dbrData: ipcDbr }),
+    "ca-put": ipcObject({ ...caRequest, dbrData: ipcDbrInput }),
     "pva-put": ipcObject({
         ...pvaRequest,
         value: ipcPvaInput,
@@ -557,14 +318,14 @@ const IpcDispWinToMainProcSchema = {
     }),
     "local-channel-put": ipcIaPut,
     "global-channel-put": ipcIaPut,
-    "ca-monitor": ipcChannel,
+    "ca-monitor": ipcCaChannel,
     "pva-monitor": ipcPvaChannel,
-    "local-channel-monitor": ipcChannel,
-    "global-channel-monitor": ipcChannel,
-    "destroy-ca-channel": ipcChannel,
+    "local-channel-monitor": ipcIaChannel,
+    "global-channel-monitor": ipcIaChannel,
+    "destroy-ca-channel": ipcCaChannel,
     "destroy-pva-channel": ipcPvaChannel,
-    "destroy-local-channel": ipcChannel,
-    "destroy-global-channel": ipcChannel,
+    "destroy-local-channel": ipcIaChannel,
+    "destroy-global-channel": ipcIaChannel,
     "show-context-menu": ipcObject({
         mode: ipcString(),
         displayWindowId: ipcString(),
@@ -655,6 +416,10 @@ const IpcDispWinToMainProcSchema = {
         displayWindowId: ipcString(),
         widgetKey: ipcString(),
     }),
+    "unregister-log-viewer": ipcObject({
+        displayWindowId: ipcString(),
+        widgetKey: ipcString(),
+    }),
     "file-converter-command": ipcUnion(
         ipcObject({
             command: ipcLiteral("start"),
@@ -667,12 +432,16 @@ const IpcDispWinToMainProcSchema = {
         ipcObject({
             command: ipcLiteral("stop"),
             displayWindowId: ipcString(),
+            widgetKey: ipcString(),
         })
     ),
+    // a long recording is sent in several parts, one after the other
     "save-video-file": ipcObject({
         displayWindowId: ipcString(),
         fileName: ipcString(),
         fileContents: ipcString(),
+        isFirstPart: ipcBoolean(),
+        isLastPart: ipcBoolean(),
     }),
     "save-text-file": ipcObject({
         displayWindowId: ipcString(),
@@ -693,12 +462,11 @@ const IpcDispWinToMainProcSchema = {
     "read-embedded-display-tdl": ipcObject({
         displayWindowId: ipcString(),
         widgetKey: ipcString(),
+        // returned unchanged in the reply, so that the widget can tell an outdated reply
+        requestNumber: ipcNumber(),
         tdlFileName: ipcString(),
         currentTdlFolder: ipcString(),
         macros: ipcMacrosSchema,
-        widgetWidth: ipcNumber(),
-        widgetHeight: ipcNumber(),
-        resize: ipcLiteral("none", "crop", "fit"),
     }),
     "open-text-file": ipcObject({
         displayWindowId: ipcString(),
@@ -746,6 +514,11 @@ const IpcMainWinToMainProcSchema = {
         modifiedProfiles: ipcAnyRecord(),
         filePath1: ipcOptional(ipcString()),
     }),
+    "main-window-will-be-closed-user-select": ipcObject({
+        select: ipcLiteral("save", "don't save", "cancel"),
+        // only for "save"
+        modifiedProfiles: ipcOptional(ipcAnyRecord()),
+    }),
     "open-webpage": ipcOpenWebpageSchema,
 } as const satisfies Readonly<Record<string, type_IpcValueSchema<any>>>;
 
@@ -790,7 +563,6 @@ const ipcDialogInputBoxSchema: type_IpcValueSchema<type_DialogInputBox> = ipcObj
 });
 
 const ipcLogDataSchema: type_IpcValueSchema<type_logData> = ipcObject({
-    widgetKey: ipcString(),
     timeMsSinceEpoch: ipcNumber(),
     profileName: ipcString(),
     type: ipcLiteral("fatal", "error", "warn", "info", "debug", "trace"),
@@ -810,10 +582,6 @@ const ipcDiagnosticDataSchema = ipcArray(ipcObject({
     ip: ipcString(),
     port: ipcNumber(),
 }));
-
-const ipcMainWindowPromptDataSchema: type_IpcValueSchema<{ type: "" } & Record<string, any>> = ipcObject({
-    type: ipcLiteral(""),
-}, true);
 
 const IpcMainProcToDispWinSchema = {
     "context-menu-command": ipcObject({
@@ -851,19 +619,24 @@ const IpcMainProcToDispWinSchema = {
     "channel-disconnected": ipcObject({
         channelName: ipcKey,
     }),
+    // the IOC changed the access right of a connected channel
+    "channel-access-right": ipcObject({
+        channelName: ipcKey,
+        accessRight: ipcNumber(),
+    }),
     "new-tdl": ipcObject({
         newTdl: ipcTdlSchema,
         tdlFileName: ipcString(),
+        // for relative file names in a display that is not saved yet
+        baseFolder: ipcOptional(ipcString()),
         initialModeStr: ipcLiteral("editing", "operating"),
         editable: ipcBoolean(),
         externalMacros: ipcMacrosSchema,
-        useExternalMacros: ipcBoolean(),
-        utilityType: ipcOptional(ipcLiteral(
-            "Probe", "PvTable", "DataViewer", "ProfilesViewer", "LogViewer", "TdlViewer", "TextEditor", "Terminal",
-            "Calculator", "ChannelGraph", "Help", "Casw", "PvMonitor", "CaSnooper", "FileConverter", "Talhk",
-            "FileBrowser", "SeqGraph"
-        )),
+        utilityType: ipcOptional(ipcUtilityTypeSchema),
         utilityOptions: ipcOptional(ipcAnyRecord()),
+        updateId: ipcOptional(ipcNumber()),
+        // this hidden window waits for a display, see WindowAgentsManager.preloadedDisplayWindowAgent
+        isPreloadedWindow: ipcOptional(ipcBoolean()),
     }),
     "selected-profile-contents": ipcObject({
         contents: ipcAnyRecord(),
@@ -902,6 +675,7 @@ const IpcMainProcToDispWinSchema = {
     }),
     "tdl-file-saved": ipcObject({
         newTdlFileName: ipcString(),
+        saveId: ipcNumber(),
     }),
     "select-a-file-reply": ipcObject({
         options: ipcAnyRecord(),
@@ -947,6 +721,8 @@ const IpcMainProcToDispWinSchema = {
             "CPU usage [%]": ipcNumber(),
             "Memory usage [MB]": ipcNumber(),
             Thumbnail: ipcString(),
+            Script: ipcString(),
+            "Script PID": ipcString(),
         })),
     }),
     "epics-stats-reply": ipcObject({
@@ -979,8 +755,10 @@ const IpcMainProcToDispWinSchema = {
         displayWindowId: ipcString(),
         widgetKey: ipcString(),
     }),
+    // the new lines of the log, oldest first
     "new-log": ipcObject({
-        data: ipcLogDataSchema,
+        widgetKey: ipcString(),
+        data: ipcArray(ipcLogDataSchema),
     }),
     "file-converter-command-reply": ipcObject({
         type: ipcLiteral("one-file-conversion-started", "one-file-conversion-finished", "all-file-conversion-finished"),
@@ -989,11 +767,13 @@ const IpcMainProcToDispWinSchema = {
         destFileName: ipcOptional(ipcString()),
         status: ipcLiteral("success", "converting", "failed"),
         timeDurationMs: ipcOptional(ipcNumber()),
-        numWidgetsOrig: ipcOptional(ipcNumber()),
-        numWidgetsTdl: ipcOptional(ipcNumber()),
     }),
     "fetch-folder-content-reply": ipcObject({
         widgetKey: ipcString(),
+        // as in the request
+        folderPath: ipcOptional(ipcString()),
+        // the folder that was read, if the request had $HOME or ".." in it
+        resolvedFolderPath: ipcOptional(ipcString()),
         folderContent: ipcFolderContentSchema,
         success: ipcOptional(ipcBoolean()),
     }),
@@ -1005,6 +785,7 @@ const IpcMainProcToDispWinSchema = {
         oldName: ipcOptional(ipcString()),
         newName: ipcOptional(ipcString()),
         fullFileName: ipcOptional(ipcString()),
+        fullFolderName: ipcOptional(ipcString()),
         success: ipcBoolean(),
     }),
     "fetch-thumbnail-reply": ipcObject({
@@ -1012,16 +793,18 @@ const IpcMainProcToDispWinSchema = {
         tdlFileName: ipcString(),
         image: ipcString(),
     }),
-    "site-info": ipcObject({
-        site: ipcString(),
-    }),
     "open-display-window-in-web-browser": ipcObject({
         displayWindowId: ipcString(),
     }),
     "get-media-content-reply": ipcObject({
         displayWindowId: ipcString(),
         widgetKey: ipcString(),
+        fullFileName: ipcString(),
         content: ipcString(),
+    }),
+    // the stream of a camera at this address has ended or broken off
+    "video-stream-ended": ipcObject({
+        url: ipcString(),
     }),
     "pong": ipcObject({
         displayWindowId: ipcString(),
@@ -1031,12 +814,10 @@ const IpcMainProcToDispWinSchema = {
     "read-embedded-display-tdl-reply": ipcObject({
         displayWindowId: ipcString(),
         widgetKey: ipcString(),
+        requestNumber: ipcNumber(),
         macros: ipcMacrosSchema,
         fullTdlFileName: ipcOptional(ipcString()),
         tdl: ipcOptional(ipcTdlSchema),
-        widgetWidth: ipcNumber(),
-        widgetHeight: ipcNumber(),
-        resize: ipcLiteral("none", "crop", "fit"),
         tdlFileName: ipcString(),
     }),
     "bounce-back": ipcObject({
@@ -1070,13 +851,6 @@ const IpcMainProcToMainWinSchema = {
     "update-ws-opener-port": ipcObject({
         newPort: ipcNumber(),
     }),
-    "cmd-line-selected-profile": ipcObject({
-        cmdLineSelectedProfile: ipcString(),
-        args: ipcInputArgsSchema,
-    }),
-    "show-prompt": ipcObject({
-        data: ipcMainWindowPromptDataSchema,
-    }),
     "show-about-tdm": ipcObject({
         info: ipcAboutInfoSchema,
     }),
@@ -1086,43 +860,13 @@ const IpcMainProcToMainWinSchema = {
     "dialog-show-input-box": ipcObject({
         info: ipcDialogInputBoxSchema,
     }),
+    "window-will-be-closed": ipcObject({}),
+    // sent after the profiles were saved
     "log-file-name": ipcObject({
         logFileName: ipcString(),
+        profilesFileName: ipcString(),
     }),
 } as const satisfies Readonly<Record<string, type_IpcValueSchema<any>>>;
-
-
-const hasOwnIpcEvent = (registry: Record<string, type_IpcValueSchema>, eventName: unknown): eventName is string => (
-    typeof eventName === "string" && Object.prototype.hasOwnProperty.call(registry, eventName)
-);
-
-function getIpcDispWinToMainProcValidationError<K extends keyof IpcDispWinToMainProc>(
-    eventName: K,
-    data: unknown,
-): type_IpcValidationError | undefined {
-    return getIpcValueValidationError(data, IpcDispWinToMainProcSchema[eventName], String(eventName));
-}
-
-function getIpcMainWinToMainProcValidationError<K extends keyof IpcMainWinToMainProc>(
-    eventName: K,
-    data: unknown,
-): type_IpcValidationError | undefined {
-    return getIpcValueValidationError(data, IpcMainWinToMainProcSchema[eventName], String(eventName));
-}
-
-function getIpcMainProcToDispWinValidationError<K extends keyof IpcMainProcToDispWin>(
-    eventName: K,
-    data: unknown,
-): type_IpcValidationError | undefined {
-    return getIpcValueValidationError(data, IpcMainProcToDispWinSchema[eventName], String(eventName));
-}
-
-function getIpcMainProcToMainWinValidationError<K extends keyof IpcMainProcToMainWin>(
-    eventName: K,
-    data: unknown,
-): type_IpcValidationError | undefined {
-    return getIpcValueValidationError(data, IpcMainProcToMainWinSchema[eventName], String(eventName));
-}
 
 // ----------------------- exported API ---------------------
 
@@ -1143,6 +887,9 @@ export type IpcMainWinToMainProc = InferIpcEventMap<typeof IpcMainWinToMainProcS
  * runtime schemas above. The schema registry is the single source of truth.
  */
 export type IpcMainProcToDispWin = InferIpcEventMap<typeof IpcMainProcToDispWinSchema>;
+
+/** One row of the process table in the Profiles Viewer. */
+export type type_process_info = IpcMainProcToDispWin["processes-info-reply"]["processesInfo"][number];
 
 /**
  * Compile-time payload types inferred from the main-process-to-MainWindow
@@ -1166,54 +913,18 @@ export const isIpcMainProcToMainWinEventName = (eventName: unknown): eventName i
     hasOwnIpcEvent(IpcMainProcToMainWinSchema, eventName)
 );
 
-export function verifyIpcDispWinToMainProcEvent<K extends keyof IpcDispWinToMainProc>(
-    eventName: K,
-    data: unknown,
-): asserts data is IpcDispWinToMainProc[K] {
-    const error = getIpcDispWinToMainProcValidationError(eventName, data);
-    if (error !== undefined) {
-        throw new Error(
-            `IPC event ${JSON.stringify(eventName)} verification failed at ${JSON.stringify(error.path)}: ` +
-            `expected ${error.expected}, got ${error.received}.`
-        );
-    }
+export function verifyIpcDispWinToMainProcEvent<K extends keyof IpcDispWinToMainProc>(eventName: K, data: unknown): asserts data is IpcDispWinToMainProc[K] {
+    verifyIpcEvent(IpcDispWinToMainProcSchema, eventName, data);
 }
 
-export function verifyIpcMainWinToMainProcEvent<K extends keyof IpcMainWinToMainProc>(
-    eventName: K,
-    data: unknown,
-): asserts data is IpcMainWinToMainProc[K] {
-    const error = getIpcMainWinToMainProcValidationError(eventName, data);
-    if (error !== undefined) {
-        throw new Error(
-            `IPC event ${JSON.stringify(eventName)} verification failed at ${JSON.stringify(error.path)}: ` +
-            `expected ${error.expected}, got ${error.received}.`
-        );
-    }
+export function verifyIpcMainWinToMainProcEvent<K extends keyof IpcMainWinToMainProc>(eventName: K, data: unknown): asserts data is IpcMainWinToMainProc[K] {
+    verifyIpcEvent(IpcMainWinToMainProcSchema, eventName, data);
 }
 
-export function verifyIpcMainProcToDispWinEvent<K extends keyof IpcMainProcToDispWin>(
-    eventName: K,
-    data: unknown,
-): asserts data is IpcMainProcToDispWin[K] {
-    const error = getIpcMainProcToDispWinValidationError(eventName, data);
-    if (error !== undefined) {
-        throw new Error(
-            `IPC event ${JSON.stringify(eventName)} verification failed at ${JSON.stringify(error.path)}: ` +
-            `expected ${error.expected}, got ${error.received}.`
-        );
-    }
+export function verifyIpcMainProcToDispWinEvent<K extends keyof IpcMainProcToDispWin>(eventName: K, data: unknown): asserts data is IpcMainProcToDispWin[K] {
+    verifyIpcEvent(IpcMainProcToDispWinSchema, eventName, data);
 }
 
-export function verifyIpcMainProcToMainWinEvent<K extends keyof IpcMainProcToMainWin>(
-    eventName: K,
-    data: unknown,
-): asserts data is IpcMainProcToMainWin[K] {
-    const error = getIpcMainProcToMainWinValidationError(eventName, data);
-    if (error !== undefined) {
-        throw new Error(
-            `IPC event ${JSON.stringify(eventName)} verification failed at ${JSON.stringify(error.path)}: ` +
-            `expected ${error.expected}, got ${error.received}.`
-        );
-    }
+export function verifyIpcMainProcToMainWinEvent<K extends keyof IpcMainProcToMainWin>(eventName: K, data: unknown): asserts data is IpcMainProcToMainWin[K] {
+    verifyIpcEvent(IpcMainProcToMainWinSchema, eventName, data);
 }

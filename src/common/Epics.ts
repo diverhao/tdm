@@ -1,9 +1,6 @@
-import type { type_iaChannelInfo } from "./GlobalVariables";
-
-
 /**
- * The types and enums below are defined in the epics-tca library. We define them locally
- * so that we can use it in web-tdm.
+ * The types and enums below are also defined in the epics-tca library in the main process.
+ * The renderer process cannot use that code, so they are repeated here.
  */
 
 // -------------------- PV access ----------------------
@@ -28,21 +25,6 @@ export enum NDArray_ColorMode {
     yuv444,
     yuv422,
     yuv411,
-};
-
-
-export enum PVA_STATUS_TYPE {
-    OK = 0,
-    WARNING = 1,
-    ERROR = 2,
-    FATAL = 3,
-    OKOK = 255
-}
-
-export type type_pva_status = {
-    type: PVA_STATUS_TYPE;
-    message?: string;
-    callTree?: string;
 };
 
 
@@ -174,113 +156,25 @@ export type type_dbr_meta = Partial<type_dbr_meta_all>;
 export type type_dbrData = type_dbrData_value & type_dbr_meta;
 
 
-// -------------------- none-epics-tca -----------------
+// -------------------- PV access, not in epics-tca --------------------
 
-
-export enum menuScan {
-    "Passive",
-    "Event",
-    "I/O Intr",
-    "10 second",
-    "5 second",
-    "2 second",
-    "1 second",
-    ".5 second",
-    ".2 second",
-    ".1 second",
-};
-
-
-export enum pvaValueDisplayType {
-    NOT_DEFINED,
-    OBJECT_RAW_FIELD,
-    OBJECT_VALUE_FIELD,
-    PRIMITIVE_RAW_FIELD,
-    PRIMITIVE_VALUE_FIELD
-}
-
-
-/**
- * Simple verification for DBR data
- */
-export const verifyDbrData = (data: unknown): data is type_dbrData => {
-    return typeof data === "object" && data !== null && "value" in data && isIaValue(data.value);
-};
-
-const EPICS_CHANNEL_NAME_REGEX = /^[A-Za-z0-9_\-:.\[\]<>;]+$/;
-
-/**
- * Checks whether a raw EPICS PV/channel name contains only characters allowed
- * letters, digits, `_`, `-`, `:`, `.`, `[`, `]`, `<`, `>`, and `;`.
- *
- * This validates name syntax only; it does not check whether the channel exists.
- */
-export function verifyChannelName(name: string): boolean {
-    return EPICS_CHANNEL_NAME_REGEX.test(name);
-}
-
-
-export enum ChannelProtocol {
-    CA,
-    PVA,
-    LOC,
-    GLB
-};
-
-
-/** Widget alarm colors include a state distinct from an IOC's INVALID alarm. */
-export enum ChannelSeverity {
+export enum PVA_ALARM_SEVRITY {
     NO_ALARM,
     MINOR,
     MAJOR,
     INVALID,
-    NOT_CONNECTED,
+    UNDEFINED
 }
 
-export const channelPrefixes = {
-    [ChannelProtocol.CA]: "ca://",
-    [ChannelProtocol.PVA]: "pva://",
-    [ChannelProtocol.LOC]: "loc://",
-    [ChannelProtocol.GLB]: "glb://",
-} as const;
-
-export function getChannelProtocol(name: string, defaultProtocol?: unknown): ChannelProtocol {
-    name = name.trim();
-    if (name.startsWith("ca://")) return ChannelProtocol.CA;
-    if (name.startsWith("pva://")) return ChannelProtocol.PVA;
-    if (name.startsWith("loc://")) return ChannelProtocol.LOC;
-    if (name.startsWith("glb://")) return ChannelProtocol.GLB;
-    return defaultProtocol === "PVA" ? ChannelProtocol.PVA : ChannelProtocol.CA;
-}
-
-/** The IPC event selects the protocol. A PVA field path is part of the identity. */
-export function channelKey(protocol: ChannelProtocol, bareName: string): string | undefined {
-    const valid = protocol === ChannelProtocol.PVA
-        ? bareName.split("/").every(verifyChannelName)
-        : verifyChannelName(bareName);
-    return valid ? channelPrefixes[protocol] + bareName : undefined;
-}
-
-/** Expand a default protocol and strip internal declarations for registry lookups. */
-export function normalizeChannelName(name: string, defaultProtocol?: unknown): string | undefined {
-    name = name.trim();
-    const protocol = getChannelProtocol(name, defaultProtocol);
-    const prefix = channelPrefixes[protocol];
-    if (protocol === ChannelProtocol.LOC || protocol === ChannelProtocol.GLB) {
-        const info = parseIaChannelName(name);
-        return info && prefix + info.channelName;
-    }
-    return channelKey(protocol, name.startsWith(prefix) ? name.slice(prefix.length) : name);
-}
-
-/**
- * Extract the name even before macro expansion, when it cannot be validated
- * yet. Brackets in names (such as loc://row:[0]) are legal. Only a JSON
- * string list starts an enum declaration.
- */
-export function stripIaDeclaration(name: string) {
-    if (!name.startsWith("loc://") && !name.startsWith("glb://")) return name;
-    return name.split(/=|:\s*\[\s*"/, 1)[0].trim();
+export enum PVA_ALARM_STATUS {
+    NONE,
+    DEVICE,
+    DRIVER,
+    RECORD,
+    DB,
+    CONF,
+    UNDEFINED,
+    CLIENT,
 }
 
 export type type_pva_value_pv_request = "value" | "" | "value.index" | "index";
@@ -308,66 +202,123 @@ export function pvaValueRequest(type?: PvaFieldType): type_pva_value_pv_request 
     return isEnum(value) ? "value.index" : "value";
 }
 
-// these are not in epics-tca
+/** Type names of the structures that hold one value. Their other fields describe it: alarm, time stamp, limits and so on. */
+const SINGLE_VALUE_TYPE = /^epics:nt\/NT(Scalar|ScalarArray|Enum):/;
 
-
-export enum PVA_ALARM_SEVRITY {
-    NO_ALARM,
-    MINOR,
-    MAJOR,
-    INVALID,
-    UNDEFINED
-}
-
-export enum PVA_ALARM_STATUS {
-    NONE,
-    DEVICE,
-    DRIVER,
-    RECORD,
-    DB,
-    CONF,
-    UNDEFINED,
-    CLIENT,
+/**
+ * Whether a PUT may go to this field. An IOC does not refuse a PUT to a field that only describes the value: PVXS then
+ * writes 0 to the record, because the message has no value.
+ */
+export function canPutPvaField(root: PvaFieldType | undefined, path: string): boolean {
+    let type = root;
+    let rest = path;
+    while (rest !== "") {
+        if (SINGLE_VALUE_TYPE.test(type?.name ?? "")) return rest === "value" || rest === "value.index";
+        const [field, ...others] = rest.split(".");
+        type = type?.fields?.[field];
+        rest = others.join(".");
+    }
+    return true;
 }
 
 
-export type type_IaValue = string | number | string[] | number[];
+// -------------------- channel names --------------------
 
-
-export function isIaValue(value: unknown): value is type_IaValue {
-    return typeof value === "string" || (typeof value === "number" && Number.isFinite(value))
-        || (Array.isArray(value) && (value.every(v => typeof v === "string") || value.every(Number.isFinite)));
-}
-
-export type type_local_channel_data = {
-    value: type_IaValue;
-    enumChoices: string[];
-    secondsSinceEpoch: number;
-    nanoSeconds: number;
+export enum ChannelProtocol {
+    CA,
+    PVA,
+    LOC,
+    GLB
 };
 
-export type type_global_channel_data = type_local_channel_data;
+export const channelPrefixes = {
+    [ChannelProtocol.CA]: "ca://",
+    [ChannelProtocol.PVA]: "pva://",
+    [ChannelProtocol.LOC]: "loc://",
+    [ChannelProtocol.GLB]: "glb://",
+} as const;
 
-export function isInternalChannelData(data: unknown): data is type_local_channel_data {
-    return verifyDbrData(data) && typeof data.secondsSinceEpoch === "number" && typeof data.nanoSeconds === "number"
-        && "enumChoices" in data && Array.isArray(data.enumChoices) && data.enumChoices.every(v => typeof v === "string");
+/** loc:// and glb:// names are narrow, because an enum declaration and an initial value may follow the name. */
+const INTERNAL_CHANNEL_NAME = /^[A-Za-z0-9_\-:.\[\]<>;]+$/;
+
+/**
+ * A CA or PVA name. EPICS base refuses only whitespace, control characters and quotes in a record name
+ * (dbRecordNameValidate() in dbLexRoutines.c). After the field name may come a `$` for a long string and
+ * a JSON filter, which does contain quotes: `A:B.VAL{"dbnd":{"abs":1}}`.
+ */
+const EPICS_CHANNEL_NAME = /^[^\s"'\p{Cc}]+?(\.\w*\$?(\[[^\]"']*\])?\{[^\p{Cc}]*\})?$/u;
+
+/** `$(NAME)` or `${NAME}`, but not the `$` of a long string in front of a filter: `A.DESC${"ts":{}}`. */
+const UNRESOLVED_MACRO = /\$(\(|\{(?!\s*["}]))/;
+
+/** Checks the syntax of a name without its protocol. It does not check whether the channel exists. */
+function isEpicsChannelName(name: string): boolean {
+    return EPICS_CHANNEL_NAME.test(name) && !UNRESOLVED_MACRO.test(name) && !name.includes("://");
 }
 
-export type ChannelSample = type_dbrData | type_pva_value | type_local_channel_data | type_global_channel_data;
-
-// Always put samples in a batch. A single PVA waveform is itself an array.
-export type ChannelBatch = Record<string, ChannelSample[]>;
-
-/** JSON cannot encode PVA 64-bit integers. Preserve exact values outside the safe number range. */
-export function stringifyChannelData(data: unknown, space?: number) {
-    return JSON.stringify(data, function (this: Record<string, unknown>, key, value) {
-        // epics-tca installs BigInt.toJSON. The replacer receives its rounded
-        // number, so recover the original integer from the containing object.
-        const original = this[key];
-        if (typeof original !== "bigint") return value;
-        return Number.isSafeInteger(Number(original)) ? Number(original) : original.toString();
-    }, space);
+export function getChannelProtocol(name: string, defaultProtocol?: unknown): ChannelProtocol {
+    name = name.trim();
+    if (name.startsWith("ca://")) return ChannelProtocol.CA;
+    if (name.startsWith("pva://")) return ChannelProtocol.PVA;
+    if (name.startsWith("loc://")) return ChannelProtocol.LOC;
+    if (name.startsWith("glb://")) return ChannelProtocol.GLB;
+    return defaultProtocol === "PVA" ? ChannelProtocol.PVA : ChannelProtocol.CA;
 }
+
+function isBareChannelName(protocol: ChannelProtocol, name: string): boolean {
+    switch (protocol) {
+        case ChannelProtocol.CA: return isEpicsChannelName(name);
+        // the slash separates the PV name from the field path
+        case ChannelProtocol.PVA: return name.split("/").every(isEpicsChannelName);
+        default: return INTERNAL_CHANNEL_NAME.test(name);
+    }
+}
+
+/** The IPC event selects the protocol. A PVA field path is part of the identity. */
+export function channelKey(protocol: ChannelProtocol, bareName: string): string | undefined {
+    return isBareChannelName(protocol, bareName) ? channelPrefixes[protocol] + bareName : undefined;
+}
+
+/** Expand a default protocol and strip internal declarations for registry lookups. */
+export function normalizeChannelName(name: string, defaultProtocol?: unknown): string | undefined {
+    name = name.trim();
+    const protocol = getChannelProtocol(name, defaultProtocol);
+    const prefix = channelPrefixes[protocol];
+    if (protocol === ChannelProtocol.LOC || protocol === ChannelProtocol.GLB) {
+        const info = parseIaChannelName(name);
+        return info && prefix + info.channelName;
+    }
+    return channelKey(protocol, name.startsWith(prefix) ? name.slice(prefix.length) : name);
+}
+
+/**
+ * Extract the name even before macro expansion, when it cannot be validated
+ * yet. Brackets in names (such as loc://row:[0]) are legal. Only a JSON
+ * string list starts an enum declaration.
+ */
+export function stripIaDeclaration(name: string) {
+    if (!name.startsWith("loc://") && !name.startsWith("glb://")) return name;
+    return name.split(/=|:\s*\[\s*"/, 1)[0].trim();
+}
+
+/**
+ * An internal-access (IA) channel expression, split into its parts.
+ *
+ * E.g. `glb://ABC = 3.2` is
+ * `{ channelProtocol: ChannelProtocol.GLB, channelName: "ABC", enumChoices: [], value: 3.2 }`.
+ *
+ * Produced by `parseIaChannelName()`; used to create a `LocChannel` or `GlbChannel`.
+ */
+export type type_iaChannelInfo = {
+    /** `ChannelProtocol.LOC` for `loc://`, `ChannelProtocol.GLB` for `glb://` */
+    channelProtocol: ChannelProtocol;
+    /** bare name, without `loc://` or `glb://`, e.g. `ABC` */
+    channelName: string;
+    /** enum choices, e.g. `["OFF", "ON"]`; empty if the channel is not an enum */
+    enumChoices: string[];
+    /** initial value; `0` if the expression has none. For an enum, the choice index. */
+    value: type_IaValue;
+};
 
 /**
  * Parse an internal-channel expression into its protocol (`ChannelProtocol.LOC`
@@ -379,9 +330,9 @@ export function stringifyChannelData(data: unknown, space?: number) {
  * by `channelProtocol`. E.g. `loc://ABC:["OFF", "ON"] = 1` gives
  * `{ channelProtocol: ChannelProtocol.LOC, channelName: "ABC", enumChoices: ["OFF", "ON"], value: 1 }`.
  *
- * The channel-name portion follows the same character rules as a CA/PVA
- * channel name. A local channel expression does not contain a display-window
- * suffix. The main process supplies the window scope.
+ * The channel name has narrower character rules than a CA/PVA name. A local
+ * channel expression does not contain a display-window suffix. The main process
+ * supplies the window scope.
  *
  * @returns `undefined` when the channel name, expression, initial value, or
  * enum definition is invalid.
@@ -458,11 +409,7 @@ export const parseIaChannelName = (channelNameExpr: string): type_iaChannelInfo 
         }
     }
 
-    if (channelNameBody === "") {
-        return undefined;
-    }
-
-    if (!verifyChannelName(channelNameBody)) {
+    if (!isBareChannelName(channelProtocol, channelNameBody)) {
         return undefined;
     }
 
@@ -516,4 +463,150 @@ export const parseIaChannelName = (channelNameExpr: string): type_iaChannelInfo 
     }
 
     return undefined;
+}
+
+
+// -------------------- channel values --------------------
+
+/** Widget alarm colors include a state distinct from an IOC's INVALID alarm. */
+export enum ChannelSeverity {
+    NO_ALARM,
+    MINOR,
+    MAJOR,
+    INVALID,
+    NOT_CONNECTED,
+}
+
+export type type_IaValue = string | number | string[] | number[];
+
+/** A string, a finite number or a homogeneous array of them: what loc:// and glb:// hold, and what may be written. */
+export function isIaValue(value: unknown): value is type_IaValue {
+    return typeof value === "string" || Number.isFinite(value)
+        || (Array.isArray(value) && (value.every(v => typeof v === "string") || value.every(Number.isFinite)));
+}
+
+/** The value of a CA sample. Unlike isIaValue(), NaN and Infinity count: records use them, mostly with an alarm. */
+export function isDbrValue(value: unknown): value is type_dbr_value {
+    return typeof value === "string" || typeof value === "number"
+        || (Array.isArray(value) && (value.every(v => typeof v === "string") || value.every(v => typeof v === "number")));
+}
+
+/**
+ * Simple verification for DBR data received from an IOC
+ */
+export const verifyDbrData = (data: unknown): data is type_dbrData => {
+    return typeof data === "object" && data !== null && "value" in data && isDbrValue(data.value);
+};
+
+/**
+ * Whether the whole text is a number, such as "5" or " -1.2e3 ". It tells a constant from a PV name:
+ * parseFloat() also accepts names that merely start with a digit, such as "5VPS:Current".
+ */
+export function isNumericText(text: string): boolean {
+    return text.trim() !== "" && !Number.isNaN(Number(text));
+}
+
+export type type_local_channel_data = {
+    value: type_IaValue;
+    enumChoices: string[];
+    secondsSinceEpoch: number;
+    nanoSeconds: number;
+};
+
+export type type_global_channel_data = type_local_channel_data;
+
+export function isInternalChannelData(data: unknown): data is type_local_channel_data {
+    return verifyDbrData(data) && isIaValue(data.value) && typeof data.secondsSinceEpoch === "number" && typeof data.nanoSeconds === "number"
+        && "enumChoices" in data && Array.isArray(data.enumChoices) && data.enumChoices.every(v => typeof v === "string");
+}
+
+export type ChannelSample = type_dbrData | type_pva_value | type_local_channel_data | type_global_channel_data;
+
+// Always put samples in a batch. A single PVA waveform is itself an array.
+export type ChannelBatch = Record<string, ChannelSample[]>;
+
+
+// -------------------- JSON for channel data --------------------
+
+/** Marks a number that JSON cannot express, for example {"~num":"NaN"}. */
+const NON_FINITE_TAG = "~num";
+
+type NonFiniteEncoding = "tag" | "null";
+
+/** The value that JSON.stringify() can write without loss, or the same reference if nothing has to change. */
+function toJsonValue(value: unknown, nonFinite: NonFiniteEncoding): unknown {
+    switch (typeof value) {
+        case "number":
+            // JSON.stringify() itself writes null for a non-finite number
+            return Number.isFinite(value) || nonFinite === "null" ? value : { [NON_FINITE_TAG]: String(value) };
+        case "bigint":
+            return Number.isSafeInteger(Number(value)) ? Number(value) : value.toString();
+        case "object":
+            if (value === null) return value;
+            if (Array.isArray(value)) return toJsonArray(value, nonFinite);
+            // typed arrays, dates and buffers have their own JSON form
+            if (ArrayBuffer.isView(value) || "toJSON" in value) return value;
+            return toJsonObject(value as Record<string, unknown>, nonFinite);
+        default:
+            return value;
+    }
+}
+
+function toJsonArray(values: unknown[], nonFinite: NonFiniteEncoding): unknown[] {
+    let result = values;
+    for (let index = 0; index < values.length; index++) {
+        const value = values[index];
+        if (typeof value === "string" || (typeof value === "number" && Number.isFinite(value))) continue;
+        const converted = toJsonValue(value, nonFinite);
+        if (Object.is(converted, value)) continue;
+        if (result === values) result = values.slice();
+        result[index] = converted;
+    }
+    return result;
+}
+
+function toJsonObject(record: Record<string, unknown>, nonFinite: NonFiniteEncoding): Record<string, unknown> {
+    let result = record;
+    for (const key of Object.keys(record)) {
+        const value = record[key];
+        const converted = toJsonValue(value, nonFinite);
+        if (Object.is(converted, value)) continue;
+        if (result === record) result = { ...record };
+        result[key] = converted;
+    }
+    return result;
+}
+
+/**
+ * JSON for channel data. PVA 64-bit integers outside the safe number range become strings. NaN and
+ * Infinity are tagged for parseChannelData(), or written as null for clients that expect plain JSON.
+ *
+ * Only values that need it are replaced beforehand. A replacer function would run for every element
+ * of a waveform.
+ */
+export function stringifyChannelData(data: unknown, options: { space?: number; nonFinite?: NonFiniteEncoding } = {}): string {
+    return JSON.stringify(toJsonValue(data, options.nonFinite ?? "tag"), undefined, options.space);
+}
+
+/** Parse the text made by stringifyChannelData(), including the tagged numbers. */
+export function parseChannelData(text: string): unknown {
+    const data: unknown = JSON.parse(text);
+    return text.includes(`"${NON_FINITE_TAG}"`) ? restoreNonFinite(data) : data;
+}
+
+function restoreNonFinite(value: unknown): unknown {
+    if (typeof value !== "object" || value === null) return value;
+    if (Array.isArray(value)) {
+        for (let index = 0; index < value.length; index++) {
+            if (typeof value[index] === "object") value[index] = restoreNonFinite(value[index]);
+        }
+        return value;
+    }
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record);
+    if (keys.length === 1 && keys[0] === NON_FINITE_TAG) return Number(record[NON_FINITE_TAG]);
+    for (const key of keys) {
+        if (typeof record[key] === "object") record[key] = restoreNonFinite(record[key]);
+    }
+    return record;
 }

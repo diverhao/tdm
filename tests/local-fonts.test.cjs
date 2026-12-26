@@ -1,0 +1,61 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { built } = require("./support/main.cjs");
+const { LocalFontsReader } = built("mainProcess/file/LocalFontsReader");
+
+const MAC = 1, WINDOWS = 3, ENGLISH = 0x0409, CHINESE = 0x0804;
+
+/** Build a font file that has only a table directory and the name table. */
+function font(names, tables = ["OS/2", "name", "post"]) {
+    const texts = names.map(({ platform, text }) => platform === MAC ? Buffer.from(text, "latin1") : Buffer.from(text, "utf16le").swap16());
+    const nameTable = Buffer.alloc(6 + names.length * 12);
+    nameTable.writeUInt16BE(names.length, 2);
+    nameTable.writeUInt16BE(nameTable.length, 4);
+    let textOffset = 0;
+    for (const [ii, { platform, language = 0, id }] of names.entries()) {
+        for (const [jj, value] of [platform, 1, language, id, texts[ii].length, textOffset].entries()) {
+            nameTable.writeUInt16BE(value, 6 + ii * 12 + jj * 2);
+        }
+        textOffset += texts[ii].length;
+    }
+    const contents = Buffer.concat([nameTable, ...texts]);
+    const header = Buffer.alloc(12 + tables.length * 16);
+    header.writeUInt16BE(tables.length, 4);
+    for (const [ii, tag] of tables.entries()) {
+        header.write(tag, 12 + ii * 16, "latin1");
+        header.writeUInt32BE(header.length, 12 + ii * 16 + 8);
+        header.writeUInt32BE(contents.length, 12 + ii * 16 + 12);
+    }
+    return Buffer.concat([header, contents]);
+}
+
+test("the family names of local fonts are read, damaged fonts are skipped", async t => {
+    const path = mkdtempSync(join(tmpdir(), "tdm-fonts-"));
+    t.after(() => rmSync(path, { recursive: true, force: true }));
+    const add = (name, contents) => writeFileSync(join(path, name), contents);
+    mkdirSync(join(path, "folder"));
+
+    add("a.ttf", font([{ platform: MAC, id: 1, text: "Caf\u00e9 Sans" }, { platform: WINDOWS, language: ENGLISH, id: 1, text: "Other" }]));
+    add("folder/b.OTF", font([{ platform: WINDOWS, id: 1, text: "Narrow Light" }, { platform: WINDOWS, id: 16, text: "Narrow" }]));
+    add("c.ttf", font([{ platform: WINDOWS, language: CHINESE, id: 1, text: "\u5b8b\u4f53" }, { platform: WINDOWS, language: ENGLISH, id: 1, text: "SimSun" }]));
+    add("d.ttf", font([{ platform: WINDOWS, language: CHINESE, id: 1, text: "\u9ed1\u4f53" }]));
+    // no family name, no complete font, not a font, cut in the middle, a collection
+    add("e.ttf", font([{ platform: WINDOWS, id: 4, text: "Full name" }]));
+    add("f.ttf", font([{ platform: MAC, id: 1, text: "Web font" }], ["name", "post"]));
+    add("g.ttf", "text");
+    add("h.ttf", font([{ platform: MAC, id: 1, text: "Cut" }]).subarray(0, 70));
+    add("i.ttc", font([{ platform: MAC, id: 1, text: "Collection" }]));
+    if (process.platform !== "win32") symlinkSync(join(path, "a.ttf"), join(path, "link.ttf"));
+
+    t.mock.method(LocalFontsReader, "getFontFolders", () => [path, join(path, "missing")]);
+    const families = await LocalFontsReader.readLocalFontFamilies();
+    assert.deepEqual(families.sort(), ["Caf\u00e9 Sans", "Narrow", "SimSun", "\u9ed1\u4f53"]);
+});
+
+test("a real font file has its family name", async () => {
+    const file = join(require.resolve("katex/package.json"), "../dist/fonts/KaTeX_Main-Regular.ttf");
+    assert.equal(await LocalFontsReader.readFamily(file), "KaTeX_Main");
+});

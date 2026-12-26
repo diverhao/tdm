@@ -6,7 +6,8 @@ import { CalculatorSidebar } from "./CalculatorSidebar";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { Log } from "../../../common/Log";
-import { evaluate } from "mathjs";
+import { copyText } from "../../global/copyText";
+import { evaluateExpression } from "./evaluateExpression";
 import { defaultCalculatorTdl, type_Calculator_tdl } from "../../../common/types/type_widget_tdl";
 
 type type_Calculator_inputSetter = React.Dispatch<React.SetStateAction<string>>;
@@ -102,7 +103,6 @@ export class Calculator extends BaseWidget {
     futureCursorPosition = -1;
     private readonly keyRows: type_Calculator_key[][];
 
-
     constructor(widgetTdl: type_Calculator_tdl) {
         super(widgetTdl);
         this.initStyle(widgetTdl);
@@ -110,10 +110,8 @@ export class Calculator extends BaseWidget {
         this.setReadWriteType("write");
         this.keyRows = calculatorKeyRows.map((row) => row.map((spec) => this.createKey(spec)));
 
-        this._sidebar = new CalculatorSidebar(this);
-
         // Utility-window Calculator keeps numeric width/height and resizes with the window.
-        this.registerUtilityWindowResizeCallback((event: UIEvent) => {
+        this.registerUtilityWindowResizeCallback(() => {
             g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
             g_flushWidgets();
         });
@@ -149,7 +147,6 @@ export class Calculator extends BaseWidget {
         const justifyContent = allText.horizontalAlign;
         const alignItems = allText.verticalAlign;
         const isUtilityWindow = g_widgets1.getRoot().getDisplayWindowClient().getIsUtilityWindow();
-        
 
         return (
             <div
@@ -178,19 +175,18 @@ export class Calculator extends BaseWidget {
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
-
     _ElementCalculator = () => {
         const inputElementRef = React.useRef<HTMLInputElement>(null);
         const [inputLine, setInputLine] = React.useState("");
         const [historyLine, setHistoryLine] = React.useState("\u00A0");
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const mode = displayWindowClient.getMainProcessMode();
         const isUtilityWindow = displayWindowClient.getIsUtilityWindow();
+        const isCalculatorPage = displayWindowClient.getMainProcessMode() === "web" && isUtilityWindow;
         return (
             <div
                 style={{
-                    width: mode === "web" ? 500 : "100%",
-                    height: mode === "web" ? 550 : "100%",
+                    width: isCalculatorPage ? 500 : "100%",
+                    height: isCalculatorPage ? 550 : "100%",
                     display: "inline-flex",
                     flexDirection: "column",
                     backgroundColor: "rgba(29, 30, 33, 1)",
@@ -251,7 +247,6 @@ export class Calculator extends BaseWidget {
                         borderRadius: 5,
                         width: "100%",
                         height: "100%",
-                        // margin: 10,
                         flexDirection: "column",
                         justifyContent: "space-between",
                         alignItems: "flex-end",
@@ -322,7 +317,8 @@ export class Calculator extends BaseWidget {
         );
     };
 
-    _ElementKeyPad = ({ setInputLine, setHistoryLine, inputElementRef }: {
+    // the keys do not depend on the input line, do not draw them again for each character
+    _ElementKeyPadRaw = ({ setInputLine, setHistoryLine, inputElementRef }: {
         setInputLine: type_Calculator_inputSetter;
         setHistoryLine: type_Calculator_inputSetter;
         inputElementRef: type_Calculator_inputRef;
@@ -379,6 +375,8 @@ export class Calculator extends BaseWidget {
         );
     };
 
+    _ElementKeyPad = React.memo(this._ElementKeyPadRaw);
+
     _ElementKey = ({ label, displayText, fontScale = 1, hidden = false, onClick }: {
         label: string;
         displayText?: string;
@@ -417,81 +415,54 @@ export class Calculator extends BaseWidget {
             };
         }, [displayText, fontScale, hidden, label]);
 
-        if (hidden) {
-            return (
-                <div
-                    ref={elementRef}
-                    style={{
-                        width: "13%",
-                        height: "100%",
-                        backgroundColor: "rgba(84, 88, 93, 1)",
-                        color: "rgba(229, 231, 234, 1)",
-                        fontSize: fontSize,
-                        borderRadius: 4,
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                        opacity: 0,
-                    }}
-                ></div>
-            );
-        } else {
-            return (
-                <div
-                    ref={elementRef}
-                    style={{
-                        width: "13%",
-                        height: "100%",
-                        backgroundColor: "rgba(84, 88, 93, 1)",
-                        color: "rgba(229, 231, 234, 1)",
-                        fontSize: fontSize,
-                        borderRadius: 4,
-                        display: "inline-flex",
-                        alignItems: "center",
-                        justifyContent: "center",
-                    }}
-                    onMouseEnter={() => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
-                        if (elementRef.current !== null) {
-                            elementRef.current.style["backgroundColor"] = "rgba(100, 101, 106, 1)";
-                            // elementRef.current.style["cursor"] = "pointer";
-                        }
-                    }}
-                    onMouseLeave={() => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
-                        if (elementRef.current !== null) {
-                            elementRef.current.style["backgroundColor"] = "rgba(84, 88, 93, 1)";
-                            elementRef.current.style["opacity"] = "1";
-                        }
-                    }}
-                    onMouseDown={(event) => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
+        const content = React.useMemo(() => hidden ? null : this.expandText(displayText ?? label), [displayText, hidden, label]);
+        const canPress = () => !hidden && !g_widgets1.isEditing() && elementRef.current !== null;
+
+        return (
+            <div
+                ref={elementRef}
+                style={{
+                    width: "13%",
+                    height: "100%",
+                    backgroundColor: "rgba(84, 88, 93, 1)",
+                    color: "rgba(229, 231, 234, 1)",
+                    fontSize: fontSize,
+                    borderRadius: 4,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    // a hidden key only takes the space
+                    opacity: hidden ? 0 : undefined,
+                }}
+                onMouseEnter={() => {
+                    if (canPress()) {
+                        elementRef.current!.style["backgroundColor"] = "rgba(100, 101, 106, 1)";
+                    }
+                }}
+                onMouseLeave={() => {
+                    if (canPress()) {
+                        elementRef.current!.style["backgroundColor"] = "rgba(84, 88, 93, 1)";
+                        elementRef.current!.style["opacity"] = "1";
+                    }
+                }}
+                onMouseDown={(event) => {
+                    if (canPress()) {
+                        // keep the focus and the selection in the input box
                         event.preventDefault();
-                        if (elementRef.current !== null) {
-                            elementRef.current.style["opacity"] = "0.5";
-                        }
-                    }}
-                    onMouseUp={(event) => {
-                        if (g_widgets1.isEditing()) {
-                            return;
-                        }
+                        elementRef.current!.style["opacity"] = "0.5";
+                    }
+                }}
+                onMouseUp={(event) => {
+                    if (canPress()) {
                         event.preventDefault();
-                        if (elementRef.current !== null) {
-                            elementRef.current.style["opacity"] = "1";
-                        }
-                    }}
-                    onClick={onClick}
-                >
-                    {this.renderKeyContent(displayText ?? label)}
-                </div>
-            );
-        }
+                        elementRef.current!.style["opacity"] = "1";
+                    }
+                }}
+                onClick={onClick}
+            >
+                {content}
+            </div>
+        );
     };
 
     // ---------------- helpers -------------------
@@ -527,10 +498,6 @@ export class Calculator extends BaseWidget {
         };
     };
 
-    private renderKeyContent = (text: string) => {
-        return this.expandText(text);
-    };
-
     private clamp = (value: number, min: number, max: number) => {
         return Math.max(min, Math.min(max, value));
     };
@@ -548,41 +515,36 @@ export class Calculator extends BaseWidget {
         };
     };
 
-    private getCursorPosition = (inputElementRef: type_Calculator_inputRef) => {
-        const inputElement = inputElementRef.current;
-        if (inputElement === null) {
-            return 0;
-        }
+    /** The start and the end of the selected text. They are the same if there is only the cursor. */
+    private getSelectedRange = (inputElement: HTMLInputElement): [number, number] => {
+        const end = inputElement.value.length;
         return document.activeElement === inputElement
-            ? (inputElement.selectionStart ?? inputElement.value.length)
-            : inputElement.value.length;
+            ? [inputElement.selectionStart ?? end, inputElement.selectionEnd ?? end]
+            : [end, end];
     };
 
-    private updateInputLine = (
-        setInputLine: type_Calculator_inputSetter,
-        inputElementRef: type_Calculator_inputRef,
-        updater: (oldValue: string, cursorPosition: number) => { value: string; cursorPosition: number } | undefined
-    ) => {
-        if (g_widgets1.isEditing() || inputElementRef.current === null) {
+    /** Put the text in the place of a part of the input line, and the cursor behind the text. */
+    private replaceInput = (text: string, start: number, end: number, setInputLine: type_Calculator_inputSetter, inputElement: HTMLInputElement) => {
+        const oldValue = inputElement.value;
+        const newValue = `${oldValue.slice(0, start)}${text}${oldValue.slice(end)}`;
+        const cursorPosition = start + text.length;
+        if (newValue === oldValue) {
+            // there is no redraw that could move the cursor
+            inputElement.setSelectionRange(cursorPosition, cursorPosition);
+        } else {
+            this.futureCursorPosition = cursorPosition;
+            setInputLine(newValue);
+        }
+    };
+
+    /** The text takes the place of the selected text. */
+    private insertText = (text: string, setInputLine: type_Calculator_inputSetter, inputElementRef: type_Calculator_inputRef) => {
+        const inputElement = inputElementRef.current;
+        if (g_widgets1.isEditing() || inputElement === null) {
             return;
         }
-
-        const cursorPosition = this.getCursorPosition(inputElementRef);
-        setInputLine((oldValue: string) => {
-            const result = updater(oldValue, cursorPosition);
-            if (result === undefined) {
-                return oldValue;
-            }
-            this.futureCursorPosition = result.cursorPosition;
-            return result.value;
-        });
-    };
-
-    private insertText = (text: string, setInputLine: type_Calculator_inputSetter, inputElementRef: type_Calculator_inputRef) => {
-        this.updateInputLine(setInputLine, inputElementRef, (oldValue, cursorPosition) => ({
-            value: `${oldValue.slice(0, cursorPosition)}${text}${oldValue.slice(cursorPosition)}`,
-            cursorPosition: cursorPosition + text.length,
-        }));
+        const [start, end] = this.getSelectedRange(inputElement);
+        this.replaceInput(text, start, end, setInputLine, inputElement);
     };
 
     private handleKeyAction = async (action: type_Calculator_keyAction, context: type_Calculator_actionContext) => {
@@ -615,7 +577,7 @@ export class Calculator extends BaseWidget {
         if (g_widgets1.isEditing() || inputElementRef.current === null) {
             return;
         }
-        navigator.clipboard.writeText(inputElementRef.current.value);
+        void copyText(inputElementRef.current.value);
     };
 
     private handlePaste = async (setInputLine: type_Calculator_inputSetter, inputElementRef: type_Calculator_inputRef) => {
@@ -623,33 +585,34 @@ export class Calculator extends BaseWidget {
             return;
         }
 
-        const text = await navigator.clipboard.readText();
-        if (text === "") {
-            return;
+        try {
+            // the input box has one line only, a copied line or table cell often ends with a line break
+            const text = (await navigator.clipboard.readText()).replace(/[\r\n]+/g, "");
+            if (text !== "") {
+                this.insertText(text, setInputLine, inputElementRef);
+            }
+        } catch (e) {
+            Log.error("Failed to paste from the clipboard:", e);
         }
-
-        this.insertText(text, setInputLine, inputElementRef);
     };
 
+    /** Delete the selected text, or the character before the cursor. */
     private handleBackspace = (setInputLine: type_Calculator_inputSetter, inputElementRef: type_Calculator_inputRef) => {
-        this.updateInputLine(setInputLine, inputElementRef, (oldValue, cursorPosition) => {
-            if (cursorPosition <= 0) {
-                return undefined;
-            }
-            return {
-                value: `${oldValue.slice(0, cursorPosition - 1)}${oldValue.slice(cursorPosition)}`,
-                cursorPosition: cursorPosition - 1,
-            };
-        });
+        const inputElement = inputElementRef.current;
+        if (g_widgets1.isEditing() || inputElement === null) {
+            return;
+        }
+        const [start, end] = this.getSelectedRange(inputElement);
+        this.replaceInput("", start === end ? Math.max(start - 1, 0) : start, end, setInputLine, inputElement);
     };
 
     private handleClear = (setInputLine: type_Calculator_inputSetter, inputElementRef: type_Calculator_inputRef) => {
-        if (g_widgets1.isEditing()) {
+        const inputElement = inputElementRef.current;
+        if (g_widgets1.isEditing() || inputElement === null) {
             return;
         }
-        setInputLine("");
-        this.futureCursorPosition = 0;
-        inputElementRef.current?.blur();
+        this.replaceInput("", 0, inputElement.value.length, setInputLine, inputElement);
+        inputElement.blur();
     };
 
     private moveHistory = (delta: 1 | -1, setInputLine: type_Calculator_inputSetter) => {
@@ -673,53 +636,22 @@ export class Calculator extends BaseWidget {
         }
     };
 
-    private handleEvaluate = ({ setInputLine, setHistoryLine }: type_Calculator_actionContext) => {
-        if (g_widgets1.isEditing()) {
+    private handleEvaluate = ({ setInputLine, setHistoryLine, inputElementRef }: type_Calculator_actionContext) => {
+        const inputElement = inputElementRef.current;
+        if (g_widgets1.isEditing() || inputElement === null) {
             return;
         }
 
-        setInputLine((oldValue: string) => {
-            setHistoryLine(oldValue);
-            this.inputLineHistory.push(oldValue);
-            this.currentHistoryIndex = 0;
-            try {
-                const result = evaluate(this.replaceSpecialCharacters(oldValue));
-                if (typeof result !== "number") {
-                    throw new Error(`Parse error: ${oldValue}`);
-                }
-                return `${result}`;
-            } catch (e) {
-                Log.error(e);
-                return "Error";
-            }
-        });
-    };
-
-    replaceSpecialCharacters = (inputLine: string) => {
-        // \u00F7 -> *
-        // \u00D7 -> /
-        // \u03C0 -> pi
-        // \u2212 -> -
-        // arcsin -> asin
-        // arccos -> acos
-        // arctan -> atan
-        return inputLine
-            .replaceAll("\u00F7", "/")
-            .replaceAll("\u00D7", "*")
-            .replaceAll("\u03C0", "pi")
-            .replaceAll("\u2212", "-")
-            .replaceAll("arcsin", "asin")
-            .replaceAll("arccos", "acos")
-            .replaceAll("arctan", "atan")
-            .replaceAll("log\u2091", "log")
-            .replaceAll("log\u2081\u2080", "log10")
-            .replaceAll("log\u2082", "log2");
-    };
-
-    // --------------------- getters ------------------------------
-
-    getElementFallbackFunction = () => {
-        return this._ElementFallback;
+        const inputLine = inputElement.value;
+        setHistoryLine(inputLine);
+        this.inputLineHistory.push(inputLine);
+        this.currentHistoryIndex = 0;
+        try {
+            setInputLine(`${evaluateExpression(inputLine)}`);
+        } catch (e) {
+            Log.error(e);
+            setInputLine("Error");
+        }
     };
 
     // -------------------------- tdl -------------------------------
@@ -732,13 +664,12 @@ export class Calculator extends BaseWidget {
 
     generateDefaultTdl: () => any = Calculator.generateDefaultTdl;
 
-    static generateWidgetTdl = (utilityOptions: Record<string, any>): type_Calculator_tdl => {
-        // utilityOptions is {}
-        const result = this.generateDefaultTdl();
-        return result as type_Calculator_tdl;
+    static generateWidgetTdl = (_utilityOptions: Record<string, any>): type_Calculator_tdl => {
+        return this.generateDefaultTdl();
     };
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new CalculatorSidebar(this);

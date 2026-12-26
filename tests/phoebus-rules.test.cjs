@@ -1,0 +1,340 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { openDisplay, widgetTdl, Log } = require("./support/renderer.cjs");
+const { FileReader } = require("../dist/mainProcess/file/FileReader");
+const { bobRuleNames } = require("../dist/mainProcess/file/bobRuleNames");
+// what Jython calculates for these expressions, after the changes that Phoebus makes in them
+const { values: samples, results } = require("./support/phoebus-expressions.json");
+
+const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+const pvName = name => `<pv_name>${escape(name)}</pv_name>`;
+const color = (red, green, blue) => `<color red="${red}" green="${green}" blue="${blue}"/>`;
+
+/** @param cases [expression, value] in the order of the file. The value is an expression if `isCalculated`. */
+const rule = (property, cases, pvNames = ["A"], { isCalculated = false, name = "r" } = {}) => {
+    const tag = isCalculated ? "expression" : "value";
+    return `<rule name="${name}" prop_id="${property}" out_exp="${isCalculated}">${cases.map(([expression, value]) => (
+        `<exp bool_exp="${escape(expression)}"><${tag}>${isCalculated ? escape(value) : value}</${tag}></exp>`)).join("")}${pvNames.map(pvName).join("")}</rule>`;
+};
+const widget = (type, content = "", rules = []) => `<widget type="${type}" version="3.0.0"><name>${type}</name>${content}<rules>${rules.join("")}</rules></widget>`;
+const group = (content, rules = [], place = "") => widget("group", `<style>3</style><transparent>true</transparent>${place}${content}`, rules);
+
+async function convert(t, content, { version = "2.0.0", template } = {}) {
+    const dir = mkdtempSync(join(tmpdir(), "tdm-phoebus-rules-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    writeFileSync(join(dir, "main.bob"), `<display version="${version}">${content}</display>`);
+    if (template !== undefined) writeFileSync(join(dir, "template.bob"), `<display version="2.0.0">${template}</display>`);
+    return Object.values((await FileReader.readTdlFile(join(dir, "main.bob"))).tdl);
+}
+
+/** Convert a display, and return what its widgets look like with some PV values. */
+async function open(t, content, options) {
+    const tdls = await convert(t, content, options);
+    return values => {
+        const display = openDisplay(structuredClone(tdls.slice(1)), { values, canvas: structuredClone(tdls[0]) });
+        return tdls.slice(1).map(({ widgetKey }) => {
+            const widget = display.get(widgetKey);
+            return { type: widget.getType?.(), style: widget.getAllStyle(), text: widget.getAllText() };
+        });
+    };
+}
+
+const isShown = ({ text }) => text.invisibleInOperation !== true;
+
+test("an expression gives the same as in Phoebus, and nothing happens without a PV value", async t => {
+    const expressions = Object.keys(results);
+    const look = await open(t, expressions.map(expression => widget("label", "", [rule("x", [[expression, "777"]], ["A", "B", "T"])])).join(""));
+    const calculate = values => look(values).map(({ style }) => style.left === 777 ? "1" : "0");
+    const all = samples.map(([A, B, T]) => calculate({ A: Number(A), B: Number(B), T, "A.SEVR": 0 }));
+    expressions.forEach((expression, index) => {
+        // NaN as a whole number is 0 in Java, but not a number in mathjs
+        const isComparable = ([A]) => A !== "NaN" || !expression.includes("pvInt");
+        const select = result => [...result].filter((_, row) => isComparable(samples[row])).join("");
+        assert.equal(select(all.map(result => result[index])), select(results[expression]), expression);
+    });
+    for (const missing of ["A", "B", "T"]) {
+        const values = { A: 1, B: 2, T: "ON", "A.SEVR": 1 };
+        delete values[missing];
+        expressions.forEach((expression, index) => assert.equal(calculate(values)[index], "0", `${expression} without ${missing}`));
+    }
+});
+
+test("rules that Phoebus cannot run, or TDM cannot calculate, are reported and do nothing", async t => {
+    const warnings = [];
+    t.mock.method(Log, "warn", (...args) => warnings.push(args.join(" ")));
+    const cases = [
+        ["pv0&gt;2", /";" is not allowed/], ["a>1", /"a" is not known/], ["pv0==", /"the end" is not expected/], ["(pv0==1", /"the end"/], ["", /"the end"/],
+        ["pv1==1", /"pv1" is not known/], ["pv0 & 1", /pvInt0 instead of pv0/], ["pv0==1 2", /"2" is not expected/], ["pv0<==2", /"=" is not allowed/],
+        ["pvInt0 & 0x100000000", /32 bits/], ["pv0/0", /division by 0/], ['pvStr0.startswith("a")', /not allowed/], ["foo(pv0)", /"foo\(number\)" is not known/],
+        ['pvStr0=="$(M)"', /macro/],
+    ];
+    for (const [expression, reason] of cases) {
+        const [, label] = await convert(t, widget("label", "", [rule("x", [[expression, "777"]], ["A"], { name: "my rule" })]));
+        assert.deepEqual(label.rules, [], expression);
+        assert.equal(warnings.length, 1, expression);
+        assert.match(warnings[0], /Skip converting rule "my rule" of Phoebus widget label "label":/);
+        assert.match(warnings.pop(), reason, expression);
+    }
+    for (const [type, rules, reason] of [
+        ["textentry", [rule("tooltip", [["pv0==1", "a"]])], /does not have the property "tooltip"/],
+        ["xyplot", [rule("traces[0].visible", [["pv0==1", "false"]])], /does not have the property/],
+        ["led", [rule("on_label", [["pv0==1", "Yes"]])], /has no rule for "on_label"/],
+        ["label", [rule("x", [["pv0==1", "5"]], [])], /no PV/],
+        ["label", [rule("x", [["pv0==1", "5"]], ["X.VAL[0:3]"])], /"X\.VAL\[0:3\]" cannot be used/],
+        ["label", [rule("text", [["true", "pvStr0 + pv0"]], ["A"], { isCalculated: true })], /needs numbers/],
+        ["group", [rule("line_color", [["pv0==1", color(1, 2, 3)]])], /TDM has no rule for "line_color"/],
+    ]) {
+        await convert(t, widget(type, "", rules));
+        assert.match(warnings.pop() ?? "", reason, type);
+        assert.deepEqual(warnings, []);
+    }
+    // these change nothing, that is no reason for a message
+    await convert(t, widget("label", "", [rule("visible", [["pv0==1", "true"]]), rule("x", [["false", "5"], ["pv0==3", "0"]])]));
+    assert.deepEqual(warnings, []);
+});
+
+test("the first expression that is true gives the value, otherwise it is the one in the file", async t => {
+    const look = await open(t, widget("label", "<text>file</text>", [rule("text", [["pv0>10", "big"], ["pv0>3", "file"], ["pv0>1", "small"], ["pv0==0", "none"]])]));
+    for (const [A, text] of [[11, "big"], [5, "file"], [2, "small"], [1, "file"], [0, "none"], [undefined, "file"]]) assert.equal(look({ A })[0].text.text, text, `${A}`);
+    // with an expression that is always true
+    const other = await open(t, widget("label", "<text>file</text>", [rule("text", [["pv0==1", "one"], ["true", "other"], ["pv0==2", "never"]])]));
+    for (const [A, text] of [[1, "one"], [2, "other"], [undefined, "file"]]) assert.equal(other({ A })[0].text.text, text, `${A}`);
+    // two rules for the same property, the second one is stronger
+    const two = await open(t, widget("label", "<text>file</text>", [rule("text", [["pv0==1", "first"]]), rule("text", [["pv0==1", "second"]], ["B"])]));
+    for (const [values, text] of [[{ A: 1, B: 0 }, "first"], [{ A: 0, B: 1 }, "second"], [{ A: 1, B: 1 }, "second"], [{ A: 1 }, "first"]]) assert.equal(two(values)[0].text.text, text);
+});
+
+test("a rule changes the settings that belong to a property", async t => {
+    const cases = [
+        ["rectangle", "background_color", color(255, 0, 0), ({ text }) => text.fillColor, "rgba(255, 0, 0, 1)"],
+        ["rectangle", "transparent", "true", ({ text }) => text.fill, false],
+        ["rectangle", "line_width", "7", ({ text }) => text.lineWidth, 7],
+        ["rectangle", "visible", "false", isShown, false],
+        ["ellipse", "background_color", color(255, 0, 0), ({ text }) => text.fillColor, "rgba(255, 0, 0, 1)"],
+        ["polyline", "line_color", color(255, 0, 0), ({ text }) => text.lineColor, "rgba(255, 0, 0, 1)"],
+        ["polyline", "background_color", color(255, 0, 0), ({ text }) => text.lineColor, "rgba(255, 0, 0, 1)"],
+        ["label", "horizontal_alignment", "2", ({ text }) => text.horizontalAlign, "flex-end"],
+        ["label", "foreground_color", color(1, 2, 3), ({ style }) => style.color, "rgba(1, 2, 3, 1)"],
+        ["textupdate", "background_color", color(1, 2, 3), ({ style }) => style.backgroundColor, "rgba(1, 2, 3, 1)"],
+        ["textupdate", "enabled", "false", isShown, false],
+        ["action_button", "text", "Go", ({ text }) => text.text, "Go"],
+        ["bool_button", "visible", "no", isShown, false],
+        ["progressbar", "maximum", "33", ({ text }) => text.maxPvValue, 33],
+    ];
+    for (const [type, property, value, get, expected] of cases) {
+        const look = await open(t, widget(type, "<pv_name>PV</pv_name><limits_from_pv>false</limits_from_pv><points><point x=\"0\" y=\"0\"/><point x=\"9\" y=\"9\"/></points>", [rule(property, [["pv0==1", value]])]));
+        assert.equal(get(look({ A: 1, PV: 5 })[0]), expected, `${type} ${property}`);
+        assert.notEqual(get(look({ A: 0, PV: 5 })[0]), expected, `${type} ${property}`);
+        assert.notEqual(get(look({ PV: 5 })[0]), expected, `${type} ${property}`);
+    }
+});
+
+test("the value of a rule can be calculated", async t => {
+    const calculated = (type, property, expression, content = "", pvNames = ["A"]) => open(t, widget(type, content, [rule(property, [["true", expression]], pvNames, { isCalculated: true })]));
+    assert.equal((await calculated("rectangle", "x", "130+pv0*20", "<x>5</x>"))({ A: -2 })[0].style.left, 90);
+    assert.equal((await calculated("rectangle", "x", "130+pv0*20", "<x>5</x>"))({})[0].style.left, 5);
+    assert.equal((await calculated("label", "text", "pvStr0", "<text>file</text>"))({ A: "desc" })[0].text.text, "desc");
+    assert.equal((await calculated("label", "text", "pvStr0", "<text>file</text>"))({})[0].text.text, "file");
+    assert.equal((await calculated("label", "text", '"T " + pvStr0 + "!"'))({ A: "x" })[0].text.text, "T x!");
+    assert.equal((await calculated("label", "visible", "pv0>3"))({ A: 3 })[0].text.invisibleInOperation, true);
+    assert.equal((await calculated("label", "visible", "pv0>3"))({ A: 4 })[0].text.invisibleInOperation, false);
+    // the macro $(pv_name) is the PV of the widget
+    const checkBox = await calculated("checkbox", "label", "pvStr0", "<pv_name>X</pv_name><label>file</label>", ["$(pv_name).DESC"]);
+    assert.equal(checkBox({ X: 1, "X.DESC": "the description" })[0].text.text, "the description");
+});
+
+test("a rule for the visibility of a group hides all its widgets, together with their own rules", async t => {
+    const inside = widget("rectangle") + widget("rectangle", "", [rule("visible", [["pv0==1", "false"]], ["B"])])
+        + widget("rectangle", "<visible>false</visible>") + widget("rectangle", "<visible>false</visible>", [rule("visible", [["pv0==1", "true"]], ["B"])]);
+    const cases = [
+        // rules of the group, visible in the file, values, shown
+        [[], "true", { B: 0 }, "1100"], [[], "true", { B: 1 }, "1001"], [[], "true", {}, "1100"], [[], "false", { B: 1 }, "0000"],
+        [[["pv0==1", "false"]], "true", { A: 1, B: 1 }, "0000"], [[["pv0==1", "false"]], "true", { A: 0, B: 1 }, "1001"], [[["pv0==1", "false"]], "true", { B: 1 }, "1001"],
+        [[["pv0==1", "true"], ["true", "false"]], "true", { A: 1, B: 1 }, "1001"], [[["pv0==1", "true"], ["true", "false"]], "true", { A: 2, B: 1 }, "0000"],
+        [[["pv0==1", "true"]], "false", { A: 1, B: 0 }, "1100"], [[["pv0==1", "true"]], "false", { A: 1, B: 1 }, "1001"], [[["pv0==1", "true"]], "false", { A: 0, B: 1 }, "0000"],
+        [[["pv0==1", "true"]], "false", { B: 1 }, "0000"],
+    ];
+    for (const [ruleCases, visible, values, expected] of cases) {
+        const rules = ruleCases.length === 0 ? [] : [rule("visible", ruleCases)];
+        const shown = async content => (await open(t, content))(values).filter(({ text }) => text.fill !== undefined).map(widget => isShown(widget) ? "1" : "0").join("");
+        const name = JSON.stringify([ruleCases, visible, values]);
+        assert.equal(await shown(group(inside, rules, `<visible>${visible}</visible>`)), expected, name);
+        assert.equal(await shown(group(group(inside, rules, `<visible>${visible}</visible>`))), expected, name);
+        assert.equal(await shown(group(group(inside), rules, `<visible>${visible}</visible>`)), expected, name);
+        assert.equal(await shown(group(group(inside, rules, `<visible>${visible}</visible>`), [rule("visible", [["pv0==1", "false"]], ["C"])])), expected, name);
+        assert.equal(await shown(group(group(inside, rules, `<visible>${visible}</visible>`), [rule("visible", [["true", "false"]], ["B"])])), values.B === undefined ? expected : "0000", name);
+    }
+});
+
+test("rules for the position follow when a group moves its widgets", async t => {
+    const look = await open(t, group(group(widget("rectangle", "<x>5</x><y>6</y>", [rule("x", [["pv0==1", "50"]]), rule("y", [["true", "pv0*10"]], ["A"], { isCalculated: true })]), [], "<x>10</x><y>20</y>"), [], "<x>100</x><y>200</y>"));
+    const place = values => look(values).filter(({ text }) => text.fill !== undefined).map(({ style }) => [style.left, style.top]);
+    assert.deepEqual(place({}), [[115, 226]]);
+    assert.deepEqual(place({ A: 1 }), [[160, 230]]);
+});
+
+test("a rule for the vertical position keeps the rows of a template apart", async t => {
+    const template = property => `<width>100</width><height>30</height>${widget("label", "<height>20</height>", [rule(property, [["pv0==1", "5"]])])}`;
+    const types = async property => (await convert(t, widget("template", "<file>template.bob</file>"), { template: template(property) })).slice(1).map(({ type }) => type);
+    assert.deepEqual(await types("x"), ["Repeater", "Label"]);
+    // each row shows the template in a display of its own, where the position of the rule refers to
+    assert.deepEqual(await types("y"), ["Repeater", "EmbeddedDisplay"]);
+});
+
+test("a severity in the first version of the files has the old number", async t => {
+    // 1 is major, 2 is minor
+    const content = widget("label", "<text>file</text>", [rule("text", [["pvSev0==1", "major"], ["pvSev0==2", "minor"], ["pvSev0<0", "invalid"]])]);
+    const texts = async version => {
+        const look = await open(t, content, { version });
+        return [0, 1, 2, 3].map(severity => look({ A: 7, "A.SEVR": severity })[0].text.text);
+    };
+    assert.deepEqual(await texts("1.0.0"), ["file", "minor", "major", "invalid"]);
+    assert.deepEqual(await texts("2.0.0"), ["file", "major", "minor", "file"]);
+});
+
+test("an embedded display selects its file and disappears with rules", async t => {
+    const embedded = async (content, ...rules) => (await convert(t, widget("embedded", content, rules)))[1];
+    const file = "<file>a.bob</file><x>30</x>";
+    const rules = tdl => tdl.rules.map(({ propertyName, propertyValue, boolExpression }) => [propertyName, propertyValue, boolExpression]);
+    const files = tdl => tdl.displays.map(({ tdlFileName }) => tdlFileName);
+
+    const several = await embedded(`${file}<macros><M>1</M></macros>`, rule("file", [["pv0==1", "b.bob"], ["pv0==2", "a.bob"], ["pv0==3", "c.bob"]]));
+    assert.equal(several.text.showTab, false);
+    assert.ok(several.displays.every(({ macros }) => macros[0].join() === "M,1"));
+    const mathjs = require("mathjs");
+    assert.deepEqual(rules(several).map(([name, , condition]) => [name, condition]), [["Select Tab Index", "true"]]);
+    const selected = value => files(several)[mathjs.evaluate(rules(several)[0][1].replaceAll("[A]", value))];
+    assert.deepEqual([0, 1, 2, 3].map(selected), ["a.bob", "b.bob", "a.bob", "c.bob"]);
+
+    // a rule that always gives the same file, as many old displays have it to load the file again
+    const same = await embedded(file, rule("opi_file", [["false", ""], ["true", ""]]), rule("opi_file", [["true", "a.bob"]]));
+    assert.deepEqual([files(same), rules(same)], [["a.bob"], []]);
+    // no file at all: it is out of sight
+    assert.deepEqual(rules(await embedded(file, rule("file", [["pv0==1", ""]]))), [["X", "-100000", "[A] == 1"]]);
+    assert.deepEqual(rules(await embedded(file, rule("visible", [["pv0==1", "false"]]))), [["X", "-100000", "[A] == 1"]]);
+    assert.deepEqual(rules(await embedded(`${file}<visible>false</visible>`)), [["X", "-100000", "true"]]);
+    assert.deepEqual(rules(await embedded(`${file}<visible>false</visible>`, rule("visible", [["pv0==1", "true"]]))), [["X", "-100000", "true"], ["X", "30", "[A] == 1"]]);
+});
+
+test("a rule for the background of a display gets a rectangle behind the widgets", async t => {
+    const look = await open(t, `<width>300</width><height>200</height><background_color>${color(1, 2, 3)}</background_color><rules>${rule("background_color", [["pv0==1", color(9, 9, 9)]])}</rules>${widget("label")}`);
+    const [background, label] = look({ A: 1 });
+    assert.deepEqual([background.style.width, background.style.height, background.text.lineWidth, background.text.fillColor], [300, 200, 0, "rgba(9, 9, 9, 1)"]);
+    assert.equal(look({})[0].text.fillColor, "rgba(1, 2, 3, 1)");
+    assert.notEqual(label, undefined);
+    assert.equal((await convert(t, widget("label"))).length, 2);
+});
+
+test("the names of the rules are those of the widgets", () => {
+    for (const [type, names] of Object.entries(bobRuleNames)) {
+        const rules = Object.values(names).map((propertyName, index) => ({ id: `${index}`, boolExpression: "true", propertyName, propertyValue: "1" }));
+        const display = openDisplay([widgetTdl(type, `${type}_1`, { rules })], { values: {} });
+        const ruleObjects = display.get(`${type}_1`).getRules().getRules();
+        Object.entries(names).forEach(([setting, name], index) => {
+            const component = ruleObjects[index].getRuleComponent();
+            assert.notEqual(component, undefined, `${type} has no rule ${name}`);
+            const changed = component.evaluatePropertyValue("1", "1");
+            const settings = Object.entries(changed).flatMap(([part, values]) => Object.keys(values).map(key => `${part}.${key}`));
+            const expected = { "itemColors.0": "text.offColor", "itemColors.1": "text.onColor" }[setting] ?? setting;
+            assert.deepEqual(settings, [expected], `${type} ${name}`);
+        });
+    }
+});
+
+test("an expression that cannot be calculated only matters if none before it is true", async t => {
+    t.mock.method(Log, "warn", () => {});
+    const look = await open(t, widget("label", "<text>file</text>", [rule("text", [["pv0>=pv1", "not allowed"], ["(pv0<pv1)&pv0>0", "allowed"], ["true", "never"]], ["A", "B"])]));
+    assert.equal(look({ A: 3, B: 2 })[0].text.text, "not allowed");
+    assert.equal(look({ A: 1, B: 2 })[0].text.text, "file");
+});
+
+test("the lines, the title and the background of a group are hidden together with it", async t => {
+    const hide = [rule("visible", [["pv0==1", "false"]])];
+    const create = (type, rules, place = "") => widget("group", `<style>${type}</style>${place}<width>200</width><height>100</height>${widget("rectangle", "<x>3</x><y>4</y>")}`, rules);
+    for (const style of [0, 1, 2, 3]) {
+        for (const content of [create(style, hide, "<x>50</x><y>60</y>"), group(create(style, []), hide, "<x>50</x><y>60</y>")]) {
+            const [, ...widgets] = await convert(t, content);
+            const groups = widgets.filter(({ type }) => type === "Group");
+            const others = widgets.filter(({ type }) => type !== "Group");
+            for (const { style, text, items } of groups) {
+                assert.deepEqual([text.showBox, style.borderWidth], [false, 0]);
+                assert.match(items[0].backgroundColor, /, ?0\)$/, "nothing is left to see of the group itself");
+            }
+            assert.ok(others.every(({ rules }) => rules.at(-1).boolExpression === "[A] == 1" && rules.at(-1).propertyName === "Invisible in Operation"));
+            const titles = others.filter(({ type }) => type === "Label").map(({ text }) => text.text);
+            assert.deepEqual(titles, style < 2 ? ["group"] : [], `style ${style}`);
+            const [first, last] = [others[0], others.at(-1)];
+            assert.deepEqual([first.style.left, first.style.top, first.style.width, first.style.height, first.text.lineWidth], [50, 60, 200, 100, 0], "the background");
+            const inset = [[18, 18], [1, 19], [1, 1], [0, 0]][style];
+            assert.deepEqual([last.style.left, last.style.top], [53 + inset[0], 64 + inset[1]], "the widget inside");
+        }
+    }
+    // without a rule a group keeps its look
+    const normal = (await convert(t, create(0, []))).find(({ type }) => type === "Group");
+    assert.equal(normal.text.showBox, true);
+});
+
+test("a group of the first version hides the lines of the groups inside, too", async t => {
+    const old = (content, rules = "") => `<widget typeId="org.csstudio.opibuilder.widgets.groupingContainer" version="1.0.0"><border_style>1</border_style><width>200</width><height>100</height>${rules}${content}</widget>`;
+    const widgets = (await convert(t, old(old(widget("rectangle")), `<rules>${rule("visible", [["pv0==1", "false"]])}</rules>`), { version: "1.0.0" })).slice(1);
+    // the background and the line of each group, and the rectangle inside
+    assert.equal(widgets.filter(({ type }) => type === "Rectangle").length, 5);
+    for (const { type, style, text, rules } of widgets) {
+        if (type === "Group") assert.deepEqual([text.showBox, style.borderWidth], [false, 0]);
+        else assert.equal(rules.at(-1).propertyName, "Invisible in Operation");
+    }
+});
+
+test("the title bar of a group has the same colors with and without a rule, also in old files", async t => {
+    const colors = `<foreground_color>${color(1, 2, 3)}</foreground_color><background_color>${color(4, 5, 6)}</background_color><line_color>${color(7, 8, 9)}</line_color>`;
+    for (const [version, expected] of [["3.0.0", ["rgba(1, 2, 3, 1)", "rgba(7, 8, 9, 1)"]], ["2.0.0", ["rgba(4, 5, 6, 1)", "rgba(1, 2, 3, 1)"]]]) {
+        for (const rules of [[], [rule("visible", [["pv0==1", "false"]])]]) {
+            const content = widget("group", `<style>1</style>${colors}`, rules).replace("3.0.0", version);
+            const { style } = (await convert(t, content)).find(({ type }) => type === "Label");
+            assert.deepEqual([style.color, style.backgroundColor], expected, `version ${version}, ${rules.length} rules`);
+        }
+    }
+});
+
+test("a rule can use a calculated PV", async t => {
+    const look = await open(t, widget("label", "", [rule("visible", [["pv0==0", "false"]], ["=`A`+`B`==0?0:1"])]));
+    for (const [values, expected] of [[{ A: 0, B: 0 }, false], [{ A: 0, B: 3 }, true], [{ A: 0 }, true], [{}, true]]) {
+        assert.equal(isShown(look(values)[0]), expected, JSON.stringify(values));
+    }
+    const several = await open(t, widget("label", "", [rule("visible", [["!(pv0>pv1)", "false"]], ["=`A`*2", "B"])]));
+    for (const [values, expected] of [[{ A: 1, B: 1 }, true], [{ A: 1, B: 2 }, false], [{ B: 2 }, true], [{ A: 1 }, true]]) assert.equal(isShown(several(values)[0]), expected, JSON.stringify(values));
+});
+
+test("the text of an enum PV is not known, a rule that needs it does not apply", async t => {
+    // TDM inserts the number of the state
+    const label = expression => widget("label", "", [rule("x", [[expression, "777"]])]);
+    const expressions = ['pvStr0=="ON"', 'pvStr0!="ON"', '!(pvStr0=="ON")', '!(pvStr0!="ON")', '"OUT" != pvStr0'];
+    const look = await open(t, expressions.map(label).join(""));
+    const isApplied = values => look(values).map(({ style }) => style.left === 777);
+    assert.deepEqual(isApplied({ A: 1 }), [false, false, false, false, false]);
+    assert.deepEqual(isApplied({ A: "ON" }), [true, false, false, true, true]);
+    assert.deepEqual(isApplied({ A: "OUT" }), [false, true, true, false, false]);
+    // also not the expressions after the one with the text
+    const several = await open(t, widget("label", "<text>file</text>", [rule("text", [['pvStr0=="ON"', "on"], ["true", "other"]])]));
+    for (const [A, text] of [["ON", "on"], ["OUT", "other"], [1, "file"], [0, "file"], [undefined, "file"]]) assert.equal(several({ A })[0].text.text, text, `${A}`);
+});
+
+test("an embedded display shows the file of the display while the PV of its rule has no value", async t => {
+    const [, tdl] = await convert(t, widget("embedded", "<file>a.bob</file>", [rule("file", [["pv0!=1", "b.bob"]])]));
+    const tabOf = value => require("mathjs").evaluate(tdl.rules[0].propertyValue.replaceAll("[A]", value));
+    assert.deepEqual([undefined, 0, 1].map(tabOf), [0, 1, 0]);
+});
+
+test("a button keeps its fallback color while its PV has no value", async t => {
+    const colors = `<off_color>${color(1, 1, 1)}</off_color><on_color>${color(2, 2, 2)}</on_color>`;
+    for (const type of ["bool_button", "slide_button", "led"]) {
+        const look = await open(t, widget(type, `<pv_name>PV</pv_name><bit>-1</bit>${colors}`));
+        const colorOf = PV => look({ PV })[0].text.fallbackColor;
+        const [normal, on] = [colorOf(undefined), "rgba(2, 2, 2, 1)"];
+        assert.notEqual(normal, on, type);
+        assert.deepEqual([0, 0.5, 3, -2].map(colorOf), [normal, normal, on, on], type);
+    }
+});

@@ -1,113 +1,131 @@
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
+import { copyText } from "../../global/copyText";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { PvMonitorSidebar } from "./PvMonitorSidebar";
+import { parseMaxLineNum, PvMonitorLog, type type_PvMonitorLine } from "./PvMonitorLog";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
+import { useChannelNameHint } from "../../helperWidgets/ChannelNameHint/useChannelNameHint";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary"
 import { Table } from "../../helperWidgets/Table/Table";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
 import { Log } from "../../../common/Log";
 import { defaultPvMonitorTdl, type_PvMonitor_tdl } from "../../../common/types/type_widget_tdl";
 import { EpicsDate } from "../../../common/EpicsDate";
-
-type type_data = {
-    time: string,
-    contents: string,
-}
+import { ChannelProtocol } from "../../../common/Epics";
 
 export class PvMonitor extends BaseWidget {
     // 2 columns: time stamp and data
-    _table: Table;
+    private readonly _table: Table;
     _ElementTableCell: ({ children, columnIndex, additionalStyle }: any) => React.JSX.Element;
     _ElementTableLine: ({ children, additionalStyle, lineIndex }: any) => React.JSX.Element;
     _ElementTableHeaderResizer: ({ columnIndex }: any) => React.JSX.Element;
-    _ElementTableLineMemo: React.MemoExoticComponent<(input: any) => React.JSX.Element>;
-    _data: type_data[] = [{ time: "123", contents: "ABC" }, { time: "456", contents: "DEF" }, { time: "789", contents: "GHI" }];
-    lineHeight: number;
-    dataOffset: number = 0;
+    _ElementLinesInView: Table["_ElementLinesInView"];
+    // these examples are shown until the display is operated for the first time
+    private readonly _log = new PvMonitorLog([{ time: "123", contents: "ABC" }, { time: "456", contents: "DEF" }, { time: "789", contents: "GHI" }]);
     showSettings: boolean = false;
+
     constructor(widgetTdl: type_PvMonitor_tdl) {
         super(widgetTdl);
         this.initStyle(widgetTdl);
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
-
-        this._table = new Table(this.initColumnWidths(), this);
-        this.lineHeight = this.getStyle()["fontSize"] * 1.5;
+        this._table = new Table([this.getStyle()["fontSize"] * 15, 200], this);
 
         this._ElementTableCell = this.getTable().getElementTableCell();
         this._ElementTableLine = this.getTable().getElementTableLine();
         this._ElementTableHeaderResizer = this.getTable().getElementTableHeaderResizer();
-        this._ElementTableLineMemo = this.getTable().getElementTableLineMemo();
+        this._ElementLinesInView = this.getTable().getElementLinesInView();
     }
 
-    initColumnWidths = () => {
-        const result: number[] = [];
-        const firstColumnWidth = "30%"; this.getAllStyle()["width"] * 0.2;
-        const secondColumnWidth = "30%"; this.getAllStyle()["width"] * 0.7;
-        result.push(this.getStyle()["fontSize"] * 15);
-        result.push(200);
-        return result;
+    // -------------------------------- log ------------------------------------
+
+    clearLog = () => {
+        this.getLog().clear();
+        this.getTable().clearSelectedLines();
+        this.getTable().dataOffset = 0;
     }
 
-    getTable = () => {
-        return this._table;
+    /** Remove the lines above the buffer limit. The same data stays selected. */
+    private trimLog = () => {
+        const count = this.getLog().trim(this.getText()["maxLineNum"]);
+        if (count > 0) {
+            this.getTable().dropOldestLines(count);
+            this.getTable().dataOffset += count;
+        }
     }
 
-    getData = () => {
-        return this._data;
-    }
-
-    clearData = () => {
-        this._data.length = 0;
-    }
-
-    updateDataUponRender = () => {
+    /** The last sample of the PV as a line of the log, undefined if there is none. */
+    private createLine = (): type_PvMonitorLine | undefined => {
         const channelName = this.getChannelNames()[0];
-        const lastData = this.getData()[this.getData().length - 1];
+        const channels = g_widgets1.getChannelsManager();
+        const channel = channels.findChannel(channelName);
+        if (!channel?.isConnected()
+            || (channel.protocol === ChannelProtocol.CA && !channel.hasMonitorData())
+            || (channel.protocol === ChannelProtocol.PVA && channel.hasNoSample())) {
+            return undefined;
+        }
+        const value = channels.isSeverityView(channelName, channel) ? channel.getSeverityStr() : channels.getWidgetValue(channelName);
+        return value === undefined ? undefined : { time: `${channel.getTimeStamp()}`, contents: `${value}` };
+    }
+
+    /** Called for each sample, while the channel holds it. */
+    logSample = (channelKey: string) => {
         try {
-            const channel = g_widgets1.getChannelsManager().findChannel(channelName);
-            if (!channel?.isConnected()) return;
-            const time = channel.getTimeStamp()?.toString();
-            if (!time) return;
-            const contents = `${channel.getValueForDisplay()}`;
-            if (lastData !== undefined) {
-                const lastTime = lastData["time"];
-                const lastContents = lastData["contents"];
-                if (contents !== lastContents || lastTime !== time) {
-                    this.getData().push(
-                        {
-                            time: time,
-                            contents: contents,
-                        }
-                    )
-                }
-            } else {
-                this.getData().push(
-                    {
-                        time: time,
-                        contents: contents,
-                    }
-                )
-            }
-            if (this.getData().length > this.getAllText()["maxLineNum"]) {
-                this.getData().shift();
-                this.dataOffset = this.dataOffset + 1;
-                // reduce selected lines by 1
-                for (let ii = 0; ii < this.getTable().selectedLines.length; ii++) {
-                    this.getTable().selectedLines[ii] = this.getTable().selectedLines[ii] - 1;
-                    if (this.getTable().selectedLines[ii] < 0) {
-                        this.getTable().selectedLines.splice(ii, 1);
-                    }
-                }
+            // a formula can have more PVs
+            const line = channelKey === g_widgets1.getChannelsManager().keyFor(this.getChannelNames()[0]) ? this.createLine() : undefined;
+            if (line !== undefined) {
+                this.getLog().append(line);
             }
         } catch (e) {
             Log.error(e);
         }
     }
 
+    /** @param channelKeys the channels that have new data */
+    mapDbrDataWitNewData = (channelKeys: string[]) => {
+        channelKeys.forEach(this.logSample);
+        this.trimLog();
+    }
+
+    /** If the window already monitors the PV for another widget, no sample comes for this log until the PV changes. */
+    private logPresentValue = () => {
+        try {
+            const line = this.getLog().getLines().length === 0 ? this.createLine() : undefined;
+            if (line !== undefined) {
+                this.getLog().start(line);
+            }
+        } catch (e) {
+            Log.error(e);
+        }
+    }
+
+    // ------------------------------ channel ----------------------------------
+
+    /** Show the values of another PV. */
+    private setChannel = (channelName: string) => {
+        const channels = g_widgets1.getChannelsManager();
+        // disconnect the old channel softly and clean up data
+        channels.destroyWidgetChannels(this.getWidgetKey());
+        this.clearLog();
+
+        this.getChannelNamesLevel0().splice(0, Infinity, channelName);
+        this.processChannelNames();
+
+        // a formula without PV names has no channel
+        const newChannelName = this.getChannelNamesLevel3()[0];
+        if (newChannelName !== undefined) {
+            channels.connectChannel(newChannelName, this.getWidgetKey());
+        }
+        this.redraw();
+    }
+
+    private redraw = () => {
+        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
+        g_flushWidgets();
+    }
 
     // ------------------------------ elements ---------------------------------
 
@@ -132,16 +150,9 @@ export class PvMonitor extends BaseWidget {
         );
     };
 
-
-    getElementFallbackFunction = () => {
-        return this._ElementFallback;
-    }
-
     // Text area and resizers
     _ElementBodyRaw = (): React.JSX.Element => {
         return (
-            // always update the div below no matter the TextUpdateBody is .memo or not
-            // TextUpdateResizer does not update if it is .memo
             <div style={this.getElementBodyRawStyle()} >
                 <this._ElementArea></this._ElementArea>
                 {this.showResizers() ? <this._ElementResizer /> : null}
@@ -149,8 +160,7 @@ export class PvMonitor extends BaseWidget {
         );
     };
 
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
+    _ElementAreaRaw = (): React.JSX.Element => {
         return (
             <div
                 style={{
@@ -171,7 +181,6 @@ export class PvMonitor extends BaseWidget {
                     outline: this._getElementAreaRawOutlineStyle(),
                     color: this.getAllStyle()["color"],
                 }}
-                // title={"tooltip"}
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
             >
@@ -195,61 +204,28 @@ export class PvMonitor extends BaseWidget {
         )
     }
 
-    calcLazyRendering = (tableRef: any) => {
-
-        if (!g_widgets1.isEditing()) {
-            this.getTable().toBeUpdatedLineIndices = [...this.getTable().forceUpdatedRows];
-        }
-
-        if (!g_widgets1.isEditing() && tableRef.current !== null) {
-            const scrollHeight = tableRef.current.scrollHeight;
-            const scrollTop = tableRef.current.scrollTop;
-            const boxSizes = tableRef.current.getBoundingClientRect();
-            const widgetHeight = boxSizes["bottom"] - boxSizes["y"];
-
-            if (scrollTop !== undefined) {
-                const iStart = Math.floor(scrollTop / this.lineHeight);
-                const iEnd = Math.ceil((scrollTop + widgetHeight) / this.lineHeight);
-                this.getTable().toBeUpdatedLineIndices.push(...Array.from({ length: iEnd - iStart + 1 }, (_, index) => iStart + index));
-            }
-        }
-        this.getTable().forceUpdatedRows = [];
-    }
-
     _ElementPvMonitor = () => {
         const tableRef = React.useRef<HTMLDivElement>(null);
         const [, forceUpdate] = React.useState({});
         this.getTable().updateForceUpdateTableFunc(() => {
             forceUpdate({});
         });
-        this.updateDataUponRender();
+        this.logPresentValue();
 
-        React.useEffect(() => {
-            if (tableRef.current !== null) {
-                const scrollHeight = tableRef.current.scrollHeight;
-                const scrollTop = tableRef.current.scrollTop;
-                const boxSizes = tableRef.current.getBoundingClientRect();
-                const widgetHeight = boxSizes["bottom"] - boxSizes["y"];
-                const scrollBottom = scrollHeight - scrollTop - widgetHeight;
-                const fontSize = this.getAllStyle()["fontSize"];
-                if (scrollBottom < fontSize * 3) {
-                    tableRef.current.scrollTo(0, scrollHeight);
-                }
+        // when the widget is drawn anew, for example because it was selected, show the last lines if they almost fit
+        React.useLayoutEffect(() => {
+            const table = tableRef.current;
+            if (table !== null && table.scrollHeight - table.clientHeight < this.getAllStyle()["fontSize"] * 3) {
+                table.scrollTop = table.scrollHeight;
             }
-        })
+        }, []);
 
-        this.calcLazyRendering(tableRef);
         return (
             <div
                 ref={tableRef}
                 style={{
-                    // width: this.calcTableWidth(),
                     width: "100%",
                     height: "100%",
-                    // fontFamily: defaultFontFamily,
-                    // fontSize: defaultFontSize,
-                    // fontWeight: defaultFontWeight,
-                    // fontStyle: defaultFontStyle,
                     fontFamily: this.getAllStyle()["fontFamily"],
                     fontSize: this.getAllStyle()["fontSize"],
                     fontWeight: this.getAllStyle()["fontWeight"],
@@ -300,73 +276,64 @@ export class PvMonitor extends BaseWidget {
                             {/* resizer */}
                             <this._ElementTableHeaderResizer columnIndex={1}></this._ElementTableHeaderResizer>
                         </this._ElementTableCell>
-                        {/* PV fields  */}
                     </this._ElementTableLine>
                 </div>
                 {/* content lines */}
-                {
-                    this.getData().map((data: type_data, index: number) => {
-                        const time = data["time"];
-                        const contents = data["contents"];
-                        return (
-                            <this._ElementTableLineMemo
-                                key={`${time}-${index + this.dataOffset}`}
-                                lineIndex={index}
-                            >
-                                {/* Time Stamp */}
-                                <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between" }}>
-                                    {/* content */}
-                                    {time}
-                                </this._ElementTableCell>
-                                {/* Contents */}
-                                <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between" }}>
-                                    {contents}
-                                </this._ElementTableCell>
-                            </this._ElementTableLineMemo>
-                        )
-                    })
-                }
+                <this._ElementLinesInView
+                    scrollRef={tableRef}
+                    lineCount={this.getLog().getLines().length}
+                    drawLine={this.drawLine}
+                ></this._ElementLinesInView>
             </div >
+        )
+    }
+
+    private drawLine = (lineIndex: number) => {
+        const { time, contents } = this.getLog().getLines()[lineIndex];
+        return (
+            <this._ElementTableLine
+                key={lineIndex + this.getTable().dataOffset}
+                lineIndex={lineIndex}
+            >
+                {/* Time Stamp */}
+                <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between" }}>
+                    {time}
+                </this._ElementTableCell>
+                {/* Contents */}
+                <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between" }}>
+                    {contents}
+                </this._ElementTableCell>
+            </this._ElementTableLine>
         )
     }
 
     _ElementTitle = () => {
         const inputRef = React.useRef<HTMLInputElement>(null);
-        const [channelName, setChannelName] = React.useState(`${this.getChannelNamesLevel0()[0]}`)
-
-
-        // channel name hint
         const formElementRef = React.useRef<HTMLFormElement>(null);
+        const [channelName, setChannelName] = React.useState(this.getChannelNamesLevel0()[0] ?? "");
 
-        const [showChannelNameHint, setShowChannelNameHint] = React.useState(false);
-        const ChannelNameHintElement = g_widgets1.getRoot().getDisplayWindowClient().getChannelNameHint()._Element;
-        const [channelNameHintElementDimension, setChannelNameHintElementDimension] = React.useState({ width: 0, maxHeight: 0, left: 0, top: 0 });
-        const [channelNameHintData, setChannelNameHintData] = React.useState<string[]>([]);
-
-        const selectHint = (channelName: string) => {
-            setChannelName(channelName);
-            setShowChannelNameHint(false)
-
-
-            // disconnect the old channel softly and clean up data
-            g_widgets1.getChannelsManager().destroyWidgetChannels(this.getWidgetKey());
-            this.clearData();
-
-            // update channel name
-            this.getChannelNamesLevel0().length = 0;
-            this.getChannelNamesLevel0().push(channelName);
-            this.processChannelNames();
-
-            // connect new channel 
-            g_widgets1.getChannelsManager().connectChannel(this.getChannelNamesLevel3()[0], this.getWidgetKey());
-            // blur the input box
-            if (inputRef.current !== null) {
-                inputRef.current.blur();
-            }
-            // re-render
-            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-            g_flushWidgets();
+        const submit = (newChannelName: string) => {
+            channelNameHint.hide();
+            setChannelName(newChannelName);
+            this.setChannel(newChannelName);
+            inputRef.current?.blur();
         }
+
+        const channelNameHint = useChannelNameHint(() => {
+            const rectForm = formElementRef.current?.getBoundingClientRect();
+            return rectForm && {
+                left: 0,
+                top: rectForm.height + 5,
+                width: rectForm.width - 5,
+                maxHeight: 200,
+            };
+        }, submit);
+
+        const setTextColor = (color: string) => {
+            if (inputRef.current !== null) {
+                inputRef.current.style["color"] = color;
+            }
+        };
 
         return (
             <div style={{
@@ -391,7 +358,7 @@ export class PvMonitor extends BaseWidget {
                     }}
                     onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
                         event.preventDefault();
-                        selectHint(channelName);
+                        submit(channelName);
                     }}
                 >
                     <input
@@ -407,84 +374,49 @@ export class PvMonitor extends BaseWidget {
                         name="channelName"
                         value={channelName}
                         onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                            const newVal = event.target.value;
-                            setChannelName(newVal);
-
-
-                            // send query for channel name if there are more than 1 character input
-                            if (newVal.trim().length >= 2) {
-                                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                                const queryStr = displayWindowClient.generateChannelLookupQuery(newVal);
-                                if (queryStr !== "") {
-                                    fetch(queryStr)
-                                        .then(res => res.json())
-                                        .then((data: any) => {
-                                            if (Object.keys(data).length > 0 && formElementRef.current !== null) {
-
-                                                // const rectInput = inputElementRef.current.getBoundingClientRect();
-                                                const recForm = formElementRef.current.getBoundingClientRect();
-                                                setChannelNameHintElementDimension({
-                                                    left: 0,
-                                                    top: recForm.height + 5,
-                                                    width: recForm.width - 5,
-                                                    maxHeight: 200,
-                                                })
-                                                setChannelNameHintData(Object.keys(data));
-                                                setShowChannelNameHint(true);
-                                            } else {
-                                                setChannelNameHintData(data);
-                                                setShowChannelNameHint(false);
-                                            }
-                                        })
-                                }
-                            }
-
+                            setChannelName(event.target.value);
+                            channelNameHint.search(event.target.value);
                         }}
-                        onMouseEnter={(event) => {
-                            if (inputRef.current !== null) {
-                                inputRef.current.style["color"] = "rgba(255, 0, 0, 1)";
-                            }
+                        onMouseEnter={() => {
+                            setTextColor("rgba(255, 0, 0, 1)");
                         }}
-                        onMouseLeave={(event) => {
-                            if (inputRef.current !== null && document.activeElement !== inputRef.current) {
-                                inputRef.current.style["color"] = "rgba(0, 0, 0, 1)";
+                        onMouseLeave={() => {
+                            if (document.activeElement !== inputRef.current) {
+                                setTextColor("rgba(0, 0, 0, 1)");
                             }
                         }}
                         // must use enter to change the value
-                        onBlur={(event) => {
-                            event.preventDefault();
-                            setShowChannelNameHint(false);
-                            setChannelNameHintData([]);
-
-                            if (inputRef.current !== null) {
-                                inputRef.current.style["color"] = "rgba(0, 0, 0, 1)";
-                            }
-                            const orig = `${this.getChannelNamesLevel0()[0]}`;
-                            if (orig !== channelName) {
-                                setChannelName(orig);
-                            }
+                        onBlur={() => {
+                            channelNameHint.hide();
+                            setTextColor("rgba(0, 0, 0, 1)");
+                            setChannelName(this.getChannelNamesLevel0()[0] ?? "");
                         }}
-                        onFocus={(event) => {
-                            event.preventDefault();
-                            if (inputRef.current !== null) {
-                                inputRef.current.style["color"] = "rgba(255, 0, 0, 1)";
-                            }
+                        onFocus={() => {
+                            setTextColor("rgba(255, 0, 0, 1)");
                         }}
                     />
 
-                    <ChannelNameHintElement
-                        show={showChannelNameHint}
-                        additionalStyle={channelNameHintElementDimension}
-                        channelNames={channelNameHintData}
-                        selectHint={selectHint}
-                    ></ChannelNameHintElement>
+                    {channelNameHint.element}
                 </form>
             </div>
         )
     }
 
     _ElementSettings = () => {
-        const [maxLineNum, setMaxLineNum] = React.useState<number>(parseFloat(this.getText()["maxLineNum"]));
+        const [maxLineNumText, setMaxLineNumText] = React.useState(`${this.getText()["maxLineNum"]}`);
+
+        /** Use the typed limit. Text that is not a valid limit goes back to the present one. */
+        const applyMaxLineNum = () => {
+            const maxLineNum = parseMaxLineNum(maxLineNumText);
+            if (maxLineNum === undefined) {
+                setMaxLineNumText(`${this.getText()["maxLineNum"]}`);
+                return;
+            }
+            // we do this only in operating mode, no history recorded
+            this.getText()["maxLineNum"] = maxLineNum;
+            this.trimLog();
+        };
+
         return (
             <div style={{
                 width: "100%",
@@ -497,27 +429,8 @@ export class PvMonitor extends BaseWidget {
                 {/* buffer limit */}
                 <form onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
                     event.preventDefault();
-
-                    const oldVal = this.getText()["maxLineNum"];
-                    if (maxLineNum === oldVal) {
-                        return;
-                    } else {
-                        this.getText()["maxLineNum"] = maxLineNum;
-                    }
-
-                    if (this.getData().length > maxLineNum) {
-                        this.getData().splice(0, this.getData().length - maxLineNum);
-                    }
-
-                    // we do this only in operating mode, no history recorded
-                    // const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                    // history.registerAction();
-
-                    g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                    // g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-                    g_flushWidgets();
-
+                    applyMaxLineNum();
+                    this.redraw();
                 }}>
                     <div
                         style={{
@@ -535,17 +448,15 @@ export class PvMonitor extends BaseWidget {
                         }}
                         type="number"
                         name="maxLineNum"
-                        value={maxLineNum}
+                        value={maxLineNumText}
                         step="any"
                         onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                            const newVal = event.target.value;
-                            setMaxLineNum(parseFloat(newVal));
+                            setMaxLineNumText(event.target.value);
                         }}
-                        readOnly={this.getText()["usePvLimits"] ? true : false}
-                        // must use enter to change the value
-                        onBlur={(event) => {
-                            if (parseFloat(this.getText()["maxLineNum"]) !== maxLineNum) {
-                                setMaxLineNum(parseFloat(this.getText()["maxLineNum"]));
+                        // must use enter or the OK button to change the value
+                        onBlur={() => {
+                            if (parseMaxLineNum(maxLineNumText) === undefined) {
+                                setMaxLineNumText(`${this.getText()["maxLineNum"]}`);
                             }
                         }}
                     />
@@ -554,9 +465,9 @@ export class PvMonitor extends BaseWidget {
                 {/* OK button*/}
                 <ElementRectangleButton
                     handleClick={() => {
+                        applyMaxLineNum();
                         this.showSettings = false;
-                        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                        g_flushWidgets();
+                        this.redraw();
                     }}
                 >
                     OK
@@ -569,63 +480,32 @@ export class PvMonitor extends BaseWidget {
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
     _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
 
-    // defined in super class
-    // getElement()
-    // getSidebarElement()
-    // _ElementResizerRaw
-    // _ElementResizer
+    // -------------------- context menu ----------------
 
-    // -------------------- helper functions ----------------
-
-    // defined in super class
-    // showSidebar()
-    // showResizers()
-    // _useMemoedElement()
-    // hasChannel()
-    // isInGroup()
-    // isSelected()
-    // _getElementAreaRawOutlineStyle()
-
-
-    // only for TextUpdate and TextEntry
-    // they are suitable to display array data in various formats,
-    // other types of widgets, such as Meter, Spinner, Tanks, ProgressBar, Thermometer, ScaledSlider are not for array data
-    _getChannelValue = (raw: boolean = false) => {
-        const channelValue = this.getChannelValueForMonitorWidget(raw);
-
-        if (typeof channelValue === "number" || typeof channelValue === "string") {
-            return this.formatScalarValue(channelValue);
-        } else if (Array.isArray(channelValue)) {
-            const result: any[] = [];
-            for (let element of channelValue) {
-                result.push(this.formatScalarValue(element));
-            }
-            if (this.getAllText()["format"] === "string") {
-                return result.join("");
-            } else {
-                return result;
-            }
-        } else {
-            return channelValue;
-        }
-    };
-
-    _getChannelSeverity = () => {
-        return this._getFirstChannelSeverity();
-    };
-
-    _getChannelUnit = () => {
-        const unit = this._getFirstChannelUnit();
-        if (unit === undefined) {
-            return "";
-        } else {
-            return unit;
-        }
-    };
-
-
-    mouseEventInsideTable = (ponterX: number, pointerY: number) => {
+    mouseEventInsideTable = (_pointerX: number, _pointerY: number) => {
         return true;
+    }
+
+    private getSelectedLines = () => {
+        return this.getLog().pick(this.getTable().selectedLines);
+    }
+
+    private saveLines = (lines: readonly type_PvMonitorLine[]) => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        if (displayWindowClient.getMainProcessMode() === "web") {
+            const blob = new Blob([JSON.stringify(lines, null, 4)], { type: 'text/json' });
+            const suggestedName = `PvMonitor-data-${EpicsDate.fromNow().toString()}.json`;
+            void displayWindowClient.getDisplayWindowFile().downloadData(blob, suggestedName, 'PV Monitor data', "application/json", [".json"]);
+        } else {
+            displayWindowClient.getIpcManager().sendFromRendererProcess("save-data-to-file",
+                {
+                    displayWindowId: displayWindowClient.getWindowId(),
+                    data: [...lines],
+                    preferredFileTypes: ["json"],
+                    fileName: "",
+                }
+            )
+        }
     }
 
     mouseRightButtonDownContextMenuActions: {
@@ -638,90 +518,43 @@ export class PvMonitor extends BaseWidget {
         "Set buffer limit": any,
     } = {
             "Copy selected data": () => {
-                const result: type_data[] = [];
-                for (let index of this.getTable().selectedLines) {
-                    const data = this.getData()[index];
-                    result.push(data)
-                }
-                navigator.clipboard.writeText(JSON.stringify(result, null, 4));
+                void copyText(JSON.stringify(this.getSelectedLines(), null, 4));
             },
             "Copy all data": () => {
-                navigator.clipboard.writeText(JSON.stringify(this.getData(), null, 4));
+                void copyText(JSON.stringify(this.getLog().getLines(), null, 4));
             },
             "Save selected data": () => {
-                const result: type_data[] = [];
-                for (let index of this.getTable().selectedLines) {
-                    const data = this.getData()[index];
-                    result.push(data)
-                }
-                if (result.length < 1) {
-                    return;
-                }
-                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                const ipcManager = displayWindowClient.getIpcManager();
-                const displayWindowId = displayWindowClient.getWindowId();
-                const mainProcessMode = displayWindowClient.getMainProcessMode();
-                if (mainProcessMode === "web") {
-                    const blob = new Blob([JSON.stringify(result, null, 4)], { type: 'text/json' });
-                    const dateNowStr = EpicsDate.fromNow().toString();
-                    const suggestedName = `PvMonitor-data-${dateNowStr}.json`;
-                    const description = 'PV Monitor data';
-                    const applicationKey = "application/json";
-                    const applicationValue = [".json"];
-
-                    displayWindowClient.getDisplayWindowFile().downloadData(blob, suggestedName, description, applicationKey, applicationValue);
-                } else {
-                    ipcManager.sendFromRendererProcess("save-data-to-file",
-                        {
-                            displayWindowId: displayWindowId,
-                            data: result,
-                            preferredFileTypes: ["json"],
-                            fileName: "",
-                        }
-                    )
+                const lines = this.getSelectedLines();
+                if (lines.length > 0) {
+                    this.saveLines(lines);
                 }
             },
             "Save all data": () => {
-                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                const ipcManager = displayWindowClient.getIpcManager();
-                const displayWindowId = displayWindowClient.getWindowId();
-                const mainProcessMode = displayWindowClient.getMainProcessMode();
-                if (mainProcessMode === "web") {
-                    const blob = new Blob([JSON.stringify(this.getData(), null, 4)], { type: 'text/json' });
-                    const dateNowStr = EpicsDate.fromNow().toString();
-                    const suggestedName = `PvMonitor-data-${dateNowStr}.json`;
-                    const description = 'PV Monitor data';
-                    const applicationKey = "application/json";
-                    const applicationValue = [".json"];
-                    displayWindowClient.getDisplayWindowFile().downloadData(blob, suggestedName, description, applicationKey, applicationValue);
-                } else {
-
-                    ipcManager.sendFromRendererProcess("save-data-to-file",
-                        {
-                            displayWindowId: displayWindowId,
-                            data: this.getData(),
-                            preferredFileTypes: ["json"],
-                            fileName: "",
-                        }
-                    )
-                }
+                this.saveLines(this.getLog().getLines());
             },
             "Unselect data": () => {
-                this.getTable().selectedLines.length = 0;
-                g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                g_flushWidgets();
+                this.getTable().clearSelectedLines();
+                this.redraw();
             },
             "Clear data": () => {
-                this.clearData();
-                g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                g_flushWidgets();
+                this.clearLog();
+                this.redraw();
             },
             "Set buffer limit": () => {
                 this.showSettings = true;
-                g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                g_flushWidgets();
+                this.redraw();
             },
         };
+
+    // --------------------- getters -------------------------
+
+    getTable = () => {
+        return this._table;
+    }
+
+    getLog = () => {
+        return this._log;
+    }
 
     // -------------------------- tdl -------------------------------
 
@@ -741,46 +574,8 @@ export class PvMonitor extends BaseWidget {
         result.channelNames = utilityOptions.channelNames as string[];
         result["style"]["left"] = 0;
         result["style"]["top"] = 0;
-        // result.recordTypesFieldNames = utilityOptions.recordTypesFieldNames as Record<string, string[]>;
-        // result.recordTypesMenus = utilityOptions.recordTypesMenus as Record<string, string[]>;
-        // result.recordTypes = utilityOptions.recordTypes as Record<string, any>;
-        // result.menus = utilityOptions.menus as Record<string, any>;
         return result;
     };
-
-    // defined in super class
-    // getTdlCopy()
-
-    // --------------------- getters -------------------------
-
-    // defined in super class
-    // getType()
-    // getWidgetKey()
-    // getStyle()
-    // getText()
-    // getSidebar()
-    // getGroupName()
-    // getGroupNames()
-    // getUpdateFromWidget()
-    // getResizerStyle()
-    // getResizerStyles()
-    // getRules()
-
-    // ---------------------- setters -------------------------
-
-    // ---------------------- channels ------------------------
-
-    // defined in super class
-    // getChannelNames()
-    // expandChannelNames()
-    // getExpandedChannelNames()
-    // setExpandedChannelNames()
-    // expandChannelNameMacro()
-
-    // ------------------------ z direction --------------------------
-
-    // defined in super class
-    // moveInZ()
 
     // --------------------- sidebar --------------------------
     createSidebar = () => {
@@ -788,8 +583,11 @@ export class PvMonitor extends BaseWidget {
             this._sidebar = new PvMonitorSidebar(this);
         }
     }
+
+    // ------------------------- life cycle -------------------------
+
     jobsAsOperatingModeBegins() {
-        super.jobsAsEditingModeBegins();
-        this.clearData();
+        super.jobsAsOperatingModeBegins();
+        this.clearLog();
     }
 }

@@ -1,1804 +1,372 @@
+import { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 import { DisplayWindowAgent } from "./DisplayWindowAgent";
-import { Log } from "../../../common/Log";
+
+type type_menuItem = Electron.MenuItemConstructorOptions;
+type type_contextMenuCommand = IpcMainProcToDispWin["context-menu-command"];
+
+const separator: type_menuItem = { type: "separator" };
+
+/** The utility windows with runtime settings. They are never edited, but their settings can be saved in operating mode. */
+const savableUtilityWidgets = ["DataViewer", "Probe", "ChannelGraph", "PvTable", "PvMonitor", "SeqGraph"];
+/** They have no state, so there is nothing to save. */
+const statelessUtilityWidgets = ["LogViewer", "CaSnooper", "Casw", "Calculator", "ProfilesViewer", "Help", "FileConverter", "Terminal"];
+const statefulUtilityWidgets = ["PvMonitor", "TextEditor"];
+/** Widgets that send their own menu entries */
+const widgetsWithMenuTexts = ["LogViewer", "PvMonitor", "CaSnooper", "Casw", "FileConverter", "Table"];
+const widgetsWithSelectableText = ["TdlViewer", "TextEditor", "ProfilesViewer", "LogViewer", "CaSnooper", "Casw", "Canvas", "SeqGraph"];
+
+const includesAny = (widgetKey: string, widgetTypes: string[]) => widgetTypes.some(widgetType => widgetKey.includes(widgetType));
 
 /**
- * Singleton class representing the context menu in desktop mode and ssh-client mode.<br>
+ * The native context menu of a display window in desktop mode. <br>
  *
- * It is a main process class. The methods in it are trigger by the mouse down event on display window via IPC message. <br>
- * 
- * The context menu in web mode is handled in ContextMenuDesktop class.
+ * It is a main process class. The menu is requested by the mouse down event on the display window via IPC message. <br>
+ *
+ * The context menu in web mode is drawn by the ContextMenu class in the renderer process.
  */
 export class ContextMenuDesktop {
-    private _displayWindowAgent: DisplayWindowAgent;
-    // private _templates: Record<string, (Electron.MenuItem | Electron.MenuItemConstructorOptions)[]> = {};
-    private _templates: Record<string, (Electron.MenuItem | Electron.MenuItemConstructorOptions)[]> = {};
-    private _widgetKeys: string[] = [];
-    constructor(displayWindwoAgent: DisplayWindowAgent) {
-        this._displayWindowAgent = displayWindwoAgent;
+    private readonly _displayWindowAgent: DisplayWindowAgent;
 
-        if (this._displayWindowAgent.isEditable() === false) {
-            this._template_operating_Canvas.shift();
-            this._template_operating_Widget.shift();
-        }
-
-        // context menu templates
-        this._templates["editing_Canvas"] = this._template_editing_Canvas;
-        this._templates["editing_Widget"] = this._template_editing_Widget;
-        this._templates["operating_Canvas"] = this._template_operating_Canvas;
-        this._templates["operating_Widget"] = this._template_operating_Widget;
+    constructor(displayWindowAgent: DisplayWindowAgent) {
+        this._displayWindowAgent = displayWindowAgent;
     }
+
     getDisplayWindowAgent = () => {
         return this._displayWindowAgent;
     };
-    getWindowAgentsManager = () => {
-        return this.getDisplayWindowAgent().getWindowAgentsManager();
-    };
 
-    updateEditable = () => {
-        if (this._displayWindowAgent.isEditable() === false) {
-            if (this._template_operating_Canvas[0]["label"] === "Edit Display") {
-                this._template_operating_Canvas.shift();
-                this._template_operating_Widget.shift();
-            }
-        } else {
-            if (this._template_operating_Canvas[0]["label"] !== "Edit Display") {
-                this._template_operating_Canvas.unshift(
-                    {
-                        label: "Edit Display",
-                        accelerator: "CmdOrCtrl+e",
-                        click: () => {
-                            this._displayWindowAgent.sendFromMainProcess("context-menu-command",
-                                {
-                                    command: "edit-display"
-                                }
-                            );
-                        },
-                    },
-                );
-                this._template_operating_Widget.unshift(
-                    {
-                        label: "Edit Display",
-                        accelerator: "CmdOrCtrl+e",
-                        click: () => {
-                            this._displayWindowAgent.sendFromMainProcess("context-menu-command",
-                                {
-                                    command: "edit-display"
-                                }
-                            );
-                        },
-                    },
-                );
-            }
-        }
-    }
-
-    updateReloadable = () => {
-        if (this._displayWindowAgent.isReloadable() === false) {
-            for (let ii = 0; ii < this._template_operating_Canvas.length; ii++) {
-                const entry = this._template_operating_Canvas[ii];
-                if (entry["label"] === "Reload Display") {
-                    this._template_operating_Canvas.splice(ii, 1);
-                    break;
-                }
-            }
-            for (let ii = 0; ii < this._template_operating_Widget.length; ii++) {
-                const entry = this._template_operating_Widget[ii];
-                if (entry["label"] === "Reload Display") {
-                    this._template_operating_Widget.splice(ii, 1);
-                    break;
-                }
-            }
-        }
-    }
-
-    getTempaltes = () => {
-        // update zoom factor
-        for (let template of Object.values(this._templates)) {
-            for (const item of template) {
-                if (item["label"]?.startsWith("Zoom")) {
-                    item["label"] = `Zoom (${Math.round(this.getDisplayWindowAgent().getZoomFactor() * 100)}%)`;
-                }
-            }
-        }
-        return this._templates;
-    };
-
-
-    private _template_editing_Canvas: (Electron.MenuItem | Electron.MenuItemConstructorOptions)[] = [
-        {
-            label: "Execute Display",
-            accelerator: "CmdOrCtrl+e",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                    {
-                        command: "execute-display"
-                    }
-                );
-            },
-        },
-        {
-            label: "Save Display",
-            accelerator: "CmdOrCtrl+s",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                    {
-                        command: "save-display"
-                    }
-                );
-            },
-        },
-        {
-            label: "Save Display As",
-            accelerator: "CmdOrCtrl+Shift+s",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                    {
-                        command: "save-display-as"
-                    }
-                );
-            },
-        },
-
-        {
-            label: "Duplicate Display",
-            accelerator: "CmdOrCtrl+d",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                    {
-                        command: "duplicate-display"
-                    }
-                );
-            },
-        },
-        {
-            label: "Reload Display",
-            accelerator: "CmdOrCtrl+r",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                    {
-                        command: "reload-display"
-                    }
-                );
-            },
-        },
-        {
-            label: "Show Display Contents",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                    {
-                        command: "show-tdl-file-contents"
-                    }
-                );
-            },
-        },
-        // {
-        //     label: "Open Text Editor",
-        //     click: () => {
-        //         this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", "open-text-editor");
-        //     },
-        // },
-
-        { type: "separator" },
-        {
-            label: "Open Display",
-            accelerator: "CmdOrCtrl+o",
-            click: () => {
-                const mainProcessMode = this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess().getMainProcessMode();
-                const selectedProfile = this.getWindowAgentsManager().getMainProcess().getProfiles().getSelectedProfile();
-                let editable = true;
-                if (selectedProfile !== undefined) {
-                    editable = selectedProfile.getManuallyOpenedTdlEditable()
-                }
-                if (mainProcessMode === "desktop") {
-                    this.getDisplayWindowAgent().getDisplayWindowFile().openTdlFiles({
-                        tdlFileNames: undefined, // open dialog
-                        mode: editable === true ? "editing" : "operating",
-                        editable: editable,
-                        macros: [],
-                        replaceMacros: false,
-                        windowId: this.getDisplayWindowAgent().getId(),
-                    });
-                } else {
-                    Log.error("main process mode must be desktop");
-                }
-            },
-        },
-        {
-            label: "Open Display with File Browser",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                    {
-                        command: "file-browser",
-                        subcommand: ["", true]
-                    }
-                );
-            },
-        },
-        {
-            label: "Create New Display",
-            accelerator: "CmdOrCtrl+n",
-            click: () => {
-                this.getDisplayWindowAgent().getWindowAgentsManager().createBlankDisplayWindow(this.getDisplayWindowAgent().getId());
-            },
-        },
-
-        { type: "separator" },
-        {
-            label: "Create Static Widget",
-            submenu: [
-                {
-                    label: "Label",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "label"
-                            }
-                        );
-                    },
-                },
-
-                {
-                    label: "Polyline",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "polyline"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Arc",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "arc"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Rectangle",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "rectangle"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Media",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "media"
-                            }
-                        );
-                    },
-                },
-            ],
-        },
-        {
-            label: "Create Monitor Widget",
-            submenu: [
-                {
-                    label: "Text Update",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "text-update"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Meter",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "meter"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Tank",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "tank"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Thermometer",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "thermometer"
-                            }
-                        );
-                    },
-                },
-                { type: "separator" },
-
-                {
-                    label: "LED",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "led"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "LED (Multi State)",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "led-multi-state"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Byte Monitor",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "byte-monitor"
-                            }
-                        );
-                    },
-                },
-                { type: "separator" },
-                {
-                    label: "Symbol",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "symbol"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Text Symbol",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "text-symbol"
-                            }
-                        );
-                    },
-                },
-            ],
-        },
-        {
-            label: "Create Control Widget",
-            submenu: [
-                {
-                    label: "Text Entry",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "text-entry"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Scaled Slider",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "scaled-slider"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Spinner",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "spinner"
-                            }
-                        );
-                    },
-                },
-                // {
-                //     label: "ThumbWheel",
-                //     click: () => {
-                //         this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", "create-widget", "thumb-wheel");
-                //     },
-                // },
-
-                { type: "separator" },
-
-                {
-                    label: "Boolean Button",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "boolean-button"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Slide Button",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "slide-button"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Check Box",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "check-box"
-                            }
-                        );
-                    },
-                },
-                { type: "separator" },
-                {
-                    label: "Choice Button",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "choice-button"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Combo Box",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "combo-box"
-                            }
-                        );
-                    },
-                },
-                {
-                    label: "Radio Button",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command",
-                            {
-                                command: "create-widget",
-                                subcommand: "radio-button"
-                            }
-                        );
-                    },
-                },
-            ],
-        },
-        {
-            label: "Create Complex Widget",
-            submenu: [
-                {
-                    label: "Action Button",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "action-button" });
-                    },
-                },
-
-                {
-                    label: "Embedded Display",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "embedded-display" });
-                    },
-                },
-                {
-                    label: "Table",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "table" });
-                    },
-                },
-                {
-                    label: "Repeater",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "repeater" });
-                    },
-                },
-                {
-                    label: "Group",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "group" });
-                    },
-                },
-                {
-                    label: "Binary Image",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "binary-image" });
-                    },
-                },
-                {
-                    label: "Image",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "image" });
-                    },
-                },
-
-                { type: "separator" },
-
-                {
-                    label: "Probe",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "probe" });
-                    },
-                },
-                {
-                    label: "Data Viewer",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "data-viewer" });
-                    },
-                },
-                {
-                    label: "PV Monitor",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "pv-monitor" });
-                    },
-                },
-                {
-                    label: "File Browser",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "file-browser" });
-                    },
-                },
-                {
-                    label: "XY Plot",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "xy-plot" });
-                    },
-                },
-                {
-                    label: "PV Table",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "pv-table" });
-                    },
-                },
-                // {
-                //     label: "Terminal",
-                //     click: () => {
-                //         this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", "create-widget", "terminal");
-                //     },
-                // },
-                {
-                    label: "Calculator",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "calculator" });
-                    },
-                },
-                {
-                    label: "Channel Graph",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "channel-graph" });
-                    },
-                },
-                {
-                    label: "Seq Graph",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "create-widget", subcommand: "seq-graph" });
-                    },
-                },
-                // do not explicitly create Help widget
-                // {
-                //     label: "Help",
-                //     click: () => {
-                //         this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", "create-widget", "help");
-                //     },
-                // },
-            ],
-        },
-
-        { type: "separator" },
-        {
-            label: "Undo",
-            accelerator: "CmdOrCtrl+z",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "undo" });
-            },
-        },
-        {
-            label: "Redo",
-            accelerator: "CmdOrCtrl+y",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "redo" });
-            },
-        },
-        {
-            label: "Paste Widgets",
-            accelerator: "CmdOrCtrl+v",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "paste-widgets" });
-            },
-        },
-        {
-            label: "Select All Widgets",
-            accelerator: "CmdOrCtrl+a",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "select-all-widgets" });
-            },
-        },
-        // {
-        //     label: "Edit Display Source File (todo)",
-        //     click: () => {
-        //         // todo:
-        //         // this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", "execute-display");
-        //     },
-        // },
-
-        { type: "separator" },
-
-        {
-            label: "Toggle Title",
-            accelerator: "CmdOrCtrl+t",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "toggle-title" });
-            },
-        },
-        {
-            label: "Bring Up Main Winodw",
-            accelerator: "F2",
-            click: () => {
-                const windowAgent = this.getDisplayWindowAgent();
-                windowAgent.sendFromMainProcess("bounce-back", {
-                    eventName: "bring-up-main-window",
-                    data: []
-                })
-            },
-        },
-        {
-            label: "Zoom",
-            submenu: [
-                {
-                    label: "500%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(5);
-                    },
-                },
-                {
-                    label: "250%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(2.5);
-                    },
-                },
-                {
-                    label: "150%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(1.5);
-                    },
-                },
-                {
-                    label: "100%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(1);
-                    },
-                },
-                {
-                    label: "75%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(0.75);
-                    },
-                },
-                {
-                    label: "50%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(0.5);
-                    },
-                },
-                {
-                    label: "25%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(0.25);
-                    },
-                },
-            ],
-        },
-        { type: "separator" },
-        {
-            label: "Take Screenshot",
-            submenu: [
-                {
-                    label: "Save to Image File",
-                    accelerator: "F7",
-                    click: () => {
-                        this.getDisplayWindowAgent().takeScreenshot();
-                    },
-                },
-                {
-                    label: "Copy Clipboard as Image",
-                    accelerator: "F6",
-                    click: () => {
-                        this.getDisplayWindowAgent().takeScreenshotToClipboard();
-                    },
-                },
-                {
-                    label: "Auto Save to Folder",
-                    accelerator: "F8",
-                    click: () => {
-                        this.getDisplayWindowAgent().takeScreenshotToFolder();
-                    },
-                },
-                {
-                    label: "Save to pdf File",
-                    click: () => {
-                        this.getDisplayWindowAgent().printToPdf();
-                    },
-                },
-                {
-                    label: "Start to record video",
-                    click: () => {
-                        this.getDisplayWindowAgent().startRecordVideo();
-                    },
-                },
-            ],
-        },
-        {
-            label: "Print",
-            accelerator: "CmdOrCtrl+p",
-            click: () => {
-                this.getDisplayWindowAgent().print();
-            },
-        },
-        {
-            label: "Help",
-            accelerator: "F1",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "help" });
-            },
-        },
-
-    ];
-    private _template_editing_Widget: (Electron.MenuItem | Electron.MenuItemConstructorOptions)[] = [
-        {
-            label: "Copy Widgets",
-            accelerator: "CmdOrCtrl+c",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "copy-widgets" });
-            },
-        },
-        {
-            label: "Cut Widgets",
-            accelerator: "CmdOrCtrl+x",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "cut-widgets" });
-            },
-        },
-        {
-            label: "Paste Widgets",
-            accelerator: "CmdOrCtrl+v",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "paste-widgets" });
-            },
-        },
-        {
-            label: "Delete Widgets",
-            accelerator: "delete",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "delete-widgets" });
-            },
-        },
-        {
-            label: "Duplicate Widgets",
-            accelerator: "CmdOrCtrl+d",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "duplicate-widgets" });
-            },
-        },
-        { type: "separator" },
-        {
-            label: "Group Widgets",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "group-widgets" });
-            },
-        },
-        {
-            label: "Ungroup Widgets",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "ungroup-widgets" });
-            },
-        },
-        { type: "separator" },
-        {
-            label: "Bring/Send Widgets to",
-            submenu: [
-                {
-                    label: "Bring to Front",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "bring-widgets-to", subcommand: "front" });
-                    },
-                },
-                {
-                    label: "Send to Back",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "bring-widgets-to", subcommand: "back" });
-                    },
-                },
-                {
-                    label: "Bring Forward",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "bring-widgets-to", subcommand: "forward" });
-                    },
-                },
-                {
-                    label: "Send Backward",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "bring-widgets-to", subcommand: "backward" });
-                    },
-                },
-            ],
-        },
-
-        {
-            label: "Align Widgets",
-            submenu: [
-                {
-                    label: "Left",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "align-widgets", subcommand: "left" });
-                    },
-                },
-                {
-                    label: "Center",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "align-widgets", subcommand: "center" });
-                    },
-                },
-                {
-                    label: "Right",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "align-widgets", subcommand: "right" });
-                    },
-                },
-                {
-                    label: "Top",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "align-widgets", subcommand: "top" });
-                    },
-                },
-                {
-                    label: "Middle",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "align-widgets", subcommand: "middle" });
-                    },
-                },
-                {
-                    label: "Bottom",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "align-widgets", subcommand: "bottom" });
-                    },
-                },
-            ],
-        },
-        {
-            label: "Distribute Widgets",
-            submenu: [
-                {
-                    label: "according to Left",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "distribute-widgets", subcommand: "left" });
-                    },
-                },
-                {
-                    label: "according to Center",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "distribute-widgets", subcommand: "center" });
-                    },
-                },
-                {
-                    label: "according to Right",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "distribute-widgets", subcommand: "right" });
-                    },
-                },
-                {
-                    label: "according to Top",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "distribute-widgets", subcommand: "top" });
-                    },
-                },
-                {
-                    label: "according to Middle",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "distribute-widgets", subcommand: "middle" });
-                    },
-                },
-                {
-                    label: "according to Bottom",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "distribute-widgets", subcommand: "bottom" });
-                    },
-                },
-            ],
-        },
-        {
-            label: "Match Widgets Size",
-            submenu: [
-                {
-                    label: "to Average Width",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "match-widgets-size", subcommand: "width" });
-                    },
-                },
-                {
-                    label: "to Average Height",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "match-widgets-size", subcommand: "height" });
-                    },
-                },
-            ],
-        },
-        { type: "separator" },
-        {
-            label: "Help",
-            accelerator: "F1",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "help" });
-            },
-        },
-    ];
-
-    private _template_operating_Canvas: (Electron.MenuItem | Electron.MenuItemConstructorOptions)[] = [
-        {
-            label: "Edit Display",
-            accelerator: "CmdOrCtrl+e",
-            click: () => {
-                this._displayWindowAgent.sendFromMainProcess("context-menu-command", { command: "edit-display" });
-            },
-        },
-        {
-            label: "Save Display As",
-            accelerator: "CmdOrCtrl+Shift+s",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "save-display-as" });
-            },
-        },
-        {
-            label: "Duplicate Display",
-            accelerator: "CmdOrCtrl+d",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "duplicate-display" });
-            },
-        },
-        {
-            label: "Reload Display",
-            accelerator: "CmdOrCtrl+r",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "reload-display" });
-            },
-        },
-        {
-            label: "Show Display Contents",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "show-tdl-file-contents" });
-            },
-        },
-        // {
-        //     label: "Open Text Editor",
-        //     click: () => {
-        //         this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", "open-text-editor");
-        //     },
-        // },
-
-        { type: "separator" },
-        {
-            label: "Open Display",
-            accelerator: "CmdOrCtrl+o",
-            click: () => {
-                const mainProcessMode = this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess().getMainProcessMode();
-                const selectedProfile = this.getWindowAgentsManager().getMainProcess().getProfiles().getSelectedProfile();
-                let editable = true;
-                if (selectedProfile !== undefined) {
-                    editable = selectedProfile.getManuallyOpenedTdlEditable()
-                }
-                if (mainProcessMode === "desktop") {
-                    this.getDisplayWindowAgent().getDisplayWindowFile().openTdlFiles({
-                        tdlFileNames: undefined, // open dialog
-                        mode: "operating",
-                        editable: editable,
-                        macros: [],
-                        replaceMacros: false,
-                        windowId: this.getDisplayWindowAgent().getId(),
-                    });
-                } else {
-                    Log.error("main process mode must be desktop");
-                }
-            },
-
-            // click: () => {
-            //     // this.getDisplayWindowAgent().getWindowAgentsManager().handleOpenTdlFiles(undefined, undefined, "operating", true, [], false);
-            //     this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess().getIpcManager().handleOpenTdlFiles(undefined, {
-            //         tdlFileNames: undefined, // open dialog
-            //         mode: "operating",
-            //         editable: true,
-            //         macros: [],
-            //         replaceMacros: false,
-            //         // currentTdlFolder?: string;
-            //     });
-            //     // .handleOpenTdlFiles(undefined, undefined, "operating", true, [], false);
-            // },
-        },
-        {
-            label: "Open Display with File Browser",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "file-browser", subcommand: ["", true] });
-            },
-        },
-        {
-            label: "Create New Display",
-            accelerator: "CmdOrCtrl+n",
-            click: () => {
-                // this.getDisplayWindowAgent().getWindowAgentsManager().createBlankDisplayWindow(this.getDisplayWindowAgent().getId());
-                const windowAgent = this.getDisplayWindowAgent();
-                windowAgent.sendFromMainProcess("bounce-back", {
-                    eventName: "create-blank-display-window",
-                    data: {
-                        windowId: windowAgent.getId(),
-                    }
-                })
-            },
-        },
-
-        { type: "separator" },
-        {
-            label: "Copy All PV Names",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "copy-all-pv-names" });
-            },
-        },
-        {
-            label: "Copy All PV Values",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "copy-all-pv-values" });
-            },
-        },
-        { type: "separator" },
-        {
-            label: "Probe",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "probe", subcommand: [""] });
-            },
-        },
-        {
-            label: "PV Table",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "pv-table", subcommand: undefined });
-            },
-        },
-        {
-            label: "PV Monitor",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "pv-monitor", subcommand: [""] });
-            },
-        },
-        {
-            label: "Data Viewer",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "data-viewer", subcommand: [] });
-            },
-        },
-        // {
-        //     label: "Terminal",
-        //     click: () => {
-        //         this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", "terminal");
-        //     },
-        // },
-        {
-            label: "Calculator",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "calculator" });
-            },
-        },
-        {
-            label: "Channel Graph",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "channel-graph", subcommand: [""] });
-            },
-        },
-        {
-            label: "Seq Graph",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "seq-graph" });
-            },
-        },
-        { type: "separator" },
-        {
-            label: "Toggle Title",
-            accelerator: "CmdOrCtrl+t",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "toggle-title" });
-            },
-        },
-        {
-            label: "Bring Up Main Window",
-            accelerator: "F2",
-            click: () => {
-                const windowAgent = this.getDisplayWindowAgent();
-                windowAgent.sendFromMainProcess("bounce-back", {
-                    eventName: "bring-up-main-window",
-                    data: []
-                })
-
-            },
-        },
-        {
-            label: "Zoom",
-            submenu: [
-                {
-                    label: "200%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(2);
-                    },
-                },
-                {
-                    label: "150%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(1.5);
-                    },
-                },
-                {
-                    label: "125%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(1.25);
-                    },
-                },
-                {
-                    label: "100%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(1);
-                    },
-                },
-                {
-                    label: "75%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(0.75);
-                    },
-                },
-                {
-                    label: "50%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(0.5);
-                    },
-                },
-                {
-                    label: "25%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(0.25);
-                    },
-                },
-            ],
-        },
-        { type: "separator" },
-        {
-            label: "Take Screenshot",
-            submenu: [
-                {
-                    label: "Save to Image File",
-                    accelerator: "F7",
-                    click: () => {
-                        this.getDisplayWindowAgent().takeScreenshot();
-                    },
-                },
-                {
-                    label: "Copy to Clipboard as Image",
-                    accelerator: "F6",
-                    click: () => {
-                        this.getDisplayWindowAgent().takeScreenshotToClipboard();
-                    },
-                },
-                {
-                    label: "Auto Save to Folder",
-                    accelerator: "F8",
-                    click: () => {
-                        this.getDisplayWindowAgent().takeScreenshotToFolder();
-                    },
-                },
-                {
-                    label: "Save to pdf File",
-                    click: () => {
-                        this.getDisplayWindowAgent().printToPdf();
-                    },
-                },
-                {
-                    label: "Start to record video",
-                    click: () => {
-                        this.getDisplayWindowAgent().startRecordVideo();
-                    },
-                },
-            ],
-        },
-        {
-            label: "Print",
-            accelerator: "CmdOrCtrl+p",
-            click: () => {
-                this.getDisplayWindowAgent().print();
-            },
-        },
-        {
-            label: "Help",
-            accelerator: "F1",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "help" });
-            },
-        },
-    ];
-
-    private _template_operating_Widget: (Electron.MenuItem | Electron.MenuItemConstructorOptions)[] = [
-        {
-            label: "Edit Display",
-            accelerator: "CmdOrCtrl+e",
-            click: () => {
-                this._displayWindowAgent.sendFromMainProcess("context-menu-command", { command: "edit-display" });
-            },
-        },
-        {
-            label: "Save Display As",
-            accelerator: "CmdOrCtrl+Shift+s",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "save-display-as" });
-            },
-        },
-        {
-            label: "Duplicate Display",
-            accelerator: "CmdOrCtrl+d",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "duplicate-display" });
-            },
-        },
-        {
-            label: "Reload Display",
-            accelerator: "CmdOrCtrl+r",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "reload-display" });
-            },
-        },
-        {
-            label: "Show Display Contents",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "show-tdl-file-contents" });
-            },
-        },
-        // {
-        //     label: "Open Text Editor",
-        //     click: () => {
-        //         this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", "open-text-editor");
-        //     },
-        // },
-
-        { type: "separator" },
-        {
-            label: "Open Display",
-            accelerator: "CmdOrCtrl+o",
-            click: () => {
-                const mainProcessMode = this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess().getMainProcessMode();
-                const selectedProfile = this.getWindowAgentsManager().getMainProcess().getProfiles().getSelectedProfile();
-                let editable = true;
-                if (selectedProfile !== undefined) {
-                    editable = selectedProfile.getManuallyOpenedTdlEditable()
-                }
-                if (mainProcessMode === "desktop") {
-                    this.getDisplayWindowAgent().getDisplayWindowFile().openTdlFiles({
-                        tdlFileNames: undefined, // open dialog
-                        mode: "editing",
-                        editable: editable,
-                        macros: [],
-                        replaceMacros: false,
-                        windowId: this.getDisplayWindowAgent().getId(),
-                    });
-                } else {
-                    Log.error("main process mode must be desktop");
-                }
-            },
-
-            // click: () => {
-            //     // this.getDisplayWindowAgent().getWindowAgentsManager().handleOpenTdlFiles(undefined, undefined, "operating", true, [], false);
-            //     this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess().getIpcManager().handleOpenTdlFiles(undefined, {
-            //         tdlFileNames: undefined, // open dialog
-            //         mode: "operating",
-            //         editable: true,
-            //         macros: [],
-            //         replaceMacros: false,
-            //         // currentTdlFolder?: string;
-            //         windowId: this.getDisplayWindowAgent().getId(),
-            //     });
-            //     // .handleOpenTdlFiles(undefined, undefined, "operating", true, [], false);
-            // },
-        },
-        {
-            label: "Open Display with File Browser",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "file-browser", subcommand: ["", true] });
-            },
-        },
-        {
-            label: "Create New Display",
-            accelerator: "CmdOrCtrl+n",
-            click: () => {
-                this.getDisplayWindowAgent().getWindowAgentsManager().createBlankDisplayWindow(this.getDisplayWindowAgent().getId());
-            },
-        },
-
-        { type: "separator" },
-        {
-            label: "Copy PV Names",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "copy-widget-pv-names", subcommand: this._widgetKeys });
-            },
-        },
-        {
-            label: "Copy PV Values",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "copy-widget-pv-values", subcommand: this._widgetKeys });
-            },
-        },
-        { type: "separator" },
-        {
-            label: "Probe",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "probe", subcommand: this._widgetKeys });
-            },
-        },
-        {
-            label: "PV Table",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "pv-table", subcommand: this._widgetKeys });
-            },
-        },
-        {
-            label: "PV Monitor",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "pv-monitor", subcommand: [""] });
-            },
-        },
-        {
-            label: "Data Viewer",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "data-viewer", subcommand: this._widgetKeys });
-            },
-        },
-        // {
-        //     label: "Terminal",
-        //     click: () => {
-        //         this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", "terminal");
-        //     },
-        // },
-        {
-            label: "Calculator",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "calculator" });
-            },
-        },
-        {
-            label: "Channel Graph",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "channel-graph", subcommand: this._widgetKeys });
-            },
-        },
-        {
-            label: "Seq Graph",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "seq-graph" });
-            },
-        },
-
-        { type: "separator" },
-        {
-            label: "Toggle Title",
-            accelerator: "CmdOrCtrl+t",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "toggle-title" });
-            },
-        },
-        {
-            label: "Bring Up Main Winodw",
-            accelerator: "F2",
-            click: () => {
-                const windowAgent = this.getDisplayWindowAgent();
-                windowAgent.sendFromMainProcess("bounce-back", {
-                    eventName: "bring-up-main-window",
-                    data: []
-                })
-
-            },
-        },
-        {
-            label: "Zoom",
-            submenu: [
-                {
-                    label: "200%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(2);
-                    },
-                },
-                {
-                    label: "150%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(1.5);
-                    },
-                },
-                {
-                    label: "125%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(1.25);
-                    },
-                },
-                {
-                    label: "100%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(1);
-                    },
-                },
-                {
-                    label: "75%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(0.75);
-                    },
-                },
-                {
-                    label: "50%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(0.5);
-                    },
-                },
-                {
-                    label: "25%",
-                    click: () => {
-                        this.getDisplayWindowAgent().setZoomFactor(0.25);
-                    },
-                },
-            ],
-        },
-
-        { type: "separator" },
-        {
-            label: "Take Screenshot",
-            submenu: [
-                {
-                    label: "Save to Image File",
-                    accelerator: "F7",
-                    click: () => {
-                        this.getDisplayWindowAgent().takeScreenshot();
-                    },
-                },
-                {
-                    label: "Copy to Clipboard as Image",
-                    accelerator: "F6",
-                    click: () => {
-                        this.getDisplayWindowAgent().takeScreenshotToClipboard();
-                    },
-                },
-                {
-                    label: "Auto Save to Folder",
-                    accelerator: "F8",
-                    click: () => {
-                        this.getDisplayWindowAgent().takeScreenshotToFolder();
-                    },
-                },
-                {
-                    label: "Save to pdf File",
-                    click: () => {
-                        this.getDisplayWindowAgent().printToPdf();
-                    },
-                },
-                {
-                    label: "Start to record video",
-                    click: () => {
-                        this.getDisplayWindowAgent().startRecordVideo();
-                    },
-                },
-            ],
-        },
-        {
-            label: "Print",
-            accelerator: "CmdOrCtrl+p",
-            click: () => {
-                this.getDisplayWindowAgent().print();
-            },
-        },
-        {
-            label: "Help",
-            accelerator: "F1",
-            click: () => {
-                this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "help" });
-            },
-        },
-    ];
-
-    // widgetKeys: in editing mode: selected widgetKeys or "Canvas"
-    //             in operating mode: the widgetKey that the right button is clicked on or "Canvas"
-    getTemplate = (mode: string, widgetKeys: string[], options: Record<string, any>) => {
-        this._widgetKeys.length = 0
-        for (let widgetKey of widgetKeys) {
-            this._widgetKeys.push(widgetKey);
-        }
-
-        // disable context menu for DataViewer at operating mode
-        // if (mode === "operating" && this._widgetKeys.length === 1 && this._widgetKeys[0].includes("DataViewer")) {
-        //     return undefined;
-        // }
-
-        // const templates = this.getTempaltes();
-
+    /**
+     * Create the menu for one popup.
+     *
+     * @param mode "operating", any other value means editing
+     * @param widgetKeys in editing mode: the selected widgets or "Canvas" <br>
+     *                   in operating mode: the widget that the right button is clicked on or "Canvas"
+     * @param options what the renderer process knows about the clicked element, e.g. if text is selected
+     */
+    getTemplate = (mode: string, widgetKeys: string[], options: Record<string, any>): type_menuItem[] => {
+        const isCanvas = widgetKeys[0] === "Canvas";
         if (mode !== "operating") {
-            mode = "editing";
+            return isCanvas ? this.createEditingCanvasMenu() : this.createEditingWidgetMenu();
         }
 
-        // if (mode === "operating") {
-        //     if (this.getDisplayWindowAgent().isEditable() === true) {
-        //         if(this._template_operating_Canvas.includes(this.templateItemEditDisplay) === false) {
-        //             this._template_operating_Canvas.unshift(this.templateItemEditDisplay);
-        //             this._template_operating_Widget.unshift(this.templateItemEditDisplay);
-        //         }
-        //     }
-        //     else {
-
-        //     }
-        // } else if (mode === "editing") {
-        //     // do nothing
-        // }
-
-        let location = "Widget";
-        if (widgetKeys[0] === "Canvas") {
-            location = "Canvas";
+        const widgetKey = widgetKeys.length === 1 ? widgetKeys[0] : undefined;
+        const hiddenLabels = this.getHiddenLabels(isCanvas ? undefined : widgetKey);
+        const items = this.createOperatingMenu(isCanvas ? undefined : widgetKeys)
+            .filter(({ label }) => label === undefined || !hiddenLabels.includes(label));
+        if (widgetKey === undefined) {
+            return items;
         }
-
-        let widgetSpecificItems = undefined;
-        if (widgetKeys.length === 1 && mode === "operating") {
-            widgetSpecificItems = this.resolveWidgetSpecificItems(widgetKeys[0], options);
-        }
-
-        const name = `${mode}_${location}`;
-
-        if (widgetSpecificItems === undefined) {
-            return this.getTempaltes()[name];
-        } else {
-            return [...(widgetSpecificItems as Electron.MenuItemConstructorOptions[]), ...this.getTempaltes()[name]];
-        }
+        return [
+            ...this.createWidgetSpecificItems(widgetKey, options),
+            ...this.createSaveSettingsItems(widgetKey),
+            ...items,
+        ];
     };
 
-    removeItemsForWidget = (itemNames: string[]) => {
-        for (let ii = this._template_operating_Widget.length - 1; ii >= 0; ii--) {
-            const entry = this._template_operating_Widget[ii];
-            for (let itemName of itemNames) {
-                if ((entry["label"] === itemName)) {
-                    this._template_operating_Widget.splice(ii, 1);
-                }
-            }
+    /** The entries of the operating menu that make no sense for this window or widget. */
+    private getHiddenLabels = (widgetKey: string | undefined): string[] => {
+        const result: string[] = [];
+        if (!this.getDisplayWindowAgent().isEditable()) {
+            result.push("Edit Display");
         }
-    }
-
-    removeItemsForAllMenus = (itemNames: string[]) => {
-        for (let template of [this._template_editing_Canvas, this._template_editing_Widget, this._template_operating_Canvas, this._template_operating_Widget]) {
-            for (let ii = template.length - 1; ii >= 0; ii--) {
-                const entry = template[ii];
-                for (let itemName of itemNames) {
-                    if ((entry["label"] === itemName)) {
-                        template.splice(ii, 1);
-                    }
-                }
-            }
+        if (!this.getDisplayWindowAgent().isReloadable()) {
+            result.push("Reload Display");
         }
-    }
-
-    resolveWidgetSpecificItems = (widgetKey: string, options: Record<string, any>): (Electron.MenuItem | Electron.MenuItemConstructorOptions)[] => {
-
-        let result: (Electron.MenuItem | Electron.MenuItemConstructorOptions)[] = [];
-        type type_role = ('undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'pasteAndMatchStyle' | 'delete' | 'selectAll' | 'reload' | 'forceReload' | 'toggleDevTools' | 'resetZoom' | 'zoomIn' | 'zoomOut' | 'toggleSpellChecker' | 'togglefullscreen' | 'window' | 'minimize' | 'close' | 'help' | 'about' | 'services' | 'hide' | 'hideOthers' | 'unhide' | 'quit' | 'startSpeaking' | 'stopSpeaking' | 'zoom' | 'front' | 'appMenu' | 'fileMenu' | 'editMenu' | 'viewMenu' | 'shareMenu' | 'recentDocuments' | 'toggleTabBar' | 'selectNextTab' | 'selectPreviousTab' | 'showAllTabs' | 'mergeAllWindows' | 'clearRecentDocuments' | 'moveTabToNewWindow' | 'windowMenu');
-        type type_type = ('normal' | 'separator' | 'submenu' | 'checkbox' | 'radio');
-
-
-        // these utility windows should never be edited
-        // if their editable bit in DisplayWindowAgent is true, then they should be able to "Save" in operating mode
-        // The purpose of this "Save" is updating the settings 
-        if (this.getDisplayWindowAgent().isUtilityWindow() &&
-            (widgetKey.includes("DataViewer") || widgetKey.includes("Probe") || widgetKey.includes("ChannelGraph") || widgetKey.includes("PvTable") || widgetKey.includes("PvMonitor") || widgetKey.includes("SeqGraph"))
-        ) {
-            // these utility windows should never be editable
-            this.removeItemsForWidget(["Edit Display"]);
-            // add Save even in operating mode
-            let alreadyHasSaveDisplay = false;
-            for (const entry of this._template_operating_Widget) {
-                if (entry.label === "Save Display") {
-                    alreadyHasSaveDisplay = true;
-                    break;
-                }
-            }
-
-            if (alreadyHasSaveDisplay === false && this.getDisplayWindowAgent().isEditable()) {
-                this._template_operating_Widget.unshift(
-                    {
-                        label: "Save Display",
-                        accelerator: "CmdOrCtrl+s",
-                        click: () => {
-                            this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", { command: "save-display" });
-                        },
-                    },
-                );
-            }
+        if (widgetKey === undefined) {
+            return result;
         }
-
-        // remove items for utility window widgets
-        if (widgetKey.includes("LogViewer")
-            || widgetKey.includes("CaSnooper")
-            || widgetKey.includes("Casw")
-            || widgetKey.includes("Calculator")
-            || widgetKey.includes("ProfilesViewer")
-            || widgetKey.includes("Help")
-            || widgetKey.includes("FileConverter")
-            || widgetKey.includes("Terminal")) {
-            // they have not state, the "Save Display As" is removed
-            this.removeItemsForWidget(["Reload Display", "Save Display As", "Duplicate Display", "Copy PV Names", "Copy PV Values"]);
-        } else if (widgetKey.includes("PvMonitor")
-            || widgetKey.includes("TextEditor")) {
-            // they are stateful, we should be able to save them
-            this.removeItemsForWidget(["Reload Display", "Duplicate Display", "Copy PV Names", "Copy PV Values"]);
+        if (this.isSavableUtilityWidget(widgetKey)) {
+            result.push("Edit Display");
         }
-
-        // <input /> or <textarea /> element, show copy/paste/cut/redo/undo if they are focused
-        const inputElementFocused = options["inputElementFocused"];
-        if (inputElementFocused !== undefined && inputElementFocused === true) {
-            result.push(...[
-                {
-                    label: "Copy",
-                    role: "copy" as type_role,
-                    accelerator: "CmdOrCtrl+c",
-                    click: () => {
-                    },
-                },
-                {
-                    label: "Paste",
-                    role: "paste" as type_role,
-                    accelerator: "CmdOrCtrl+v",
-                    click: () => {
-                    },
-                },
-                {
-                    label: "Cut",
-                    role: "cut" as type_role,
-                    accelerator: "CmdOrCtrl+x",
-                    click: () => {
-                    },
-                },
-                {
-                    label: "Undo",
-                    role: "undo" as type_role,
-                    accelerator: "CmdOrCtrl+z",
-                    click: () => {
-                    },
-                },
-                {
-                    label: "Redo",
-                    role: "redo" as type_role,
-                    accelerator: "CmdOrCtrl+Shift+z",
-                    click: () => {
-                    },
-                },
-                { type: "separator" as type_type },
-            ])
-
-        }
-
-        if (widgetKey.includes("ScaledSlider") || widgetKey.includes("Spinner")) {
-            result.push(...[
-                {
-                    label: "Settings",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("widget-specific-action", { widgetKey: widgetKey, actionName: "open-settings" });
-                    },
-                },
-                { type: "separator" as type_type },
-            ]);
-        } else if (options["contextMenuTexts"] !== undefined && (widgetKey.includes("LogViewer") || widgetKey.includes("PvMonitor") || widgetKey.includes("CaSnooper") || widgetKey.includes("Casw") || widgetKey.includes("FileConverter")|| widgetKey.includes("Table"))) {
-            // Table: save data, copy data, ...
-            if (options["contextMenuTexts"] !== undefined) {
-                const contextMenuTexts = options["contextMenuTexts"];
-                for (let text of contextMenuTexts) {
-                    result.push({
-                        label: text,
-                        click: () => {
-                            this.getDisplayWindowAgent().sendFromMainProcess("widget-specific-action", { widgetKey: widgetKey, actionName: text });
-                        }
-                    })
-                }
-                result.push({ type: "separator" });
-            }
-        } else if (widgetKey.includes("Terminal")) {
-            result.push(...[
-                {
-                    label: "Copy",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("widget-specific-action", { widgetKey: widgetKey, actionName: "copy-terminal-text" });
-                    },
-                },
-                {
-                    label: "Paste",
-                    click: () => {
-                        this.getDisplayWindowAgent().sendFromMainProcess("widget-specific-action", { widgetKey: widgetKey, actionName: "paste-terminal-text" });
-                    },
-                },
-                { type: "separator" as type_type },
-            ]);
-        } else if (widgetKey.includes("Help") || widgetKey.startsWith("TdlViewer") || widgetKey.startsWith("TextEditor") || widgetKey.startsWith("ProfilesViewer") || widgetKey.startsWith("LogViewer") || widgetKey.startsWith("CaSnooper") || widgetKey.startsWith("Casw") || widgetKey.startsWith("Canvas") || widgetKey.startsWith("SeqGraph")) {
-            // non-input area of widgets, we want to copy the selected text
-            // it does not conflict with the above Table data if (...), these two if are on different area in the widget
-            // show only when there is text selected
-            const textSelected = options["textSelected"];
-            const selectedText = options["selectedText"];
-            if (textSelected !== undefined && textSelected === true && typeof selectedText === "string") {
-                result.push(...[
-                    {
-                        label: "Copy",
-                        accelerator: "CmdOrCtrl+c",
-                        role: "copy" as type_role,
-                        click: () => {
-                        },
-                    },
-                    { type: "separator" as type_type },
-                ]);
-            }
-        } else if (widgetKey.includes("ChannelGraph")) {
-            const showChannelGraphOptions = options["showChannelGraphOptions"];
-            if (showChannelGraphOptions !== undefined && showChannelGraphOptions === true) {
-                result.push(...[
-                    {
-                        label: "Clear graph",
-                        click: () => {
-                            this._displayWindowAgent.sendFromMainProcess("widget-specific-action", { widgetKey: widgetKey, actionName: "clear-graph" });
-                        },
-                    },
-                    {
-                        label: "Graph settings",
-                        click: () => {
-                            this._displayWindowAgent.sendFromMainProcess("widget-specific-action", { widgetKey: widgetKey, actionName: "show-settings" });
-                        },
-                    },
-                    { type: "separator" as type_type },
-                ]);
-            }
-
+        if (includesAny(widgetKey, statelessUtilityWidgets)) {
+            result.push("Reload Display", "Save Display As", "Duplicate Display", "Copy PV Names", "Copy PV Values");
+        } else if (includesAny(widgetKey, statefulUtilityWidgets)) {
+            result.push("Reload Display", "Duplicate Display", "Copy PV Names", "Copy PV Values");
         }
         return result;
     };
 
-    // getMainProcessId = () => {
-    //     return this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess().getProcessId();
-    // }
+    private isSavableUtilityWidget = (widgetKey: string): boolean => {
+        return this.getDisplayWindowAgent().isUtilityWindow() && includesAny(widgetKey, savableUtilityWidgets);
+    };
 
-    getWidgetKeys = () => {
-        return this._widgetKeys;
-    }
+    private createSaveSettingsItems = (widgetKey: string): type_menuItem[] => {
+        if (!this.isSavableUtilityWidget(widgetKey) || !this.getDisplayWindowAgent().isEditable()) {
+            return [];
+        }
+        return [this.commandItem("Save Display", { command: "save-display" }, "CmdOrCtrl+s")];
+    };
+
+    // ------------------------- single items -------------------------
+
+    /** An entry that is handled in the display window */
+    private commandItem = (label: string, command: type_contextMenuCommand, accelerator?: string): type_menuItem => {
+        return this.actionItem(label, () => this.getDisplayWindowAgent().sendFromMainProcess("context-menu-command", command), accelerator);
+    };
+
+    /** An entry that is handled by one widget */
+    private widgetItem = (label: string, widgetKey: string, actionName: string): type_menuItem => {
+        return this.actionItem(label, () => this.getDisplayWindowAgent().sendFromMainProcess("widget-specific-action", { widgetKey, actionName }));
+    };
+
+    private actionItem = (label: string, click: () => void, accelerator?: string): type_menuItem => {
+        return accelerator === undefined ? { label, click } : { label, accelerator, click };
+    };
+
+    // ------------------------ shared entries ------------------------
+
+    private createOpenItems = (): type_menuItem[] => [
+        this.actionItem("Open Display", () => {
+            // the user selects the file in a dialog, then the profile decides about the mode and the permission
+            this.getDisplayWindowAgent().getDisplayWindowFile().openTdlFiles({
+                tdlFileNames: undefined,
+                mode: "operating",
+                editable: true,
+                macros: [],
+                windowId: this.getDisplayWindowAgent().getId(),
+            });
+        }, "CmdOrCtrl+o"),
+        this.commandItem("Open Display with File Browser", { command: "file-browser", subcommand: ["", true] }),
+        this.actionItem("Create New Display", () => {
+            this.getDisplayWindowAgent().getWindowAgentsManager().createBlankDisplayWindow(this.getDisplayWindowAgent().getId());
+        }, "CmdOrCtrl+n"),
+    ];
+
+    private createWindowItems = (zoomLevels: number[]): type_menuItem[] => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        return [
+            this.commandItem("Toggle Title", { command: "toggle-title" }, "CmdOrCtrl+t"),
+            this.actionItem("Bring Up Main Window", () => {
+                displayWindowAgent.sendFromMainProcess("bounce-back", { eventName: "bring-up-main-window", data: {} });
+            }, "F2"),
+            {
+                label: `Zoom (${Math.round(displayWindowAgent.getZoomFactor() * 100)}%)`,
+                submenu: zoomLevels.map(percent => this.actionItem(`${percent}%`, () => displayWindowAgent.setZoomFactor(percent / 100))),
+            },
+            separator,
+            {
+                label: "Take Screenshot",
+                submenu: [
+                    this.actionItem("Save to Image File", () => displayWindowAgent.takeScreenshot(), "F7"),
+                    this.actionItem("Copy to Clipboard as Image", () => displayWindowAgent.takeScreenshotToClipboard(), "F6"),
+                    this.actionItem("Auto Save to Folder", () => displayWindowAgent.takeScreenshotToFolder(), "F8"),
+                    this.actionItem("Save to pdf File", () => displayWindowAgent.printToPdf()),
+                    this.actionItem("Start to record video", () => displayWindowAgent.startRecordVideo()),
+                ],
+            },
+            this.actionItem("Print", () => displayWindowAgent.print(), "CmdOrCtrl+p"),
+            this.commandItem("Help", { command: "help" }, "F1"),
+        ];
+    };
+
+    // ------------------------- editing mode -------------------------
+
+    private createEditingCanvasMenu = (): type_menuItem[] => {
+        const createWidgetMenu = (label: string, entries: ([string, string] | undefined)[]): type_menuItem => ({
+            label: label,
+            submenu: entries.map(entry => entry === undefined
+                ? separator : this.commandItem(entry[0], { command: "create-widget", subcommand: entry[1] })),
+        });
+
+        return [
+            this.commandItem("Execute Display", { command: "execute-display" }, "CmdOrCtrl+e"),
+            this.commandItem("Save Display", { command: "save-display" }, "CmdOrCtrl+s"),
+            this.commandItem("Save Display As", { command: "save-display-as" }, "CmdOrCtrl+Shift+s"),
+            this.commandItem("Duplicate Display", { command: "duplicate-display" }, "CmdOrCtrl+d"),
+            this.commandItem("Reload Display", { command: "reload-display" }, "CmdOrCtrl+r"),
+            this.commandItem("Show Display Contents", { command: "show-tdl-file-contents" }),
+            separator,
+            ...this.createOpenItems(),
+            separator,
+            createWidgetMenu("Create Static Widget", [
+                ["Label", "label"],
+                ["Polyline", "polyline"],
+                ["Arc", "arc"],
+                ["Rectangle", "rectangle"],
+                ["Media", "media"],
+            ]),
+            createWidgetMenu("Create Monitor Widget", [
+                ["Text Update", "text-update"],
+                ["Meter", "meter"],
+                ["Tank", "tank"],
+                ["Thermometer", "thermometer"],
+                undefined,
+                ["LED", "led"],
+                ["LED (Multi State)", "led-multi-state"],
+                ["Byte Monitor", "byte-monitor"],
+                undefined,
+                ["Symbol", "symbol"],
+                ["Text Symbol", "text-symbol"],
+            ]),
+            createWidgetMenu("Create Control Widget", [
+                ["Text Entry", "text-entry"],
+                ["Scaled Slider", "scaled-slider"],
+                ["Spinner", "spinner"],
+                // ["Thumb Wheel", "thumb-wheel"],
+                undefined,
+                ["Boolean Button", "boolean-button"],
+                ["Slide Button", "slide-button"],
+                ["Check Box", "check-box"],
+                undefined,
+                ["Choice Button", "choice-button"],
+                ["Combo Box", "combo-box"],
+                ["Radio Button", "radio-button"],
+            ]),
+            createWidgetMenu("Create Complex Widget", [
+                ["Action Button", "action-button"],
+                ["Embedded Display", "embedded-display"],
+                ["Table", "table"],
+                ["Repeater", "repeater"],
+                ["Group", "group"],
+                ["Binary Image", "binary-image"],
+                ["Image", "image"],
+                undefined,
+                ["Probe", "probe"],
+                ["Data Viewer", "data-viewer"],
+                ["PV Monitor", "pv-monitor"],
+                ["File Browser", "file-browser"],
+                ["XY Plot", "xy-plot"],
+                ["PV Table", "pv-table"],
+                // ["Terminal", "terminal"],
+                ["Calculator", "calculator"],
+                ["Channel Graph", "channel-graph"],
+                ["Seq Graph", "seq-graph"],
+            ]),
+            separator,
+            this.commandItem("Undo", { command: "undo" }, "CmdOrCtrl+z"),
+            this.commandItem("Redo", { command: "redo" }, "CmdOrCtrl+y"),
+            this.commandItem("Paste Widgets", { command: "paste-widgets" }, "CmdOrCtrl+v"),
+            this.commandItem("Select All Widgets", { command: "select-all-widgets" }, "CmdOrCtrl+a"),
+            separator,
+            ...this.createWindowItems([500, 250, 150, 100, 75, 50, 25]),
+        ];
+    };
+
+    private createEditingWidgetMenu = (): type_menuItem[] => {
+        const createArrangeMenu = (label: string, command: string, entries: [string, string][]): type_menuItem => ({
+            label: label,
+            submenu: entries.map(([entryLabel, subcommand]) => this.commandItem(entryLabel, { command, subcommand })),
+        });
+
+        return [
+            this.commandItem("Copy Widgets", { command: "copy-widgets" }, "CmdOrCtrl+c"),
+            this.commandItem("Cut Widgets", { command: "cut-widgets" }, "CmdOrCtrl+x"),
+            this.commandItem("Paste Widgets", { command: "paste-widgets" }, "CmdOrCtrl+v"),
+            this.commandItem("Delete Widgets", { command: "delete-widgets" }, "delete"),
+            this.commandItem("Duplicate Widgets", { command: "duplicate-widgets" }, "CmdOrCtrl+d"),
+            separator,
+            this.commandItem("Group Widgets", { command: "group-widgets" }),
+            this.commandItem("Ungroup Widgets", { command: "ungroup-widgets" }),
+            separator,
+            createArrangeMenu("Bring/Send Widgets to", "bring-widgets-to", [
+                ["Bring to Front", "front"],
+                ["Send to Back", "back"],
+                ["Bring Forward", "forward"],
+                ["Send Backward", "backward"],
+            ]),
+            createArrangeMenu("Align Widgets", "align-widgets", [
+                ["Left", "left"],
+                ["Center", "center"],
+                ["Right", "right"],
+                ["Top", "top"],
+                ["Middle", "middle"],
+                ["Bottom", "bottom"],
+            ]),
+            createArrangeMenu("Distribute Widgets", "distribute-widgets", [
+                ["according to Left", "left"],
+                ["according to Center", "center"],
+                ["according to Right", "right"],
+                ["according to Top", "top"],
+                ["according to Middle", "middle"],
+                ["according to Bottom", "bottom"],
+            ]),
+            createArrangeMenu("Match Widgets Size", "match-widgets-size", [
+                ["to Average Width", "width"],
+                ["to Average Height", "height"],
+            ]),
+            separator,
+            this.commandItem("Help", { command: "help" }, "F1"),
+        ];
+    };
+
+    // ------------------------ operating mode ------------------------
+
+    /**
+     * @param widgetKeys the clicked widget, `undefined` for the Canvas
+     */
+    private createOperatingMenu = (widgetKeys: string[] | undefined): type_menuItem[] => {
+        const copyItems = widgetKeys === undefined ? [
+            this.commandItem("Copy All PV Names", { command: "copy-all-pv-names" }),
+            this.commandItem("Copy All PV Values", { command: "copy-all-pv-values" }),
+        ] : [
+            this.commandItem("Copy PV Names", { command: "copy-widget-pv-names", subcommand: widgetKeys }),
+            this.commandItem("Copy PV Values", { command: "copy-widget-pv-values", subcommand: widgetKeys }),
+        ];
+
+        return [
+            this.commandItem("Edit Display", { command: "edit-display" }, "CmdOrCtrl+e"),
+            this.commandItem("Save Display As", { command: "save-display-as" }, "CmdOrCtrl+Shift+s"),
+            this.commandItem("Duplicate Display", { command: "duplicate-display" }, "CmdOrCtrl+d"),
+            this.commandItem("Reload Display", { command: "reload-display" }, "CmdOrCtrl+r"),
+            this.commandItem("Show Display Contents", { command: "show-tdl-file-contents" }),
+            separator,
+            ...this.createOpenItems(),
+            separator,
+            ...copyItems,
+            separator,
+            // the tools open with the PVs of the widget
+            this.commandItem("Probe", { command: "probe", subcommand: widgetKeys ?? [""] }),
+            this.commandItem("PV Table", { command: "pv-table", subcommand: widgetKeys }),
+            this.commandItem("PV Monitor", { command: "pv-monitor", subcommand: widgetKeys ?? [""] }),
+            this.commandItem("Data Viewer", { command: "data-viewer", subcommand: widgetKeys ?? [] }),
+            // this.commandItem("Terminal", { command: "terminal" }),
+            this.commandItem("Calculator", { command: "calculator" }),
+            this.commandItem("Channel Graph", { command: "channel-graph", subcommand: widgetKeys ?? [""] }),
+            this.commandItem("Seq Graph", { command: "seq-graph" }),
+            separator,
+            ...this.createWindowItems([200, 150, 125, 100, 75, 50, 25]),
+        ];
+    };
+
+    private createWidgetSpecificItems = (widgetKey: string, options: Record<string, any>): type_menuItem[] => {
+        const result: type_menuItem[] = [];
+
+        // <input /> or <textarea /> element, show copy/paste/cut/redo/undo if they are focused
+        if (options["inputElementFocused"] === true) {
+            result.push(
+                { label: "Copy", role: "copy", accelerator: "CmdOrCtrl+c" },
+                { label: "Paste", role: "paste", accelerator: "CmdOrCtrl+v" },
+                { label: "Cut", role: "cut", accelerator: "CmdOrCtrl+x" },
+                { label: "Undo", role: "undo", accelerator: "CmdOrCtrl+z" },
+                { label: "Redo", role: "redo", accelerator: "CmdOrCtrl+Shift+z" },
+                separator,
+            );
+        }
+
+        const contextMenuTexts: string[] | undefined = options["contextMenuTexts"];
+        if (includesAny(widgetKey, ["ScaledSlider", "Spinner"])) {
+            result.push(this.widgetItem("Settings", widgetKey, "open-settings"), separator);
+        } else if (contextMenuTexts !== undefined && includesAny(widgetKey, widgetsWithMenuTexts)) {
+            // Table: save data, copy data, ...
+            result.push(...contextMenuTexts.map(text => this.widgetItem(text, widgetKey, text)), separator);
+        } else if (widgetKey.includes("Terminal")) {
+            result.push(
+                this.widgetItem("Copy", widgetKey, "copy-terminal-text"),
+                this.widgetItem("Paste", widgetKey, "paste-terminal-text"),
+                separator,
+            );
+        } else if (widgetKey.includes("Help") || widgetsWithSelectableText.some(widgetType => widgetKey.startsWith(widgetType))) {
+            // non-input area of widgets, we want to copy the selected text
+            if (options["textSelected"] === true && typeof options["selectedText"] === "string") {
+                result.push({ label: "Copy", role: "copy", accelerator: "CmdOrCtrl+c" }, separator);
+            }
+        } else if (widgetKey.includes("ChannelGraph") && options["showChannelGraphOptions"] === true) {
+            result.push(
+                this.widgetItem("Clear graph", widgetKey, "clear-graph"),
+                this.widgetItem("Graph settings", widgetKey, "show-settings"),
+                separator,
+            );
+        }
+        return result;
+    };
 }

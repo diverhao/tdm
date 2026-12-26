@@ -7,14 +7,13 @@ import { DataViewerSidebar } from "./DataViewerSidebar";
 
 export class DataViewerMainSettings {
     _mainWidget: DataViewer;
+
     constructor(mainWidget: DataViewer) {
         this._mainWidget = mainWidget;
     }
 
     _Element = () => {
-        const index = this.getPlot().getMainWidget().getSettingsIndex();
-
-        if (index !== settingsIndexChoices.MAIN) {
+        if (this.getMainWidget().getSettingsIndex() !== settingsIndexChoices.MAIN) {
             return null;
         }
 
@@ -66,20 +65,21 @@ export class DataViewerMainSettings {
                                 flexDirection: "row",
                             }}
                         >
-                            {this.getSidebar()?.getSidebarBackgroundColor_setting_page().getElement(false)}
+                            {this.getSidebar()?.getSidebarBackgroundColor_setting_page().getElement()}
                         </div>
-                        {this.getSidebar()?.getSidebarPeriod_setting_page().getElement(false)}
-                        {this.getSidebar()?.getSidebarMouseWheelZoomFactor_setting_page().getElement(false)}
-                        {this.getSidebar()?.getSidebarFontFamily_setting_page().getElement(false)}
-                        {this.getSidebar()?.getSidebarFontSize_setting_page().getElement(false)}
-                        {this.getSidebar()?.getSidebarFontWeight_setting_page().getElement(false)}
-                        {this.getSidebar()?.getSidebarFontStyle_setting_page().getElement(false)}
+                        {this.getSidebar()?.getSidebarPeriod_setting_page().getElement()}
+                        {this.getSidebar()?.getSidebarMouseWheelZoomFactor_setting_page().getElement()}
+                        {this.getSidebar()?.getSidebarFontFamily_setting_page().getElement()}
+                        {this.getSidebar()?.getSidebarFontSize_setting_page().getElement()}
+                        {this.getSidebar()?.getSidebarFontWeight_setting_page().getElement()}
+                        {this.getSidebar()?.getSidebarFontStyle_setting_page().getElement()}
                     </div>
                 </div>
                 <this._ElementSettingsOKButton></this._ElementSettingsOKButton>
             </div>
         )
     }
+
     _ElementSettingsOKButton = () => {
         return (
             <ElementRectangleButton
@@ -87,7 +87,7 @@ export class DataViewerMainSettings {
                 marginBottom={10}
                 handleClick={() => {
                     this.getMainWidget().setSettingsIndex(settingsIndexChoices.NONE);
-                    this.updatePlot();
+                    this.getMainWidget().updatePlot();
                 }}
             >
                 OK
@@ -95,8 +95,7 @@ export class DataViewerMainSettings {
         )
     }
 
-
-    // ----------------- getters and helper functions ----------------------
+    // ----------------- getters ----------------------
 
     getMainWidget = () => {
         return this._mainWidget;
@@ -108,17 +107,5 @@ export class DataViewerMainSettings {
 
     getSidebar = () => {
         return this.getMainWidget().getSidebar() as DataViewerSidebar;
-    };
-
-    updatePlot = (doFlush: boolean = true) => {
-        this.getMainWidget().updatePlot(doFlush);
-    };
-
-    getChannelNames = () => {
-        return this.getMainWidget().getChannelNames();
-    };
-
-    getPlot = () => {
-        return this.getMainWidget().getPlot();
     };
 }

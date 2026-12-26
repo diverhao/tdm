@@ -1,12 +1,11 @@
 import * as React from "react";
-import { Help } from "../Help";
-import { LINK, IMG, ARTICLE, P, H1, H2, H3, SLIDESHOW, LI } from "../Elements"
+import { ARTICLE, P } from "../Elements"
 
-export const Macro = (widget: Help, linkPath: string) => {
-    return <Element widget={widget} linkPath={linkPath}></Element>
+export const Macro = (linkPath: string) => {
+    return <Element linkPath={linkPath}></Element>
 }
 
-const Element = ({ widget, linkPath }: any) => {
+const Element = ({ linkPath }: { linkPath: string }) => {
     const registry = React.useRef<Record<string, string[]>>({});
 
     return (<ARTICLE registry={registry} linkPath={linkPath} title={"Macro"}>

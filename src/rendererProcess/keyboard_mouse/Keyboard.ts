@@ -1,11 +1,48 @@
-import { DisplayWindowClient } from "../../rendererProcess/windows/DisplayWindow/DisplayWindowClient";
+import type { DisplayWindowClient } from "../windows/DisplayWindow/DisplayWindowClient";
 import { g_widgets1 } from "../global/GlobalVariables";
 import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
+import { SidebarLargeInput } from "../widgets/BaseWidget/SidebarLargeInput";
 import { rendererWindowState } from "../windows/DisplayWindow/WindowState";
 import { Log } from "../../common/Log";
 
+/** Ctrl and one of these letters is a command of the browser itself on Linux and Windows, for example save, print or reload. */
+const lettersOfBrowser = "degnoprstuy";
+
+/**
+ * The keyboard shortcuts of a display window.
+ *
+ * They work while no input element has the focus. Shortcuts that change the display work only in editing mode, and not behind a dialog. <br>
+ *
+ * Meta is the Cmd key on macOS. On Linux and Windows the Ctrl key does the same, as the menus show it. <br>
+ *
+ * Meta + c, copy widgets <br>
+ * Meta + x, cut widgets <br>
+ * Meta + v, paste widgets <br>
+ * Meta + d, duplicate widgets in editing mode, duplicate display in operating mode <br>
+ * Meta + g, group widgets <br>
+ * Meta + u, ungroup widgets <br>
+ * Meta + z, undo <br>
+ * Meta + y, redo <br>
+ * Meta + a, select all widgets <br>
+ * Meta + s, save tdl in editing mode and in utility windows <br>
+ * Meta + Shift + s, save tdl as <br>
+ * Meta + o, open tdl file <br>
+ * Meta + n, create new blank display <br>
+ * Meta + p, print <br>
+ * Meta + e, edit or execute display <br>
+ * Meta + r, reload display <br>
+ * Meta + t, toggle title <br>
+ * Arrow, move the widgets by 1 pixel <br>
+ * Meta + Arrow, move the right or bottom edge by 1 pixel <br>
+ * Shift + Arrow, move the left or top edge by 1 pixel <br>
+ * Delete or Backspace, delete the selected widgets <br>
+ * Escape, deselect the widgets <br>
+ * F1, help <br>
+ * F2, bring up main window <br>
+ * F6, F7 and F8, take a screenshot to the clipboard, a file or the image folder
+ */
 export class Keyboard {
-    private _displayWindowClient: DisplayWindowClient;
+    private readonly _displayWindowClient: DisplayWindowClient;
 
     private _metaDown: boolean = false;
     private _shiftDown: boolean = false;
@@ -19,174 +56,123 @@ export class Keyboard {
     getDisplayWindowClient = () => {
         return this._displayWindowClient;
     };
-    setDisplayWindowClient = (newClient: DisplayWindowClient) => {
-        this._displayWindowClient = newClient;
-    };
 
     startToListen = () => {
         window.addEventListener("keydown", this.handleKeyDown);
         window.addEventListener("keyup", this.handleKeyUp);
     };
 
-
-    handleKeyDown = (event: any) => {
+    private handleKeyDown = (event: KeyboardEvent) => {
         Log.debug("keydown", event.key);
-
-        if (!this.useShortcuts()) {
+        this.updateModifierKeys(event);
+        if (!this.useShortcuts() || this.isBehindDialog()) {
             return;
         }
 
-        switch (event.key) {
+        switch (this.getKey(event)) {
             case "Escape":
                 this.on_Escape_down();
                 break;
-            case "Meta":
-                this.setMetaDown(true);
+            case "ArrowRight":
+                this.on_Arrow_down(event, 1, 0);
                 break;
-            case "Alt":
-                this.setAltDown(true);
+            case "ArrowLeft":
+                this.on_Arrow_down(event, -1, 0);
                 break;
-            case "Shift":
-                this.setShiftDown(true);
+            case "ArrowUp":
+                this.on_Arrow_down(event, 0, -1);
                 break;
-            case "Ctrl":
-                this.setCtrlDown(true);
+            case "ArrowDown":
+                this.on_Arrow_down(event, 0, 1);
+                break;
+            case "Backspace":
+            case "Delete":
+                this.on_Delete_down();
+                break;
+            case "a":
+                this.on_a_down(event);
                 break;
             case "c":
                 this.on_c_down();
                 break;
-            case "x":
-                this.on_x_down();
+            case "d":
+                this.on_d_down(event);
                 break;
-            case "ArrowRight":
-                if (g_widgets1 !== undefined && g_widgets1.isEditing() === true) {
-                    const numberOfWidgetsSelected = g_widgets1.getGroupSelection2().getWidgets().size;
-                    if (numberOfWidgetsSelected > 0) {
-                        // prevent the scrollbar rolling, only move the widget if there is widget selected
-                        event.preventDefault();
-                    }
-                }
-                this.on_ArrowRight_down();
-                break;
-            case "ArrowLeft":
-                if (g_widgets1 !== undefined && g_widgets1.isEditing() === true) {
-                    const numberOfWidgetsSelected = g_widgets1.getGroupSelection2().getWidgets().size;
-                    if (numberOfWidgetsSelected > 0) {
-                        // prevent the scrollbar rolling, only move the widget if there is widget selected
-                        event.preventDefault();
-                    }
-                }
-                this.on_ArrowLeft_down();
-                break;
-            case "ArrowUp":
-                if (g_widgets1 !== undefined && g_widgets1.isEditing() === true) {
-                    const numberOfWidgetsSelected = g_widgets1.getGroupSelection2().getWidgets().size;
-                    if (numberOfWidgetsSelected > 0) {
-                        // prevent the scrollbar rolling, only move the widget if there is widget selected
-                        event.preventDefault();
-                    }
-                }
-                this.on_ArrowUp_down();
-                break;
-            case "ArrowDown":
-                if (g_widgets1 !== undefined && g_widgets1.isEditing() === true) {
-                    const numberOfWidgetsSelected = g_widgets1.getGroupSelection2().getWidgets().size;
-                    if (numberOfWidgetsSelected > 0) {
-                        // prevent the scrollbar rolling, only move the widget if there is widget selected
-                        event.preventDefault();
-                    }
-                }
-                this.on_ArrowDown_down();
-                break;
-            case "v":
-                this.on_v_down();
-                break;
-            case "a":
-                this.on_a_down();
-                break;
-            case "Backspace":
-                this.on_Backspace_down();
-                break;
-            case "Delete":
-                this.on_Delete_down();
+            case "e":
+                this.on_e_down(event);
                 break;
             case "g":
-                this.on_g_down();
-                break;
-            case "z":
-                this.on_z_down();
-                break;
-            case "d":
-                this.on_d_down();
-                break;
-            case "u":
-                this.on_u_down();
-                break;
-            case "s":
-                this.on_s_down();
-                break;
-            case "o":
-                this.on_o_down();
+                this.on_g_down(event);
                 break;
             case "n":
                 this.on_n_down();
                 break;
-            case "e":
-                this.on_e_down();
+            case "o":
+                this.on_o_down(event);
+                break;
+            case "p":
+                this.on_p_down(event);
                 break;
             case "r":
-                this.on_r_down();
+                this.on_r_down(event);
+                break;
+            case "s":
+                this.on_s_down(event);
                 break;
             case "t":
                 this.on_t_down();
+                break;
+            case "u":
+                this.on_u_down(event);
+                break;
+            case "v":
+                this.on_v_down();
+                break;
+            case "x":
+                this.on_x_down();
+                break;
+            case "y":
+                this.on_y_down(event);
+                break;
+            case "z":
+                this.on_z_down(event);
+                break;
+            case "F1":
+            case "F6":
+            case "F7":
+                // The shortcut follows with the keyup event, but a browser would already show its own help or move the focus.
+                if (this.noModifierKeyDown()) {
+                    this.preventBrowserAction(event);
+                }
                 break;
             default:
                 break;
         }
     };
-    handleKeyUp = (event: any) => {
+
+    private handleKeyUp = (event: KeyboardEvent) => {
         Log.debug("keyup", event.key);
+        this.updateModifierKeys(event);
         if (!this.useShortcuts()) {
             return;
         }
 
+        // keypress event is deprecated, we use keyup to emulate it
         switch (event.key) {
-            case "Meta":
-                this.setMetaDown(false);
-                break;
-            case "Alt":
-                this.setAltDown(false);
-                break;
-            case "Shift":
-                this.setShiftDown(false);
-                break;
-            case "Ctrl":
-                this.setCtrlDown(false);
-                break;
-            // keypress event is deprecated, we use keyup to emulate it
             case "F1":
                 this.on_F1_press();
                 break;
             case "F2":
                 this.on_F2_press();
                 break;
-            case "F3":
-                this.on_F3_press();
-                break;
-            case "F4":
-                this.on_F4_press();
-                break;
-            case "F5":
-                this.on_F5_press();
-                break;
             case "F6":
-                this.on_F6_press();
+                this.takeScreenshot("clipboard");
                 break;
             case "F7":
-                this.on_F7_press();
+                this.takeScreenshot("file");
                 break;
             case "F8":
-                this.on_F8_press();
+                this.takeScreenshot("folder");
                 break;
             default:
                 break;
@@ -194,504 +180,309 @@ export class Keyboard {
     };
 
     // ---------------- on_key_down ------------------
-    // Meta + c, copy widgets
-    // Meta + x, cut widgets
-    // Meta + v, paste widgets
-    // Meta + d, duplicate widgets
-    // Meta + g, group widgets
-    // meta + u, ungroup widgets
-    // Meta + z, undo <--
-    // Meta + y, redo <--
-    // Meta + a, select all widgets
-    // Meta + s, save tdl
-    // Meta + Shift + s, save tdl as
-    // Meta + o, open tdl file
-    // Meta + n, create new blank display
-    // Meta + p, print 
-    // Meta + e, edit display
-    // Meta + r, reload display
-    // Meta + u, duplicate display
-    // Meta + t, toggle title
-    // ArrowUp, move the widgets up by 1 pixel
-    // ArrowDown, move the widgets down by 1 pixel
-    // ArrowLeft, move the widgets left by 1 pixel
-    // ArrowRight, move the widgets right by 1 pixel
-    // Meta + ArrowUp, move the bottom edge up by 1 pixel
-    // Meta + ArrowDown, move the bottom edge down by 1 pixel
-    // Meta + ArrowLeft, move the right edge left by 1 pixel
-    // Meta + ArrowRight, move the right edge right by 1 pixel
-    // Shift + ArrowUp, move the top edge up by 1 pixel
-    // Shift + ArrowDown, move the top edge down by 1 pixel
-    // Shift + ArrowLeft, move the left edge left by 1 pixel
-    // Shift + ArrowRight, move the left edge right by 1 pixel
-    // delete, delete the selected widgets
-    // backspace, delete the selected widgets
 
-    on_c_down = () => {
-        if (this.onlyMetaDown()) {
-            g_widgets1.getWidgetCreator().copySelectedWidgets();
-        }
-    };
-    on_t_down = () => {
-        if (this.onlyMetaDown()) {
-            g_widgets1.getRoot().getDisplayWindowClient().toggleWindowTitle();
-        }
-    }
-
-    on_x_down = () => {
-        if (this.onlyMetaDown()) {
-            g_widgets1.getWidgetCreator().cutSelectedWidgets(true);
+    private on_Escape_down = () => {
+        if (g_widgets1.isEditing()) {
+            g_widgets1.deselectAllWidgets(true);
         }
     };
 
-    on_v_down = () => {
-        if (this.onlyMetaDown()) {
-            g_widgets1.getWidgetCreator().pasteSelectedWidgets(false);
+    /**
+     * Without a modifier key all selected widgets move by (dx, dy). One selected widget can also be resized:
+     * Meta moves its right and bottom edges, Shift its left and top edges.
+     */
+    private on_Arrow_down = (event: KeyboardEvent, dx: number, dy: number) => {
+        const widgetKeys = g_widgets1.isEditing() ? g_widgets1.getSelectedWidgetKeys() : [];
+        if (widgetKeys.length === 0) {
+            return;
+        }
+        // the page must not scroll while the widgets move
+        event.preventDefault();
+
+        let changed = false;
+        if (this.noModifierKeyDown()) {
+            g_widgets1.getWidgetEditor().moveWidgetsInXY(widgetKeys, dx, dy, true);
+            changed = true;
+        } else if (this.onlyMetaDown() && widgetKeys.length === 1) {
+            changed = this.resizeWidget(widgetKeys[0], 0, 0, dx, dy);
+        } else if (this.onlyShiftDown() && widgetKeys.length === 1) {
+            changed = this.resizeWidget(widgetKeys[0], dx, dy, -dx, -dy);
+        }
+        if (changed) {
+            this.getDisplayWindowClient().getActionHistory().registerAction();
         }
     };
 
-    on_e_down = () => {
-        if (this.onlyMetaDown()) {
-            if (g_widgets1.isEditing()) {
-                g_widgets1.getRoot().getWindowModeController().setMode(rendererWindowState.operating, true, true);
-            } else {
-                const editable = g_widgets1.getRoot().getEditable();
-                if (editable) {
-                    g_widgets1.getRoot().getWindowModeController().setMode(rendererWindowState.editing, true, true);
-                } else {
-                    // not editable
-                }
-            }
+    /** @returns false if there is no such widget, or if it would shrink to less than 1 pixel */
+    private resizeWidget = (widgetKey: string, dLeft: number, dTop: number, dWidth: number, dHeight: number): boolean => {
+        const widget = g_widgets1.getWidget2(widgetKey);
+        if (!(widget instanceof BaseWidget)) {
+            return false;
         }
-    }
-
-    on_r_down = () => {
-        if (this.onlyMetaDown()) {
-            g_widgets1.getWidgetCreator().reloadTdlFile();
+        const { left, top, width, height } = widget.getStyle();
+        if ((dWidth < 0 && width + dWidth < 1) || (dHeight < 0 && height + dHeight < 1)) {
+            return false;
         }
-    }
+        widget.resize(left + dLeft, top + dTop, width + dWidth, height + dHeight, false);
+        g_widgets1.updateSidebar(true);
+        return true;
+    };
 
-    on_a_down = () => {
-        if (this.onlyMetaDown()) {
+    private on_Delete_down = () => {
+        if (this.noModifierKeyDown() && g_widgets1.isEditing()) {
+            g_widgets1.getWidgetCreator().removeSelectedWidgets(true);
+        }
+    };
+
+    private on_a_down = (event: KeyboardEvent) => {
+        if (this.onlyMetaDown() && g_widgets1.isEditing()) {
+            this.preventTextCommand(event);
             g_widgets1.getWidgetEditor().selectAllWidgets(true);
         }
     };
 
-    on_Backspace_down = () => {
-        if (this.noModifierKeyDown()) {
-            g_widgets1.getWidgetCreator().removeSelectedWidgets(true);
-        }
-    };
-
-    on_Delete_down = () => {
-        if (this.noModifierKeyDown()) {
-            g_widgets1.getWidgetCreator().removeSelectedWidgets(true);
-        }
-    };
-
-    on_g_down = () => {
+    private on_c_down = () => {
         if (this.onlyMetaDown()) {
-            g_widgets1.getWidgetCreator().groupSelectedWidgets();
+            g_widgets1.getWidgetCreator().copySelectedWidgets();
         }
     };
 
-    on_u_down = () => {
+    private on_d_down = (event: KeyboardEvent) => {
         if (this.onlyMetaDown()) {
-            g_widgets1.getWidgetCreator().ungroupSelectedWidgets();
-        }
-    };
-
-    on_d_down = () => {
-        if (this.onlyMetaDown()) {
+            this.preventBrowserAction(event);
             if (g_widgets1.isEditing()) {
-                g_widgets1.getWidgetCreator().duplicateSelectedWidgets(true);
+                g_widgets1.getWidgetCreator().duplicateSelectedWidgets();
             } else {
                 g_widgets1.getWidgetCreator().duplicateDisplay();
             }
         }
     };
 
-    on_s_down = () => {
+    private on_e_down = (event: KeyboardEvent) => {
+        if (!this.onlyMetaDown()) {
+            return;
+        }
+        this.preventBrowserAction(event);
+        const root = g_widgets1.getRoot();
+        if (g_widgets1.isEditing()) {
+            root.getWindowModeController().setMode(rendererWindowState.operating, true, true).catch(Log.error);
+        } else if (root.getEditable() && !this.getDisplayWindowClient().getIsUtilityWindow()) {
+            // a utility window can be editable, this only means that its settings can be saved
+            root.getWindowModeController().setMode(rendererWindowState.editing, true, true).catch(Log.error);
+        }
+    };
+
+    private on_g_down = (event: KeyboardEvent) => {
+        if (this.onlyMetaDown() && g_widgets1.isEditing()) {
+            this.preventBrowserAction(event);
+            g_widgets1.getWidgetCreator().groupSelectedWidgets();
+        }
+    };
+
+    private on_n_down = () => {
         if (this.onlyMetaDown()) {
-            const tdlFileName = this.getDisplayWindowClient().getTdlFileName();
-            this.getDisplayWindowClient().getDisplayWindowFile().saveTdl(tdlFileName);
-        } else if (this.getMetaDown() === true && this.getShiftDown() === true && this.getCtrlDown() === false && this.getAltDown() === false) {
-            this.getDisplayWindowClient().getDisplayWindowFile().saveTdl("");
+            this.getDisplayWindowClient().getIpcManager().sendFromRendererProcess("create-blank-display-window", {
+                windowId: this.getDisplayWindowClient().getWindowId(),
+            });
         }
     };
 
-    on_o_down = () => {
+    private on_o_down = (event: KeyboardEvent) => {
         if (this.onlyMetaDown()) {
-            if (g_widgets1 !== undefined) {
-                const windowStatus = g_widgets1.getRendererWindowStatus();
-                this.getDisplayWindowClient().getDisplayWindowFile().manualOpenTdl(windowStatus);
-            }
+            this.preventBrowserAction(event);
+            this.getDisplayWindowClient().getDisplayWindowFile().manualOpenTdl(g_widgets1.getRendererWindowStatus());
         }
     };
 
-    on_z_down = () => {
+    private on_p_down = (event: KeyboardEvent) => {
+        if (!this.onlyMetaDown()) {
+            return;
+        }
+        this.preventBrowserAction(event);
+        if (this.isInBrowser()) {
+            this.getDisplayWindowClient().print();
+        } else {
+            this.getDisplayWindowClient().getIpcManager().sendFromRendererProcess("print-display-window", {
+                displayWindowId: this.getDisplayWindowClient().getWindowId(),
+            });
+        }
+    };
+
+    private on_r_down = (event: KeyboardEvent) => {
         if (this.onlyMetaDown()) {
-            if (g_widgets1 !== undefined) {
-                const displayWindowClient = this.getDisplayWindowClient();
-                displayWindowClient.getDisplayWindowFile().undo();
-            }
+            this.preventBrowserAction(event);
+            g_widgets1.getWidgetCreator().reloadTdlFile();
         }
     };
 
-    on_n_down = () => {
+    private on_s_down = (event: KeyboardEvent) => {
+        const displayWindowClient = this.getDisplayWindowClient();
         if (this.onlyMetaDown()) {
-            if (g_widgets1 !== undefined) {
-                const ipcManager = this.getDisplayWindowClient().getIpcManager();
-                const displayWindowId = this.getDisplayWindowClient().getWindowId();
-                ipcManager.sendFromRendererProcess("create-blank-display-window", {
-                    windowId: displayWindowId,
-                })
+            this.preventBrowserAction(event);
+            // the settings of a utility window are saved while it operates
+            if (g_widgets1.isEditing() || displayWindowClient.getIsUtilityWindow()) {
+                displayWindowClient.getDisplayWindowFile().saveTdl(displayWindowClient.getTdlFileName()).catch(Log.error);
             }
+        } else if (this._metaDown && this._shiftDown && !this._ctrlDown && !this._altDown) {
+            this.preventBrowserAction(event);
+            displayWindowClient.getDisplayWindowFile().saveTdl("").catch(Log.error);
         }
     };
 
-    on_p_down = () => {
+    private on_t_down = () => {
         if (this.onlyMetaDown()) {
-            if (g_widgets1 !== undefined) {
-                const ipcManager = this.getDisplayWindowClient().getIpcManager();
-                const displayWindowId = this.getDisplayWindowClient().getWindowId();
-                ipcManager.sendFromRendererProcess("print-display-window", {
-                    displayWindowId: displayWindowId,
-                })
-            }
+            this.getDisplayWindowClient().toggleWindowTitle();
         }
     };
 
-    on_ArrowRight_down = () => {
-        let changed = false;
-        if (this.noModifierKeyDown()) {
-            const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-            if (selectedWidgetKeys.length > 0) {
-                g_widgets1.getWidgetEditor().moveWidgetsInXY(selectedWidgetKeys, 1, 0, true);
-                changed = true;
-            }
-        } else if (this.onlyMetaDown()) {
-            const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-            if (selectedWidgetKeys.length === 1) {
-                const widget = g_widgets1.getWidget2(selectedWidgetKeys[0]);
-                if (widget !== undefined && widget instanceof BaseWidget) {
-                    const left = widget.getStyle().left;
-                    const top = widget.getStyle().top;
-                    const width = widget.getStyle().width + 1;
-                    const height = widget.getStyle().height;
-                    widget.resize(left, top, width, height, false);
-                    g_widgets1.updateSidebar(true);
-                    changed = true;
-                }
-            }
-        } else if (this.onlyShiftDown()) {
-            const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-            if (selectedWidgetKeys.length === 1) {
-                const widget = g_widgets1.getWidget2(selectedWidgetKeys[0]);
-                if (widget !== undefined && widget instanceof BaseWidget) {
-                    const left = widget.getStyle().left + 1;
-                    const top = widget.getStyle().top;
-                    const width = widget.getStyle().width - 1;
-                    const height = widget.getStyle().height;
-                    widget.resize(left, top, width, height, false);
-                    g_widgets1.updateSidebar(true);
-                    changed = true;
-                }
-            }
-        }
-        if (changed) {
-            const history = this.getDisplayWindowClient().getActionHistory();
-            history.registerAction();
+    private on_u_down = (event: KeyboardEvent) => {
+        if (this.onlyMetaDown() && g_widgets1.isEditing()) {
+            this.preventBrowserAction(event);
+            g_widgets1.getWidgetCreator().ungroupSelectedWidgets();
         }
     };
 
-    on_ArrowLeft_down = () => {
-        let changed = false;
-        if (this.noModifierKeyDown()) {
-            const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-            if (selectedWidgetKeys.length > 0) {
-                g_widgets1.getWidgetEditor().moveWidgetsInXY(selectedWidgetKeys, -1, 0, true);
-                changed = true;
-            }
-        } else if (this.onlyMetaDown()) {
-            const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-            if (selectedWidgetKeys.length === 1) {
-                const widget = g_widgets1.getWidget2(selectedWidgetKeys[0]);
-                if (widget !== undefined && widget instanceof BaseWidget) {
-                    const left = widget.getStyle().left;
-                    const top = widget.getStyle().top;
-                    const width = widget.getStyle().width - 1;
-                    const height = widget.getStyle().height;
-                    widget.resize(left, top, width, height, false);
-                    g_widgets1.updateSidebar(true);
-                    changed = true;
-                }
-            }
-        } else if (this.onlyShiftDown()) {
-            const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-            if (selectedWidgetKeys.length === 1) {
-                const widget = g_widgets1.getWidget2(selectedWidgetKeys[0]);
-                if (widget !== undefined && widget instanceof BaseWidget) {
-                    const left = widget.getStyle().left - 1;
-                    const top = widget.getStyle().top;
-                    const width = widget.getStyle().width + 1;
-                    const height = widget.getStyle().height;
-                    widget.resize(left, top, width, height, false);
-                    g_widgets1.updateSidebar(true);
-                    changed = true;
-                }
-            }
-        }
-        if (changed) {
-            const history = this.getDisplayWindowClient().getActionHistory();
-            history.registerAction();
+    private on_v_down = () => {
+        if (this.onlyMetaDown() && g_widgets1.isEditing()) {
+            g_widgets1.getWidgetCreator().pasteSelectedWidgets(false);
         }
     };
 
-    on_ArrowUp_down = () => {
-        let changed: boolean = false;
-        if (this.noModifierKeyDown()) {
-            const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-            if (selectedWidgetKeys.length > 0) {
-                g_widgets1.getWidgetEditor().moveWidgetsInXY(selectedWidgetKeys, 0, -1, true);
-                changed = true;
-            }
-        } else if (this.onlyMetaDown()) {
-            const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-            if (selectedWidgetKeys.length === 1) {
-                const widget = g_widgets1.getWidget2(selectedWidgetKeys[0]);
-                if (widget !== undefined && widget instanceof BaseWidget) {
-                    const left = widget.getStyle().left;
-                    const top = widget.getStyle().top;
-                    const width = widget.getStyle().width;
-                    const height = widget.getStyle().height - 1;
-                    widget.resize(left, top, width, height, false);
-                    g_widgets1.updateSidebar(true);
-                    changed = true;
-                }
-            }
-        } else if (this.onlyShiftDown()) {
-            const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-            if (selectedWidgetKeys.length === 1) {
-                const widget = g_widgets1.getWidget2(selectedWidgetKeys[0]);
-                if (widget !== undefined && widget instanceof BaseWidget) {
-                    const left = widget.getStyle().left;
-                    const top = widget.getStyle().top - 1;
-                    const width = widget.getStyle().width;
-                    const height = widget.getStyle().height + 1;
-                    widget.resize(left, top, width, height, false);
-                    g_widgets1.updateSidebar(true);
-                    changed = true;
-                }
-            }
-        }
-        if (changed) {
-            const history = this.getDisplayWindowClient().getActionHistory();
-            history.registerAction();
-        }
-    };
-    on_ArrowDown_down = () => {
-        let changed = false;
-        if (this.noModifierKeyDown()) {
-            const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-            if (selectedWidgetKeys.length > 0) {
-                g_widgets1.getWidgetEditor().moveWidgetsInXY(selectedWidgetKeys, 0, 1, true);
-                changed = true;
-            }
-        } else if (this.onlyMetaDown()) {
-            const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-            if (selectedWidgetKeys.length === 1) {
-                const widget = g_widgets1.getWidget2(selectedWidgetKeys[0]);
-                if (widget !== undefined && widget instanceof BaseWidget) {
-                    const left = widget.getStyle().left;
-                    const top = widget.getStyle().top;
-                    const width = widget.getStyle().width;
-                    const height = widget.getStyle().height + 1;
-                    widget.resize(left, top, width, height, false);
-                    g_widgets1.updateSidebar(true);
-                    changed = true;
-                }
-            }
-        } else if (this.onlyShiftDown()) {
-            const selectedWidgetKeys = g_widgets1.getSelectedWidgetKeys();
-            if (selectedWidgetKeys.length === 1) {
-                const widget = g_widgets1.getWidget2(selectedWidgetKeys[0]);
-                if (widget !== undefined && widget instanceof BaseWidget) {
-                    const left = widget.getStyle().left;
-                    const top = widget.getStyle().top + 1;
-                    const width = widget.getStyle().width;
-                    const height = widget.getStyle().height - 1;
-                    widget.resize(left, top, width, height, false);
-                    g_widgets1.updateSidebar(true);
-                    changed = true;
-                }
-            }
-        }
-        if (changed) {
-            const history = this.getDisplayWindowClient().getActionHistory();
-            history.registerAction();
+    private on_x_down = () => {
+        if (this.onlyMetaDown() && g_widgets1.isEditing()) {
+            g_widgets1.getWidgetCreator().cutSelectedWidgets(true);
         }
     };
 
-    on_Escape_down = () => {
-        if (g_widgets1 !== undefined && g_widgets1.isEditing() === true) {
-            // the this.useShortcuts() ensures this function is invoked only when the <body /> is selected
-            g_widgets1.deselectAllWidgets(true);
+    private on_y_down = (event: KeyboardEvent) => {
+        if (this.onlyMetaDown()) {
+            this.preventBrowserAction(event);
+            this.preventTextCommand(event);
+            this.getDisplayWindowClient().getDisplayWindowFile().redo();
         }
-    }
+    };
+
+    private on_z_down = (event: KeyboardEvent) => {
+        if (this.onlyMetaDown()) {
+            this.preventTextCommand(event);
+            this.getDisplayWindowClient().getDisplayWindowFile().undo();
+        }
+    };
 
     // -------------------- F1 ... F12 press ----------------------
 
     /**
      * Help
      */
-    on_F1_press = () => {
+    private on_F1_press = () => {
         if (this.noModifierKeyDown()) {
-            const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
-            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            ipcManager.sendFromRendererProcess("create-utility-display-window", 
-                {
-                    utilityType: "Help", 
-                    utilityOptions: {},
-                    windowId: displayWindowId,
-                }
-            )
+            g_widgets1.getUtilityWindows().openHelpWindow();
         }
-    }
+    };
 
     /**
      * Bring up main window
      */
-    on_F2_press = () => {
+    private on_F2_press = () => {
         if (this.noModifierKeyDown()) {
-            const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
-            ipcManager.sendFromRendererProcess("bring-up-main-window", {})
+            this.getDisplayWindowClient().getIpcManager().sendFromRendererProcess("bring-up-main-window", {});
         }
-    }
+    };
 
-    /**
-     * place holder
-     */
-    on_F3_press = () => {
-    }
-
-    /**
-     * place holder
-     */
-    on_F4_press = () => {
-    }
-
-    /**
-     * place holder
-     */
-    on_F5_press = () => {
-    }
-
-    /**
-     * Take screenshot to buffer
-     */
-    on_F6_press = () => {
-        if (this.noModifierKeyDown()) {
-            const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
-            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            ipcManager.sendFromRendererProcess("take-screenshot", { displayWindowId: displayWindowId, destination: "clipboard" })
+    private takeScreenshot = (destination: "clipboard" | "file" | "folder") => {
+        if (!this.noModifierKeyDown()) {
+            return;
         }
-    }
-
-    /**
-     * Take screenshot to file
-     */
-    on_F7_press = () => {
-        if (this.noModifierKeyDown()) {
-            const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
-            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            ipcManager.sendFromRendererProcess("take-screenshot", { displayWindowId: displayWindowId, destination: "file" })
+        const displayWindowClient = this.getDisplayWindowClient();
+        if (!this.isInBrowser()) {
+            displayWindowClient.getIpcManager().sendFromRendererProcess("take-screenshot", {
+                displayWindowId: displayWindowClient.getWindowId(),
+                destination: destination,
+            });
+        } else if (destination === "clipboard") {
+            // the main process cannot take a picture of a page in a browser, the page does it itself
+            displayWindowClient.takeScreenshot();
+        } else if (destination === "file") {
+            displayWindowClient.getDisplayWindowFile().downloadScreenshot();
         }
-    }
-
-    /**
-     * take screenshot to folder
-     */
-    on_F8_press = () => {
-        if (this.noModifierKeyDown()) {
-            const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
-            const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-            ipcManager.sendFromRendererProcess("take-screenshot", { displayWindowId: displayWindowId, destination: "folder" })
-        }
-    }
+    };
 
     // ------------------- modifier key status ------------------
 
-    onlyMetaDown = () => {
-        if (this.getMetaDown() === true && this.getShiftDown() === false && this.getCtrlDown() === false && this.getAltDown() === false) {
-            return true;
-        }
-        return false;
+    /**
+     * Read the modifier keys from each event. Their own keyup event is lost when
+     * the window or the page loses the focus while the key is down.
+     */
+    private updateModifierKeys = (event: KeyboardEvent) => {
+        const isCtrlMeta = this.isCtrlMeta(event);
+        this._metaDown = event.metaKey || isCtrlMeta;
+        this._shiftDown = event.shiftKey;
+        this._ctrlDown = event.ctrlKey && !isCtrlMeta;
+        this._altDown = event.altKey;
     };
 
-    onlyControlDown = () => {
-        if (this.getMetaDown() === false && this.getShiftDown() === false && this.getCtrlDown() === true && this.getAltDown() === false) {
-            return true;
+    /** Whether the Ctrl key stands for the Meta key in this event. */
+    private isCtrlMeta = (event: KeyboardEvent): boolean => {
+        if (!event.ctrlKey || event.metaKey || this.getDisplayWindowClient().getOsType() === "darwin") {
+            return false;
         }
-        return false;
+        return !this.isInBrowser() || !lettersOfBrowser.includes(this.getKey(event));
     };
 
-    onlyShiftDown = () => {
-        if (this.getMetaDown() === false && this.getShiftDown() === true && this.getCtrlDown() === false && this.getAltDown() === false) {
-            return true;
-        }
-        return false;
+    /** The letters are in upper case with Shift or Caps Lock. The events of a browser that fills in a form have no key. */
+    private getKey = (event: KeyboardEvent): string => {
+        return event.key?.length === 1 ? event.key.toLowerCase() : event.key;
     };
 
-    onlyAltDown = () => {
-        if (this.getMetaDown() === false && this.getShiftDown() === false && this.getCtrlDown() === false && this.getAltDown() === true) {
-            return true;
-        }
-        return false;
+    private onlyMetaDown = () => {
+        return this._metaDown && !this._shiftDown && !this._ctrlDown && !this._altDown;
     };
 
-    noModifierKeyDown = () => {
-        if (this.getMetaDown() === false && this.getShiftDown() === false && this.getCtrlDown() === false && this.getAltDown() === false) {
-            return true;
-        }
-        return false;
+    private onlyShiftDown = () => {
+        return !this._metaDown && this._shiftDown && !this._ctrlDown && !this._altDown;
+    };
+
+    private noModifierKeyDown = () => {
+        return !this._metaDown && !this._shiftDown && !this._ctrlDown && !this._altDown;
     };
 
     // ----------------------- helpers --------------------------
 
-    useShortcuts = (): boolean => {
-        // use keyboard shortcuts defined in this class when the <body> ... </body> is active
-        // otherwise, use default behavior
-        if (document.activeElement?.tagName === "BODY") {
-            return true;
-        } else {
-            return false;
+    /**
+     * Use the shortcuts when the display is loaded and the <body> ... </body> is active, otherwise use the default behavior
+     */
+    private useShortcuts = (): boolean => {
+        return g_widgets1 !== undefined && document.activeElement?.tagName === "BODY";
+    };
+
+    /** A dialog covers the display that is edited: the user would not see what is changed, moved or deleted. */
+    private isBehindDialog = (): boolean => {
+        const displayWindowClient = this.getDisplayWindowClient();
+        return g_widgets1.isEditing()
+            && (displayWindowClient.getPrompt().isOpen() || displayWindowClient.getSymbolGallery().isOpen() || SidebarLargeInput.isOpen());
+    };
+
+    private isInBrowser = (): boolean => {
+        return this.getDisplayWindowClient().getMainProcessMode() === "web";
+    };
+
+    /**
+     * A browser would also save, print or reload the page, or add a bookmark. In desktop mode
+     * the key must still reach the application menu.
+     */
+    private preventBrowserAction = (event: KeyboardEvent) => {
+        if (this.isInBrowser()) {
+            event.preventDefault();
         }
     };
 
-    // ---------------------- getters and setters----------------
-    getMetaDown = () => {
-        return this._metaDown;
-    };
-    getShiftDown = () => {
-        return this._shiftDown;
-    };
-    getCtrlDown = () => {
-        return this._ctrlDown;
-    };
-    getAltDown = () => {
-        return this._altDown;
-    };
-    setMetaDown = (newStatus: boolean) => {
-        this._metaDown = newStatus;
-    };
-    setShiftDown = (newStatus: boolean) => {
-        this._shiftDown = newStatus;
-    };
-    setAltDown = (newStatus: boolean) => {
-        this._altDown = newStatus;
-    };
-    setCtrlDown = (newStatus: boolean) => {
-        this._ctrlDown = newStatus;
+    /**
+     * On Linux and Windows the page itself selects all its text upon Ctrl + A, and Ctrl + Z and Ctrl + Y change
+     * the text that was typed last in any input field.
+     */
+    private preventTextCommand = (event: KeyboardEvent) => {
+        if (this.isCtrlMeta(event) && !this.isInBrowser() && g_widgets1.isEditing()) {
+            event.preventDefault();
+        }
     };
 }

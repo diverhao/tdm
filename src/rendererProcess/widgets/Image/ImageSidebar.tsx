@@ -1,13 +1,12 @@
 import * as React from "react";
 import { Image } from "./Image";
 import { BaseWidgetSidebar } from "../BaseWidget/BaseWidgetSidebar";
-import { g_widgets1, calcSidebarWidth } from "../../global/GlobalVariables";
-import { Log } from "../../../common/Log";
+import { useSidebarUpdates } from "../BaseWidget/useSidebarUpdates";
 import { SidebarImageRegionsOfInterest } from "../../helperWidgets/SidebarComponents/SidebarImageRegionsOfInterest";
 import { SidebarNumberInput } from "../../helperWidgets/SidebarComponents/SidebarNumberInput";
 import { SidebarCheckBox } from "../../helperWidgets/SidebarComponents/SidebarCheckBox";
 import { SidebarStringChoices } from "../../helperWidgets/SidebarComponents/SidebarStringChoices";
-import { colorMapFunctions } from "./ImageColorMapData";
+import { colorMapNames } from "./ImageColorMapData";
 import { SidebarStringInput } from "../../helperWidgets/SidebarComponents/SidebarStringInput";
 
 export class ImageSidebar extends BaseWidgetSidebar {
@@ -15,7 +14,6 @@ export class ImageSidebar extends BaseWidgetSidebar {
     sidebarImageXmax;
     sidebarImageYmin;
     sidebarImageYmax;
-    sidebarImageAutoXY;
     sidebarImageZmin;
     sidebarImageZmax;
     sidebarImageAutoZ;
@@ -23,6 +21,7 @@ export class ImageSidebar extends BaseWidgetSidebar {
     sidebarImageXLabel;
     sidebarImageYLabel
     sidebarImageRegionsOfInterest: SidebarImageRegionsOfInterest;
+
     constructor(image: Image) {
         super(image);
         const text = this.getMainWidget().getText();
@@ -30,58 +29,24 @@ export class ImageSidebar extends BaseWidgetSidebar {
         this.sidebarImageXmax = new SidebarNumberInput(this, text, "xMax", "X max");
         this.sidebarImageYmin = new SidebarNumberInput(this, text, "yMin", "Y min");
         this.sidebarImageYmax = new SidebarNumberInput(this, text, "yMax", "Y max");
-        this.sidebarImageAutoXY = new SidebarCheckBox(this, text, "initialAutoXY", "XY auto range");
         this.sidebarImageZmin = new SidebarNumberInput(this, text, "zMin", "Z min");
         this.sidebarImageZmax = new SidebarNumberInput(this, text, "zMax", "Z max");
         this.sidebarImageAutoZ = new SidebarCheckBox(this, text, "autoZ", "Auto range");
         this.sidebarImageXLabel = new SidebarStringInput(this, text, "xLabel", "X label");
         this.sidebarImageYLabel = new SidebarStringInput(this, text, "yLabel", "Y label");
         this.sidebarImageColorMap = new SidebarStringChoices(this, text, "colorMap", "Style", 
-            Object.fromEntries(Object.keys(colorMapFunctions).map((s) => [s.toUpperCase(), s]))
+            Object.fromEntries(colorMapNames.map((s) => [s.toUpperCase(), s]))
         )
         this.sidebarImageRegionsOfInterest = new SidebarImageRegionsOfInterest(this);
     }
 
     // ------------------------------------- elements --------------------------------------
-    // mockup definition to let TypeScript stop complaining
-    updateFromWidget = (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => { };
+    /** Defined by useSidebarUpdates(). */
+    updateFromWidget: BaseWidgetSidebar["updateFromWidget"] = () => { };
 
     _Element = (): React.JSX.Element => {
-        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous 
-        // calculation of window size, 
-        // check the window vertical scrollbar width one more time to have a correct sidebar width
-        const [sidebarWidthUpdater, setSidebarWidthUpdater] = React.useState<number>(calcSidebarWidth());
-        React.useEffect(() => {
-            if (sidebarWidthUpdater !== calcSidebarWidth()) {
-                setSidebarWidthUpdater(calcSidebarWidth());
-                g_widgets1.updateSidebar(true);
-            }
-        })
+        useSidebarUpdates(this);
 
-        // formally defined in main widget, actually defined in sidebar, invoked from main widget
-        const _updateFromWidget = React.useCallback(
-            (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => {
-                switch (propertyName) {
-                    case "left":
-                        this.getSidebarX().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "top":
-                        this.getSidebarY().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "width":
-                        this.getSidebarWidth().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "height":
-                        this.getSidebarHeight().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    default:
-                        Log.error("Unknown property from sidebar: ", propertyName);
-                }
-            },
-            []
-        );
-        // update every time
-        this.updateFromWidget = _updateFromWidget;
         return (
             <div style={{ ...this.getStyle() }}
                 onMouseDown={this.handleMouseDown}
@@ -114,7 +79,6 @@ export class ImageSidebar extends BaseWidgetSidebar {
                     <b>XY Area</b>
                 </this._BlockTitle>
                 <this._BlockBody>
-                    {this.getSidebarImageAutoXY().getElement()}
                     {this.getSidebarImageXmin().getElement()}
                     {this.getSidebarImageXmax().getElement()}
                     {this.getSidebarImageYmin().getElement()}
@@ -178,16 +142,15 @@ export class ImageSidebar extends BaseWidgetSidebar {
                     {this.getSidebarBorderColor().getElement()}
                 </this._BlockBody>{" "}
                 <this._HorizontalLine />
-                {/* ------------------------- rules ---------------------------- */}
-                {/* no rule in Image widget */}
-                {/* {this.getMainWidget().getRules()?.getElement()} */}
-                {/* <this._HorizontalLine /> */}
+                {/* an Image has no rules */}
                 {/* ------------------------- widgets list ---------------------------- */}
                 {this.getSidebarWidgetsList().getElement()}
                 <this._HorizontalLine />
             </div>
         );
     };
+
+    // ---------------------- getters --------------------------
 
     getSidebarImageXmin = () => {
         return this.sidebarImageXmin;
@@ -203,10 +166,6 @@ export class ImageSidebar extends BaseWidgetSidebar {
 
     getSidebarImageYmax = () => {
         return this.sidebarImageYmax;
-    }
-
-    getSidebarImageAutoXY = () => {
-        return this.sidebarImageAutoXY;
     }
 
     getSidebarImageZmin = () => {
@@ -236,5 +195,4 @@ export class ImageSidebar extends BaseWidgetSidebar {
     getSidebarImageYLabel = () => {
         return this.sidebarImageYLabel;
     }
-
 }

@@ -1,19 +1,36 @@
 import { DisplayWindowChannel } from "../windows/DisplayWindow/DisplayWindowChannel";
-import { BrowserView, BrowserWindow, app, dialog } from "electron";
+import { BrowserWindow } from "electron";
 import { MainProcess } from "../mainProcess/MainProcess";
 import { DisplayWindowAgent } from "../windows/DisplayWindow/DisplayWindowAgent";
 import path from "path";
+import { channelKey, ChannelProtocol } from "../../common/Epics";
 import { Log } from "../../common/Log";
 import { MainWindowAgent } from "../windows/MainWindow/MainWindowAgent";
-import { IpcDispWinToMainProc, IpcMainWinToMainProc, isIpcDispWinToMainProcEventName, isIpcMainWinToMainProcEventName, verifyIpcDispWinToMainProcEvent, verifyIpcMainWinToMainProcEvent } from "../../common/types/IpcEventArgType";
+import { IpcDispWinToMainProc, IpcMainProcToDispWin, IpcMainWinToMainProc, isIpcDispWinToMainProcEventName, isIpcMainWinToMainProcEventName, verifyIpcDispWinToMainProcEvent, verifyIpcMainWinToMainProcEvent } from "../../common/types/IpcEventArgType";
 import { WebSocketServer, WebSocket, RawData } from "ws";
 import { IncomingMessage } from "http";
-
+import { createOriginVerifier, isDesktopWindowOrigin, isWebPageOrigin } from "./webSocketOrigin";
+import { DisconnectedDisplays, disconnectedDisplayLifetimeMs, unvisitedDisplayLifetimeMs } from "./DisconnectedDisplays";
+import { getWebRefusal } from "./webRequests";
+import { requestArchiveData } from "../archive/requestArchiveData";
 
 type ipc_event_meta = {
     wsClient: WebSocket
     windowId: string
 }
+
+/** The requests for the metadata of a PV, and its protocol */
+const metadataRequests: Partial<Record<keyof IpcDispWinToMainProc, ChannelProtocol>> = {
+    "ca-get-meta": ChannelProtocol.CA,
+    "pva-get-meta": ChannelProtocol.PVA,
+    "local-channel-get-meta": ChannelProtocol.LOC,
+    "global-channel-get-meta": ChannelProtocol.GLB,
+};
+
+/**
+ * The WebSocket transportation has no `undefined`: a client sends null, or leaves the field out
+ */
+const nullToUndefined = (key: string, value: unknown) => value === null ? undefined : value;
 
 /**
  * Manage IPC messages sent from renderer process.
@@ -21,14 +38,17 @@ type ipc_event_meta = {
  * It contains all the listener callbacks for all the events from renderer process, i.e. sendFromRendererProcess('event-name', option: {...})
  */
 export class IpcManagerOnMainProcess {
-    private _mainProcess: MainProcess;
+    private readonly _mainProcess: MainProcess;
     private _wsServer: WebSocketServer | undefined;
     private _port: number;
-    private clients: Record<string, WebSocket | string> = {};
+    private clients: Record<string, WebSocket> = {};
+    // only used in web mode
+    private readonly _disconnectedDisplays: DisconnectedDisplays;
 
     constructor(mainProcess: MainProcess, port = 4000 + Math.floor(Math.random() * 1000)) {
         this._mainProcess = mainProcess;
         this._port = port;
+        this._disconnectedDisplays = new DisconnectedDisplays(this.releaseDisplay);
         this.createWebSocketIpcServer();
         this.startToListen();
     }
@@ -71,14 +91,14 @@ export class IpcManagerOnMainProcess {
         this._wsServer = websocketServer;
 
         /**
-         * if the port is occupied, try the next port
+         * In desktop mode, if the port is occupied, try the next port
+         *
+         * In web mode the errors of the HTTP server also arrive here, they are handled in WebServer
          */
         websocketServer.on("error", (err: Error) => {
-            if (err["message"].includes("EADDRINUSE")) {
+            if (mainProcessMode === "desktop" && err["message"].includes("EADDRINUSE")) {
                 Log.info('-1', `IPC: Port ${this.getPort()} is occupied, try port ${this.getPort() + 1} for websocket IPC server`);
-                // httpsServer.close();
-                let newPort = this.getPort() + 1;
-                this.setPort(newPort);
+                this.setPort(this.getPort() + 1);
                 this.createWebSocketIpcServer();
             } else {
                 Log.error("WebSocket for IPC error:", err)
@@ -86,35 +106,24 @@ export class IpcManagerOnMainProcess {
         });
 
         /**
-         * Manully create an error event, which does not close/crash the server
-         * 
-         * Manlly close connection with all clients/windows
-         * 
-         * For testing purpose
-         */
-        // setTimeout(() => {
-        //     websocketServer.emit("error", new Error("Test WebSocket IPC server error"));
-        //     for (const client of websocketServer.clients) {
-        //         client.terminate();
-        //     }
-        // }, 10 * 1000);
-
-        /**
          * listen to connection from renderer process, each wsClient is a renderer window
          * 
          * the renderer process will try to connect this websocket server when the display window becomes operating mode
          */
         websocketServer.on("connection", (wsClient: WebSocket, request: IncomingMessage) => {
-            Log.info(`WebSocket IPC Server got a connection from ${request.socket.remoteAddress}:${request.socket.remotePort}`);
+            const clientAddress = `${request.socket.remoteAddress}:${request.socket.remotePort}`;
+            Log.info(`WebSocket IPC Server got a connection from ${clientAddress}`);
+
+            if (mainProcessMode === "web") {
+                // the operating system finds out if the other side has disappeared without closing the connection
+                request.socket.setKeepAlive(true, 60 * 1000);
+            }
 
             wsClient.on("message", (messageBuffer: RawData) => {
                 try {
-                    // convert null to undefined
-                    // the `undefined` value in object is ignored in the websocket transportation 
-                    const message = JSON.parse(messageBuffer.toString(),
-                        (key, value) =>
-                            value === null ? undefined : value
-                    );
+                    const text = messageBuffer.toString();
+                    // the reviver is slow because it is called for each value, most messages do not need it
+                    const message = text.includes("null") ? JSON.parse(text, nullToUndefined) : JSON.parse(text);
                     Log.debug("IPC websocket server received message", message);
                     this.handleMessage(wsClient, message);
                 } catch (e) {
@@ -123,24 +132,21 @@ export class IpcManagerOnMainProcess {
             });
 
             wsClient.on("error", (err: Error) => {
-                let windowId = this.getWindowIdFromWsClient(wsClient);
-                if (windowId !== undefined) {
-                    Log.error(`Window ${windowId} WebSocket ${request.socket.remoteAddress}:${request.socket.remotePort} got an error`, err)
-                } else {
-                    // no window
-                }
+                Log.error(`Window ${this.getWindowIdFromWsClient(wsClient)} WebSocket ${clientAddress} got an error`, err);
             });
 
-            // websocket connection closed, do nothing
+            // websocket connection closed
             // if the display window is still alive, it will try to reconnect
             wsClient.on("close", (code: number, reason: Buffer) => {
-                let windowId = this.getWindowIdFromWsClient(wsClient);
-                if (windowId !== undefined) {
-                    // [info] Window 0-4 WebSocket closed: 127.0.0.1:56612, Error code: 1006 
-                    Log.error(`Window ${windowId} WebSocket closed:`, `${request.socket.remoteAddress}:${request.socket.remotePort}, Error code:`, code, reason.toString());
-                } else {
-                    // no window
+                const windowId = this.getWindowIdFromWsClient(wsClient);
+                if (windowId === undefined) {
+                    // the window is closed, or it uses another connection now
+                    return;
                 }
+                // [info] Window 0-4 WebSocket closed: 127.0.0.1:56612, Error code: 1006 
+                Log.error(`Window ${windowId} WebSocket closed:`, `${clientAddress}, Error code:`, code, reason.toString());
+                delete this.getClients()[windowId];
+                this.keepDisplayWithoutPage(windowId, disconnectedDisplayLifetimeMs);
             });
         });
     };
@@ -148,15 +154,10 @@ export class IpcManagerOnMainProcess {
     /**
      * Obtain the window ID from the websocket client
      */
-    private getWindowIdFromWsClient = (wsClient: WebSocket): undefined | String => {
+    private getWindowIdFromWsClient = (wsClient: WebSocket): undefined | string => {
         for (const [windowId, client] of Object.entries(this.getClients())) {
-            if (typeof client === "string") {
-                // not connected yet
-                return undefined;
-            } else {
-                if (client === wsClient) {
-                    return windowId;
-                }
+            if (client === wsClient) {
+                return windowId;
             }
         }
         return undefined;
@@ -182,6 +183,11 @@ export class IpcManagerOnMainProcess {
         const websocketServer = new WebSocketServer({
             server: httpServer,
             path: webServer.withBasePath("/ipc"),
+            verifyClient: createOriginVerifier(
+                "WebSocket IPC server",
+                (request) => webServer.isOwnPage(request.url) || isWebPageOrigin(request.headers),
+                "If this is the public address of TDM, the page was opened before TDM was started again and must be reloaded."
+            ),
         });
 
         return websocketServer;
@@ -191,7 +197,11 @@ export class IpcManagerOnMainProcess {
      * Create a localhost (127.0.0.1) web server if we are in desktop mode
      */
     private createWebSocketIpcServerDesktopMode = () => {
-        const websocketServer = new WebSocketServer({ host: "127.0.0.1", port: this.getPort() });
+        const websocketServer = new WebSocketServer({
+            host: "127.0.0.1",
+            port: this.getPort(),
+            verifyClient: createOriginVerifier("WebSocket IPC server", (request) => isDesktopWindowOrigin(request.headers["origin"])),
+        });
         websocketServer.once("listening", () => {
             const address = websocketServer.address();
             if (typeof address === "object" && address) this.setPort(address.port);
@@ -201,72 +211,77 @@ export class IpcManagerOnMainProcess {
 
     // ---------------------------- websocket message ---------------------------
 
-
     /**
      * Handle websocket message from client
      */
-    handleMessage = (wsClient: WebSocket, message: { processId: string; windowId: string; eventName: keyof IpcDispWinToMainProc | keyof IpcMainWinToMainProc; data: any[] }) => {
-        let windowId = message["windowId"];
+    handleMessage = (wsClient: WebSocket, message: { processId: string; windowId: string; eventName: string; data: any[] }) => {
+        const { windowId, eventName } = message;
+        const [data] = message["data"];
 
+        // verify event name and data type
         if (windowId === "0") {
             // from main window
-            const eventName = message["eventName"];
             if (!isIpcMainWinToMainProcEventName(eventName)) {
                 Log.error(`Invalid MainWindow IPC event: ${String(eventName)}`);
                 return;
             }
-
-            // find callback for this event
-            const callback = this.getEventListeners()[eventName];
-            if (callback !== undefined) {
-                // invoke callback
-                const [data] = message["data"];
-                // verify event data type
-                try {
-                    verifyIpcMainWinToMainProcEvent(eventName, data);
-                } catch (e) {
-                    Log.error(e);
-                    return;
-                }
-                callback({
-                    wsClient: wsClient,
-                    windowId: windowId,
-                }, data);
-            }
+            verifyIpcMainWinToMainProcEvent(eventName, data);
         } else {
             // from display window
-            const eventName = message["eventName"];
             if (!isIpcDispWinToMainProcEventName(eventName)) {
-                Log.error(`Invalid MainWindow IPC event: ${String(eventName)}`);
+                Log.error(`Invalid DisplayWindow IPC event: ${String(eventName)}`);
                 return;
             }
-
-            // find callback for this event
-            const callback = this.getEventListeners()[eventName];
-
-
-            if (callback !== undefined) {
-                // invoke callback
-                const [data] = message["data"];
-                // verify event data type
-                try {
-                    verifyIpcDispWinToMainProcEvent(eventName, data);
-                } catch (e) {
-                    Log.error(e);
-                    return;
-                }
-                callback({
-                    wsClient: wsClient,
-                    windowId: windowId,
-                }, data);
-            }
+            verifyIpcDispWinToMainProcEvent(eventName, data);
         }
 
+        if (this.getMainProcess().getMainProcessMode() === "web" && this.isRefusedInWebMode(windowId, eventName, data)) {
+            return;
+        }
+
+        this.invokeEventListener(eventName, { wsClient: wsClient, windowId: windowId }, data);
     };
 
+    /**
+     * Every event of a web page passes here before it is handled. If it is refused, the user of the page gets a message.
+     */
+    private isRefusedInWebMode = (windowId: string, eventName: string, data: any): boolean => {
+        // there is no main window in web mode, its events can start and end TDM and replace the profiles
+        const refusal = windowId !== "0" && isIpcDispWinToMainProcEventName(eventName)
+            ? getWebRefusal(eventName, data, this.getMainProcess().getRawArgs()["webFullAccess"] === true)
+            : [];
+        if (refusal === undefined) {
+            return false;
+        }
+        Log.error(`Refused ${eventName} from the web page of window ${windowId}`, ...refusal);
+        if (refusal.length > 0) {
+            this.getMainProcess().getWindowAgentsManager().getAgent(windowId)?.showError(refusal);
+        }
+        return true;
+    };
+
+    /**
+     * Most listeners are asynchronous, their errors are only visible here
+     */
+    private invokeEventListener = async (eventName: string, eventMeta: ipc_event_meta, data: any) => {
+        try {
+            await this.getEventListeners()[eventName]?.(eventMeta, data);
+        } catch (e) {
+            Log.error("Failed to handle IPC event", eventName, "from window", eventMeta["windowId"], e);
+        }
+    };
+
+    /**
+     * A window has only one connection. The previous one may still be half-open, e.g. after a network failure.
+     */
     private registerClient = (client: WebSocket, windowId: string) => {
         Log.info("register window", windowId, "for WebSocket IPC");
+        const previousClient = this.getClients()[windowId];
         this.getClients()[windowId] = client;
+        this._disconnectedDisplays.remove(windowId);
+        if (previousClient !== undefined && previousClient !== client) {
+            previousClient.terminate();
+        }
     }
 
     /**
@@ -278,14 +293,58 @@ export class IpcManagerOnMainProcess {
     removeClient = (id: string) => {
         // (1)
         const wsClient = this.getClients()[id];
-        if (wsClient !== undefined && typeof wsClient !== "string") {
-            wsClient.terminate();
-        }
         // (2)
         delete this.getClients()[id];
+        this._disconnectedDisplays.remove(id);
+        wsClient?.terminate();
         Log.info("Remove websocket IPC client", id);
     };
 
+    // ---------------------------- web page without connection ---------------------------
+
+    /**
+     * The display was just created, its page may never connect
+     */
+    handleDisplayCreated = (displayWindowId: string) => {
+        this.keepDisplayWithoutPage(displayWindowId, unvisitedDisplayLifetimeMs);
+    };
+
+    /**
+     * In desktop mode the display is released when its BrowserWindow is closed. In web mode there is no such event.
+     */
+    private keepDisplayWithoutPage = (displayWindowId: string, lifetimeMs: number) => {
+        if (this.getMainProcess().getMainProcessMode() === "web") {
+            this._disconnectedDisplays.add(displayWindowId, lifetimeMs);
+        }
+    };
+
+    private releaseDisplay = (displayWindowId: string) => {
+        const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
+        if (displayWindowAgent instanceof DisplayWindowAgent) {
+            Log.info("The web page of display", displayWindowId, "is not connected for a long time, release the display");
+            displayWindowAgent.getDisplayWindowLifeCycleManager().handleWindowClosed();
+        }
+    };
+
+    /**
+     * Send a message to a page that does not belong to a display window (any more)
+     */
+    private sendToUnknownDisplay = <T extends keyof IpcMainProcToDispWin>(wsClient: WebSocket, displayWindowId: string, eventName: T, data: IpcMainProcToDispWin[T]) => {
+        wsClient.send(JSON.stringify({ processId: "0", windowId: displayWindowId, eventName: eventName, data: data }));
+    };
+
+    /**
+     * After a page has connected again, it asks for the metadata of all its PVs. If its display was released meanwhile,
+     * these PVs do not get new values any more, so the page must not go on showing the last ones as if they were good.
+     */
+    private disconnectReleasedChannel = (wsClient: WebSocket, displayWindowId: string, eventName: keyof IpcDispWinToMainProc, bareChannelName: string) => {
+        const protocol = metadataRequests[eventName];
+        const channelName = protocol === undefined ? undefined : channelKey(protocol, bareChannelName);
+        if (channelName !== undefined) {
+            // without an ioId, the request has no result and is not repeated
+            this.sendToUnknownDisplay(wsClient, displayWindowId, "channel-disconnected", { channelName });
+        }
+    };
 
     // ------------------------- event listeners ------------------------
 
@@ -296,8 +355,6 @@ export class IpcManagerOnMainProcess {
             this.eventListeners[channel] = callback;
         },
     };
-
-
 
     startToListen = () => {
         // ------------------------- main process ------------------------
@@ -322,10 +379,10 @@ export class IpcManagerOnMainProcess {
         // ------------------------- window lifecycle ------------------------
         this.ipcMain.on("set-window-title", this.handleSetWindowTitle);
         this.ipcMain.on("window-will-be-closed-user-select", this.handleWindowWillBeClosedUserSelect);
+        this.ipcMain.on("main-window-will-be-closed-user-select", this.handleMainWindowWillBeClosedUserSelect);
         this.ipcMain.on("new-tdl-rendered", this.handleNewTdlRendered);
         this.ipcMain.on("zoom-window", this.handleZoomWindow);
         this.ipcMain.on("move-window", this.handleMoveWindow);
-        this.ipcMain.on("set-window-always-on-top", this.handleSetWindowAlwaysOnTop);
         this.ipcMain.on("duplicate-display", this.handleDuplicateDisplay);
         this.ipcMain.on("window-attached-script", this.handleWindowAttachedScript);
         this.ipcMain.on("ping", this.handlePing);
@@ -355,7 +412,7 @@ export class IpcManagerOnMainProcess {
 
         // ------------------------- channel access ------------------------
         DisplayWindowChannel.register((event, handler) => {
-            this.ipcMain.on(event, async ({ windowId }, data) => {
+            this.ipcMain.on(event, async ({ wsClient, windowId }, data) => {
                 const agent = this.getMainProcess().getWindowAgentsManager().getAgent(windowId);
                 if (agent instanceof DisplayWindowAgent) {
                     try {
@@ -363,6 +420,8 @@ export class IpcManagerOnMainProcess {
                     } catch (error) {
                         Log.error("Channel IPC failed", event, windowId, error);
                     }
+                } else if (this.getMainProcess().getMainProcessMode() === "web") {
+                    this.disconnectReleasedChannel(wsClient, windowId, event, data.channelName);
                 }
             });
         });
@@ -386,6 +445,7 @@ export class IpcManagerOnMainProcess {
         this.ipcMain.on("take-screenshot", this.handleTakeScreenShot);
         this.ipcMain.on("print-display-window", this.handlePrintDisplayWindow);
         this.ipcMain.on("register-log-viewer", this.handleRegisterLogViewer);
+        this.ipcMain.on("unregister-log-viewer", this.handleUnregisterLogViewer);
 
         // ------------------------- actions ------------------------
         this.ipcMain.on("open-webpage", this.handleOpenWebpage);
@@ -410,8 +470,6 @@ export class IpcManagerOnMainProcess {
      * Notes:
      * - In the renderer, `newTdmProcess()` is wired to the `"New TDM process"`
      *   action on the main window profile/run page.
-     * - That action is removed in `"ssh-client"` mode, so renderer-originated
-     *   requests come from non-SSH main windows.
      * - This handler performs no local validation and does not send a reply. It
      *   only delegates process creation to `spawnNewTdmProcess()`.
      *
@@ -457,86 +515,81 @@ export class IpcManagerOnMainProcess {
      * @param data Payload for `"quit-tdm-process"` containing the quit confirmation state.
      */
     handleQuitTdmProcess = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["quit-tdm-process"]) => {
-        let { confirmToQuit } = data;
-        this.getMainProcess().requestQuitTdmProcess(confirmToQuit);
+        this.getMainProcess().requestQuitTdmProcess(data["confirmToQuit"], eventMeta["windowId"]);
     }
 
     /**
-     * The renderer process window has connected to the websocket IPC server.
+     * The page of a display window has connected to the websocket IPC server, or connected again.
      *
      * This is the first communication between the renderer process and the main process via websocket-based
-     * IPC mechanism.
-     * 
-     * If the renderer process is a Display Window, the main process sends
-     *  - current profile JSON
-     *  - site info
-     *  - TDL file JSON
-     * to the Display Window. These steps are the same for any mode, including deskop and web modes.
-     * 
-     * If the renderer proces is a Main Window, the main proces sends
-     *  - ws opener port
-     *  - all profiles JSON
-     *  - site info
-     *  - profiles file name
-     *  - log file name
-     *  - environment variables
-     * to the Main Window. These info are for Main Window startup page.
-     * 
+     * IPC mechanism. It lets `DisplayWindowLifeCycleManager.createBrowserWindow()` continue, which sends the
+     * basic information and the TDL to the page. These steps are the same in desktop and web mode.
      */
-    handleWebsocketIpcConnectedOnDisplayWindow = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["websocket-ipc-connected-on-display-window"]) => {
-        const mainProcess = this.getMainProcess();
-        const windowId = data["windowId"];
-        const reconnect = data["reconnect"];
-        this.registerClient(eventMeta.wsClient, windowId);
+    handleWebsocketIpcConnectedOnDisplayWindow = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["websocket-ipc-connected-on-display-window"]) => {
+        const { windowId, reconnect } = data;
 
-        if (reconnect === true) {
-            Log.debug("Reconnect for window", windowId);
-            return;
-        }
-
-        const windowAgent = mainProcess.getWindowAgentsManager().getAgent(windowId);
+        const windowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(windowId);
         if (!(windowAgent instanceof DisplayWindowAgent)) {
-            Log.error("Window", windowId, "is not a Display Window");
+            if (this.getMainProcess().getMainProcessMode() === "desktop") {
+                Log.info("Window", windowId, "was closed while its page was connecting");
+            } else {
+                Log.error("Window", windowId, "is not a Display Window");
+                // the display was released while the page was disconnected, or the web server was restarted
+                // do not register: this page must not take over the messages of another display
+                this.sendToUnknownDisplay(eventMeta["wsClient"], windowId, "dialog-show-message-box", {
+                    info: {
+                        messageType: "error",
+                        humanReadableMessages: ["This display is no longer open on the TDM server. Please reload the page."],
+                        rawMessages: [],
+                    }
+                });
+            }
             return;
         }
 
-        // lift the block in create window in DisplayWindowLifeCycleManager.createBrowserWindow()
+        this.registerClient(eventMeta["wsClient"], windowId);
+
         const lifeCycleManager = windowAgent.getDisplayWindowLifeCycleManager();
+        // lift the block in create window in DisplayWindowLifeCycleManager.createBrowserWindow()
+        // the first connection may have failed, then it is a reconnection that lifts the block
         const resolve = lifeCycleManager.getWebsocketIpcConnectedResolve();
-        if (resolve === undefined) {
-            Log.error(`Display window ${windowId} WebSocket IPC connected with no pending resolver.`);
-        } else {
+        if (resolve !== undefined) {
             resolve();
+        } else if (reconnect === true) {
+            // the messages in the meantime did not reach the window
+            Log.debug("Reconnect for window", windowId);
+            lifeCycleManager.resendPendingTdl();
+            windowAgent.getDisplayWindowChannelsManager().resendAfterReconnect();
+        } else {
+            Log.error(`Display window ${windowId} WebSocket IPC connected with no pending resolver.`);
         }
     };
 
+    /**
+     * The main window has connected to the websocket IPC server, or connected again.
+     *
+     * It lets `MainWindowLifeCycleManager.createBrowserWindow()` continue, which sends the port of the websocket
+     * opener server and the contents of the startup page, e.g. all profiles, to the main window.
+     */
     handleWebsocketIpcConnectedOnMainWindow = (eventMeta: ipc_event_meta, data: IpcMainWinToMainProc["websocket-ipc-connected-on-main-window"]) => {
+        const { windowId, reconnect } = data;
 
-        // the main processes' ipc manager
-        const mainProcess = this.getMainProcess();
-        const windowId = data["windowId"];
-        const reconnect = data["reconnect"];
-        Log.info("register window", windowId, "for WebSocket IPC");
-
-        this.registerClient(eventMeta.wsClient, windowId);
-
-        if (reconnect === true) {
-            return;
-        }
-
-        const windowAgent = mainProcess.getWindowAgentsManager().getAgent(windowId);
+        const windowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(windowId);
         if (!(windowAgent instanceof MainWindowAgent)) {
+            Log.error("Window", windowId, "is not a Main Window");
             return;
         }
+
+        this.registerClient(eventMeta["wsClient"], windowId);
 
         // lift the block in create window in MainWindowLifeCycleManager.createBrowserWindow()
         const lifeCycleManager = windowAgent.getMainWindowLifeCycleManager();
         const resolve = lifeCycleManager.websocketIpcConnectedResolve;
         lifeCycleManager.websocketIpcConnectedResolve = undefined;
-        if (resolve === undefined) {
-            Log.error(`Main window ${windowId} WebSocket IPC connected with no pending resolver.`);
-        } else {
+        if (resolve !== undefined) {
             resolve();
+        } else if (reconnect !== true) {
+            Log.error(`Main window ${windowId} WebSocket IPC connected with no pending resolver.`);
         }
     };
 
@@ -586,10 +639,9 @@ export class IpcManagerOnMainProcess {
     /**
      * Invoked upon the profile is selected. <br>
      */
-    handleProfileSelected = async (eventMeta: ipc_event_meta, data: IpcMainWinToMainProc["profile-selected"]): Promise<any> => {
+    handleProfileSelected = async (eventMeta: ipc_event_meta, data: IpcMainWinToMainProc["profile-selected"]) => {
         const { selectedProfileName, args } = data;
-        const mainProcess = this.getMainProcess();
-        mainProcess.initializeFromProfile(selectedProfileName, args);
+        await this.getMainProcess().initializeFromProfile(selectedProfileName, args);
     };
 
     // ------------------------- window agents ------------------------
@@ -599,36 +651,29 @@ export class IpcManagerOnMainProcess {
      *
      * If main window is still opened, bring it to front. <br>
      *
-     * If main window is closed, re-create the window. <br>
-     *
-     * (1) create main window's browser window, like in this.createMainWindow() <br>
-     *
-     * (2) send profiles to main window, like in this.createMainWindow() <br>
-     *
-     * (3) tell main window to show this profile's page, like this.handleProfileSelected(). Ignore command line parameters. <br>
-     *
+     * If main window is closed, re-create the window and let it show the page of the selected profile. <br>
      */
     handleBringUpMainWindow = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["bring-up-main-window"]) => {
         await this.getMainProcess().getWindowAgentsManager().bringUpMainWindow();
     };
 
     /**
-     * Basically the same as profile-selected handler
+     * Open the default displays of the selected profile again
      */
     handleOpenDefaultDisplayWindows = async (eventMeta: ipc_event_meta, data: IpcMainWinToMainProc["open-default-display-windows"]) => {
         await this.getMainProcess().getWindowAgentsManager().openDefaultDisplayWindows(data["windowId"]);
     };
 
     /**
-     * create a blank display window, the same effect as the handleOpenTdlFile() with tdlFileNames = []
+     * create a blank display window, the same effect as the handleOpenTdlFiles() with tdlFileNames = []
      * This event can be sent from either the Main Window or a Display Window.
      *
      * @param displayWindowId the window ID that initiated the creation of blank display window
      */
-    handleCreateBlankDisplayWindow = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["create-blank-display-window"]) => {
+    handleCreateBlankDisplayWindow = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["create-blank-display-window"]) => {
         const windowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(data["windowId"]);
         if ((windowAgent instanceof DisplayWindowAgent) || windowAgent instanceof MainWindowAgent) {
-            windowAgent.getWindowAgentsManager().createBlankDisplayWindow(data["windowId"]);
+            await windowAgent.getWindowAgentsManager().createBlankDisplayWindow(data["windowId"]);
         }
     };
 
@@ -671,24 +716,23 @@ export class IpcManagerOnMainProcess {
         const windowAgentsManager = this.getMainProcess().getWindowAgentsManager();
         const displayWindowAgent = windowAgentsManager.getAgent(windowId);
         if (displayWindowAgent instanceof DisplayWindowAgent) {
-            if (typeof modified === "string" && modified.length > 0) {
-                displayWindowAgent.setModified(true);
-            } else {
-                displayWindowAgent.setModified(false);
-            }
-            const browserWindow = displayWindowAgent.getBrowserWindow();
-            if (browserWindow !== undefined && !(browserWindow instanceof BrowserView)) {
-                browserWindow.setTitle(newTitle);
-            }
+            // it is " [Modified]" or empty
+            displayWindowAgent.setModified(modified !== undefined && modified !== "");
+            displayWindowAgent.getBrowserWindow()?.setTitle(newTitle);
         }
     };
 
-    handleWindowWillBeClosedUserSelect = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["window-will-be-closed-user-select"]) => {
+    handleWindowWillBeClosedUserSelect = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["window-will-be-closed-user-select"]) => {
         const windowAgentsManager = this.getMainProcess().getWindowAgentsManager();
         const displayWindowAgent = windowAgentsManager.getAgent(data["displayWindowId"]);
         if (displayWindowAgent instanceof DisplayWindowAgent) {
-            displayWindowAgent.getDisplayWindowLifeCycleManager().handleWindowWillBeClosedUserSelect(data);
+            await displayWindowAgent.getDisplayWindowLifeCycleManager().handleWindowWillBeClosedUserSelect(data);
         }
+    };
+
+    handleMainWindowWillBeClosedUserSelect = async (eventMeta: ipc_event_meta, data: IpcMainWinToMainProc["main-window-will-be-closed-user-select"]) => {
+        const mainWindowAgent = this.getMainProcess().getWindowAgentsManager().getMainWindowAgent();
+        await mainWindowAgent?.getMainWindowLifeCycleManager().handleWindowWillBeClosedUserSelect(data);
     };
 
     /**
@@ -697,24 +741,15 @@ export class IpcManagerOnMainProcess {
      * process to show the pre-loaded window and update various fields. In this way, the pre-loaded window
      * does not flash.
      */
-    handleNewTdlRendered = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["new-tdl-rendered"]) => {
-
-        const { displayWindowId, windowName, tdlFileName, mode } = data;
-        const windowAgentsManager = this.getMainProcess().getWindowAgentsManager();
-        const displayWindowAgent = windowAgentsManager.getAgent(displayWindowId);
+    handleNewTdlRendered = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["new-tdl-rendered"]) => {
+        const { displayWindowId } = data;
+        const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
 
         if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
             Log.error(`No such display window ${displayWindowId}. Cancel handling new TDL rendered event.`);
             return;
         }
-        const lifeCycleManager = displayWindowAgent.getDisplayWindowLifeCycleManager();
-        const resolve = lifeCycleManager.getNewTdlRenderedResolve();
-        lifeCycleManager.setNewTdlRenderedResolve(undefined);
-        if (resolve === undefined) {
-            Log.error(`Display window ${displayWindowId} new TDL rendered with no pending resolver.`);
-        } else {
-            resolve({ windowName, tdlFileName });
-        }
+        displayWindowAgent.getDisplayWindowLifeCycleManager().handleNewTdlRendered(data);
     };
 
     handleZoomWindow = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["zoom-window"]) => {
@@ -753,22 +788,6 @@ export class IpcManagerOnMainProcess {
         }
     }
 
-    handleSetWindowAlwaysOnTop = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["set-window-always-on-top"]) => {
-        const displayWindowId = data["displayWindowId"];
-        const state = data["state"];
-        const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
-        if (displayWindowAgent instanceof DisplayWindowAgent) {
-            const browserWindow = displayWindowAgent.getBrowserWindow();
-            if (browserWindow instanceof BrowserWindow) {
-                browserWindow.setAlwaysOnTop(state);
-            } else {
-                Log.error(`No browser window for display window ${displayWindowId}. Cancel setting always on top.`);
-            }
-        } else {
-            Log.error(`No such display window ${displayWindowId}. Cancel setting always on top.`);
-        }
-    }
-
     /**
      * script is full path or empty string
      */
@@ -781,19 +800,21 @@ export class IpcManagerOnMainProcess {
         }
     };
 
-    handleDuplicateDisplay = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["duplicate-display"],) => {
+    handleDuplicateDisplay = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["duplicate-display"]) => {
         const { options } = data;
         const { windowId, tdl, mode, externalMacros } = options;
         const windowAgentsManager = this.getMainProcess().getWindowAgentsManager();
-        windowAgentsManager.createDisplayWindow(
+        const originalWindowAgent = windowAgentsManager.getAgent(windowId);
+        await windowAgentsManager.createDisplayWindow(
             {
                 tdl: tdl,
                 mode: mode,
                 // always editable
                 editable: true,
                 tdlFileName: "",
+                // the duplicate has no file, but it needs the same embedded displays, scripts and pictures
+                baseFolder: originalWindowAgent instanceof DisplayWindowAgent ? originalWindowAgent.getTdlFolder() : undefined,
                 macros: externalMacros,
-                replaceMacros: true,
                 hide: false,
                 windowId: windowId,
             },
@@ -801,20 +822,18 @@ export class IpcManagerOnMainProcess {
     };
 
     /**
-     * client sends a ping every 10 seconds or when a new tdl is rendered
+     * client sends a ping every 10 seconds or when a new tdl is received
      *
-     * if the server does not receive the ping in 30 seconds, it will clear the resource
+     * if the client does not receive a pong for a while, it reconnects
      */
     handlePing = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["ping"]) => {
         const { displayWindowId } = data;
         const windowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
         if (windowAgent instanceof DisplayWindowAgent) {
-            windowAgent.updateHeartBeat();
             windowAgent.sendFromMainProcess("pong", data)
-        } else if (windowAgent === undefined) {
-            Log.error(`No such display window ${displayWindowId}. Cancel ping response.`);
         } else {
-            Log.error(`Cannot respond to ping for non-display window ${displayWindowId}.`);
+            // a page that was told to reload, it should not try to reconnect
+            this.sendToUnknownDisplay(eventMeta["wsClient"], displayWindowId, "pong", data);
         }
     }
 
@@ -834,19 +853,15 @@ export class IpcManagerOnMainProcess {
      * There are 4 cases depending on parameters `tdl` and `tdlFileNames`
      * 
      *  (1) if `tdl` is defined, open the new display window with this tdl content.
-     *      open-display-from-tdl
-     * 
+     *
      *  (2) if `tdlFileNames` is undefined, show file open prompt, let the user select one or more
      *      TDL files to open
-     *      select-and-open-tdl-files
-     * 
+     *
      *  (3) if `tdlFileNames` is an empty array, create a blank display window, with editing mode
-     *      create-blank-display-window
-     * 
+     *
      *  (4) if `tdlFileNames` is a non-empty string array, the strings are considered as TDL file names
      *      open each one in separate Display Window
-     *      open-display-files
-     * 
+     *
      * @param tdl the JSON object that represents the TDL
      * 
      * @param tdlFileNames undefined or string array, TDL file names, can be absolute or relative
@@ -855,11 +870,10 @@ export class IpcManagerOnMainProcess {
      * 
      * @param editable if the display is editable
      * 
-     * @param macros the externally provided macros, it will append to the profile-provided macros
-     *               but it may be overridden by the TDL-provided macros
-     * 
-     * @param replaceMacros whether to replace the macros 
-     * 
+     * @param macros the externally provided macros, they come before the TDL-provided macros
+     *
+     * @param inSameWindow show the display in the window that asks for it instead of a new one
+     *
      * @param currentTdlFolder a folder that is used for resolving the TDL file absolute path
      *                         it has the highest priority in TDL path resolution
      * 
@@ -868,8 +882,7 @@ export class IpcManagerOnMainProcess {
      * @param sendContentsToWindow whether to send file back to display window, only used by .db 
      */
     handleOpenTdlFiles = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["open-tdl-file"]) => {
-
-        let { tdl, tdlFileNames, windowId, mode, editable, macros, replaceMacros, currentTdlFolder } = data;
+        const { windowId } = data;
         const windowAgentsManager = this.getMainProcess().getWindowAgentsManager();
 
         const selectedProfile = this.getMainProcess().getProfiles().getSelectedProfile();
@@ -878,27 +891,19 @@ export class IpcManagerOnMainProcess {
             return;
         }
 
-        let windowAgent: MainWindowAgent | DisplayWindowAgent | undefined = windowAgentsManager.getAgent(windowId);
+        const windowAgent = windowAgentsManager.getAgent(windowId);
 
-        if (windowAgent === undefined) {
-            Log.error(`Cannot find window with ID ${windowId}. Cancel opening TDL file.`);
-            return;
-        } else if (windowAgent instanceof DisplayWindowAgent) {
+        if (windowAgent instanceof DisplayWindowAgent) {
             await windowAgent.getDisplayWindowFile().openTdlFiles(data);
-            return;
         } else if (windowAgent instanceof MainWindowAgent) {
             await windowAgent.getMainWindowFile().openTdlFiles(data);
-            return;
         } else {
-            Log.error(`Unsupported window agent type for window ${windowId}. Cancel opening TDL file.`);
+            Log.error(`Cannot find window with ID ${windowId}. Cancel opening TDL file.`);
         }
     };
 
-
     handleReloadTdlFile = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["reload-tdl-file"]) => {
-
-        const { displayWindowId, tdlFileName, mode, editable, externalMacros, replaceMacros } = data;
-
+        const { displayWindowId } = data;
         const windowAgentsManager = this.getMainProcess().getWindowAgentsManager();
 
         const selectedProfile = this.getMainProcess().getProfiles().getSelectedProfile();
@@ -907,10 +912,10 @@ export class IpcManagerOnMainProcess {
             return;
         }
 
-        let displayWindowAgent = windowAgentsManager.getAgent(displayWindowId);
+        const displayWindowAgent = windowAgentsManager.getAgent(displayWindowId);
 
         if (displayWindowAgent instanceof DisplayWindowAgent) {
-            displayWindowAgent.getDisplayWindowFile().reloadTdlFile(data, selectedProfile);
+            await displayWindowAgent.getDisplayWindowFile().reloadTdlFile(data, selectedProfile);
         } else {
             Log.error(`Unsupported window agent type for window ${displayWindowId}. Cancel opening TDL file.`);
         }
@@ -927,14 +932,14 @@ export class IpcManagerOnMainProcess {
     };
 
     /**
-     * Manually or automatically tdl file. <br>
+     * Manually or automatically save tdl file. <br>
      *
      * If saved successfully, always tell the display window about the saved tdl file name, as it may be changed.
      *
      * @param {type_tdl} tdl The JSON-style object
      * @param {string} tdlFileName The file name to be saved. If the file name is empty, use dialog to save as.
      */
-    handleSaveTdlFile = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["save-tdl-file"]) => {
+    handleSaveTdlFile = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["save-tdl-file"]) => {
         const { windowId } = data;
         const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(windowId);
         if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
@@ -942,25 +947,25 @@ export class IpcManagerOnMainProcess {
             return;
         }
 
-        displayWindowAgent.getDisplayWindowFile().saveTdlFile(data);
+        await displayWindowAgent.getDisplayWindowFile().saveTdlFile(data);
     };
 
     /**
      * Save any type of data to a file
      */
-    handleSaveDataToFile = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["save-data-to-file"]) => {
+    handleSaveDataToFile = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["save-data-to-file"]) => {
         const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(data["displayWindowId"]);
         if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
             Log.error(`No such display window ${data["displayWindowId"]}. Cancel saving file.`);
             return;
         }
-        displayWindowAgent.getDisplayWindowFile().saveDataToFile(data);
+        await displayWindowAgent.getDisplayWindowFile().saveDataToFile(data);
     };
 
-    handleSaveTextFile = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["save-text-file"]): boolean => {
+    handleSaveTextFile = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["save-text-file"]): Promise<boolean> => {
         const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(data["displayWindowId"]);
         if (displayWindowAgent instanceof DisplayWindowAgent) {
-            return displayWindowAgent.getDisplayWindowTextEditor().handleSaveTextFile(data);
+            return await displayWindowAgent.getDisplayWindowTextEditor().handleSaveTextFile(data);
         } else {
             Log.error(`No such display window ${data["displayWindowId"]}. Cancel saving text file ${data["fileName"]}.`);
             return false;
@@ -979,7 +984,7 @@ export class IpcManagerOnMainProcess {
     /**
      * Handle the file path input from the renderer process. <br>
      *
-     * This is typically invoked when the user manually types in a file path (e.g. in SSH server mode)
+     * This is typically invoked when the user manually types in a file path in web mode
      * instead of using a native file dialog. <br>
      *
      * It resolves the pending file selection promise on the corresponding window file helper
@@ -994,33 +999,25 @@ export class IpcManagerOnMainProcess {
         const { windowId, fileName } = data;
         const windowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(windowId);
         if (windowAgent instanceof MainWindowAgent) {
-            const resolveFunc = windowAgent.getMainWindowFile().selectFileInputResolve;
-            resolveFunc(fileName);
+            windowAgent.getMainWindowFile().getFileAccess().answerPrompt(fileName);
         } else if (windowAgent instanceof DisplayWindowAgent) {
-            const resolveFunc = windowAgent.getDisplayWindowFile().selectFileInputResolve;
-            resolveFunc(fileName);
+            windowAgent.getDisplayWindowFile().getFileAccess().answerPrompt(fileName);
         } else {
-            Log.error();
+            Log.error(`No such window ${windowId}. Cancel using the input file path ${fileName}.`);
         }
     };
 
     /**
      * Handle a file selection request from the renderer process. <br>
      *
-     * This validates that the request includes a target display window ID, normalizes the optional
-     * initial file name to an empty string, and forwards the request to the corresponding
-     * `DisplayWindowFile` helper for native file selection handling.
+     * This validates that the request includes a target display window ID, and forwards the request to the
+     * corresponding `DisplayWindowFile` helper for native file selection handling.
      *
      * @param eventMeta Metadata identifying the renderer window and its WebSocket connection.
      * @param {IpcDispWinToMainProc["select-a-file"]} data The file selection request payload.
      */
-    handleSelectAFile = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["select-a-file"]) => {
-        let { options, fileName1, } = data;
-        if (fileName1 === undefined) {
-            fileName1 = "";
-        }
-
-        const displayWindowId = options["displayWindowId"];
+    handleSelectAFile = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["select-a-file"]) => {
+        const displayWindowId = data["options"]["displayWindowId"];
         if (displayWindowId === undefined) {
             Log.error("select-a-file request missing displayWindowId. Cancel selecting file.");
             return;
@@ -1028,18 +1025,17 @@ export class IpcManagerOnMainProcess {
 
         const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
         if (displayWindowAgent instanceof DisplayWindowAgent) {
-            displayWindowAgent.getDisplayWindowFile().selectAFile(data);
+            await displayWindowAgent.getDisplayWindowFile().selectAFile(data);
         } else {
             Log.error(`No such display window ${displayWindowId}. Cancel selecting file.`);
         }
     };
 
-    handleFetchFolderContent = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["fetch-folder-content"]) => {
-
+    handleFetchFolderContent = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["fetch-folder-content"]) => {
         const { displayWindowId } = data;
         const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
         if (displayWindowAgent instanceof DisplayWindowAgent) {
-            displayWindowAgent.getDisplayWindowFile().readFolder(data);
+            await displayWindowAgent.getDisplayWindowFileBrowser().readFolder(data);
         } else {
             Log.error(`No such display window ${displayWindowId}. Cancel reading folder content.`);
         }
@@ -1074,17 +1070,17 @@ export class IpcManagerOnMainProcess {
         }
     };
 
-    handleSaveVideoFile = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["save-video-file"]) => {
+    handleSaveVideoFile = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["save-video-file"]) => {
         const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(data["displayWindowId"]);
         if (displayWindowAgent instanceof DisplayWindowAgent) {
-            displayWindowAgent.getDisplayWindowFile().saveVideoFile(data);
+            await displayWindowAgent.getDisplayWindowFile().saveVideoFile(data);
         }
     };
 
-    handleGetMediaContent = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["get-media-content"]) => {
+    handleGetMediaContent = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["get-media-content"]) => {
         const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(data["displayWindowId"]);
         if (displayWindowAgent instanceof DisplayWindowAgent) {
-            displayWindowAgent.getDisplayWindowFile().getMediaContent(data);
+            await displayWindowAgent.getDisplayWindowFile().getMediaContent(data);
         } else {
             Log.error(`No such display window ${data["displayWindowId"]}. Cancel getting media content for ${data["fullFileName"]}.`);
         }
@@ -1092,8 +1088,8 @@ export class IpcManagerOnMainProcess {
 
     // ------------------------- main process resources ------------------------
 
-    handleGetSymbolGallery = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["get-symbol-gallery"]) => {
-        this.getMainProcess().getSymbolGallery().handleGetSymbolGallery(data);
+    handleGetSymbolGallery = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["get-symbol-gallery"]) => {
+        await this.getMainProcess().getSymbolGallery().handleGetSymbolGallery(data);
     };
 
     // ------------------------- embedded display ------------------------
@@ -1107,45 +1103,21 @@ export class IpcManagerOnMainProcess {
         }
     };
 
+    // ------------------------- channel access ------------------------
+
     handleRequestArchiveData = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["request-archive-data"]) => {
         const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(data["displayWindowId"]);
-        if (!(displayWindowAgent instanceof DisplayWindowAgent)) {
-            return;
-        }
-
-        // ------------ sql --------------
-        const sql = this.getMainProcess().getSql();
-        if (sql === undefined) {
-            Log.error("Cannot obtain archive data for", data["channelName"], "from", data["startTime"], "to", data["endTime"]);
-        } else {
-            const result = await sql.requestArchiveData(data["channelName"], data["startTime"], data["endTime"]);
-            if (result !== undefined) {
-                // do not process data in main process, the resouce is more precious in the main process
-                displayWindowAgent.sendFromMainProcess("new-archive-data", {
-                    ...data,
-                    archiveData: result,
-                });
-            }
-        }
-
-        // ----------- archiver appliance -------------
-        const aas = this.getMainProcess().getArchiverAppliances();
-        const results = await aas.requestArchiveData(data["channelName"], data["startTime"], data["endTime"], true);
-        for (const result of results) {
-            if (result !== undefined) {
-                // do not process data in main process, the resouce is more precious in the main process
-                displayWindowAgent.sendFromMainProcess("new-archive-data", {
-                    ...data,
-                    archiveData: result,
-                });
-            }
+        if (displayWindowAgent instanceof DisplayWindowAgent) {
+            await requestArchiveData(this.getMainProcess(), data, (archiveData) => {
+                // the window looks for the trace with the original channel name
+                displayWindowAgent.sendFromMainProcess("new-archive-data", { ...data, archiveData: archiveData });
+            });
         }
     }
 
     // ------------------------- EPICS services ------------------------
 
     handleEpicsStats = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["epics-stats"]) => {
-
         const channelAgentsManager = this.getMainProcess().getChannelAgentsManager();
         const epicsContext = channelAgentsManager.getContext();
         if (epicsContext === undefined) {
@@ -1205,25 +1177,18 @@ export class IpcManagerOnMainProcess {
     // ------------------------- context menu ------------------------
 
     handleShowContextMenu = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["show-context-menu"]) => {
-        let { mode, displayWindowId, widgetKeys, options } = data;
-        if (options === undefined) {
-            options = {};
-        }
+        const { mode, displayWindowId, widgetKeys, options } = data;
         const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
         if (displayWindowAgent instanceof DisplayWindowAgent) {
-            displayWindowAgent.showContextMenu(mode, widgetKeys, options);
+            displayWindowAgent.showContextMenu(mode, widgetKeys, options ?? {});
         }
     };
 
-
     handleShowContextMenuSidebar = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["show-context-menu-sidebar"]) => {
-        let { mode, widgetKeys, options, displayWindowId } = data;
-        if (options === undefined) {
-            options = {};
-        }
+        const { options, displayWindowId } = data;
         const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
         if (displayWindowAgent instanceof DisplayWindowAgent) {
-            displayWindowAgent.showContextMenuSidebar(mode, widgetKeys, options);
+            displayWindowAgent.showContextMenuSidebar(options ?? {});
         }
     };
 
@@ -1245,15 +1210,15 @@ export class IpcManagerOnMainProcess {
      * Applicable to desktop and web mode.
      * This event can be sent from either the Main Window or a Display Window.
      *
-     * @param utilityType "Probe" | "PvTable" | "DataViewer" | "ProfilesViewer" | "LogViewer" | "TdlViewer" | "TextEditor" | "Terminal" | "Calculator" | "ChannelGraph" | "CaSnooper" | "Casw" | "Help" | "PvMonitor" | "FileConverter" | "Talhk" | "FileBrowser" | "SeqGraph"
+     * @param utilityType One of `utilityWindowTypes`, such as "Probe"
      *
      * @param utilityOptions The option for this utility
      *
      * @param windowId The display or main window ID that initiates the creation of utility window
     */
-    createUtilityDisplayWindow = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["create-utility-display-window"]) => {
+    createUtilityDisplayWindow = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["create-utility-display-window"]) => {
         const { utilityType, utilityOptions, windowId } = data;
-        this.getMainProcess().getWindowAgentsManager().getUtilityWindowFactory().createUtilityDisplayWindow(utilityType, utilityOptions, windowId);
+        await this.getMainProcess().getWindowAgentsManager().getUtilityWindowFactory().createUtilityDisplayWindow(utilityType, utilityOptions, windowId);
     };
 
     handleProcessesInfo = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["processes-info"]) => {
@@ -1303,7 +1268,14 @@ export class IpcManagerOnMainProcess {
     }
 
     handleRegisterLogViewer = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["register-log-viewer"]) => {
-        // logs.registerLogViewer(info);
+        // the log of a web server is not for everybody who can open its pages
+        if (this.getMainProcess().getMainProcessMode() === "desktop") {
+            this.getMainProcess().getLogViewers().add(data["displayWindowId"], data["widgetKey"]);
+        }
+    }
+
+    handleUnregisterLogViewer = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["unregister-log-viewer"]) => {
+        this.getMainProcess().getLogViewers().remove(data["displayWindowId"], data["widgetKey"]);
     }
 
     // ------------------------- actions ------------------------
@@ -1311,12 +1283,12 @@ export class IpcManagerOnMainProcess {
     /**
      * This event can be sent from either the Main Window or a Display Window.
      */
-    handleOpenWebpage = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["open-webpage"]) => {
+    handleOpenWebpage = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["open-webpage"]) => {
         let { url } = data;
         // replace ${tdm_root} with the root path of TDM
         url = url.replace("${tdm_root}", path.join(__dirname, "..", "..", ".."));
         const windowAgentsManager = this.getMainProcess().getWindowAgentsManager();
-        windowAgentsManager.createWebDisplayWindow(url);
+        await windowAgentsManager.createWebDisplayWindow(url);
     };
 
     handleExecuteCommand = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["execute-command"]) => {
@@ -1329,16 +1301,8 @@ export class IpcManagerOnMainProcess {
         return this._mainProcess;
     };
 
-    // getMainProcessId = () => {
-    //     return this.getMainProcess().getProcessId();
-    // };
-
     getEventListeners = () => {
         return this.eventListeners;
-    };
-
-    setMainProcess = (mainProcess: MainProcess) => {
-        this._mainProcess = mainProcess;
     };
 
     getWsServer = () => {
@@ -1353,9 +1317,7 @@ export class IpcManagerOnMainProcess {
         this._port = newPort;
     };
 
-
     getClients = () => {
         return this.clients;
     };
-
 }

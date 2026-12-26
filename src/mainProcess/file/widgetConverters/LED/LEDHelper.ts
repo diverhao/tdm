@@ -1,10 +1,13 @@
 import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { BobExpressionParser } from "../../BobExpressionParser";
+import { convertBobPvName } from "../../convertBobPvName";
 import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import { EdlConverter } from "../../EdlConverter";
 import { v4 as uuidv4 } from "uuid";
 import { defaultLEDTdl, type_LED_tdl } from "../../../../common/types/type_widget_tdl";
 import { generateWidgetKey } from "../../../../common/GlobalMethods";
+import { stripIaDeclaration } from "../../../../common/Epics";
 
 /**
  * edm does not have LED widget, but its Button widget may come with 
@@ -221,7 +224,7 @@ export class LEDHelper extends BaseWidgetHelper {
     };
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_LED_tdl => {
-        Log.info("\n------------", `Parsing "led"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "led"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -256,30 +259,24 @@ export class LEDHelper extends BaseWidgetHelper {
         tdl["style"]["width"] = 20;
         tdl["style"]["height"] = 20;
         tdl["text"]["useChannelItems"] = false;
+        tdl["text"]["bit"] = -1; // the whole value
         tdl["text"]["fallbackText"] = "";
         tdl["itemNames"][0] = "";
         tdl["itemNames"][1] = "";
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "bit") {
-                    tdl["text"]["bit"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["text"]["bit"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["bit"]);
                 } else if (propertyName === "border_alarm_sensitive") {
-                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "font") {
-                    const font = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = font["fontSize"];
-                    tdl["style"]["fontFamily"] = font["fontFamily"];
-                    tdl["style"]["fontStyle"] = font["fontStyle"];
-                    tdl["style"]["fontWeight"] = font["fontWeight"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "x") {
@@ -287,11 +284,11 @@ export class LEDHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "labels_from_pv") {
-                    tdl["text"]["useChannelItems"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["useChannelItems"] = BobPropertyConverter.convertBobBoolean(propertyValue, false);
                 } else if (propertyName === "line_color") {
                     tdl["text"]["lineColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "off_color") {
@@ -303,20 +300,51 @@ export class LEDHelper extends BaseWidgetHelper {
                 } else if (propertyName === "on_label") {
                     tdl["itemNames"][1] = BobPropertyConverter.convertBobString(propertyValue);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "square") {
-                    const isSquare = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    const isSquare = BobPropertyConverter.convertBobBoolean(propertyValue, false);
                     tdl["text"]["shape"] = isSquare === true ? "square" : "round";
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
 
+        this.addStateRules(tdl);
+
         return tdl;
+    };
+
+    /**
+     * What Phoebus does by itself: every number other than 0 is "on", not only 1, and the text is black or white if its
+     * color is not visible on the LED.
+     */
+    static addStateRules = (tdl: type_LED_tdl) => {
+        const [offColor, onColor] = tdl["itemColors"];
+        const offTextColor = BobPropertyConverter.visibleTextColor(tdl["style"]["color"], offColor);
+        const onTextColor = BobPropertyConverter.visibleTextColor(tdl["style"]["color"], onColor);
+        const hasOffText = tdl["itemNames"][0] !== "" || tdl["text"]["useChannelItems"];
+        tdl["style"]["color"] = onTextColor;
+
+        if (tdl["itemNames"][0] === tdl["itemNames"][1]) {
+            // it is also shown while the PV is not connected
+            tdl["text"]["fallbackText"] = tdl["itemNames"][0];
+        }
+        const channelName = stripIaDeclaration(tdl["channelNames"][0] ?? "");
+        if (channelName === "") {
+            tdl["text"]["fallbackColor"] = offColor;
+            tdl["text"]["fallbackText"] = tdl["itemNames"][0];
+            tdl["style"]["color"] = hasOffText ? offTextColor : onTextColor;
+            return;
+        }
+        tdl["rules"].push(...BobPropertyConverter.convertBobWholeValue(tdl));
+        if (hasOffText && offTextColor !== onTextColor) {
+            const bit = tdl["text"]["bit"];
+            const value = BobExpressionParser.parse("pv0", [channelName]).text;
+            const boolExpression = bit < 0 ? `${value} == 0` : `bitAnd(${value}, ${2 ** bit}) == 0`;
+            tdl["rules"].push({ boolExpression, propertyName: "Text Color", propertyValue: offTextColor, id: uuidv4() });
+        }
     };
 }

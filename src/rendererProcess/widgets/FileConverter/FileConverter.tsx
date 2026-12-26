@@ -6,17 +6,15 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { Table } from "../../helperWidgets/Table/Table";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
-import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor } from "../../helperWidgets/SharedElements/RectangleButton";
+import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
 import { defaultFileConverterTdl, type_FileConverter_tdl } from "../../../common/types/type_widget_tdl";
-
+import type { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 
 export type type_FileConverterData = {
     srcFileName: string,
     destFileName: string,
     status: "success" | "converting" | "failed",
     timeDurationMs: number, // ms
-    numWidgetsOrig: number, // number of widgets in edl file
-    numWidgetsTdl: number, // number of widgets in tdl file
 }
 
 export class FileConverter extends BaseWidget {
@@ -24,27 +22,20 @@ export class FileConverter extends BaseWidget {
 
     _table: Table;
 
-    t0: number = 0;
-
-
-    memoId: string = "";
-
     forceUpdateTable: any = undefined;
+    // the results come faster than the table can be drawn
+    private _tableTimer: ReturnType<typeof setTimeout> | undefined = undefined;
 
     _ElementTableCell: ({ children, columnIndex, additionalStyle }: any) => React.JSX.Element;
     _ElementTableLine: ({ children, additionalStyle, lineIndex }: any) => React.JSX.Element;
     _ElementTableHeaderResizer: ({ columnIndex }: any) => React.JSX.Element;
-    _ElementTableLineMemo: React.MemoExoticComponent<(input: any) => React.JSX.Element>;
+    _ElementLinesInView: Table["_ElementLinesInView"];
 
     data: type_FileConverterData[] = [];
-    // true: show the data
-    // false: do not show the data
-    filteredData: boolean[] = [];
 
     setStatus: any = undefined;
     timer: any = undefined;
     setTime: any = undefined;
-    setFilterText: any = undefined;
     filterText: string = "";
 
     constructor(widgetTdl: type_FileConverter_tdl) {
@@ -53,11 +44,11 @@ export class FileConverter extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
-        // columns: ms since epoch, channel name, ip, port
-        this._table = new Table([defaultFontSize * 4, defaultFontSize * 28, defaultFontSize * 28, defaultFontSize * 6, defaultFontSize * 8], this);
+        // columns: index, source file, destination file, status, time. All of them fit into the window when it is opened.
+        this._table = new Table([defaultFontSize * 4, defaultFontSize * 27, defaultFontSize * 27, defaultFontSize * 6, defaultFontSize * 6.5], this);
         this._ElementTableCell = this.getTable().getElementTableCell();
         this._ElementTableLine = this.getTable().getElementTableLine();
-        this._ElementTableLineMemo = this.getTable().getElementTableLineMemo();
+        this._ElementLinesInView = this.getTable().getElementLinesInView();
         this._ElementTableHeaderResizer = this.getTable().getElementTableHeaderResizer();
     }
 
@@ -153,7 +144,6 @@ export class FileConverter extends BaseWidget {
         const [filterText, setFilterText] = React.useState("");
         this.setTime = setTime;
         this.setStatus = setStatus;
-        this.setFilterText = setFilterText;
         return (
             <div style={{
                 width: "100%",
@@ -179,6 +169,7 @@ export class FileConverter extends BaseWidget {
                                 setStatus("converting");
                                 // clear data, always start from scratch, no resume
                                 this.data = [];
+                                this.getTable().clearSelectedLines();
                                 if (this.forceUpdateTable !== undefined) {
                                     this.forceUpdateTable();
                                 }
@@ -188,7 +179,8 @@ export class FileConverter extends BaseWidget {
                                     this.setTime((oldValue: number) => {
                                         return oldValue + 1;
                                     });
-                                }, 1000)
+                                }, 1000);
+                                this.addSchedule(this.timer);
                                 // tell main process to start the thread
                                 g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("file-converter-command",
                                     {
@@ -201,28 +193,14 @@ export class FileConverter extends BaseWidget {
                                     }
                                 )
                             } else {
-                                // clicked Stop
-                                setStatus("standby");
+                                // clicked Stop, the main process answers that the conversion has finished
                                 g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("file-converter-command",
                                     {
                                         command: "stop",
                                         displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
+                                        widgetKey: this.getWidgetKey(),
                                     }
                                 )
-                                // stop timer
-                                if (this.timer !== undefined) {
-                                    clearInterval(this.timer);
-                                }
-                                // update the data
-                                for (let ii = this.getData().length - 1; ii >= 0; ii--) {
-                                    const data = this.getData()[ii];
-                                    if (data["status"] === "converting") {
-                                        data["status"] = "failed";
-                                    }
-                                }
-                                if (this.forceUpdateTable !== undefined) {
-                                    this.forceUpdateTable();
-                                }
                             }
                         }}
                     >
@@ -249,8 +227,6 @@ export class FileConverter extends BaseWidget {
                     <form onSubmit={(event) => {
                         event.preventDefault();
                         this.filterText = filterText;
-                        // filter data
-                        this.filterData();
                         if (this.forceUpdateTable) {
                             this.forceUpdateTable();
                         }
@@ -276,23 +252,10 @@ export class FileConverter extends BaseWidget {
         )
     }
 
-    filterData = () => {
-        this.getFilteredData().length = 0;
-        if (this.getFilterText() === "") {
-            for (let ii = 0; ii < this.getData().length; ii++) {
-                this.getFilteredData().push(true);
-            }
-        } else {
-            for (let entry of this.getData()) {
-                const srcFileName = entry["srcFileName"];
-                const destFileName = entry["destFileName"];
-                if (srcFileName.toUpperCase().includes(this.getFilterText().toUpperCase()) || destFileName.toUpperCase().includes(this.getFilterText().toUpperCase())) {
-                    this.getFilteredData().push(true);
-                } else {
-                    this.getFilteredData().push(false);
-                }
-            }
-        }
+    /** Whether the name of the original or of the new file has the text of the filter */
+    private isShown = ({ srcFileName, destFileName }: type_FileConverterData) => {
+        const text = this.getFilterText().toUpperCase();
+        return srcFileName.toUpperCase().includes(text) || destFileName.toUpperCase().includes(text);
     }
 
     _ElementHeader = () => {
@@ -311,7 +274,7 @@ export class FileConverter extends BaseWidget {
                     paddingTop: 20,
                     paddingBottom: 20,
                 }}>
-                    This tool converts the StripTool (.stp) and EDM file (.edl) to TDM (.tdl) file. You can select one file or a folder to convert.
+                    This tool converts the StripTool (.stp), EDM (.edl), and Phoebus (.bob and .plt) files to TDM (.tdl) files. You can select one file or a folder to convert.
                 </div>
             </div>
         )
@@ -362,7 +325,7 @@ export class FileConverter extends BaseWidget {
                             event.preventDefault();
                             const text = event.target.value;
                             setSrc(text);
-                            this.src = src;
+                            this.src = text;
                         }}
                         // readOnly={this.getStatus() === "standby" ? false : true}
                         spellCheck={false}
@@ -392,7 +355,8 @@ export class FileConverter extends BaseWidget {
                                         displayWindowId: displayWindowId,
                                         widgetKey: this.getWidgetKey(),
                                         filterType: "file-converter",
-                                        properties: ["openFile", "openDirectory"],
+                                        // a dialog of Windows offers either files or folders
+                                        properties: displayWindowClient.getOsType() === "win32" ? ["openFile"] : ["openFile", "openDirectory"],
                                         inputType: "src",
                                     }
                                 });
@@ -485,7 +449,7 @@ export class FileConverter extends BaseWidget {
     }
 
     _ElementFolderRecursionDepth = () => {
-        const [depth, setDepth] = React.useState(1);
+        const [depth, setDepth] = React.useState(`${this.depth}`);
         return (
             <div
                 style={{
@@ -508,15 +472,13 @@ export class FileConverter extends BaseWidget {
                     style={{ width: "40%" }}
                 >
                     <input
-                        value={`${depth}`}
+                        value={depth}
                         onChange={(event) => {
                             event.preventDefault();
-                            const text = event.target.value;
-                            const value = parseInt(text);
-                            if (!isNaN(value)) {
-                                setDepth(value);
-                                this.depth = value;
-                            }
+                            const text = event.target.value.replace(/\D/g, "");
+                            setDepth(text);
+                            // the main process does not accept 0
+                            this.depth = Number(text);
                         }}
                         spellCheck={false}
                         style={{
@@ -547,101 +509,55 @@ export class FileConverter extends BaseWidget {
         }
     }
 
-    handleNewData = (info: {
-        type: "one-file-conversion-started" | "one-file-conversion-finished" | "all-file-conversion-finished",
-        widgetKey: string,
-        srcFileName?: string,
-        destFileName?: string,
-        status: "success" | "converting" | "failed",
-        timeDurationMs?: number, // ms
-        numWidgetsOrig?: number, // number of widgets in edl file
-        numWidgetsTdl?: number, // number of widgets in tdl file
-    }) => {
-        const srcFileName = info["srcFileName"];
-        const destFileName = info["destFileName"];
-        const status = info["status"];
-        const timeDurationMs = info["timeDurationMs"];
-        const numWidgetsOrig = info["numWidgetsOrig"];
-        const numWidgetsTdl = info["numWidgetsTdl"];
-        if (info["type"] === "one-file-conversion-started") {
-            if (srcFileName !== undefined && destFileName !== undefined && status === "converting") {
-                // append the data entry
-                const entry: type_FileConverterData = {
-                    srcFileName: srcFileName,
-                    destFileName: destFileName,
-                    status: "converting",
-                    timeDurationMs: -1, // ms
-                    numWidgetsOrig: -1, // number of widgets in edl file
-                    numWidgetsTdl: -1, // number of widgets in tdl file
-                };
-                this.getData().push(entry);
-                if (this.getFilterText() !== "") {
-                    if (srcFileName.toUpperCase().includes(this.getFilterText().toUpperCase()) || destFileName.toUpperCase().includes(this.getFilterText().toUpperCase())) {
-                        this.getFilteredData().push(true);
-                    } else {
-                        this.getFilteredData().push(false);
-                    }
-                } else {
-                    this.getFilteredData().push(true);
-                }
-                // update table
-                if (this.forceUpdateTable !== undefined) {
-                    this.forceUpdateTable();
+    handleNewData = (info: IpcMainProcToDispWin["file-converter-command-reply"]) => {
+        const { type, srcFileName, destFileName, status, timeDurationMs } = info;
+        if (type === "all-file-conversion-finished") {
+            this.setStatus("standby");
+            clearInterval(this.timer);
+            // the file that was being converted when the user has clicked Stop
+            for (const data of this.getData()) {
+                if (data["status"] === "converting") {
+                    data["status"] = "failed";
                 }
             }
+            this.forceUpdateTable?.();
+            return;
+        }
+        if (srcFileName === undefined || destFileName === undefined) {
+            return;
+        }
+        if (type === "one-file-conversion-started") {
+            this.getData().push({ srcFileName, destFileName, status, timeDurationMs: -1 });
+        } else {
+            const data = this.getData().findLast(data => data["srcFileName"] === srcFileName);
+            if (data !== undefined) {
+                data["status"] = status;
+                data["timeDurationMs"] = timeDurationMs ?? -1;
+            }
+        }
+        this.updateTableSoon();
+    }
 
-        } else if (info["type"] === "one-file-conversion-finished") {
-            // append the data entry
-            if (srcFileName !== undefined && destFileName !== undefined && status === "success" && typeof timeDurationMs === "number" && typeof numWidgetsOrig === "number" && typeof numWidgetsTdl === "number") {
-                // update data
-                for (let ii = this.getData().length - 1; ii >= 0; ii--) {
-                    const data = this.getData()[ii];
-                    if (data["srcFileName"] === srcFileName) {
-                        data["status"] = status;
-                        data["timeDurationMs"] = timeDurationMs;
-                        data["numWidgetsOrig"] = numWidgetsOrig;
-                        data['numWidgetsTdl'] = numWidgetsTdl;
-                        break;
-                    }
-                }
-                // update table
-                if (this.forceUpdateTable !== undefined) {
-                    this.forceUpdateTable();
-                }
-            }
-        } else if (info["type"] === "all-file-conversion-finished") {
-            this.setStatus("standby")
-            // stop timer
-            if (this.timer !== undefined) {
-                clearInterval(this.timer);
-            }
+    private updateTableSoon = () => {
+        if (this._tableTimer === undefined) {
+            this._tableTimer = setTimeout(() => {
+                this._tableTimer = undefined;
+                this.forceUpdateTable?.();
+            }, 100);
         }
     }
 
     _ElementDataTable = () => {
         const tableRef = React.useRef<HTMLDivElement>(null);
 
-        // this.tableRef = tableRef;
-
         const [, forceUpdate] = React.useState({});
         this.forceUpdateTable = () => { forceUpdate({}) };
         this.getTable().updateForceUpdateTableFunc(this.forceUpdateTable);
 
-
-        const scrollToBottom = () => {
-            if (tableRef.current !== null) {
-                tableRef.current.scrollTop = tableRef.current.scrollHeight;
-            }
-        };
-
-        let isScrolledToBottom = false;
-        if (tableRef.current !== null) {
-            isScrolledToBottom = tableRef.current.scrollHeight - tableRef.current.scrollTop - tableRef.current.clientHeight < 5;
-        }
-        React.useEffect(() => {
-            // Automatically scroll to bottom on component mount and updates
-            if (isScrolledToBottom) {
-                scrollToBottom(); // Scroll to bottom only if it was already at the bottom
+        const shownLines: number[] = [];
+        this.getData().forEach((data, index) => {
+            if (this.isShown(data)) {
+                shownLines.push(index);
             }
         });
 
@@ -671,7 +587,7 @@ export class FileConverter extends BaseWidget {
                     <this._ElementTableHeaderResizer columnIndex={0}></this._ElementTableHeaderResizer>
                 </this._ElementTableCell>
                 <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between" }}>
-                    Soruce File
+                    Source File
                     {/* resizer */}
                     <this._ElementTableHeaderResizer columnIndex={1}></this._ElementTableHeaderResizer>
                 </this._ElementTableCell>
@@ -693,63 +609,61 @@ export class FileConverter extends BaseWidget {
             </this._ElementTableLine>
 
             {/* data lines */}
-            {this.getData().map((data: type_FileConverterData, index: number) => {
-                if (this.getFilteredData()[index] === false) {
-                    return null;
-                } else {
-                    // {
-                    //     srcFileName: string,
-                    //     destFileName: string,
-                    //     status: "success" | "converting" | "failed",
-                    //     timeDurationMs: number, // ms
-                    //     numWidgetsOrig: number, // number of widgets in edl file
-                    //     numWidgetsTdl: number, // number of widgets in tdl file
-                    // }
-                    return (
-                        <this._ElementTableLine key={`${data["srcFileName"]}-${index}`} lineIndex={index}>
-                            <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between" }}>
-                                {index}
-                            </this._ElementTableCell>
-                            <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between" }}>
-                                {data["srcFileName"]}
-                            </this._ElementTableCell>
-                            <this._ElementTableCell columnIndex={2} additionalStyle={{ justifyContent: "space-between" }}>
-                                <div onMouseDown={() => {
-                                    const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                                    const displayWindowId = displayWindowClient.getWindowId();
-                                    displayWindowClient.getIpcManager().sendFromRendererProcess("open-tdl-file", {
-                                        // tdl?: type_tdl;
-                                        tdlFileNames: [data["destFileName"]],
-                                        mode: "operating",
-                                        editable: true,
-                                        // external macros: user-provided and parent display macros
-                                        macros: [],
-                                        replaceMacros: false,
-                                        // currentTdlFolder?: string;
-                                        windowId: displayWindowId,
-                                    })
-                                }}
-                                    style={{
-                                        cursor: "pointer",
-                                    }}
-                                >
-                                    {data["destFileName"]}
-                                </div>
-                            </this._ElementTableCell>
-                            <this._ElementTableCell columnIndex={3} additionalStyle={{ justifyContent: "space-between" }}>
-                                {data["status"]}
-                            </this._ElementTableCell>
-                            <this._ElementTableCell columnIndex={4} additionalStyle={{ justifyContent: "space-between" }}>
-                                {data["timeDurationMs"] < 0 ? "" : `${data["timeDurationMs"]} ms`}
-                            </this._ElementTableCell>
-                        </this._ElementTableLine>
-                    )
-                }
-            })}
+            <this._ElementLinesInView
+                scrollRef={tableRef}
+                lineCount={shownLines.length}
+                drawLine={(line) => this.drawLine(shownLines[line])}
+            ></this._ElementLinesInView>
         </div>
         )
     }
 
+    private drawLine = (index: number) => {
+        const { srcFileName, destFileName, status, timeDurationMs } = this.getData()[index];
+        return (
+            <this._ElementTableLine key={`${srcFileName}-${index}`} lineIndex={index}>
+                <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between" }}>
+                    {index}
+                </this._ElementTableCell>
+                <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between" }}>
+                    {srcFileName}
+                </this._ElementTableCell>
+                <this._ElementTableCell columnIndex={2} additionalStyle={{ justifyContent: "space-between" }}>
+                    <div
+                        onMouseDown={(event) => {
+                            // the other clicks select lines or open the context menu
+                            if (status === "success" && event.button === 0 && !event.shiftKey && !event.ctrlKey) {
+                                this.openResult(destFileName);
+                            }
+                        }}
+                        style={{
+                            cursor: status === "success" ? "pointer" : "default",
+                        }}
+                    >
+                        {destFileName}
+                    </div>
+                </this._ElementTableCell>
+                <this._ElementTableCell columnIndex={3} additionalStyle={{ justifyContent: "space-between" }}>
+                    {status}
+                </this._ElementTableCell>
+                <this._ElementTableCell columnIndex={4} additionalStyle={{ justifyContent: "space-between" }}>
+                    {timeDurationMs < 0 ? "" : `${timeDurationMs} ms`}
+                </this._ElementTableCell>
+            </this._ElementTableLine>
+        )
+    }
+
+    private openResult = (tdlFileName: string) => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        displayWindowClient.getIpcManager().sendFromRendererProcess("open-tdl-file", {
+            tdlFileNames: [tdlFileName],
+            mode: "operating",
+            editable: true,
+            // external macros: user-provided and parent display macros
+            macros: [],
+            windowId: displayWindowClient.getWindowId(),
+        })
+    }
 
     getTdlCopy = (newKey: boolean = true): Record<string, any> => {
         const result = super.getTdlCopy(newKey);
@@ -768,15 +682,6 @@ export class FileConverter extends BaseWidget {
 
     // -------------------- helper functions ----------------
 
-    _getChannelValue = () => {
-        return this._getFirstChannelValue();
-    };
-    _getChannelSeverity = () => {
-        return this._getFirstChannelSeverity();
-    };
-    _getChannelUnit = () => {
-        return this._getFirstChannelUnit();
-    };
     mouseEventInsideTable = (ponterX: number, pointerY: number) => {
         return true;
     }
@@ -784,16 +689,14 @@ export class FileConverter extends BaseWidget {
         return this._table;
     }
 
-    getFilteredData = () => {
-        return this.filteredData;
-    }
-
-
     getFilterText = () => {
         return this.filterText;
     }
 
-
+    /** The selected lines, without those that the filter hides */
+    private getSelectedData = () => {
+        return this.getTable().selectedLines.map(index => this.getData()[index]).filter(this.isShown);
+    }
 
     mouseRightButtonDownContextMenuActions: {
         // "Clear data": any,
@@ -805,22 +708,13 @@ export class FileConverter extends BaseWidget {
         // "Set buffer limit": any,
     } = {
             "Copy selected data": () => {
-                const result: type_FileConverterData[] = [];
-                for (let index of this.getTable().selectedLines) {
-                    const data = this.getData()[index];
-                    result.push(data)
-                }
-                navigator.clipboard.writeText(JSON.stringify(result, null, 4));
+                navigator.clipboard.writeText(JSON.stringify(this.getSelectedData(), null, 4));
             },
             "Copy all data": () => {
                 navigator.clipboard.writeText(JSON.stringify(this.getData(), null, 4));
             },
             "Save selected data": () => {
-                const result: type_FileConverterData[] = [];
-                for (let index of this.getTable().selectedLines) {
-                    const data = this.getData()[index];
-                    result.push(data)
-                }
+                const result = this.getSelectedData();
                 if (result.length < 1) {
                     return;
                 }

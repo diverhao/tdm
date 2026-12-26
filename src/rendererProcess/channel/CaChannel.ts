@@ -3,18 +3,17 @@ import {
     Channel_ACCESS_RIGHTS,
     Channel_DBR_TYPE,
     type_dbrData,
-    verifyDbrData,
     CA_ALARM_STATUS,
     CA_ALARM_SEVRITY,
 } from "../../common/Epics";
 import { ChannelState } from "../global/GlobalVariables";
-import { IO_TYPE } from "./ReadWriteIos";
-import * as GlobalMethods from "../../common/GlobalMethods";
 import { Log } from "../../common/Log";
 import { EpicsDate } from "../../common/EpicsDate";
-import type { type_dbr_value } from "../../common/Epics";
+import type { type_dbr_value, type_IaValue } from "../../common/Epics";
 import type { ChannelsManager } from "./ChannelsManager";
+import { parseCaInput } from "./parseCaInput";
 
+type LimitField = `${"upper" | "lower"}_${"display" | "ctrl" | "alarm"}_limit`;
 
 /** The renderer's CA state and DBR cache, shared by widgets in one display. */
 export class CaChannel {
@@ -27,6 +26,10 @@ export class CaChannel {
     private _valueType: Channel_DBR_TYPE = Channel_DBR_TYPE.NOT_AVAILABLE;
     private _serverAddr: string = "";
     private _accessRight: Channel_ACCESS_RIGHTS = Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
+    // not read yet, or the server was away: it may come back with other limits, units and labels
+    private _needsMetadata: boolean = true;
+    // a monitor sample arrived since the channel was connected
+    private _hasMonitorData: boolean = false;
 
     private _widgetKeys: Set<string> = new Set();
     // the ChannelsManager that created this channel and keeps it in its channels
@@ -63,13 +66,13 @@ export class CaChannel {
 
     /** A zero timeout keeps the request pending until a reply or channel release. */
     get = (ioTimeout: number = 1) => {
-        return this._channelsManager.request<type_dbrData>(this, IO_TYPE.READ, ioTimeout, (ipc, ioId) => {
+        return this._channelsManager.request<type_dbrData>(this, ioTimeout, (ipc, ioId) => {
             ipc.sendFromRendererProcess("ca-get", { channelName: this.getChannelName(), ioTimeout, ioId });
         });
     };
 
     getMeta = (ioTimeout: number = 0) => {
-        return this._channelsManager.request<boolean>(this, IO_TYPE.READ, ioTimeout, (ipc, ioId) => {
+        return this._channelsManager.request<boolean>(this, ioTimeout, (ipc, ioId) => {
             ipc.sendFromRendererProcess("ca-get-meta", { channelName: this.getChannelName(), ioTimeout, ioId });
         });
     };
@@ -78,151 +81,73 @@ export class CaChannel {
         this._channelsManager.getIpc().sendFromRendererProcess("ca-monitor", { channelName: this.getChannelName() });
     };
 
+    /** The sample was checked before. Metadata that it does not have keeps its value. */
     handleGetResult = (newDbrData: type_dbrData) => {
-        this.appendToDbrData(newDbrData);
+        this._dbrData = { ...this._dbrData, ...newDbrData };
         this.setState(ChannelState.CONNECTED);
     };
 
+    handleMonitorResult = (newDbrData: type_dbrData) => {
+        this._hasMonitorData = true;
+        this.handleGetResult(newDbrData);
+    };
+
     handleGetMetaResult = (newDbrGrData: type_dbrData, serverAddr: string, dataType: Channel_DBR_TYPE, dataCount: number, accessRight: Channel_ACCESS_RIGHTS) => {
-        this.appendToDbrData(newDbrGrData);
-        this.setServerAddr(serverAddr);
-        this.setValueCount(dataCount);
-        this.setValueType(dataType);
+        const { value, status, severity, secondsSinceEpoch, nanoSeconds } = this._dbrData;
+        // The reply has all metadata of the channel, so nothing old is kept. A monitor sample is newer than
+        // the value in the reply.
+        this._dbrData = this._hasMonitorData
+            ? { ...newDbrGrData, value, status, severity, secondsSinceEpoch, nanoSeconds }
+            : { secondsSinceEpoch, nanoSeconds, ...newDbrGrData };
+        this._serverAddr = serverAddr;
+        this._valueCount = dataCount;
+        this._valueType = dataType;
         this.setAccessRight(accessRight);
-
+        this._needsMetadata = false;
         this.setState(ChannelState.CONNECTED);
+    };
 
-    }
+    /** The metadata stays until it is read again, so that nothing flickers. */
+    handleDisconnected = () => {
+        this._needsMetadata = true;
+        this._hasMonitorData = false;
+        this.setState(ChannelState.NOT_CONNECTED);
+    };
 
-    put = async (input: string): Promise<boolean> => {
+    needsMetadata = () => this._needsMetadata;
+
+    /** Until then the value comes from the metadata reply, which has no time stamp. */
+    hasMonitorData = () => this._hasMonitorData;
+
+    /**
+     * Write the value that an operator chose, or nothing if it does not fit the channel.
+     *
+     * For an enum channel a number is the index of a state, while a text is looked up in the labels first.
+     */
+    put = async (input: type_IaValue): Promise<boolean> => {
         try {
             const value = this.parseInput(input);
-            return await this._channelsManager.request<boolean>(this, IO_TYPE.WRITE, 1, (ipc, ioId) => {
+            return await this._channelsManager.request<boolean>(this, 1, (ipc, ioId) => {
                 ipc.sendFromRendererProcess("ca-put", {
                     channelName: this.getChannelName(), ioId, dbrData: { value },
                 });
             }) ?? false;
         } catch (error) {
-            Log.error(error);
+            Log.error("Nothing was written to", this.getChannelName(), String(error));
             return false;
         }
     };
 
-    private parseInput = (dbrValueStr: string): type_dbr_value => {
-
+    private parseInput = (input: type_IaValue): type_dbr_value => {
         // Reject writes until the channel has completed its initial connection.
-        if (this.getState() !== ChannelState.CONNECTED) {
-            throw new Error("Failed to parse input value");
+        if (!this.isConnected()) {
+            throw new Error("The channel is not connected");
         }
-
-        // Require a supported DBR type before interpreting the input.
-        const dbrType = this.getValueType();
-        if (dbrType === Channel_DBR_TYPE.NOT_AVAILABLE || dbrType > 34) {
-            throw new Error("Channel has no DBR type yet or DBR type wrong");
+        const type = this.getValueType();
+        if (this._needsMetadata && type % 7 === Channel_DBR_TYPE.DBR_ENUM) {
+            throw new Error("The labels of the enum states are being read again");
         }
-
-        const dbrTypeBase = dbrType % 7;
-
-        // DBR_STRING input is scalar; string arrays are not supported.
-        if (dbrTypeBase === Channel_DBR_TYPE.DBR_STRING) {
-            // Enforce the parser's 39-character DBR_STRING limit.
-            return dbrValueStr.slice(0, 39);
-        }
-
-        const strArr = dbrValueStr.split(",");
-        let result: number[] = [];
-        for (const str of strArr) {
-            result.push(this.parseScalarInputForNumber(str, dbrTypeBase));
-        }
-
-        if (result.length > this.getValueCount()) {
-            throw new Error("Trying to PUT more elements than data count");
-        }
-
-        if (result.length === 1) {
-            return result[0]; // Preserve scalar input as a scalar DBR value.
-        } else {
-            return result; // Preserve multiple elements as a DBR array value.
-        }
-    }
-
-
-    private parseScalarInputForEnum = (dbrValueStr: string): number => {
-        const strings = this.getDbrData().strings;
-        if (!Array.isArray(strings)) {
-            throw new Error("No strings for DBR enum");
-        }
-
-        if (strings.includes(dbrValueStr.trim())) {
-            // Prefer an exact enum-label match over numeric parsing.
-            return strings.indexOf(dbrValueStr.trim());
-        } else {
-            // Otherwise interpret the input as a numeric enum index.
-            const valueFloat = parseFloat(dbrValueStr);
-            if (isNaN(valueFloat) || valueFloat > 32767 || valueFloat < 0) {
-                throw new Error(`Failed to parse value ${dbrValueStr} or overflow`);
-            } else {
-                return Math.trunc(valueFloat);
-            }
-        }
-    }
-
-
-    /**
-     * Parse one numeric input element according to its base DBR type.
-     *
-     * Enum elements may be either numeric indices or labels. Integer-like values
-     * are truncated toward zero after their range is validated.
-     *
-     * @param dbrValueStr User-entered scalar element.
-     * @param dbrTypeBase Base DBR type used for parsing and range validation.
-     * @returns Parsed numeric DBR value.
-     * @throws When the value is invalid, outside the supported range, or has an
-     * unsupported DBR type.
-     */
-    private parseScalarInputForNumber = (dbrValueStr: string, dbrTypeBase: Channel_DBR_TYPE): number => {
-
-
-        if (dbrTypeBase === Channel_DBR_TYPE.DBR_INT) {
-            const valueFloat = parseFloat(dbrValueStr);
-            if (isNaN(valueFloat) || valueFloat > 32767 || valueFloat < -32768) {
-                throw new Error(`Failed to parse value ${dbrValueStr} or overflow`);
-            } else {
-                return Math.trunc(valueFloat);
-            }
-        } else if (dbrTypeBase === Channel_DBR_TYPE.DBR_FLOAT) {
-            const valueFloat = parseFloat(dbrValueStr);
-            if (isNaN(valueFloat) || valueFloat > 3.4028234663852886e38 || valueFloat < -3.4028234663852886e38) {
-                throw new Error(`Failed to parse value ${dbrValueStr} or overflow`);
-            } else {
-                return valueFloat;
-            }
-        } else if (dbrTypeBase === Channel_DBR_TYPE.DBR_ENUM) {
-            return this.parseScalarInputForEnum(dbrValueStr);
-        } else if (dbrTypeBase === Channel_DBR_TYPE.DBR_CHAR) {
-            const valueFloat = parseFloat(dbrValueStr);
-            if (isNaN(valueFloat) || valueFloat > 127 || valueFloat < 0) {
-                throw new Error(`Failed to parse value ${dbrValueStr} or overflow`);
-            } else {
-                return Math.trunc(valueFloat);
-            }
-        } else if (dbrTypeBase === Channel_DBR_TYPE.DBR_LONG) {
-            const valueFloat = parseFloat(dbrValueStr);
-            if (isNaN(valueFloat) || valueFloat > 2147483647 || valueFloat < -2147483648) {
-                throw new Error(`Failed to parse value ${dbrValueStr} or overflow`);
-            } else {
-                return Math.trunc(valueFloat);
-            }
-        } else if (dbrTypeBase === Channel_DBR_TYPE.DBR_DOUBLE) {
-            const valueFloat = parseFloat(dbrValueStr);
-            if (isNaN(valueFloat) || !Number.isFinite(valueFloat)) {
-                throw new Error(`Failed to parse value ${dbrValueStr} or overflow`);
-            } else {
-                return valueFloat;
-            }
-        } else {
-            throw new Error(`Unknown DBR type ${dbrTypeBase}`);
-        }
+        return parseCaInput(input, { type, count: this.getValueCount(), labels: this.getUsedLabels(), unit: this.getUnit() });
     };
 
     destroy = (widgetKey: string) => {
@@ -233,8 +158,7 @@ export class CaChannel {
 
     // ----------------------- getters ------------------------
 
-    // Display metadata is initialized from DBR_GR data and subsequently updated by
-    // monitored DBR_TIME data. These getters read only the renderer-side cache.
+    // Display metadata comes from DBR_CTRL data, the value from monitored DBR_TIME data. These getters read only the renderer-side cache.
 
 
     /**
@@ -258,17 +182,12 @@ export class CaChannel {
         }
 
 
-        let value = this.getDbrData()["value"];
+        const { value, strings, number_of_string_used = Infinity } = this.getDbrData();
 
         // Convert a cached enum index to its display label when requested.
-        if (raw === false) {
-            const choices = this.getDbrData().strings;
-            if (choices !== undefined && typeof value === "number") {
-                const result = choices[value];
-                if (typeof result === "string") {
-                    return result;
-                }
-            }
+        // An IOC always sends 16 labels, the unused ones are empty.
+        if (raw === false && typeof value === "number" && strings !== undefined && value < number_of_string_used) {
+            return strings[value] ?? value;
         }
         return value;
     };
@@ -279,7 +198,7 @@ export class CaChannel {
      *
      * Editing mode always returns {@link CA_ALARM_SEVRITY.NO_ALARM}. Cached values
      * `0`, `1`, and `2` map to `NO_ALARM`, `MINOR`, and `MAJOR`; every other or
-     * missing value maps to `INVALID`.
+     * missing value and a disconnected channel map to `INVALID`.
      *
      * @returns Normalized CA alarm severity.
      */
@@ -287,6 +206,10 @@ export class CaChannel {
         // Editing mode suppresses runtime alarm styling.
         if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return CA_ALARM_SEVRITY.NO_ALARM;
+        }
+
+        if (!this.isConnected()) {
+            return CA_ALARM_SEVRITY.INVALID;
         }
 
         const severityNum = this.getDbrData()["severity"];
@@ -370,16 +293,21 @@ export class CaChannel {
         return Channel_ACCESS_RIGHTS[right];
     }
 
+    private getLimit = (field: LimitField): number => {
+        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
+            return 0;
+        }
+        const limit = this.getDbrData()[field];
+        return limit !== undefined && Number.isFinite(limit) ? limit : 0;
+    };
+
     /**
      * Return the cached upper display limit.
      *
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getUpperDisplayLimit = (): number => {
-        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
-            return 0;
-        }
-        return this.getDbrData()["upper_display_limit"] ?? 0;
+        return this.getLimit("upper_display_limit");
     };
 
     /**
@@ -388,34 +316,7 @@ export class CaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getLowerDisplayLimit = (): number => {
-        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
-            return 0;
-        }
-        return this.getDbrData()["lower_display_limit"] ?? 0;
-    };
-
-    /**
-     * Return the cached upper warning limit.
-     *
-     * @returns Cached limit, or `0` while editing or when unavailable.
-     */
-    getUpperWarningLimit = (): number => {
-        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
-            return 0;
-        }
-        return this.getDbrData()["upper_warning_limit"] ?? 0;
-    };
-
-    /**
-     * Return the cached lower warning limit.
-     *
-     * @returns Cached limit, or `0` while editing or when unavailable.
-     */
-    getLowerWarningLimit = (): number => {
-        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
-            return 0;
-        }
-        return this.getDbrData()["lower_warning_limit"] ?? 0;
+        return this.getLimit("lower_display_limit");
     };
 
     /**
@@ -424,10 +325,7 @@ export class CaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getUpperCtrlLimit = (): number => {
-        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
-            return 0;
-        }
-        return this.getDbrData()["upper_ctrl_limit"] ?? 0;
+        return this.getLimit("upper_ctrl_limit");
     };
 
     /**
@@ -436,34 +334,25 @@ export class CaChannel {
      * @returns Cached limit, or `0` while editing or when unavailable.
      */
     getLowerCtrlLimit = (): number => {
-        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
-            return 0;
-        }
-        return this.getDbrData()["lower_ctrl_limit"] ?? 0;
+        return this.getLimit("lower_ctrl_limit");
     };
 
     /**
      * Return the cached upper alarm limit.
      *
-     * @returns Cached limit, or `0` while editing or when unavailable.
+     * @returns Cached limit, `NaN` if the record does not define it, or `0` while editing or when unavailable.
      */
     getUpperAlarmLimit = (): number => {
-        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
-            return 0;
-        }
-        return this.getDbrData()["upper_alarm_limit"] ?? 0;
+        return Number.isNaN(this.getDbrData().upper_alarm_limit) ? NaN : this.getLimit("upper_alarm_limit");
     };
 
     /**
      * Return the cached lower alarm limit.
      *
-     * @returns Cached limit, or `0` while editing or when unavailable.
+     * @returns Cached limit, `NaN` if the record does not define it, or `0` while editing or when unavailable.
      */
     getLowerAlarmLimit = (): number => {
-        if (this._channelsManager.getRoot().getWindowState().isEditing()) {
-            return 0;
-        }
-        return this.getDbrData()["lower_alarm_limit"] ?? 0;
+        return Number.isNaN(this.getDbrData().lower_alarm_limit) ? NaN : this.getLimit("lower_alarm_limit");
     };
 
     /**
@@ -488,16 +377,22 @@ export class CaChannel {
         const msSince1990UTC = 1000 * secondsSinceEpoch + nanoseconds * 1e-6;
         return EpicsDate.fromEpicsTimeMs(msSince1990UTC);
     };
+
     /**
      * Return the cached display precision.
      *
-     * @returns Cached precision, or `0` while editing or when unavailable.
+     * @returns Cached precision, or `undefined` while editing and for the types that have none, such as DBR_LONG.
      */
-    getPrecision = (): number => {
+    getPrecision = (): number | undefined => {
         if (this._channelsManager.getRoot().getWindowState().isEditing()) {
-            return 0;
+            return undefined;
         }
-        return this.getDbrData()["precision"] ?? 0;
+        const precision = this.getDbrData()["precision"];
+        if (precision === undefined) {
+            return undefined;
+        }
+        // a negative PREC counts as 0, it may also arrive as an unsigned 16-bit number
+        return precision > 32767 ? 0 : Math.max(precision, 0);
     };
 
     /**
@@ -526,13 +421,10 @@ export class CaChannel {
         return this.getDbrData()["number_of_string_used"] ?? 0;
     };
 
-    /**
-     * Determine whether the channel's native DBR type is `DBR_ENUM`.
-     *
-     * @returns `true` for a native enum channel; otherwise `false`.
-     */
-    isEnumType = (): boolean => {
-        return this.getValueType() === Channel_DBR_TYPE.DBR_ENUM;
+    /** The labels that the IOC uses. The empty rest must not match any input. */
+    private getUsedLabels = (): string[] => {
+        const { strings = [], number_of_string_used } = this.getDbrData();
+        return strings.slice(0, number_of_string_used);
     };
 
     /**
@@ -547,12 +439,7 @@ export class CaChannel {
         return this._widgetKeys;
     };
 
-    /**
-     * Get the ChannelsManager that created this channel and keeps it in its channels.
-     */
-    getChannelsManager = (): ChannelsManager => {
-        return this._channelsManager;
-    };
+    getValue = () => this.getDbrData().value;
 
     /**
      * Return the channel's accumulated DBR data.
@@ -561,8 +448,6 @@ export class CaChannel {
      *
      * @returns Mutable cached DBR data object.
      */
-    getValue = () => this.getDbrData().value;
-
     getDbrData = (): type_dbrData => {
         return this._dbrData;
     };
@@ -597,74 +482,11 @@ export class CaChannel {
         this._state = newState;
     };
 
-    setValueCount = (newValueCount: number): void => {
-        this._valueCount = newValueCount;
-    };
-
-    setValueType = (newValueType: Channel_DBR_TYPE): void => {
-        this._valueType = newValueType;
-    };
-
-    setServerAddr = (newServerAddr: string): void => {
-        this._serverAddr = newServerAddr;
-    };
-
     setAccessRight = (newAccessRight: Channel_ACCESS_RIGHTS): void => {
         this._accessRight = newAccessRight;
     };
 
     addWidgetKey = (widgetKey: string) => {
         this._widgetKeys.add(widgetKey);
-    };
-
-    removeWidgetKey = (widgetKey: string) => {
-        this._widgetKeys.delete(widgetKey);
-    };
-
-    emptyWidgetKeys = () => {
-        this._widgetKeys.clear();
-    };
-
-    setDbrData = (newDbrData: type_dbrData): void => {
-        this._dbrData = newDbrData;
-    };
-
-    emptyDbrData = () => {
-        this._dbrData = {
-            value: 0,
-            status: CA_ALARM_STATUS.UDF,
-            severity: CA_ALARM_SEVRITY.INVALID,
-            secondsSinceEpoch: 0,
-            nanoSeconds: 0,
-        };
-    };
-
-    /**
-     * Validate and merge one or more DBR updates into the channel cache.
-     *
-     * Array entries are processed in order. Invalid entries are logged and
-     * skipped; valid entries are deep-merged so omitted metadata fields retain
-     * their previous cached values.
-     *
-     * @param newDbrData Single DBR update or ordered collection of updates.
-     */
-    appendToDbrData = (newDbrData: type_dbrData | type_dbrData[]) => {
-        if (Array.isArray(newDbrData)) {
-            for (const dbrData of newDbrData) {
-                if (!verifyDbrData(dbrData)) {
-                    Log.error("Failed to verify DBR data for", this.getChannelName());
-                    continue;
-                }
-                // Preserve cached fields omitted by this update.
-                this.setDbrData(GlobalMethods.deepMerge(this._dbrData, dbrData, false));
-            }
-        } else {
-            if (!verifyDbrData(newDbrData)) {
-                Log.error("Failed to verify DBR data for", this.getChannelName());
-                return;
-            }
-            // Preserve cached fields omitted by this update.
-            this.setDbrData(GlobalMethods.deepMerge(this._dbrData, newDbrData, false));
-        }
     };
 }

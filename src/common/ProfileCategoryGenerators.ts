@@ -39,8 +39,10 @@ export const generateForAllProfilesProfile = (): Record<string, any> => {
  *  - entry
  *  - DESCRIPTION, value, and other fields
  *
- * A value of an entry can be a
- *  - string, as long as the value is a primitive type data, like "42", "localhost"
+ * A value of an entry can be
+ *  - a string for primitive type data, like "42", "localhost"
+ *  - an array of strings
+ *  - an array of string pairs, then the entry has the type "[string,string][]"
  * 
  * @returns A new object containing the default profile configuration.
  */
@@ -77,7 +79,7 @@ export const generateDefaultProfile = (): Record<string, any> => {
                 ]
             },
             "EPICS_CA_CONN_TMO": {
-                "DESCRIPTION": "The number of seconds the Channel Access client waits without receiving a beacon from an IOC before sending a TCP echo request to verify the connection.",
+                "DESCRIPTION": "The number of seconds the Channel Access client waits without receiving any data from an IOC before sending a TCP echo request to verify the connection. The connection is closed if there is no reply within 5 seconds. If it is not set, the times follow from EPICS_CA_BEACON_PERIOD: echo request after 16 seconds and disconnection after 31 seconds by default.",
                 "value": "DO NOT SET"
             },
             "EPICS_CA_MAX_ARRAY_BYTES": {
@@ -164,7 +166,7 @@ export const generateDefaultProfile = (): Record<string, any> => {
                 "value": "DO NOT SET"
             },
             "EPICS_CA_SCHEDULING_PRIORITY_DEFAULT": {
-                "DESCRIPTION": "The default server scheduling priority requested when a Channel Access channel is created. Valid values range from 0 to 100; the epics-tca default is 1.",
+                "DESCRIPTION": "The default server scheduling priority requested when a Channel Access channel is created. Valid values range from 0 to 99; the epics-tca default is 1.",
                 "value": "DO NOT SET"
             },
             "EPICS_CA_TCP_RE_SEARCH_CHAN_TIMESPAN": {
@@ -180,7 +182,7 @@ export const generateDefaultProfile = (): Record<string, any> => {
                 "value": "DO NOT SET"
             },
             "EPICS_CA_TCP_INACTIVE_TIMEOUT": {
-                "DESCRIPTION": "The TCP inactivity interval, in seconds, after which epics-tca sends an echo request. Unlike EPICS_CA_CONN_TMO, this check is based on TCP traffic rather than IOC beacons.",
+                "DESCRIPTION": "A TCP inactivity interval, in seconds. This setting is retained for compatibility but is not currently used by epics-tca. Use EPICS_CA_CONN_TMO to control when an inactive connection is checked.",
                 "value": "DO NOT SET"
             },
             "EPICS_CA_BEACON_TIMEOUT": {
@@ -193,7 +195,7 @@ export const generateDefaultProfile = (): Record<string, any> => {
             },
             "EPICS_CA_REPEATER_CLIENT_CHECK_TIME": {
                 "DESCRIPTION": "The interval, in seconds, at which the Channel Access repeater checks registered clients and releases resources for clients that are no longer running.",
-                "value": "DO NO TUSE"
+                "value": "DO NOT SET"
             },
             "EPICS_CA_REPEATER_THREAD_CHECK_TIME": {
                 "DESCRIPTION": "The interval, in seconds, at which epics-tca checks whether the Channel Access repeater is running and starts or restarts it when necessary.",
@@ -291,7 +293,7 @@ export const generateDefaultProfile = (): Record<string, any> => {
  */
 export const generateArchiveCategory_SNS = () => {
     return {
-        "Archieve": {
+        "Archive": {
             "DESCRIPTION_691a2740-e41f-4dac-94d8-d614ad03d100": "The SNS archive configurations.",
             "Oracle database username": {
                 "DESCRIPTION": "The user name for Oracle database.",

@@ -1,80 +1,25 @@
 import * as React from "react";
 import { Group } from "./Group";
 import { BaseWidgetSidebar } from "../BaseWidget/BaseWidgetSidebar";
+import { useSidebarUpdates } from "../BaseWidget/useSidebarUpdates";
 import { SidebarGroupItems } from "../../helperWidgets/SidebarComponents/SidebarGroupItems";
-import { SidebarStringChoices } from "../../helperWidgets/SidebarComponents/SidebarStringChoices";
-import { SidebarNumberInput } from "../../helperWidgets/SidebarComponents/SidebarNumberInput";
-import { SidebarColor } from "../../helperWidgets/SidebarComponents/SidebarColor";
-import { SidebarCheckBox } from "../../helperWidgets/SidebarComponents/SidebarCheckBox";
-import { Log } from "../../../common/Log";
-import { g_widgets1, calcSidebarWidth } from "../../global/GlobalVariables";
-
 
 export class GroupSidebar extends BaseWidgetSidebar {
 
     private _sidebarGroupItems: SidebarGroupItems;
-    _sidebarEmbeddedDisplayTabPosition;
-    _sidebarEmbeddedDisplayTabSelectedColor;
-    _sidebarEmbeddedDisplayTabDefaultColor;
-    _sidebarEmbeddedDisplayTabWidth;
-    _sidebarEmbeddedDisplayTabHeight;
-    _sidebarEmbeddedDisplayShowTab;
-    _sidebarGroupShowBox;
 
     constructor(group: Group) {
         super(group);
-        const text = this.getMainWidget().getText();
         this._sidebarGroupItems = new SidebarGroupItems(this);
-        this._sidebarEmbeddedDisplayTabPosition = new SidebarStringChoices(this, text, "tabPostion", "Position", {top: "top", left: "left", bottom: "bottom", right: "right"});
-        this._sidebarEmbeddedDisplayTabSelectedColor = new SidebarColor(this, text, "tabSelectedColor", "Selected color");
-        this._sidebarEmbeddedDisplayTabDefaultColor = new SidebarColor(this, text, "tabDefaultColor", "Default color");
-        this._sidebarEmbeddedDisplayTabWidth = new SidebarNumberInput(this, text, "tabWidth", "Width");
-        this._sidebarEmbeddedDisplayTabHeight = new SidebarNumberInput(this, text, "tabHeight", "Height");
-        this._sidebarEmbeddedDisplayShowTab = new SidebarCheckBox(this, text, "showTab", "Show tab");
-        this._sidebarGroupShowBox = new SidebarCheckBox(this, text, "showBox", "Show box");
     }
 
-
     // ------------------------------------- elements --------------------------------------
-    // mockup definition to let TypeScript stop complaining
-    updateFromWidget = (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => { };
+    /** Defined by useSidebarUpdates(). */
+    updateFromWidget: BaseWidgetSidebar["updateFromWidget"] = () => { };
 
     _Element = (): React.JSX.Element => {
-        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous 
-        // calculation of window size, 
-        // check the window vertical scrollbar width one more time to have a correct sidebar width
-        const [sidebarWidthUpdater, setSidebarWidthUpdater] = React.useState<number>(calcSidebarWidth());
-        React.useEffect(() => {
-            if (sidebarWidthUpdater !== calcSidebarWidth()) {
-                setSidebarWidthUpdater(calcSidebarWidth());
-                g_widgets1.updateSidebar(true);
-            }
-        })
+        useSidebarUpdates(this);
 
-        // formally defined in main widget, actually defined in sidebar, invoked from main widget
-        const _updateFromWidget = React.useCallback(
-            (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => {
-                switch (propertyName) {
-                    case "left":
-                        this.getSidebarX().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "top":
-                        this.getSidebarY().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "width":
-                        this.getSidebarWidth().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "height":
-                        this.getSidebarHeight().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    default:
-                        Log.error("Unknown property from sidebar: ", propertyName);
-                }
-            },
-            []
-        );
-        // update every time
-        this.updateFromWidget = _updateFromWidget;
         return (
             <div style={{ ...this.getStyle() }}
                 onMouseDown={this.handleMouseDown}
@@ -101,21 +46,6 @@ export class GroupSidebar extends BaseWidgetSidebar {
                     {this.getSidebarTextColor().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
-                {/* ---------------------------- tab ------------------------ */}
-                {/* <this._BlockTitle>
-                    <b>Tabs</b>
-                </this._BlockTitle>
-                <this._BlockBody>
-                    {this.getSidebarEmbeddedDisplayTabPosition().getElement()}
-                    {this.getSidebarEmbeddedDisplayTabDefaultColor().getElement()}
-                    {this.getSidebarEmbeddedDisplayTabSelectedColor().getElement()}
-                    {this.getSidebarEmbeddedDisplayTabWidth().getElement()}
-                    {this.getSidebarEmbeddedDisplayTabHeight().getElement()}
-                    {this.getSidebarEmbeddedDisplayShowTab().getElement()}
-                    {this.getSidebarGroupShowBox().getElement()}
-                </this._BlockBody>
-                <this._HorizontalLine /> */}
-
                 {/* ----------------------- font --------------------------- */}
                 <this._BlockTitle>
                     <b>Font</b>
@@ -135,8 +65,6 @@ export class GroupSidebar extends BaseWidgetSidebar {
                     {this.getSidebarGroupItems().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
-
-
                 {/* ---------------- border -------------------------- */}
                 <this._BlockTitle>
                     <b>Border</b>
@@ -156,56 +84,9 @@ export class GroupSidebar extends BaseWidgetSidebar {
         );
     };
 
-    // defined in super class
-    // getElement()
-    // _HorizontalLine()
-    // _BlockBody()
-    // _BlockTitle()
-
     // ---------------------- getters --------------------------
-
-    // defined in super class
-    // getWidgetKey()
-    // getMainWidget()
-    // getUpdateFromSidebar()
-    // getStyle()
-    // getFormStyle()
-    // getInputStyle()
 
     getSidebarGroupItems = () => {
         return this._sidebarGroupItems;
     }
-
-    getSidebarEmbeddedDisplayTabPosition = () => {
-        return this._sidebarEmbeddedDisplayTabPosition;
-    }
-
-    getSidebarEmbeddedDisplayTabSelectedColor = () => {
-        return this._sidebarEmbeddedDisplayTabSelectedColor;
-    }
-
-    getSidebarEmbeddedDisplayTabDefaultColor = () => {
-        return this._sidebarEmbeddedDisplayTabDefaultColor;
-    }
-
-    getSidebarEmbeddedDisplayTabWidth = () => {
-        return this._sidebarEmbeddedDisplayTabWidth;
-    }
-    getSidebarEmbeddedDisplayTabHeight = () => {
-        return this._sidebarEmbeddedDisplayTabHeight;
-    }
-
-    getSidebarEmbeddedDisplayShowTab = () => {
-        return this._sidebarEmbeddedDisplayShowTab;
-    }
-
-    getSidebarGroupShowBox = () => {
-        return this._sidebarGroupShowBox;
-    }
-    // ------------------------- style -------------------------
-
-    // defined in super class
-    // _style
-    // _inputStyle
-    // _formStyle
 }

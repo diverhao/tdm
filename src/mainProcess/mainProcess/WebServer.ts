@@ -1,21 +1,32 @@
-import express, { Express } from "express";
+import { randomUUID } from "crypto";
+import { app } from "electron";
+import express, { NextFunction, Request, Response } from "express";
 import http from "http";
 import session from "express-session";
-import { IncomingMessage, ServerResponse } from "http";
 import { Log } from "../../common/Log";
+import { Macros } from "../../common/Macros";
 import path from "path";
 import { MainProcess } from "../mainProcess/MainProcess";
 import { DisplayWindowAgent } from "../windows/DisplayWindow/DisplayWindowAgent";
 import { FileReader } from "../file/FileReader";
 import { type_options_createDisplayWindow } from "../windows/WindowAgentsManager";
 import { type_tdl } from "../../common/GlobalVariables";
+import { createWebFilesHandlers } from "./webFiles";
+
+/**
+ * Write a string as a value in an inline script. A "<" could close the script element.
+ */
+const toInlineScriptValue = (value: string): string => {
+    return JSON.stringify(value).replaceAll("<", "\\u003c");
+};
 
 export class WebServer {
-    private _server: Express | undefined;
     private _mainProcess: MainProcess;
     private _port: number;
     private _basePath: string;
     private _httpServer: http.Server | undefined;
+    // each page gets it and shows it when it connects, see isOwnPage()
+    private readonly _pageToken = randomUUID();
 
     constructor(mainProcess: MainProcess, port: number, basePath: string) {
         this._port = port;
@@ -24,67 +35,74 @@ export class WebServer {
         this.createServer();
     }
 
+    // ------------------------- server --------------------------
 
     createServer = () => {
-
         const server = express();
         const httpServer = http.createServer(server);
 
-        // ----------------------- midware stack ----------------------------
-        // all incoming http request need to go through the midwares
+        // ----------------------- middleware stack ----------------------------
+        // all incoming http requests go through the middleware
 
-        // parse JSON, increase the limit to 10 MB, we can get json via req.data
-        server.use(express.json({ limit: 10 * 1024 * 1024 }));
-        server.use(express.urlencoded({ limit: 10 * 1024 * 1024, extended: true }));
-
-        // session 
+        // a session is stored only after somebody writes to it, see authMiddleware
         server.use(session({
-            secret: "secretKey",
+            secret: randomUUID(),
             resave: false,
-            saveUninitialized: true
+            saveUninitialized: false
         }));
 
         // ----------------------- GET --------------------------------
 
         // user visit the base page
-        server.get(this.getBaseRoute(), async (request: IncomingMessage, response: any, next: any) => {
+        server.get(this.getBaseRoute(), async (request: Request, response: Response) => {
             Log.info("New http connection coming in from", request.socket.address());
             // read first tdl file
             const tdlResult = await this.readFirstTdl();
             if (tdlResult === undefined) {
+                response.status(500).type("text").send("The default display of this TDM server cannot be read.");
                 return;
             }
-            const displayWindowAgent = await this.createFirstDisplayWindowAgent(tdlResult);
+            if (request.method === "HEAD") {
+                // only a check of the server, there will be no page
+                response.type("html").end();
+                return;
+            }
+            const displayWindowAgent = this.createFirstDisplayWindowAgent(tdlResult);
             if (displayWindowAgent === undefined) {
+                response.status(500).type("text").send("The default display of this TDM server cannot be opened.");
                 return;
             }
-            if (displayWindowAgent instanceof DisplayWindowAgent) {
-                response.type("html").send(this.generateDisplayWindowHtml({
-                    basePath: this.getBasePath(),
-                    displayWindowId: displayWindowAgent.getId(),
-                }));
 
-                const lifeCycleManager = displayWindowAgent.getDisplayWindowLifeCycleManager();
-                // after the ipc is connected
-                lifeCycleManager.createBrowserWindow({}, true);
-            }
+            response.type("html").send(this.generateDisplayWindowHtml({
+                basePath: this.getBasePath(),
+                displayWindowId: displayWindowAgent.getId(),
+            }));
+
+            // after the ipc is connected
+            displayWindowAgent.getDisplayWindowLifeCycleManager().createBrowserWindow({}, true).catch((e) => {
+                Log.error("Failed to open display", displayWindowAgent.getId(), "in the web page", e);
+            });
         });
 
 
         // when we open a new tab from ActionButton for FileBrowser, it first sends command to let main process prepare 
         // the resources, i.e. read TDL file, create DisplayWindowAgent, etc, then main process notify
         // the client that "I'm ready to go", the client initiate such a GET request by `window.open(DisplayWindow.html,...)`
-        server.get(this.withBasePath("/DisplayWindow.html"), (request: any, response: any, next: any) => {
-            const displayWindowId =
-                typeof request.query.displayWindowId === "string"
-                    ? request.query.displayWindowId
-                    : "";
-            if (displayWindowId === "") {
-                Log.error("Cannot extrat displayWindowId from GET");
+        server.get(this.withBasePath("/DisplayWindow.html"), (request: Request, response: Response) => {
+            const { displayWindowId, nav } = request.query;
+            // see WindowAgentsManager.obtainDisplayWindowId()
+            if (typeof displayWindowId !== "string" || !/^\d+-\d+$/.test(displayWindowId)) {
+                Log.error("Cannot extract displayWindowId from GET");
+                response.status(400).type("text").send("The address of this TDM display is not valid.");
                 return;
             }
 
-            const nav = request.query.nav;
+            if (this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId) === undefined) {
+                // the display is already released, or the server was restarted: start again with the default display
+                response.redirect("./");
+                return;
+            }
+
             if (nav === "new") {
                 response.type("html").send(this.generateDisplayWindowHtml({
                     basePath: this.getBasePath(),
@@ -92,7 +110,7 @@ export class WebServer {
                 }));
             } else {
                 // no nav param means it's a refresh
-                return response.type("html").send(`
+                response.type("html").send(`
                     <html>
                         <h1 style="color:rgba(255, 115, 0, 0.68)">
                             Do not refresh or forward/back TDM web page, use "Reload Display" in right click button.
@@ -103,22 +121,24 @@ export class WebServer {
             }
         })
 
-        server.get(this.withBasePath("/HelpWindow.html"), (request: any, response: any) => {
+        server.get(this.withBasePath("/HelpWindow.html"), (request: Request, response: Response) => {
             response.sendFile(path.join(__dirname, "../../webpack/HelpWindow.html"));
         })
 
         // todo: test
         server.set("trust proxy", true);
 
-        const authMiddleware = (req: any, res: any, next: any) => {
+        const authMiddleware = (req: any, res: Response, next: NextFunction) => {
             const remoteAddr = req.socket.remoteAddress;
             if (remoteAddr !== "127.0.0.1" && remoteAddr !== "::1") {
-                return res.status(403).send("Forbidden");
+                res.status(403).send("Forbidden");
+                return;
             }
 
             const user = req.header("x-forwarded-user");
             if (!user) {
-                return res.status(401).send("Unauthorized");
+                res.status(401).send("Unauthorized");
+                return;
             }
 
             req.session.user = {
@@ -133,64 +153,69 @@ export class WebServer {
         // server.use(authMiddleware);
 
         // order matters, put them at last
-        server.use(this.getBaseRoute(), express.static(path.join(__dirname, "../../webpack")));
-        server.use(this.withBasePath("/webpack"), express.static(path.join(__dirname, "../../webpack")));
+        const webFilesHandlers = createWebFilesHandlers(path.join(__dirname, "../../webpack"));
+        server.use(this.getBaseRoute(), webFilesHandlers);
+        server.use(this.withBasePath("/webpack"), webFilesHandlers);
 
-        // ------------------------ POST -----------------------------------
-
-
-        // HTTP POST requests
-        // normally the communication should be through websocket, but some commands can only be done in http
-        server.post(this.withBasePath("/command"),
-            async (request: any, response: any) => {
-                // the received JSON is automatically parsed
-                const command = request.body["command"];
-                Log.debug("Received POST request from", request.socket.address(), "command =", command);
-                const data = request.body["data"];
-                if (command === "profile-selected") {
-                } else {
-                }
-
-            });
-
-
+        httpServer.on("error", (err: Error) => {
+            if (httpServer.listening) {
+                // e.g. one connection could not be accepted, the pages that are open must go on
+                Log.error("HTTP server error:", err);
+                return;
+            }
+            Log.fatal(`HTTP server on port ${this.getPort()} failed, quit TDM.`, err);
+            app.exit(1);
+        });
         httpServer.listen(this.getPort(), "127.0.0.1");
 
         this._httpServer = httpServer;
-        this._server = server;
     };
+
+    // ------------------------ base path ------------------------
+
+    private normalizeBasePath(basePath: string): string {
+        if (basePath === "" || basePath === "/") {
+            return "";
+        }
+        const withLeadingSlash = basePath.startsWith("/") ? basePath : `/${basePath}`;
+        return withLeadingSlash.endsWith("/") ? withLeadingSlash.slice(0, -1) : withLeadingSlash;
+    }
+
+    private getBaseRoute(): string {
+        return this._basePath === "" ? "/" : this._basePath;
+    }
+
+    withBasePath(suffix: string): string {
+        return this._basePath === "" ? suffix : `${this._basePath}${suffix}`;
+    }
+
+    // ---------------------- first display ----------------------
 
     readFirstTdl = async (): Promise<{ tdl: type_tdl; fullTdlFileName: string; } | undefined> => {
         const mainProcess = this.getMainProcess();
         const profiles = mainProcess.getProfiles();
-        const windowAgentsManager = mainProcess.getWindowAgentsManager();
         const selectedProfile = profiles.getSelectedProfile();
         if (selectedProfile === undefined) {
+            Log.error("No profile is selected");
             return undefined;
         }
 
-        let tdlFileNames: string[] = selectedProfile.getEntry("EPICS Custom Environment", "Default TDL Files");
-        let tdlFileName = tdlFileNames[0];
+        // the profile may have an element that is not a string
+        const tdlFileName: unknown = selectedProfile.getDefaultTdlFiles()[0];
         if (typeof tdlFileName !== "string") {
             Log.error("No default TDL files");
             return undefined;
         }
-        let macros = selectedProfile.getMacros();
-        let currentTdlFolder: undefined | string = undefined;
-        const mode = selectedProfile.getMode() as "editing" | "operating";
-        const editable = selectedProfile.getEditable();
 
-        const tdlResult = await FileReader.readTdlFile(tdlFileName, selectedProfile, currentTdlFolder)
-        if (tdlResult === undefined) {
-            Log.error("Cannot read tdl files", tdlFileNames);
+        try {
+            return await FileReader.readTdlFile(tdlFileName, selectedProfile);
+        } catch (e) {
+            Log.error("Cannot read default TDL file", tdlFileName, e);
             return undefined;
         }
-
-        return tdlResult;
     }
 
-    createFirstDisplayWindowAgent = async (tdlResult: { tdl: type_tdl; fullTdlFileName: string; }): Promise<DisplayWindowAgent | undefined> => {
-
+    createFirstDisplayWindowAgent = (tdlResult: { tdl: type_tdl; fullTdlFileName: string; }): DisplayWindowAgent | undefined => {
         const mainProcess = this.getMainProcess();
         const windowAgentsManager = mainProcess.getWindowAgentsManager();
         const profiles = mainProcess.getProfiles();
@@ -198,7 +223,8 @@ export class WebServer {
         if (selectedProfile === undefined) {
             return undefined;
         }
-        let macros = selectedProfile.getMacros();
+        // the macros in the command line come first, as in desktop mode
+        const macros = Macros.fromMacros(new Macros(mainProcess.getRawArgs()["macros"]), new Macros(selectedProfile.getMacros())).getArr();
         const mode = selectedProfile.getMode() as "editing" | "operating";
         const editable = selectedProfile.getEditable();
 
@@ -210,52 +236,13 @@ export class WebServer {
             editable: editable,
             tdlFileName: fullTdlFileName,
             macros: macros,
-            replaceMacros: false,
             hide: false,
         };
         const displayWindowId = windowAgentsManager.obtainDisplayWindowId();
-        const displayWindowAgent = await windowAgentsManager.createDisplayWindowAgent(options, displayWindowId);
-        return displayWindowAgent;
+        return windowAgentsManager.createDisplayWindowAgent(options, displayWindowId);
     }
 
-    getServer = () => {
-        return this._server;
-    };
-
-    getPort = () => {
-        return this._port;
-    };
-
-    setPort = (newPort: number) => {
-        this._port = newPort;
-    };
-
-    getMainProcess = () => {
-        return this._mainProcess;
-    };
-
-    getHttpServer = () => {
-        return this._httpServer;
-    }
-
-    getBasePath = () => {
-        return this._basePath;
-    }
-    private normalizeBasePath(basePath: string): string {
-        if (basePath === "" || basePath === "/") {
-            return "";
-        }
-        return basePath.endsWith("/") ? basePath.slice(0, -1) : basePath;
-    }
-
-    private getBaseRoute(): string {
-        return this._basePath === "" ? "/" : this._basePath;
-    }
-
-    withBasePath(suffix: string): string {
-        return this._basePath === "" ? suffix : `${this._basePath}${suffix}`;
-    }
-
+    // --------------------------- page --------------------------
 
     generateDisplayWindowHtml = (option: { basePath: string, displayWindowId: string }) => {
 
@@ -278,7 +265,8 @@ export class WebServer {
 		<!-- manually define a global variable "exports" -->
 		<script>
 			var exports = {};
-            window.basePath = ${JSON.stringify(basePath)};
+            window.basePath = ${toInlineScriptValue(basePath)};
+            window.pageToken = ${toInlineScriptValue(this._pageToken)};
 		</script>
 
 		<!-- load from webpack package  -->
@@ -295,15 +283,10 @@ export class WebServer {
 		<script type="module">
 			const urlParams = new URLSearchParams(window.location.search);
 			const ipcServerPort = urlParams.get("ipcServerPort");
-			// const displayWindowId = urlParams.get("displayWindowId");
-            const displayWindowId = ${JSON.stringify(displayWindowId)};
+            const displayWindowId = ${toInlineScriptValue(displayWindowId)};
 			const hostnameRaw = urlParams.get("hostname"); // might be null
 			const hostname = hostnameRaw === null ? undefined : hostnameRaw;
 
-
-            const nav = performance.getEntriesByType("navigation")[0];
-            const isReload = nav?.type === "reload";
-            
           	new window.DisplayWindowClientClass(displayWindowId, parseInt(ipcServerPort), hostname);
 
 		</script>
@@ -313,4 +296,31 @@ export class WebServer {
         )
     }
 
+    /**
+     * Whether a WebSocket request comes from a page of this server. A page from another web site cannot read our pages,
+     * so it does not know the token. This also works behind a reverse proxy that does not tell the public host name.
+     *
+     * @param requestUrl path and query of the request
+     */
+    isOwnPage = (requestUrl: string | undefined): boolean => {
+        return new URLSearchParams(requestUrl?.split("?")[1]).get("token") === this._pageToken;
+    }
+
+    // --------------------- getters and setters ---------------------
+
+    getMainProcess = () => {
+        return this._mainProcess;
+    };
+
+    getPort = () => {
+        return this._port;
+    };
+
+    getBasePath = () => {
+        return this._basePath;
+    }
+
+    getHttpServer = () => {
+        return this._httpServer;
+    }
 }

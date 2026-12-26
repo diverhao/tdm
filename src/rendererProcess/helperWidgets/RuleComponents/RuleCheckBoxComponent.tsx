@@ -1,43 +1,38 @@
 import * as React from "react";
 import { BaseWidgetRule } from "../../widgets/BaseWidget/BaseWidgetRule";
 import { RuleComponent } from "./RuleComponent";
-import * as mathjs from "mathjs";
-import { g_widgets1 } from "../../global/GlobalVariables";
+import { lazyMathjs } from "../../lazy/lazyLibraries";
 import { Log } from "../../../common/Log";
 
 export class RuleCheckBoxComponent extends RuleComponent {
     private _obj: Record<string, any>;
     private _objName: string;
     private _propertyName: string;
-    constructor(rule: BaseWidgetRule, objName: "text" | "style", propertyName: string) {
+    private readonly _choices: { checked: string, unchecked: string } | undefined;
+
+    /**
+     * @param choices what the property is when the box is checked or not, for a property that is not true or false
+     */
+    constructor(rule: BaseWidgetRule, objName: "text" | "style", propertyName: string, choices?: { checked: string, unchecked: string }) {
         super(rule);
         this._propertyName = propertyName;
+        this._choices = choices;
         this._objName = objName;
-        const style = this.getRule().getRules().getMainWidget().getStyle();
-        const text = this.getRule().getRules().getMainWidget().getText();
-        this._obj = text
-        if (objName === "text") {
-            this._obj = text;
-        } else if (objName === "style") {
-            this._obj = style;
-        }
+        const mainWidget = this.getRule().getRules().getMainWidget();
+        this._obj = objName === "style" ? mainWidget.getStyle() : mainWidget.getText();
     }
 
     ElementPropertyValue = () => {
-        // "true" or "false"
-        // const [showArrowHead, setShowArrowHead] = React.useState(`${this.getRule().getPropertyValue()}`);
         const [, forceUpdate] = React.useState({});
 
         let booleanValue = false;
         try {
             const propertyValue = this.getRule().getPropertyValue();
-            if (propertyValue === undefined) {
-                booleanValue = false;
-            } else {
-                booleanValue = mathjs.evaluate(propertyValue);
+            if (propertyValue !== undefined) {
+                booleanValue = lazyMathjs().evaluate(propertyValue);
             }
         } catch (e) {
-            booleanValue = false;
+            // not an expression, the box is not checked
         }
 
         return (
@@ -46,81 +41,36 @@ export class RuleCheckBoxComponent extends RuleComponent {
                 <input
                     type="checkbox"
                     checked={booleanValue}
-                    // onChange={(event: any) => {
-                    // 	if (showArrowHead === "true") {
-                    // 		this.updatePropertyValue(event, "false");
-                    // 		setShowArrowHead("false");
-                    // 	} else {
-                    // 		this.updatePropertyValue(event, "true");
-                    // 		setShowArrowHead("true");
-                    // 	}
-                    // }}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                        // do not prevent default
-
-                        // const oldValStr = `${this.getRule().getPropertyValue()}`;
-                        // const newValStr = event.target.value;
-
-                        // if (oldValStr === newValStr) {
-                        //     return;
-                        // } else {
-                        //     this.getRule().setPropertyValue(newValStr);
-                        // }
+                    onChange={() => {
+                        // it also stores the undo step, no need to flush widget
                         this.getRule().setPropertyValue(`${!booleanValue}`);
                         forceUpdate({});
-
-                        // history
-                        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                        history.registerAction();
-                        // no need to flush widget
                     }}
                 />
             </form>
         );
     };
 
-    updatePropertyValue = (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-        if (event) {
-            // do not prevent default
-            // event.preventDefault();
-        }
-
-        const oldValStr = `${this.getRule().getPropertyValue()}`;
-        const newValStr = `${propertyValue}`;
-
-        if (oldValStr === newValStr) {
-            return;
-        } else {
-            this.getRule().setPropertyValue(newValStr);
-        }
-
-        // history
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        // no need to flush widget
-    };
-
     /**
-     * evalue the input string, we are expecting a propertyValueType data, 
-     * either a "number" or "string", then generate a 
+     * Evaluate the expression, normally "true" or "false", then generate a style or text object
+     * with this property. The object is empty if the expression cannot be evaluated.
      */
-    evaluatePropertyValue = (input: string): Record<string, any> => {
+    evaluatePropertyValue = (_input: string, expression: string): Record<string, any> => {
         const propertyName = this.getPropertyName();
         const objName = this.getObjName();
         const result: Record<string, any> = {};
         result[objName] = {};
         try {
-            const propertyValue = mathjs.evaluate(input);
+            const propertyValue = lazyMathjs().evaluate(expression);
             const result1: Record<string, any> = {};
-            result1[propertyName] = propertyValue;
+            result1[propertyName] = this._choices === undefined ? propertyValue
+                : propertyValue ? this._choices.checked : this._choices.unchecked;
             result[objName] = result1;
         } catch (e) {
             Log.error(e);
         }
         return result;
     };
-
 
     // --------------------- getters ------------------------
 
@@ -138,10 +88,10 @@ export class RuleCheckBoxComponent extends RuleComponent {
 
     /**
      * used in BaseWidgetRules.renewRuleComponent() to initialize the rule TDL
-     * value by retriving the current static value, e.g. style["left"]
+     * value by retrieving the current static value, e.g. style["left"]
      */
     getWidgetValue = () => {
-        return this.getObj()[this.getPropertyName()];
+        const value = this.getObj()[this.getPropertyName()];
+        return this._choices === undefined ? value : value === this._choices.checked;
     };
-
 }

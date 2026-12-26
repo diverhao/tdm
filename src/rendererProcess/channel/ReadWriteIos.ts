@@ -1,23 +1,15 @@
-import { Log } from "../../common/Log";
 import type { RendererChannel } from "./ChannelsManager";
 import { Promises } from "./Promises";
 
-export enum IO_TYPE {
-    READ = 0,
-    WRITE = 1,
-}
-
-type ChannelRequest = {
-    channel: RendererChannel;
-    type: IO_TYPE;
-    callback?: () => void;
-};
+type ChannelRequest = { channel: RendererChannel };
 
 /** Keep request IDs unique across channel replacement and TDL reloads. */
 export class ReadWriteIos {
     private static readonly instance = new ReadWriteIos();
-    private readonly pending = new Promises<ChannelRequest>();
+    private readonly pending = new Promises<ChannelRequest>((id, { channel }) => this.forget(id, channel));
     readonly registry = this.pending.registry;
+    // A display is released channel by channel. Searching the registry for each one would take quadratic time.
+    private readonly idsByChannel = new Map<RendererChannel, Set<number>>();
 
     private constructor() {}
 
@@ -25,8 +17,18 @@ export class ReadWriteIos {
         return ReadWriteIos.instance;
     }
 
-    addIo(channel: RendererChannel, type: IO_TYPE, timeoutSeconds: number, callback?: () => void) {
-        return this.pending.add(timeoutSeconds, { channel, type, callback });
+    addIo(channel: RendererChannel, timeoutSeconds: number) {
+        const id = this.pending.add(timeoutSeconds, { channel });
+        const ids = this.idsByChannel.get(channel);
+        if (ids) ids.add(id);
+        else this.idsByChannel.set(channel, new Set([id]));
+        return id;
+    }
+
+    private forget(id: number, channel: RendererChannel) {
+        const ids = this.idsByChannel.get(channel);
+        ids?.delete(id);
+        if (ids?.size === 0) this.idsByChannel.delete(channel);
     }
 
     getIoPromise<T>(id: number) {
@@ -38,21 +40,20 @@ export class ReadWriteIos {
     }
 
     resolveIo(id: number, result: unknown) {
-        const entry = this.pending.resolve(id, result);
-        try {
-            entry?.callback?.();
-        } catch (error) {
-            Log.error("Callback error for channel I/O", id, error);
-        }
-    }
-
-    rejectChannelIos(channel: RendererChannel) {
-        for (const [id, entry] of Object.entries(this.registry)) {
-            if (entry.channel === channel) this.rejectIo(Number(id), "Released channel " + channel.getChannelName());
-        }
+        this.pending.resolve(id, result);
     }
 
     rejectIo(id: number, reason: string) {
         this.pending.reject(id, reason);
+    }
+
+    rejectChannelIos(channel: RendererChannel) {
+        for (const id of [...this.idsByChannel.get(channel) ?? []]) {
+            this.rejectIo(id, "Released channel " + channel.getChannelName());
+        }
+    }
+
+    rejectAllIos() {
+        this.pending.rejectAll();
     }
 }

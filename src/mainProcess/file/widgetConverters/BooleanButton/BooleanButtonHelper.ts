@@ -1,5 +1,6 @@
 import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { convertBobPvName } from "../../convertBobPvName";
 import { type_rules_tdl, BaseWidgetHelper} from "../BaseWidget/BaseWidgetHelper";
 import { EdlConverter } from "../../EdlConverter";
 import { v4 as uuidv4 } from "uuid";
@@ -333,7 +334,7 @@ export class BooleanButtonHelper extends BaseWidgetHelper {
     };
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_BooleanButton_tdl => {
-        Log.info("\n------------", `Parsing "bool_button"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "bool_button"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -355,26 +356,23 @@ export class BooleanButtonHelper extends BaseWidgetHelper {
             "bit",
             "off_label",
             "off_color",
-            "off_image",
+            "off_image", // not in tdm
             "on_label",
             "on_color",
-            "on_image",
+            "on_image", // not in tdm
             "show_led",
             "font",
-            "foreground_color",
+            "foreground_color", // Phoebus ignores it
             "background_color",
             "labels_from_pv",
-            "enabled", // not in tdm
+            "enabled",
             "mode",
             "horizontal_alignment",
             "vertical_alignment",
-            "confirm_dialog", // not in tdm
+            "show_confirm_dialog",
             "confirm_message", // not in tdm
-            "password", // not in tdm
+            "password",
         ];
-
-        let offImage = "";
-        let onImage = "";
 
         tdl["style"]["left"] = 0;
         tdl["style"]["top"] = 0;
@@ -382,15 +380,13 @@ export class BooleanButtonHelper extends BaseWidgetHelper {
         tdl["style"]["height"] = 30;
         tdl["text"]["appearance"] = "contemporary";
         tdl["text"]["useChannelItems"] = false;
+        tdl["itemColors"][1] = "rgba(60, 255, 60, 1)";
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -398,68 +394,64 @@ export class BooleanButtonHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "border_alarm_sensitive") {
-                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "bit") {
                     tdl["text"]["bit"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "off_label") {
                     tdl["itemNames"][0] = BobPropertyConverter.convertBobString(propertyValue);
-                } else if (propertyName === "off_image") {
-                    offImage = BobPropertyConverter.convertBobString(propertyValue);
                 } else if (propertyName === "off_color") {
                     tdl["itemColors"][0] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "on_label") {
                     tdl["itemNames"][1] = BobPropertyConverter.convertBobString(propertyValue);
-                } else if (propertyName === "on_image") {
-                    onImage = BobPropertyConverter.convertBobString(propertyValue);
                 } else if (propertyName === "on_color") {
                     tdl["itemColors"][1] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "show_led") {
-                    tdl["text"]["showLED"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["showLED"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "font") {
-                    const data = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = data["fontSize"];
-                    tdl["style"]["fontFamily"] = data["fontFamily"];
-                    tdl["style"]["fontStyle"] = data["fontStyle"];
-                    tdl["style"]["fontWeight"] = data["fontWeight"];
-                } else if (propertyName === "foreground_color") {
-                    tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "background_color") {
                     tdl["style"]["backgroundColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "labels_from_pv") {
-                    tdl["text"]["useChannelItems"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["useChannelItems"] = BobPropertyConverter.convertBobBoolean(propertyValue, false);
                 } else if (propertyName === "mode") {
                     tdl["text"]["mode"] = BobPropertyConverter.convertBobBoolenButtonMode(propertyValue);
                 } else if (propertyName === "horizontal_alignment") {
                     tdl["text"]["horizontalAlign"] = BobPropertyConverter.convertBobAlignment(propertyValue);
                 } else if (propertyName === "vertical_alignment") {
                     tdl["text"]["verticalAlign"] = BobPropertyConverter.convertBobAlignment(propertyValue);
+                } else if (propertyName === "show_confirm_dialog") {
+                    tdl["text"]["confirmOnWrite"] = BobPropertyConverter.convertBobConfirmDialog(propertyValue);
+                } else if (propertyName === "password") {
+                    Object.assign(tdl["text"], BobPropertyConverter.convertBobPassword(propertyValue));
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
 
-        // if (tdl["text"]["mode"] === "Push (inverted)") {
-        //     tdl["text"]["mode"] = "push and reset";
-        //     tdl["itemValues"][1] = 0;
-        //     tdl["itemValues"][0] = 1;
-        // }
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
+        tdl["rules"].push(...BobPropertyConverter.convertBobWholeValue(tdl));
 
-        if (offImage !== "" && onImage !== "") {
-            tdl["itemNames"][0] = offImage;
-            tdl["itemNames"][1] = onImage;
-            tdl["text"]["usePictures"] = true;
+        const { showLED } = tdl["text"];
+        const { width, height, backgroundColor } = tdl["style"];
+        // the light and the gap beside it
+        BobPropertyConverter.wrapButtonTexts(tdl, tdl["itemNames"], showLED ? Math.min(width, height) * 0.5 + 6 : 0);
+        // without the light, the whole button has the color for on or off
+        const buttonColors = showLED ? [backgroundColor, backgroundColor] : tdl["itemColors"];
+        const [offTextColor, onTextColor] = buttonColors.map(BobPropertyConverter.calcBobButtonTextColor);
+        tdl["style"]["color"] = offTextColor;
+        if (onTextColor !== offTextColor) {
+            tdl["rules"].push(...BobPropertyConverter.changeWhenOn(tdl, "Text Color", onTextColor));
         }
+
         return tdl;
     };
 }

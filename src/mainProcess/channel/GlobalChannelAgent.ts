@@ -29,6 +29,8 @@ export class GlobalChannelAgent {
         return this.data;
     }
 
+    getPresentSample = () => this.data;
+
     put(value: type_IaValue, process = false) {
         if (!isIaValue(value)) return false;
         const old = this.get();

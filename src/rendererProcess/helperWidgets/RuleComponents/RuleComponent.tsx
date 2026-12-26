@@ -1,9 +1,7 @@
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidgetRule } from "../../widgets/BaseWidget/BaseWidgetRule";
-import { defaultFontSize, defaultFontFamily } from "../../../common/GlobalVariables";
 import { SidebarLargeInput } from "../../widgets/BaseWidget/SidebarLargeInput";
-
 
 /**
  * To add a new rule component, do the following: <br>
@@ -12,29 +10,31 @@ import { SidebarLargeInput } from "../../widgets/BaseWidget/SidebarLargeInput";
  *     name should be the same as the Sidebar name, e.g. SidebarBackgroundColor. The name is referred to as "internal name" <br>
  * (1.1) note that the this.getRuleTdl()["propertyValue"] is always string or undefined, not the "number | string | number[] | string[] | boolean | undefined"
  * 
- * (2) In BaseWidgetRule.tsx, find createRuleComponent(), add an entry for this new rule. Key is a human-readle name. 
- *     One rule can correspond to several human-readble names. <br>
- * 
- * (3) In each widget's rule class file, e.g. TextUpdateRule.tsx, add the "human readable name" to list _ruleComponentTypes
- *     If this rule can be used by all widgets, add it to BaseWidgetRule._ruleComponentTypes
+ * (2) In ruleComponentCreators.ts add an entry for this new rule. The key is the "internal name". <br>
+ *
+ * (3) In each widget's rule class file, e.g. TextUpdateRule.tsx, map the "human readable name" to the "internal name" in
+ *     _ruleComponentTypesMap. One rule can correspond to several human-readable names.
  * 
  * (4) Make sure the rule update functions are in TextUpdate._ElementRaw. In this way, the TextUpdate._rulesStyle and ._rulesText
  *     are updated everytime the widget is re-rendered (re-renderer occurs when a PV in ths widget is updated )
  * 
  * This class does not maintain any data. It provides JSX elements for bool expression and the property value.
- * It also provides an abstract rule-type-dependent method to evaluate the property value. 
+ * It also provides an abstract rule-type-dependent method to evaluate the property value.
  */
-
 export abstract class RuleComponent {
     _rule: BaseWidgetRule;
-    _forceUpdateElement: any;
     _sidebarLargeInput: SidebarLargeInput;
+
     constructor(rule: BaseWidgetRule) {
         this._rule = rule;
         this._sidebarLargeInput = new SidebarLargeInput();
     }
 
-    abstract evaluatePropertyValue: (input: string) => { style?: Record<string, any>, text?: Record<string, any> };
+    /**
+     * @param input the property value with the PV values filled in, as a text
+     * @param expression the same for a property that is calculated: negative PV values are in parentheses
+     */
+    abstract evaluatePropertyValue: (input: string, expression: string) => { style?: Record<string, any>, text?: Record<string, any> };
 
     // ------------------- getters ------------------
 
@@ -51,7 +51,6 @@ export abstract class RuleComponent {
     getSidebarLargeInput = () => {
         return this._sidebarLargeInput;
     }
-
 
     // ------------------------ property value JSX element  -------------------
 
@@ -82,11 +81,15 @@ export abstract class RuleComponent {
                     When
                 </this._ElementInputLabel>
                 <input
-                    style={{ ...this.getRule().getInputStyle() }}
+                    style={this.getRule().getInputStyle()}
                     value={boolExpression}
                     onChange={(event) => {
                         event.preventDefault();
                         setBoolExpression(event.target.value);
+                    }}
+                    // must use enter to change the value
+                    onBlur={() => {
+                        setBoolExpression(this.getRule().getBoolExpression());
                     }}
                 ></input>
             </form>
@@ -107,7 +110,6 @@ export abstract class RuleComponent {
                 history.registerAction();
             }
         }
-
     }
 
     _ElementInputLabel = ({ value, setValue, children, readableText, updater }: any) => {
@@ -120,28 +122,5 @@ export abstract class RuleComponent {
                 {children}
             </div>
         )
-    }
-
-    _formStyle: Record<string, any> = {
-        display: "inline-flex",
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        marginTop: 2,
-        marginBottom: 2,
-    };
-
-    getFormStyle = () => {
-        return this._formStyle;
-    }
-
-
-    _inputStyle: Record<string, any> = {
-        width: "70%",
-        fontFamily: defaultFontFamily,
-        fontSize: defaultFontSize,
-    };
-    getInputStyle = () => {
-        return this._inputStyle;
     }
 }

@@ -1,282 +1,101 @@
+import type { PvaFieldType } from "../../../common/Epics";
 import { Log } from "../../../common/Log";
+
+/** Type codes of the scalars. The arrays of them have the same code plus one of the array bits. */
+const scalarTypeNames: Record<number, string | undefined> = {
+    0x00: "boolean",
+    0x20: "byte",
+    0x21: "short",
+    0x22: "int",
+    0x23: "long",
+    0x24: "ubyte",
+    0x25: "ushort",
+    0x26: "uint",
+    0x27: "ulong",
+    0x42: "float",
+    0x43: "double",
+    0x60: "string",
+};
+
+/** The name of a scalar type or an array of scalars, or undefined for any other type. */
+const getPlainTypeName = ({ typeIndex, size }: PvaFieldType): string | undefined => {
+    if (typeIndex === "0x83") {
+        return `string(length<=${size})`;
+    }
+    if (typeIndex === undefined) {
+        return undefined;
+    }
+    const typeCode = Number(typeIndex);
+    const scalarTypeName = scalarTypeNames[typeCode & ~0x18];
+    if (scalarTypeName === undefined) {
+        return undefined;
+    }
+    switch (typeCode & 0x18) {
+        case 0x08: return `${scalarTypeName}[]`;
+        case 0x10: return `${scalarTypeName}[length<=${size}]`;
+        case 0x18: return `${scalarTypeName}[${size}]`;
+        default: return scalarTypeName;
+    }
+};
 
 /**
  * Merge the PVA type and pva data
+ *
+ * @param key The name of the field
+ * @returns the data in which each field has its type in front of its name, and the same for the key
  */
-export const mergePvaTypeAndData = (type: Record<string, any>, key: string | undefined, data: Record<string, any> | number | string | number[] | string[] | Record<string, any>[]) => {
+export const mergePvaTypeAndData = (type: PvaFieldType | undefined, key: string | undefined, data: any): { key?: string, data: any } => {
 
-    if (type === undefined) {
-        return {
-            key: key,
-            data: data
-        };
+    if (type?.typeIndex === undefined) {
+        // the first value can arrive before the type
+        return { key, data };
     }
 
-    const typeIndex = type["typeIndex"];
-
-    if (
-        typeIndex === "0x83" ||
-        typeIndex === "0x60" ||
-        typeIndex === "0x43" ||
-        typeIndex === "0x42" ||
-        typeIndex === "0x27" ||
-        typeIndex === "0x26" ||
-        typeIndex === "0x25" ||
-        typeIndex === "0x24" ||
-        typeIndex === "0x23" ||
-        typeIndex === "0x22" ||
-        typeIndex === "0x21" ||
-        typeIndex === "0x20" ||
-        typeIndex === "0x0") {
-        // primitive data
-        if (key !== undefined) {
-            let typeName = "";
-            if (typeIndex === "0x83") {
-                typeName = "string(length<=" + type["size"] + ")";
-            } else if (typeIndex === "0x60") {
-                typeName = "string";
-            } else if (typeIndex === "0x43") {
-                typeName = "double"
-            } else if (typeIndex === "0x42") {
-                typeName = "float";
-            } else if (typeIndex === "0x27") {
-                typeName = "ulong";
-            } else if (typeIndex === "0x26") {
-                typeName = "uint";
-            } else if (typeIndex === "0x25") {
-                typeName = "ushort";
-            } else if (typeIndex === "0x24") {
-                typeName = "ubyte";
-            } else if (typeIndex === "0x23") {
-                typeName = "long";
-            } else if (typeIndex === "0x22") {
-                typeName = "int";
-            } else if (typeIndex === "0x21") {
-                typeName = "short";
-            } else if (typeIndex === "0x20") {
-                typeName = "byte";
-            } else if (typeIndex === "0x0") {
-                typeName = "boolean";
-            }
-            return {
-                key: typeName + " " + key,
-                data: data,
-            }
-        } else {
-            return {
-                data: data,
-            }
-        }
-    } else if (
-        typeIndex === "0x78" ||
-        typeIndex === "0x70" ||
-        typeIndex === "0x68" ||
-        typeIndex === "0x5b" ||
-        typeIndex === "0x5a" ||
-        typeIndex === "0x53" ||
-        typeIndex === "0x52" ||
-        typeIndex === "0x4b" ||
-        typeIndex === "0x4a" ||
-        typeIndex === "0x3f" ||
-        typeIndex === "0x3e" ||
-        typeIndex === "0x3d" ||
-        typeIndex === "0x3c" ||
-        typeIndex === "0x3b" ||
-        typeIndex === "0x3a" ||
-        typeIndex === "0x39" ||
-        typeIndex === "0x38" ||
-        typeIndex === "0x37" ||
-        typeIndex === "0x36" ||
-        typeIndex === "0x35" ||
-        typeIndex === "0x34" ||
-        typeIndex === "0x33" ||
-        typeIndex === "0x32" ||
-        typeIndex === "0x31" ||
-        typeIndex === "0x30" ||
-        typeIndex === "0x2f" ||
-        typeIndex === "0x2e" ||
-        typeIndex === "0x2d" ||
-        typeIndex === "0x2c" ||
-        typeIndex === "0x2b" ||
-        typeIndex === "0x2a" ||
-        typeIndex === "0x29" ||
-        typeIndex === "0x28" ||
-        typeIndex === "0x18" ||
-        typeIndex === "0x10" ||
-        typeIndex === "0x8"
-    ) {
-        // array of primitive data
-        let typeName = "";
-        if (typeIndex === "0x78") {
-            typeName = "string[" + type["size"] + "]";
-        } else if (typeIndex === "0x70") {
-            typeName = "string[length<=" + type["size"] + "]";
-        } else if (typeIndex === "0x68") {
-            typeName = "string[]";
-        } else if (typeIndex === "0x5b") {
-            typeName = "double[" + type["size"] + "]";
-        } else if (typeIndex === "0x5a") {
-            typeName = "float[" + type["size"] + "]";
-        } else if (typeIndex === "0x53") {
-            typeName = "double[length<=" + type["size"] + "]";
-        } else if (typeIndex === "0x52") {
-            typeName = "float[length<=" + type["size"] + "]";
-        } else if (typeIndex === "0x4b") {
-            typeName = "double[]";
-        } else if (typeIndex === "0x4a") {
-            typeName = "float[]";
-        } else if (typeIndex === "0x3f") {
-            typeName = "ulong[" + type["size"] + "]";
-        } else if (typeIndex === "0x3e") {
-            typeName = "uint[" + type["size"] + "]";
-        } else if (typeIndex === "0x3d") {
-            typeName = "ushort[" + type["size"] + "]";
-        } else if (typeIndex === "0x3c") {
-            typeName = "ubyte[" + type["size"] + "]";
-        } else if (typeIndex === "0x3b") {
-            typeName = "long[" + type["size"] + "]";
-        } else if (typeIndex === "0x3a") {
-            typeName = "int[" + type["size"] + "]";
-        } else if (typeIndex === "0x39") {
-            typeName = "short[" + type["size"] + "]";
-        } else if (typeIndex === "0x38") {
-            typeName = "byte[" + type["size"] + "]";
-        } else if (typeIndex === "0x37") {
-            typeName = "ulong[length<=" + type["size"] + "]";
-        } else if (typeIndex === "0x36") {
-            typeName = "uint[length<=" + type["size"] + "]";
-        } else if (typeIndex === "0x35") {
-            typeName = "ushort[length<=" + type["size"] + "]";
-        } else if (typeIndex === "0x34") {
-            typeName = "ubyte[length<=" + type["size"] + "]";
-        } else if (typeIndex === "0x33") {
-            typeName = "long[length<=" + type["size"] + "]";
-        } else if (typeIndex === "0x32") {
-            typeName = "int[length<=" + type["size"] + "]";
-        } else if (typeIndex === "0x31") {
-            typeName = "short[length<=" + type["size"] + "]";
-        } else if (typeIndex === "0x30") {
-            typeName = "byte[length<=" + type["size"] + "]";
-        } else if (typeIndex === "0x2f") {
-            typeName = "ulong[]";
-        } else if (typeIndex === "0x2e") {
-            typeName = "uint[]";
-        } else if (typeIndex === "0x2d") {
-            typeName = "ushort[]";
-        } else if (typeIndex === "0x2c") {
-            typeName = "ubyte[]";
-        } else if (typeIndex === "0x2b") {
-            typeName = "long[]";
-        } else if (typeIndex === "0x2a") {
-            typeName = "int[]";
-        } else if (typeIndex === "0x29") {
-            typeName = "short[]";
-        } else if (typeIndex === "0x28") {
-            typeName = "byte[]";
-        } else if (typeIndex === "0x18") {
-            typeName = "boolean[" + type["size"] + "]";
-        } else if (typeIndex === "0x10") {
-            typeName = "boolean[length<=" + type["size"] + "]";
-        } else if (typeIndex === "0x8") {
-            typeName = "boolean[]";
-        }
-
-        if (key !== undefined) {
-            return {
-                key: typeName + " " + key,
-                data: data,
-            }
-        } else {
-            return {
-                data: data,
-            }
-        }
-
-    } else if (
-        typeIndex === "0x80"
-    ) {
-        // struct
-        const structName = type["name"];
-        const structTmp: Record<string, any> = {};
-        for (const [fieldName, fieldData] of Object.entries(data)) {
-            const fieldType = type["fields"][fieldName];
-
-            const fieldTmp = mergePvaTypeAndData(fieldType, fieldName, fieldData);
-            const newFieldName = fieldTmp["key"];
-            const newFieldData = fieldTmp["data"];
-            structTmp[newFieldName] = newFieldData;
-
-        }
-        return {
-            key: "struct " + structName + " " + key,
-            data: structTmp
-        };
-    } else if (
-        typeIndex === "0x81"
-    ) {
-        // union
-        const unionName = type["name"];
-        if (typeof data === "object") {
-            const choiceIndex = (data as any)["index"];
-            const choiceName = (Object.keys(type["fields"]) as any)[choiceIndex];
-            const choiceData = (data as any)["value"];
-            if (choiceData !== undefined && choiceIndex !== undefined) {
-                const choiceType = Object.values(type["fields"])[choiceIndex] as any;
-                if (choiceType !== undefined && choiceType !== null) {
-                    const unionTmp = mergePvaTypeAndData(choiceType, key + " [union " + unionName + "." + choiceName + "]", choiceData) as any;
-                    return {
-                        key: unionTmp["key"],
-                        data: { index: choiceIndex, value: unionTmp["data"] },
-                    };
-                }
-            }
-        }
-
-    } else if (
-        typeIndex === "0x88"
-    ) {
-        // struct[]
-        const structName = type["name"];
-        const structType = structuredClone(type);
-        structType["typeIndex"] = "0x80";
-        const result: any[] = [];
-        if (Array.isArray(data)) {
-            for (const structData of data) {
-                result.push(mergePvaTypeAndData(structType, structName, structData)["data"]);
-            }
-
-        }
-        return {
-            key: "struct[] " + structName + " " + key,
-            data: result
-        };
-
-    } else if (
-        typeIndex === "0x89"
-    ) {
-        // union[]
-        const unionName = type["name"];
-        const unionType = structuredClone(type);
-        unionType["typeIndex"] = "0x81";
-        const result: any[] = [];
-        if (Array.isArray(data)) {
-            for (const unionData of data) {
-                result.push(mergePvaTypeAndData(unionType, unionName, unionData)["data"]);
-            }
-
-        }
-        return {
-            key: "union[] " + unionName + " " + key,
-            data: result
-        };
-    } else {
-        // should not happen
-        Log.error("NA encountered")
-    }
-    return {
-        key: undefined,
-        data: undefined
+    const plainTypeName = getPlainTypeName(type);
+    if (plainTypeName !== undefined) {
+        return key === undefined ? { data } : { key: `${plainTypeName} ${key}`, data };
     }
 
+    const name = type.name;
+    const fields = type.fields ?? {};
+    /** Elements that are null have no data. */
+    const mergeElements = (elementType: PvaFieldType) => {
+        return Array.isArray(data) ? data.map(element => mergePvaTypeAndData(elementType, name, element).data) : [];
+    };
+
+    switch (type.typeIndex) {
+        case "0x80": {
+            // struct
+            const struct: Record<string, any> = {};
+            for (const [fieldName, fieldData] of Object.entries(data ?? {})) {
+                const field = mergePvaTypeAndData(fields[fieldName], fieldName, fieldData);
+                struct[field.key ?? fieldName] = field.data;
+            }
+            return { key: `struct ${name} ${key}`, data: struct };
+        }
+        case "0x81": {
+            // union, its data is empty if no choice is selected
+            const index = data?.index;
+            const [choiceName, choiceType] = Object.entries(fields)[index] ?? [];
+            if (choiceType === undefined || data.value === undefined) {
+                return { key: `${key} [union ${name}]`, data: "" };
+            }
+            const choice = mergePvaTypeAndData(choiceType, `${key} [union ${name}.${choiceName}]`, data.value);
+            return { key: choice.key, data: { index: index, value: choice.data } };
+        }
+        case "0x82":
+            // any, the data has its own type
+            return mergePvaTypeAndData(data?.type, `any ${key}`, data?.value ?? "");
+        case "0x88":
+        case "0x88a":
+            return { key: `struct[] ${name} ${key}`, data: mergeElements({ ...type, typeIndex: "0x80" }) };
+        case "0x89":
+        case "0x89a":
+            return { key: `union[] ${name} ${key}`, data: mergeElements({ ...type, typeIndex: "0x81" }) };
+        case "0x8a":
+            return { key: `any[] ${key}`, data: mergeElements({ typeIndex: "0x82" }) };
+        default:
+            Log.error("Unknown PVA type", type.typeIndex);
+            return { key: key, data: data };
+    }
 }
-

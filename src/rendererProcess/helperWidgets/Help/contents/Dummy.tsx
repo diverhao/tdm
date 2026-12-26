@@ -1,12 +1,11 @@
 import * as React from "react";
-import { Help } from "../Help";
-import { LINK, IMG, ARTICLE, P, H1, H2, H3, SLIDESHOW } from "../Elements"
+import { ARTICLE, P } from "../Elements"
 
-export const Dummy = (widget: Help, linkPath: string) => {
-    return <Element widget={widget} linkPath={linkPath}></Element>
+export const Dummy = (linkPath: string) => {
+    return <Element linkPath={linkPath}></Element>
 }
 
-const Element = ({ widget, linkPath }: any) => {
+const Element = ({ linkPath }: { linkPath: string }) => {
     const registry = React.useRef<Record<string, string[]>>({});
     return (
         <ARTICLE registry={registry} linkPath={linkPath} title={"Work In Progress"}>

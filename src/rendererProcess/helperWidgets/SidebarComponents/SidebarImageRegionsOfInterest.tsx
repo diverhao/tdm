@@ -1,9 +1,8 @@
 import { SidebarComponent } from "./SidebarComponent";
 import * as React from "react";
-import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../Root/Root";
+import { getBasePath } from "../../global/GlobalVariables";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { ElementButton } from "../SharedElements/MacrosTable";
-import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
 import { Image } from "../../widgets/Image/Image";
 import { type_Image_roi } from "../../../common/types/type_widget_tdl";
 import { Collapsible } from "../ColorPicker/Collapsible";
@@ -11,10 +10,10 @@ import { rgbaArrayToRgbaStr } from "../../../common/GlobalMethods";
 
 export class SidebarImageRegionsOfInterest extends SidebarComponent {
     _forceUpdate: any;
-
-    constructor(sidebar: BaseWidgetSidebar) {
-        super(sidebar);
-    }
+    // React keys of the regions. A region keeps its key when a region before it is deleted, otherwise its
+    // input boxes would show the PV names of the deleted one.
+    private readonly _roiKeys = new WeakMap<type_Image_roi, number>();
+    private _numRoiKeys: number = 0;
 
     _Element = () => {
         const [, forceUpdate] = React.useState({});
@@ -38,9 +37,7 @@ export class SidebarImageRegionsOfInterest extends SidebarComponent {
                     >
                         <b>Regions of Interest</b>
                         <ElementButton
-                            onClick={(event) => {
-                                this.updateWidgetAddRoi(event);
-                            }}
+                            onClick={this.updateWidgetAddRoi}
                         >
                             <img
                                 src={`${getBasePath()}/webpack/resources/webpages/add-symbol.svg`}
@@ -50,7 +47,6 @@ export class SidebarImageRegionsOfInterest extends SidebarComponent {
                                 }}
                             ></img>
                         </ElementButton>
-
                     </div>
                 </this._BlockTitle>
                 <this._BlockBody>
@@ -66,7 +62,7 @@ export class SidebarImageRegionsOfInterest extends SidebarComponent {
                                 roi: type_Image_roi,
                                 index: number
                             ) => {
-                                return <this._ElementRoi key={index} index={index} roi={roi} />;
+                                return <this._ElementRoi key={this.getRoiKey(roi)} index={index} roi={roi} />;
                             }
                         )}
                     </div>
@@ -76,10 +72,6 @@ export class SidebarImageRegionsOfInterest extends SidebarComponent {
     };
 
     _ElementRoi = ({ roi, index }: { roi: type_Image_roi, index: number }) => {
-        const [xPv, setXPv] = React.useState<string>(roi.xPv);
-        const [yPv, setYPv] = React.useState<string>(roi.yPv);
-        const [widthPv, setWidthPv] = React.useState<string>(roi.widthPv);
-        const [heightPv, setHeightPv] = React.useState<string>(roi.heightPv);
         return (
             <div
                 style={{
@@ -92,13 +84,13 @@ export class SidebarImageRegionsOfInterest extends SidebarComponent {
                 }}
             >
                 <div
-                style={{
-                    display: "inline-flex",
-                    flexDirection: "row",
-                    justifyContent: "space-between",
-                    alignItems: "center",
-                    width: "100%",
-                }}
+                    style={{
+                        display: "inline-flex",
+                        flexDirection: "row",
+                        justifyContent: "space-between",
+                        alignItems: "center",
+                        width: "100%",
+                    }}
                 >
                     <b># {index + 1}</b>
                     <ElementButton
@@ -114,147 +106,15 @@ export class SidebarImageRegionsOfInterest extends SidebarComponent {
                             }}
                         ></img>
                     </ElementButton>
-
                 </div>
 
-                <form
-                    onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                        event.preventDefault();
-                        roi.xPv = xPv;
-
-                        this._forceUpdate();
-                        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                        history.registerAction();
-
-                        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-                        g_flushWidgets();
-                    }}
-                    style={this.getFormStyle()}
-                >
-                    <div>X:</div>
-                    <input
-                        style={{ ...this.getInputStyle(), width: "60%" }}
-                        type="text"
-                        value={xPv}
-                        onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                            const newVal = event.target.value;
-                            setXPv(newVal);
-                        }}
-                        // must use enter to change the value
-                        onBlur={(event) => {
-                            if (roi.xPv !== xPv) {
-                                setXPv(roi.xPv);
-                            }
-                        }}
-                    />
-                </form>
-
-                <form
-                    onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                        event.preventDefault();
-                        roi.yPv = yPv;
-
-                        this._forceUpdate();
-                        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                        history.registerAction();
-
-                        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-                        g_flushWidgets();
-                    }}
-                    style={this.getFormStyle()}
-                >
-                    <div>Y:</div>
-                    <input
-                        style={{ ...this.getInputStyle(), width: "60%" }}
-                        type="text"
-                        value={yPv}
-                        onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                            const newVal = event.target.value;
-                            setYPv(newVal);
-                        }}
-                        // must use enter to change the value
-                        onBlur={(event) => {
-                            if (roi.yPv !== yPv) {
-                                setYPv(roi.yPv);
-                            }
-                        }}
-                    />
-                </form>
-
-                <form
-                    onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                        event.preventDefault();
-                        roi.widthPv = widthPv;
-
-                        this._forceUpdate();
-                        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                        history.registerAction();
-
-                        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-                        g_flushWidgets();
-                    }}
-                    style={this.getFormStyle()}
-                >
-                    <div>Width:</div>
-                    <input
-                        style={{ ...this.getInputStyle(), width: "60%" }}
-                        type="text"
-                        value={widthPv}
-                        onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                            const newVal = event.target.value;
-                            setWidthPv(newVal);
-                        }}
-                        // must use enter to change the value
-                        onBlur={(event) => {
-                            if (roi.widthPv !== widthPv) {
-                                setWidthPv(roi.widthPv);
-                            }
-                        }}
-                    />
-                </form>
-                <form
-                    onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                        event.preventDefault();
-                        roi.heightPv = heightPv;
-
-                        this._forceUpdate();
-                        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                        history.registerAction();
-
-                        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-                        g_flushWidgets();
-                    }}
-                    style={this.getFormStyle()}
-                >
-                    <div>Height:</div>
-                    <input
-                        style={{ ...this.getInputStyle(), width: "60%" }}
-                        type="text"
-                        value={heightPv}
-                        onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                            const newVal = event.target.value;
-                            setHeightPv(newVal);
-                        }}
-                        // must use enter to change the value
-                        onBlur={(event) => {
-                            if (roi.heightPv !== heightPv) {
-                                setHeightPv(roi.heightPv);
-                            }
-                        }}
-                    />
-                </form>
+                <this._ElementRoiPv roi={roi} field={"xPv"} label={"X:"} />
+                <this._ElementRoiPv roi={roi} field={"yPv"} label={"Y:"} />
+                <this._ElementRoiPv roi={roi} field={"widthPv"} label={"Width:"} />
+                <this._ElementRoiPv roi={roi} field={"heightPv"} label={"Height:"} />
                 <Collapsible
                     rgbColorStr={roi.color}
-                    updateFromSidebar={(_event: React.SyntheticEvent | null | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-
+                    updateFromSidebar={(_event: React.SyntheticEvent | null | undefined, _propertyName: string, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
                         const newVal = rgbaArrayToRgbaStr(propertyValue as number[]);
                         const oldVal = roi.color;
                         if (newVal === oldVal) {
@@ -264,13 +124,7 @@ export class SidebarImageRegionsOfInterest extends SidebarComponent {
                         }
 
                         this._forceUpdate();
-                        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                        history.registerAction();
-
-                        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-                        g_flushWidgets();
+                        commitSidebarEdit(this.getWidgetKey(), false);
                     }}
                     title={"Color"}
                     eventName={"color"}
@@ -279,7 +133,46 @@ export class SidebarImageRegionsOfInterest extends SidebarComponent {
         )
     }
 
-    updateWidgetAddRoi = (event: React.SyntheticEvent | null | undefined) => {
+    private getRoiKey = (roi: type_Image_roi): number => {
+        let key = this._roiKeys.get(roi);
+        if (key === undefined) {
+            key = this._numRoiKeys++;
+            this._roiKeys.set(roi, key);
+        }
+        return key;
+    }
+
+    _ElementRoiPv = ({ roi, field, label }: { roi: type_Image_roi, field: "xPv" | "yPv" | "widthPv" | "heightPv", label: string }) => {
+        const [pvName, setPvName] = React.useState<string>(roi[field]);
+        return (
+            <form
+                onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
+                    event.preventDefault();
+                    if (roi[field] !== pvName) {
+                        roi[field] = pvName;
+                        commitSidebarEdit(this.getWidgetKey());
+                    }
+                }}
+                style={this.getFormStyle()}
+            >
+                <div>{label}</div>
+                <input
+                    style={{ ...this.getInputStyle(), width: "60%" }}
+                    type="text"
+                    value={pvName}
+                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+                        setPvName(event.target.value);
+                    }}
+                    // must use enter to change the value
+                    onBlur={() => {
+                        setPvName(roi[field]);
+                    }}
+                />
+            </form>
+        );
+    }
+
+    updateWidgetAddRoi = () => {
         const mainWidget = this.getMainWidget() as Image;
         mainWidget.getRegionsOfInterest().push({
             xPv: "",
@@ -290,31 +183,17 @@ export class SidebarImageRegionsOfInterest extends SidebarComponent {
         });
         this._forceUpdate();
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
-
+        commitSidebarEdit(mainWidget.getWidgetKey());
     }
 
-
-    updateWidgetDeleteRoi = (event: React.SyntheticEvent | null | undefined, index: number) => {
+    updateWidgetDeleteRoi = (_event: React.SyntheticEvent | null | undefined, index: number) => {
         const mainWidget = this.getMainWidget() as Image;
         mainWidget.getRegionsOfInterest().splice(index, 1);
         this._forceUpdate();
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
-
+        commitSidebarEdit(mainWidget.getWidgetKey());
     }
 
-    updateWidget = (event: React.SyntheticEvent | null | undefined, propertyValue: string | number | boolean | number[] | string[] | undefined) => { };
+    // no need to update widget from this sidebar component
+    updateWidget = () => { };
 }

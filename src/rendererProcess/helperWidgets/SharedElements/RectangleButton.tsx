@@ -1,17 +1,10 @@
 import * as React from "react";
 import { defaultFontSize } from "../../../common/GlobalVariables";
 
-
-
 export const ElementRectangleButtonDefaultBackgroundColor = "rgba(65, 115, 183, 1)";
 export const ElementRectangleButtonDefaultTextColor = "rgba(255,255,255,1)";
 export const ElementRectangleButtonHighlightBackgroundColor = "rgba(65, 115, 183, 0.8)";
 export const ElementRectangleButtonHighlightTextColor = "rgba(255,255,255,1)";
-
-// export const ElementRectangleButtonDefaultBackgroundColor = "rgba(18, 108, 179, 1)";
-// export const ElementRectangleButtonDefaultTextColor = "rgba(255,255,255,1)";
-// export const ElementRectangleButtonHighlightBackgroundColor = "rgba(18,108,179,0.8)";
-// export const ElementRectangleButtonHighlightTextColor = "rgba(255,255,255,1)";
 
 export const ElementRectangleButton = (
     {
@@ -98,7 +91,10 @@ export const ElementRectangleButton = (
             }}
             onMouseDown={(event) => {
                 event?.preventDefault();
-                handleMouseDown(event);
+                // the other buttons open the menu or move the window
+                if (event.button === 0) {
+                    handleMouseDown(event);
+                }
             }}
         >
             {children}

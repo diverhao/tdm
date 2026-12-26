@@ -2,6 +2,7 @@ import * as fs from "fs";
 import * as os from "os";
 import { IpcDispWinToMainProc } from "../../../common/types/IpcEventArgType";
 import { Log } from "../../../common/Log";
+import { isFileAllowed } from "../../file/fileAccess";
 import { DisplayWindowAgent } from "./DisplayWindowAgent";
 
 export class DisplayWindowTerminal {
@@ -12,6 +13,14 @@ export class DisplayWindowTerminal {
     }
 
     executeTerminalCommand = (data: IpcDispWinToMainProc["terminal-command"]) => {
+        // the functions of node also take objects as file names, these cannot be checked
+        const fileName: unknown = data["args"][0];
+        if (data["command"].startsWith("fs.") && (typeof fileName !== "string" || !isFileAllowed(fileName, "read"))) {
+            Log.error(`Refused ${data["command"]} for`, fileName);
+            this.sendTerminalCommandResult(data, []);
+            return;
+        }
+
         if (data["command"] === "fs.readdir") {
             this.executeReadDirCommand(data);
             return;
@@ -33,35 +42,21 @@ export class DisplayWindowTerminal {
     private executeReadDirCommand = (data: IpcDispWinToMainProc["terminal-command"]) => {
         const dirName = data["args"][0];
         fs.readdir(dirName, {}, (error, result) => {
-            if (error) {
-                return;
-            }
-            this.sendTerminalCommandResult(data, [result]);
+            this.sendTerminalCommandResult(data, error ? [] : [result]);
         });
     };
 
     private executeStatCommand = (data: IpcDispWinToMainProc["terminal-command"]) => {
         const dirOrFileName = data["args"][0];
         fs.stat(dirOrFileName, {}, (error, result) => {
-            if (error) {
-                return;
-            }
-            this.sendTerminalCommandResult(data, [result]);
+            this.sendTerminalCommandResult(data, error ? [] : [result]);
         });
     };
 
     private executeIsDirectoryCommand = (data: IpcDispWinToMainProc["terminal-command"]) => {
         const dirOrFileName = data["args"][0];
-        fs.stat(dirOrFileName, {}, (error, stats) => {
-            if (error) {
-                return;
-            }
-            try {
-                this.sendTerminalCommandResult(data, [stats.isDirectory()]);
-            } catch (e) {
-                // keep the old timeout-based behavior on renderer side
-                Log.error(e);
-            }
+        fs.stat(dirOrFileName, (error, stats) => {
+            this.sendTerminalCommandResult(data, error ? [] : [stats.isDirectory()]);
         });
     };
 
@@ -75,6 +70,7 @@ export class DisplayWindowTerminal {
         return [];
     };
 
+    /** An empty result means that the command failed. */
     private sendTerminalCommandResult = (data: IpcDispWinToMainProc["terminal-command"], result: any[]) => {
         this.getDisplayWindowAgent().sendFromMainProcess("terminal-command-result", {
             widgetKey: data["widgetKey"],

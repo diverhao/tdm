@@ -2,7 +2,6 @@ import { BobPropertyConverter } from "../../BobPropertyConverter";
 import { Log } from "../../../../common/Log";
 import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import * as GlobalMethods from "../../../../common/GlobalMethods";
-import { rgbaArrayToRgbaStr, rgbaStrToRgbaArray } from "../../../../common/GlobalMethods";
 import { EdlConverter } from "../../EdlConverter";
 import { v4 as uuidv4 } from "uuid";
 import { defaultPolylineTdl, type_Polyline_tdl } from "../../../../common/types/type_widget_tdl";
@@ -211,7 +210,7 @@ export class PolylineHelper extends BaseWidgetHelper {
     };
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>, type: "polygon" | "polyline"): type_Polyline_tdl => {
-        Log.info("\n------------", `Parsing "polyline"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "polyline"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -228,7 +227,7 @@ export class PolylineHelper extends BaseWidgetHelper {
             "macros", // not in tdm
             "name", // not in tdm
             "points",
-            "rules",
+            "rules", // todo
             "scripts", // not in tdm
             "tooltip", // not in tdm
             "type", // not in tdm
@@ -239,7 +238,7 @@ export class PolylineHelper extends BaseWidgetHelper {
         ];
 
         let transparent = false;
-        let arrowLengthRaw = -1;
+        let arrowLength = 20; // in pixels
 
         tdl["style"]["top"] = 0;
         tdl["style"]["left"] = 0;
@@ -247,59 +246,53 @@ export class PolylineHelper extends BaseWidgetHelper {
         tdl["style"]["height"] = 20;
         tdl["text"]["lineColor"] = "rgba(0,0,255,1)";
         if (type === "polygon") {
-            tdl["text"]["fillColor"] = "rgba(0,0,255,1)";
+            tdl["text"]["fillColor"] = "rgba(50,50,255,1)";
             tdl["text"]["closed"] = true;
             tdl["text"]["fill"] = true;
         } else if (type === "polyline") {
             tdl["text"]["fill"] = false;
             tdl["text"]["lineWidth"] = 3;
-            tdl["text"]["arrowLength"] = 20 / 3 + 2.56;
-            tdl["text"]["arrowWidth"] = tdl["text"]["arrowLength"] / 2;
         }
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "background_color") {
                     const rgbaColor = BobPropertyConverter.convertBobColor(propertyValue);
                     tdl["text"]["fillColor"] = rgbaColor;
                 } else if (propertyName === "transparent") {
-                    transparent = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    transparent = BobPropertyConverter.convertBobBoolean(propertyValue, false);
                 } else if (propertyName === "x") {
                     tdl["style"]["left"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "line_color") {
                     tdl["text"]["lineColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "line_width") {
-                    tdl["text"]["lineWidth"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["text"]["lineWidth"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["lineWidth"]);
                 } else if (propertyName === "line_style") {
                     tdl["text"]["lineStyle"] = BobPropertyConverter.convertBobLineStyle(propertyValue);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "arrow_length") {
-                    arrowLengthRaw = BobPropertyConverter.convertBobNum(propertyValue);
+                    arrowLength = BobPropertyConverter.convertBobNum(propertyValue, arrowLength);
                 } else if (propertyName === "arrows") {
-                    const arrwoData = BobPropertyConverter.convertBobArrows(propertyValue);
-                    tdl["text"]["showArrowHead"] = arrwoData["showArrowHead"];
-                    tdl["text"]["showArrowTail"] = arrwoData["showArrowTail"];
+                    const arrowData = BobPropertyConverter.convertBobArrows(propertyValue);
+                    tdl["text"]["showArrowHead"] = arrowData["showArrowHead"];
+                    tdl["text"]["showArrowTail"] = arrowData["showArrowTail"];
                 } else if (propertyName === "points") {
                     const points = BobPropertyConverter.convertBobPoints(propertyValue);
                     tdl["pointsX"] = points["pointsX"];
                     tdl["pointsY"] = points["pointsY"];
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
@@ -309,8 +302,18 @@ export class PolylineHelper extends BaseWidgetHelper {
             tdl["text"]["fill"] = false;
         }
 
-        if (arrowLengthRaw !== -1) {
-            tdl["text"]["arrowLength"] = arrowLengthRaw / tdl["text"]["lineWidth"] + 2.56;
+        // points beyond the left and the upper side of the place, a line in TDM has none
+        const [firstX, firstY] = [Math.min(0, ...tdl["pointsX"]), Math.min(0, ...tdl["pointsY"])];
+        tdl["style"]["left"] = tdl["style"]["left"] + firstX;
+        tdl["style"]["top"] = tdl["style"]["top"] + firstY;
+        tdl["pointsX"] = tdl["pointsX"].map((x) => x - firstX);
+        tdl["pointsY"] = tdl["pointsY"].map((y) => y - firstY);
+
+        if (type === "polyline") {
+            // Phoebus draws a line without a width, too
+            tdl["text"]["lineWidth"] = Math.max(1, tdl["text"]["lineWidth"]);
+            // in TDM the arrow size is in units of the line width
+            tdl["text"]["arrowLength"] = arrowLength / tdl["text"]["lineWidth"] + 2.56;
             tdl["text"]["arrowWidth"] = tdl["text"]["arrowLength"] / 2;
         }
 

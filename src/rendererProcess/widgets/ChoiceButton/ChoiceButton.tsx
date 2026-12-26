@@ -2,11 +2,12 @@ import * as GlobalMethods from "../../../common/GlobalMethods";
 import { Channel_ACCESS_RIGHTS } from "../../../common/Epics";
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { AlarmSelectedBackgroundStyle, BaseWidget } from "../BaseWidget/BaseWidget";
+import { AlarmColor, BaseWidget } from "../BaseWidget/BaseWidget";
 import { ChoiceButtonSidebar } from "./ChoiceButtonSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { ChoiceButtonRule } from "./ChoiceButtonRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { calcButtonOutline } from "../calcButtonOutline";
 import { deepMerge } from "../../../common/GlobalMethods";
 import { type_ChoiceButton_tdl, defaultChoiceButtonTdl } from "../../../common/types/type_widget_tdl";
 import { ChannelSeverity } from "../../../common/Epics";
@@ -25,19 +26,20 @@ export class ChoiceButton extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
-
-        const defaultTdl = this.generateDefaultTdl();
-        this._itemNames = deepMerge(defaultTdl.itemNames, widgetTdl.itemNames);
-        this._itemColors = deepMerge(defaultTdl.itemColors, widgetTdl.itemColors);
-        this._itemValues = deepMerge(defaultTdl.itemValues, widgetTdl.itemValues);
-        // ensure the same number of states
-        const numStates = Math.min(this._itemNames.length, this._itemColors.length, this._itemValues.length);
+        // a list that is shorter than the default is complete: the user removed the other items
+        this._itemNames = [...widgetTdl.itemNames];
+        this._itemValues = [...widgetTdl.itemValues];
+        // ensure the same number of states. A missing color does not hide an item: older files that
+        // were converted from Phoebus have only two colors.
+        const numStates = Math.min(this._itemNames.length, this._itemValues.length);
         this._itemNames.splice(numStates);
-        this._itemColors.splice(numStates);
         this._itemValues.splice(numStates);
+        const itemColors = deepMerge(defaultChoiceButtonTdl.itemColors, widgetTdl.itemColors);
+        this._itemColors = this._itemNames.map((_, index) => itemColors[index] ?? itemColors[0]);
 
         this._rules = new BaseWidgetRules(this, widgetTdl, ChoiceButtonRule);
     }
+
     // ------------------------------ elements ---------------------------------
 
     _ElementRaw = () => {
@@ -106,7 +108,6 @@ export class ChoiceButton extends BaseWidget {
                 ref={elementRef}
                 style={{
                     display: "inline-flex",
-                    // flexDirection: "row",
                     flexDirection: flexDirection,
                     position: "relative",
                     width: "100%",
@@ -130,32 +131,14 @@ export class ChoiceButton extends BaseWidget {
         );
     };
 
-    _getElementAreaRawSelectedBackgroundStyle = (): string => {
-        const severity = this._getChannelSeverity();
-        const alarmSelectedBackground = this.getText().alarmBackground;
-        if (g_widgets1.isEditing()) {
-            return this.getText()["selectedBackgroundColor"];
-        }
-
-        if (alarmSelectedBackground === true) {
-            const alarmLevelStr = this.getText()["alarmLevel"];
-            const alarmLevel = ChannelSeverity[alarmLevelStr as keyof typeof ChannelSeverity];
-            if (severity >= alarmLevel) {
-                return AlarmSelectedBackgroundStyle[severity];
-            }
-        }
-        return this.getAllText()["selectedBackgroundColor"];
-    }
-
-
     _ElementChoiceButtonItem = ({ name, index }: any) => {
-
-        let isSelected = this.calcIsSelected(index);
+        const isSelected = this.calcIsSelected(index);
         const itemMarginWidth = 1;
 
-        const outline = this.calcOutline();
-        const width = this.calcItemWidth();
-        const height = this.calcItemHeight();
+        const outline = calcButtonOutline(this.getAllText()["appearance"]);
+        // a negative size would be ignored, the item would then be as large as its text
+        const width = Math.max(this.calcItemWidth(), 0);
+        const height = Math.max(this.calcItemHeight(), 0);
         const allStyle = this.getAllStyle();
         const allText = this.getAllText();
         const styleColor = allStyle["color"];
@@ -184,7 +167,8 @@ export class ChoiceButton extends BaseWidget {
                     alignItems: "center",
                     justifyContent: "center",
                     color: color,
-                    backgroundColor: backgroundColor,
+                    // the contemporary look has the color in its 3D style
+                    backgroundColor: appearance === "traditional" ? backgroundColor : undefined,
                     borderRadius: borderRadius,
                     overflow: "visible",
                     whiteSpace: whiteSpace,
@@ -203,12 +187,29 @@ export class ChoiceButton extends BaseWidget {
     }
 
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
-    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
     // -------------------- helper functions ----------------
 
+    /** The color of the alarm, or the configured one, for the selected item. */
+    _getElementAreaRawSelectedBackgroundStyle = (): string => {
+        const severity = this._getChannelSeverity();
+        const alarmSelectedBackground = this.getText().alarmBackground;
+        if (g_widgets1.isEditing()) {
+            return this.getText()["selectedBackgroundColor"];
+        }
+
+        if (alarmSelectedBackground === true) {
+            const alarmLevelStr = this.getText()["alarmLevel"];
+            const alarmLevel = ChannelSeverity[alarmLevelStr as keyof typeof ChannelSeverity];
+            if (severity >= alarmLevel) {
+                return AlarmColor[severity];
+            }
+        }
+        return this.getAllText()["selectedBackgroundColor"];
+    }
+
     /**
-     * when the mouse is down or up on the button, do something
+     * write the value of the clicked item
      */
     handleMouseClick = (event: React.MouseEvent<HTMLElement>, index: number) => {
         event.preventDefault();
@@ -249,7 +250,6 @@ export class ChoiceButton extends BaseWidget {
         const appearance = allText["appearance"];
         const direction = allText["direction"];
         const width = allStyle["width"];
-        const height = allStyle["height"];
 
         if (appearance === "traditional") {
             if (direction === "horizontal") {
@@ -265,6 +265,7 @@ export class ChoiceButton extends BaseWidget {
             }
         }
     }
+
     calcItemHeight = () => {
         const itemNames = this.calcItemTexts();
         const shadowWidth = 2;
@@ -273,7 +274,6 @@ export class ChoiceButton extends BaseWidget {
         const allStyle = this.getAllStyle();
         const appearance = allText["appearance"];
         const direction = allText["direction"];
-        const width = allStyle["width"];
         const height = allStyle["height"];
 
         if (appearance === "traditional") {
@@ -288,16 +288,6 @@ export class ChoiceButton extends BaseWidget {
             } else {
                 return Math.floor(1 / itemNames.length * height - 2 * itemMarginWidth) - 1;
             }
-        }
-    }
-
-    calcOutline = () => {
-        const allText = this.getAllText();
-        const appearance = allText["appearance"];
-        if (appearance === "traditional") {
-            return "solid 1px rgba(100, 100, 100, 0.5)";
-        } else {
-            return "none";
         }
     }
 
@@ -335,6 +325,7 @@ export class ChoiceButton extends BaseWidget {
     };
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new ChoiceButtonSidebar(this);

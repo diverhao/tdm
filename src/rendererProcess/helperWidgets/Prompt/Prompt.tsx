@@ -5,61 +5,61 @@ import { ElementRectangleButton } from "../SharedElements/RectangleButton";
 import { Log } from "../../../common/Log";
 import { type_DialogInputBox, type_DialogMessageBox, type_DialogMessageBoxButton } from "../../../common/types/IpcEventArgType";
 import { PromptInputBoxHandlers } from "./PromptInputBoxHandlers";
-import { getBasePath, liquidGlassStyle, liquidGlassStyleDark } from "../../global/GlobalVariables";
+import { getBasePath, liquidGlassStyle } from "../../global/GlobalVariables";
 
-export type type_InputBox = {
-    title: string,
+type type_InputBox = {
     text: string,
     defaultContent: string,
 }
 
+/** What each kind of prompt shows */
+type type_prompts = {
+    "about-tdm": { info: Record<string, string[]> },
+    "dialog-message-box": type_DialogMessageBox,
+    "dialog-input-box": type_DialogInputBox,
+}
+
 /**
  * Customized prompt for all modes. The electron.js does not support native prompt. <br>
- * 
- * Each display window has one such class.
+ *
+ * Each window has one such class. It shows one prompt at a time, a new one replaces the present one.
  */
 export abstract class Prompt {
-
     private readonly _id = "element-prompt";
-    private _nameElementMap: Record<string, ({ args }: any) => React.JSX.Element> = {}
-    dialogInputBoxText = "";
-    private readonly _promptInputBoxHandlers: PromptInputBoxHandlers;
+    private readonly _elements: { [T in keyof type_prompts]: (props: { info: type_prompts[T] }) => React.JSX.Element };
+    private readonly _promptInputBoxHandlers = new PromptInputBoxHandlers(this);
+    private _reactRoot: ReactDOM.Root | undefined = undefined;
+    // for the present prompt
+    private _onDismiss: (() => void) | undefined = undefined;
 
-    private _confirmResolve: (value: string | undefined) => void = () => { };
-    private _confirmPromise = new Promise<string | undefined>((resolve, reject) => {
-        this._confirmResolve = resolve;
-    });
-
-    /**
-     * 1 input box, 2 buttons
-     */
-    showInputBox = async (info: type_InputBox): Promise<string | undefined> => {
-        // cancel the old resolve, create new promise
-        this._confirmResolve(undefined);
-        this._confirmPromise = new Promise<string | undefined>((resolve, reject) => {
-            this._confirmResolve = resolve;
-        });
-
-        // create element, will lift the block from element
-        this.createInputBox(info);
-
-        // block and return here
-        try {
-            return await this._confirmPromise;
-        } catch (e) {
-            return undefined;
-        }
+    constructor() {
+        this._elements = {
+            // it has special format, cannot be used by dialog-message-box
+            "about-tdm": this._ElementAboutTdm,
+            "dialog-message-box": this._ElementDialogMessageBox,
+            "dialog-input-box": this._ElementDialogInputBox,
+        };
+        window.addEventListener("keydown", this.removeElementOnEscKey);
     }
 
-    createInputBox = (info: type_InputBox) => {
+    // ------------------------ show and remove ----------------------------
+
+    /**
+     * Show a prompt.
+     *
+     * @param info its contents. The optional `onDismiss` is called when the prompt goes away without one of its
+     *             buttons: with the Esc key, or because another prompt replaces it.
+     */
+    createElement = <T extends keyof type_prompts>(name: T, info: type_prompts[T] & { onDismiss?: () => void }) => {
 
         this.removeElement();
+        this._onDismiss = info.onDismiss;
 
-        // transparent backdrop
+        // transparent backdrop, it covers what the window shows also when the page is scrolled
         const newElement = document.createElement('div');
         newElement.id = this._id;
 
-        newElement.style.position = "absolute";
+        newElement.style.position = "fixed";
         newElement.style.left = "0px";
         newElement.style.top = "0px";
         newElement.style.width = "100%";
@@ -69,10 +69,76 @@ export abstract class Prompt {
         newElement.style.justifyContent = "center";
 
         // let the wrapper div include the contents
-        ReactDOM.createRoot(newElement).render(<this._ElementInputBox info={info}></this._ElementInputBox>);
+        this._reactRoot = ReactDOM.createRoot(newElement);
+        this._reactRoot.render(React.createElement(this._elements[name], { info }));
         // append wrapper element
         document.body.appendChild(newElement);
     }
+
+    /**
+     * Ask for a text with an input box and 2 buttons.
+     *
+     * @returns the text, or `undefined` if the user cancels or if the box goes away without an answer
+     */
+    showInputBox = ({ text, defaultContent }: type_InputBox): Promise<string | undefined> => {
+        return new Promise(resolve => {
+            this.createElement("dialog-input-box", {
+                command: "",
+                humanReadableMessages: [text],
+                defaultInputText: defaultContent,
+                buttons: [
+                    { text: "OK", handleClick: resolve },
+                    { text: "Cancel", handleClick: () => resolve(undefined) },
+                ],
+                onDismiss: () => resolve(undefined),
+            });
+        });
+    }
+
+    /**
+     * Remove the prompt, if there is one. The user has not used one of its buttons.
+     */
+    removeElement = () => {
+        const onDismiss = this._onDismiss;
+        this.closeElement();
+        onDismiss?.();
+    }
+
+    isOpen = (): boolean => {
+        return this._reactRoot !== undefined;
+    }
+
+    private closeElement = () => {
+        this._onDismiss = undefined;
+        document.getElementById(this._id)?.remove();
+
+        const reactRoot = this._reactRoot;
+        this._reactRoot = undefined;
+        if (reactRoot !== undefined) {
+            // the button that closes the prompt belongs to this root, so its event must end first
+            setTimeout(() => reactRoot.unmount(), 0);
+        }
+    }
+
+    private removeElementOnEscKey = (event: KeyboardEvent) => {
+        if (event.key === "Escape" || event.key === "Esc") {
+            this.removeElement();
+        }
+    }
+
+    // ------------------------ getters -----------------------------------
+
+    getPromptInputBoxHandlers = () => {
+        return this._promptInputBoxHandlers;
+    }
+
+    getId = () => {
+        return this._id;
+    }
+
+    // --------------------------- general elements -----------------------
+
+    abstract getBackgroundStyle: () => typeof liquidGlassStyle;
 
     _ElementTdmLogo = ({ width, height }: { width: number, height: number }) => {
         return (
@@ -87,216 +153,34 @@ export abstract class Prompt {
         )
     }
 
-    _ElementInputBox = ({ info }: { info: type_InputBox }) => {
-        const { title, defaultContent, text } = info;
-
-        const refInput = React.useRef<HTMLInputElement>(null);
-        const [inputText, setInputText] = React.useState(defaultContent);
-
-        return (<this._ElementBackground>
-            {/* header */}
-            <div>
-                <this._ElementTdmLogo width={50} height={50}></this._ElementTdmLogo>
-            </div>
-            {/* human readable info */}
-            <div style={{
-                display: "inline-flex",
-                flexDirection: "column",
-            }}>
-                <div style={{ height: 20, display: "inline-flex", justifyContent: 'center', alignItems: "center" }}>{text}</div>
-            </div>
-            &nbsp;
-            <div style={{
-                display: "inline-flex",
-                flexDirection: "column",
-                width: "70%",
-            }}>
-                <form
-                    style={{
-                        width: "100%",
-                    }}
-                    onSubmit={(event) => { event?.preventDefault() }}>
-                    <this._ElementInput
-                        value={inputText}
-                        handleChange={(event) => {
-                            setInputText(event.target.value);
-                        }}
-                        autoFocus={true}
-                        type={"text"}
-                    >
-                    </this._ElementInput>
-                </form>
-            </div>
-            {/* only one OK button, if buttons entry is undefined or empty */}
-            <div style={{
-                display: "inline-flex",
-                width: "100%",
-                flexDirection: 'row',
-                alignItems: "cener",
-                justifyContent: "center",
-                margin: 5,
-                userSelect: "none",
-            }}>
-                <ElementRectangleButton
-                    additionalStyle={{
-                        marginLeft: 5,
-                        marginRight: 5,
-                    }}
-                    handleClick={(event: React.MouseEvent) => {
-                        event.preventDefault();
-                        this.removeElement();
-                        this._confirmResolve(inputText);
-                    }}
-                >
-                    OK
-                </ElementRectangleButton>
-
-                <ElementRectangleButton
-                    additionalStyle={{
-                        marginLeft: 5,
-                        marginRight: 5,
-                    }}
-                    handleClick={(event: React.MouseEvent) => {
-                        event.preventDefault();
-                        this.removeElement();
-                        this._confirmResolve(undefined);
-                    }}
-                >
-                    Cancel
-                </ElementRectangleButton>
-            </div>
-        </this._ElementBackground>)
-
-    }
-
-    // -------------------- old stuff, still actively used --------------------
-
-    getDialogInputBoxText = () => {
-        return this.dialogInputBoxText;
-    }
-
-    setDialogInputBoxText = (newText: string) => {
-        this.dialogInputBoxText = newText;
-    }
-
-    constructor() {
-        this.startEventListeners();
-        // it has special format, cannot be used by dialog-message-box
-        this.getNameElementMap()["about-tdm"] = this._ElementAboutTdm;
-        this.getNameElementMap()["dialog-message-box"] = this._ElementDialogMessageBox;
-        this.getNameElementMap()["dialog-input-box"] = this._ElementDialogInputBox;
-        this._promptInputBoxHandlers = new PromptInputBoxHandlers(this);
-    }
-
-    getPromptInputBoxHandlers = () => {
-        return this._promptInputBoxHandlers;
-    }
-
-    startEventListeners = () => {
-        // // escape key to remove this element
-        window.addEventListener("keydown", this.removeElementOnEscKey)
-
-        // // when we use the wrapper element's mousedown event, we cannot
-        // // stop propagation this event in prompt box
-        // window.addEventListener("mousedown", this.removeElement)
-    }
-
-    /**
-     * If we remove these event listeners, the prompt won't disappear when we click blank area or 
-     * press Esc key. 
-     */
-    removeEventListeners = () => {
-        // window.removeEventListener("mousedown", this.removeElement)
-        window.removeEventListener("keydown", this.removeElementOnEscKey)
-    }
-
-    createElement = (name: string, ...args: any[]) => {
-
-        this.removeElement();
-
-        // transparent backdrop
-        const newElement = document.createElement('div');
-        newElement.id = this._id;
-
-        newElement.style.position = "absolute";
-        newElement.style.left = "0px";
-        newElement.style.top = "0px";
-        newElement.style.width = "100%";
-        newElement.style.height = "100%";
-        newElement.style.display = "inline-flex";
-        newElement.style.alignItems = "flex-start";
-        newElement.style.justifyContent = "center";
-
-        // let the wrapper div include the contents
-        const FunctionalElement = this.getNameElementMap()[name];
-        if (FunctionalElement !== undefined) {
-            ReactDOM.createRoot(newElement).render(<FunctionalElement args={args}></FunctionalElement>);
-            // append wrapper element
-            document.body.appendChild(newElement);
-        } else {
-            this.removeElement();
-        }
-    }
-
-
-    // --------------------------- general elements -----------------------
-
-    abstract getBackgroundStyle: () => typeof liquidGlassStyle;
-
-    _ElementBackground = ({ children }: any) => {
-
-        const backgroundStyle = this.getBackgroundStyle();
-
-
+    _ElementBackground = ({ children }: { children?: React.ReactNode }) => {
         return (<div
             style={{
                 width: "80%",
-                // backgroundColor: "rgba(40, 40, 40, 1)",
                 borderRadius: 4,
                 display: "inline-flex",
-                justifyContent: "center",
+                justifyContent: "flex-start",
                 alignItems: "center",
                 flexDirection: "column",
+                // the buttons must be within reach also in a small window or below a long message
+                maxHeight: "calc(100% - 60px)",
+                overflowX: "hidden",
+                overflowY: "auto",
                 animation: "fadeIn 5s",
-                // color: "rgba(200, 200, 200, 1)",
                 padding: 10,
-                // fontFamily: defaultFontFamily,
                 fontSize: defaultFontSize,
                 fontStyle: defaultFontStyle,
                 fontWeight: defaultFontWeight,
                 position: "fixed",
                 margin: 20,
-                // border: "solid 1px white",
-                ...backgroundStyle
+                ...this.getBackgroundStyle()
             }}
-            onMouseDown={(event: React.MouseEvent) => {
-            }
-            }
         >
             {children}
         </div >)
     }
 
-    _ElementForm = ({ children, handleSubmit, widthPercent }: { children?: React.ReactNode; handleSubmit?: (event: React.FormEvent<HTMLFormElement>) => void; widthPercent?: number }) => {
-        return (
-            <form
-                style={{
-                    width: `${widthPercent}%`,
-                    display: "inline-flex",
-                    justifyContent: "center",
-                    alignItems: "center",
-                    margin: 0,
-                }}
-                onSubmit={handleSubmit}
-            >
-                {children}
-            </form>
-
-        )
-
-    }
-
-    _ElementInput = ({ autoFocus, value, handleChange, type }: { autoFocus?: boolean; value?: string; handleChange?: (event: React.ChangeEvent<HTMLInputElement>) => void; type?: string }) => {
+    _ElementInput = ({ type = "text", autoFocus, value, handleChange }: { type?: "text" | "password"; autoFocus?: boolean; value?: string; handleChange?: (event: React.ChangeEvent<HTMLInputElement>) => void }) => {
         return (
             <input
                 style={{
@@ -315,19 +199,66 @@ export abstract class Prompt {
                 autoFocus={autoFocus}
                 onChange={handleChange}
                 value={value}
-                type={type === undefined ? "text" : type}
+                type={type}
             >
             </input>
         )
     }
 
-    // ---------------------------- elements ------------------------------
+    /**
+     * The row of buttons. Each button closes the prompt and then calls its function, if it has one. <br>
+     *
+     * Without any button there is one OK button.
+     */
+    _ElementButtons = ({ buttons = [], inputText }: { buttons?: type_DialogMessageBoxButton[], inputText?: string }) => {
+        const shownButtons: type_DialogMessageBoxButton[] = buttons.length === 0 ? [{ text: "OK" }] : buttons;
+        return (
+            <div style={{
+                display: "inline-flex",
+                width: "100%",
+                flexDirection: 'row',
+                justifyContent: "center",
+                margin: 5,
+                userSelect: "none",
+            }}>
+                {shownButtons.map(({ text, handleClick }) => {
+                    return <ElementRectangleButton
+                        key={text}
+                        additionalStyle={{
+                            marginLeft: 5,
+                            marginRight: 5,
+                        }}
+                        handleClick={(event: React.MouseEvent) => {
+                            event.preventDefault();
+                            this.closeElement();
+                            handleClick?.(inputText);
+                        }}
+                    >
+                        {text}
+                    </ElementRectangleButton>
+                })}
+            </div>
+        )
+    }
 
+    /** Each message has its own line. */
+    _ElementMessages = ({ messages }: { messages: string[] }) => {
+        return (
+            <div style={{
+                display: "inline-flex",
+                flexDirection: "column",
+            }}>
+                {messages.map((message: string, index: number) => {
+                    // a message that is longer than the window needs several lines
+                    return <div key={index} style={{ minHeight: 20, display: "inline-flex", justifyContent: 'center', alignItems: "center" }}>{message}</div>
+                })}
+            </div>
+        )
+    }
 
-    // args: array of input arguments, Record<string, string | string[]>
-    _ElementAboutTdm = ({ args }: any) => {
-        const info = args[0]["info"];
+    // ---------------------------- prompts ------------------------------
 
+    _ElementAboutTdm = ({ info: { info } }: { info: type_prompts["about-tdm"] }) => {
         return (<this._ElementBackground>
             <div style={{
                 display: "inline-flex",
@@ -342,9 +273,9 @@ export abstract class Prompt {
                 flexDirection: "column",
                 width: "90%"
             }}>
-                {Object.keys(info).map((key: string, index: number) => {
+                {Object.keys(info).map((key: string) => {
                     const values = info[key];
-                    return <div style={{
+                    return <div key={key} style={{
                         width: "100%",
                         display: "inline-flex",
                         flexDirection: "column",
@@ -362,8 +293,8 @@ export abstract class Prompt {
                                 &nbsp;
                             </div>
                             <div style={{ width: "48%", display: "inline-flex", flexDirection: "column" }}>
-                                {values.map((value: string) => {
-                                    return <div>{value}</div>
+                                {values.map((value: string, valueIndex: number) => {
+                                    return <div key={valueIndex}>{value}</div>
                                 })}
                             </div>
                         </div>
@@ -374,7 +305,6 @@ export abstract class Prompt {
                 display: "inline-flex",
                 width: "100%",
                 flexDirection: 'row',
-                alignItems: "cener",
                 justifyContent: "center",
                 margin: 15,
                 userSelect: "none",
@@ -406,35 +336,15 @@ export abstract class Prompt {
 
     }
 
-    /** 
+    /**
      * emulate the dialog.showMessageBox() in electron.js
-     * 
+     *
      * there are one or more selects: OK, Cancel, Open Anyway, Quit, ...
-     * 
-     * each button should come with a callback, if there is no callback,
-     * 
-     * then this button is simply an ackowledgement button
-     * 
-     * args: 
-     * 
-     * {
-     *     messageType: "error" | "warning" | "info", // symbol
-     *     humanReadableMessages: string[], // each string has a new line
-     *     rawMessages: string[], // computer generated messages
-     *     buttons: ({text: string, handleClick: (() => void) | undefined}[]) | undefined
-     * }
+     *
+     * a button without a callback is simply an acknowledgement button
      */
-
-    _ElementDialogMessageBox = ({ args }: any) => {
-        const info: type_DialogMessageBox = args[0];
-        const messageType = info["messageType"];
-        const humanReadablemessages = info["humanReadableMessages"];
-        const rawMessages = info["rawMessages"];
-        let buttons = info["buttons"];
-        if (buttons === undefined) {
-            buttons = [];
-        }
-        Log.debug("buttons", buttons)
+    _ElementDialogMessageBox = ({ info }: { info: type_DialogMessageBox }) => {
+        const { messageType, humanReadableMessages, rawMessages, buttons } = info;
 
         return (<this._ElementBackground>
             {/* header */}
@@ -448,7 +358,6 @@ export abstract class Prompt {
                 justifyContent: "center",
                 alignItems: "center",
                 height: 50,
-                // WebkitTextStroke: "1px black",
             }}>
                 <span
                     style={{
@@ -458,94 +367,18 @@ export abstract class Prompt {
                     {messageType.toUpperCase()}
                 </span>
             </div>
-            {/* human readable info */}
-            <div style={{
-                display: "inline-flex",
-                flexDirection: "column",
-            }}>
-                {humanReadablemessages.map((message: string) => {
-                    return <div style={{ height: 20, display: "inline-flex", justifyContent: 'center', alignItems: "center" }}>{message}</div>
-                })}
-            </div>
+            <this._ElementMessages messages={humanReadableMessages}></this._ElementMessages>
             &nbsp;
             {/* computer generated info */}
-            <div style={{
-                display: "inline-flex",
-                flexDirection: "column",
-            }}>
-                {rawMessages.map((message: string) => {
-                    return <div style={{ height: 20, display: "inline-flex", justifyContent: 'center', alignItems: "center" }}>{message}</div>
-                })}
-            </div>
+            <this._ElementMessages messages={rawMessages}></this._ElementMessages>
             &nbsp;
-            {/* only one OK button, if buttons entry is undefined or empty */}
-            {buttons.length === 0 ?
-                <div style={{
-                    display: "inline-flex",
-                    width: "100%",
-                    flexDirection: 'row',
-                    alignItems: "cener",
-                    justifyContent: "center",
-                    margin: 5,
-                    userSelect: "none",
-                }}>
-                    <ElementRectangleButton
-                        handleClick={(event: React.MouseEvent) => {
-                            event.preventDefault();
-                            this.removeElement();
-                        }}
-                    >
-                        OK
-                    </ElementRectangleButton>
-                </div> :
-                <div style={{
-                    display: "inline-flex",
-                    width: "100%",
-                    flexDirection: 'row',
-                    alignItems: "cener",
-                    justifyContent: "center",
-                    margin: 5,
-                    userSelect: "none",
-                }}>
-                    {buttons.map((button: type_DialogMessageBoxButton) => {
-                        const text = button["text"];
-                        const handleClick = button["handleClick"];
-                        return <ElementRectangleButton
-                            additionalStyle={{
-                                marginLeft: 5,
-                                marginRight: 5,
-                            }}
-                            handleClick={(event: React.MouseEvent) => {
-                                event.preventDefault();
-                                this.removeElement();
-                                if (handleClick !== undefined) {
-                                    handleClick();
-                                }
-                            }}
-                        >
-                            {text}
-                        </ElementRectangleButton>
-                    })}
-                </div>
-            }
-
+            <this._ElementButtons buttons={buttons}></this._ElementButtons>
         </this._ElementBackground>)
-
     }
 
-    _ElementDialogInputBox = ({ args }: any) => {
-        const info: type_DialogInputBox = args[0];
-        // const messageType = info["messageType"];
-        const humanReadablemessages = info["humanReadableMessages"];
-        const defaultInputText = info["defaultInputText"];
-        // const rawMessages = info["rawMessages"];
-        let buttons = info["buttons"];
-        if (buttons === undefined) {
-            buttons = [];
-        }
-        // Log.debug("buttons", buttons)
-
-        const refInput = React.useRef<HTMLInputElement>(null);
+    /** The buttons get the text of the input box. */
+    _ElementDialogInputBox = ({ info }: { info: type_DialogInputBox }) => {
+        const { command, humanReadableMessages, defaultInputText, buttons } = info;
         const [inputText, setInputText] = React.useState(defaultInputText);
 
         return (<this._ElementBackground>
@@ -553,15 +386,7 @@ export abstract class Prompt {
             <div>
                 <this._ElementTdmLogo width={50} height={50}></this._ElementTdmLogo>
             </div>
-            {/* human readable info */}
-            <div style={{
-                display: "inline-flex",
-                flexDirection: "column",
-            }}>
-                {humanReadablemessages.map((message: string) => {
-                    return <div style={{ height: 20, display: "inline-flex", justifyContent: 'center', alignItems: "center" }}>{message}</div>
-                })}
-            </div>
+            <this._ElementMessages messages={humanReadableMessages}></this._ElementMessages>
             &nbsp;
             <div style={{
                 display: "inline-flex",
@@ -572,77 +397,19 @@ export abstract class Prompt {
                     style={{
                         width: "100%",
                     }}
-                    onSubmit={(event) => { event?.preventDefault() }}>
+                    onSubmit={(event) => { event.preventDefault() }}>
                     <this._ElementInput
+                        type={command === "write-pv-confirmation-with-password" ? "password" : "text"}
                         value={inputText}
                         handleChange={(event) => {
                             setInputText(event.target.value);
-                            this.setDialogInputBoxText(event.target.value);
                         }}
                         autoFocus={true}
-                        type={"text"}
                     >
                     </this._ElementInput>
                 </form>
             </div>
-            {/* only one OK button, if buttons entry is undefined or empty */}
-            <div style={{
-                display: "inline-flex",
-                width: "100%",
-                flexDirection: 'row',
-                alignItems: "cener",
-                justifyContent: "center",
-                margin: 5,
-                userSelect: "none",
-            }}>
-                {buttons.map((button: type_DialogMessageBoxButton) => {
-                    const text = button["text"];
-                    const handleClick = button["handleClick"];
-                    return <ElementRectangleButton
-                        additionalStyle={{
-                            marginLeft: 5,
-                            marginRight: 5,
-                        }}
-                        handleClick={(event: React.MouseEvent) => {
-                            event.preventDefault();
-                            this.removeElement();
-                            if (handleClick !== undefined) {
-                                handleClick(this.getDialogInputBoxText());
-                            }
-                            // clear the input text
-                            this.setDialogInputBoxText("");
-                        }}
-                    >
-                        {text}
-                    </ElementRectangleButton>
-                })}
-            </div>
+            <this._ElementButtons buttons={buttons} inputText={inputText}></this._ElementButtons>
         </this._ElementBackground>)
-
     }
-    // ------------------------ methods -----------------------------------
-
-    removeElement = () => {
-        const oldElement = document.getElementById(this._id);
-        if (oldElement !== null) {
-            document.body.removeChild(oldElement);
-        }
-    }
-
-    removeElementOnEscKey = (event: KeyboardEvent) => {
-        if (event.key === "Escape" || event.key === "Esc") {
-            this.removeElement();
-        }
-    }
-
-
-    getNameElementMap = () => {
-        return this._nameElementMap;
-    }
-
-    getId = () => {
-        return this._id;
-    }
-
-    // abstract getWindowClient(): DisplayWindowClient | MainWindowClient;
 }

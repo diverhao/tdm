@@ -1,6 +1,6 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
-import { ChannelBatch, ChannelSample } from "../../../common/Epics";
+import { ChannelBatch, stripIaDeclaration } from "../../../common/Epics";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { DataViewerSidebar } from "./DataViewerSidebar";
@@ -12,11 +12,12 @@ import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { DataViewerTraceSetting } from "./DataViewerTraceSetting";
 
 export class DataViewer extends BaseWidget {
-
     _plot: DataViewerPlot;
     _mainSettings: DataViewerMainSettings;
     _traceSetting: DataViewerTraceSetting;
-    updateInterval: ReturnType<typeof setInterval> | undefined = undefined;
+    private _updateInterval: ReturnType<typeof setInterval> | undefined = undefined;
+    // the update period that _updateInterval runs with, in ms
+    private _runningPeriod: number = 0;
 
     constructor(widgetTdl: type_DataViewer_tdl) {
         super(widgetTdl);
@@ -26,30 +27,45 @@ export class DataViewer extends BaseWidget {
 
         // plot region
         this._plot = new DataViewerPlot(this);
-        const yAxes: type_DataViewer_yAxis[] = [];
-        for (const yAxis of widgetTdl.yAxes) {
-            yAxes.push(GlobalMethods.deepMerge(defaultDataViewerYAxis, yAxis));
-        }
-        this._plot.setYAxes(yAxes);
+        this._plot.setYAxes(this.createYAxes(widgetTdl));
 
         // 2 setting pages
         this._mainSettings = new DataViewerMainSettings(this);
-        // this._traceSettings = new DataViewerTraceSettings(this);
         this._traceSetting = new DataViewerTraceSetting(this);
 
-
-        // the Settings page needs side bar component
+        // the settings pages need sidebar components
         this.createSidebar();
 
         this.startUpdateInterval();
+        // ensure there is one update after 1 second
+        this.addSchedule(setTimeout(this.updateMovingPlot, 1000));
 
         // single-window DataViewer does not use "100%" for width or height
         // it needs explicit dimension for proper plotting of traces
         // when the window is resized
-        this.registerUtilityWindowResizeCallback((event: UIEvent) => {
-            this.updatePlot();
-        })
+        // In other utility windows the plot is one part of the page, which sets its size.
+        if (this.getText()["singleWidget"] === true) {
+            this.registerUtilityWindowResizeCallback(() => {
+                this.updatePlot();
+            });
+        }
     }
+
+    /**
+     * The y axes, which hold the settings of the traces, are matched to the channel names by their position.
+     * A TDL made by TDM itself may have only the channel names, and an old one only the y axes.
+     */
+    private createYAxes = (widgetTdl: type_DataViewer_tdl): type_DataViewer_yAxis[] => {
+        const yAxes: type_DataViewer_yAxis[] = widgetTdl.yAxes.map(yAxis => GlobalMethods.deepMerge(defaultDataViewerYAxis, yAxis));
+        const channelNames = this.getChannelNamesLevel0();
+        for (let ii = channelNames.length; ii < yAxes.length; ii++) {
+            channelNames.push(yAxes[ii]["label"]);
+        }
+        for (let ii = yAxes.length; ii < channelNames.length; ii++) {
+            yAxes.push(this.getPlot().getPlotTraceHelper().createYAxis(ii, stripIaDeclaration(channelNames[ii])));
+        }
+        return yAxes;
+    };
 
     // ------------------------------ elements ---------------------------------
 
@@ -65,11 +81,8 @@ export class DataViewer extends BaseWidget {
 
         // the web mode needs this to adjust the plot area in the beginning
         React.useEffect(() => {
-            const mainProcessMode = g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode();
-            if (mainProcessMode === "web") {
-                var resizeEvent = new Event('resize');
-                // Dispatch the event to the window object
-                window.dispatchEvent(resizeEvent);
+            if (g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web") {
+                window.dispatchEvent(new Event("resize"));
             }
         }, [])
 
@@ -92,26 +105,15 @@ export class DataViewer extends BaseWidget {
     };
 
     _ElementAreaRaw = (): React.JSX.Element => {
-
-        // invoked upon the widget rendered for the first time
+        // Invoked upon the widget rendered for the first time, and again after it was selected or deselected.
+        // So it must not change anything that belongs to the display.
         React.useEffect(() => {
             const plot = this.getPlot();
-            let ii = 0;
-            for (const yAxis of Object.values(plot.yAxes)) {
-                const channelName = yAxis["label"];
-                plot.renameTrace(ii, channelName, false, true);
-                ii++;
-            }
-            this.getPlot().setSelectedTraceIndex(0);
+            plot.setSelectedTraceIndex(0);
+            // in an Embedded Display the PVs may be connected already
+            plot.yAxes.forEach(yAxis => void plot.getPlotDataHelper().addPresentSample(yAxis));
             plot.updatePlot(true);
         }, [])
-
-        const overflow = this.getText().overflowVisible ? "visible" : "hidden";
-        const flexDirection = "column";
-        const fontFamily = this.getStyle().fontFamily;
-        const fontSize = this.getStyle().fontSize;
-        const fontStyle = this.getStyle().fontStyle;
-        const whiteSpace = "nowrap";
 
         return (
             <div
@@ -122,12 +124,12 @@ export class DataViewer extends BaseWidget {
                     width: "100%",
                     height: "100%",
                     userSelect: "none",
-                    overflow: overflow,
-                    flexDirection: flexDirection,
-                    fontFamily: fontFamily,
-                    fontSize: fontSize,
-                    fontStyle: fontStyle,
-                    whiteSpace: whiteSpace,
+                    overflow: this.getText().overflowVisible ? "visible" : "hidden",
+                    flexDirection: "column",
+                    fontFamily: this.getStyle().fontFamily,
+                    fontSize: this.getStyle().fontSize,
+                    fontStyle: this.getStyle().fontStyle,
+                    whiteSpace: "nowrap",
                 }}
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
@@ -140,43 +142,48 @@ export class DataViewer extends BaseWidget {
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
-    // -------------------- helper functions ----------------
+    // -------------------- update ----------------
 
-    startUpdateInterval = () => {
-        clearInterval(this.updateInterval);
-        this.updateInterval = setInterval(() => {
-            if (g_widgets1.isEditing()) {
-                return;
-            }
-            const plot = this.getPlot();
-            const xAxis = plot.xAxis;
-            if (plot.traceIsMoving === true) {
-                const DT = xAxis.valMax - xAxis.valMin;
-                xAxis.valMax = Date.now();
-                xAxis.valMin = Date.now() - DT;
-            }
-            this.updatePlot(true);
-        }, this.getText()["updatePeriod"] * 1000);
+    /** The update period in ms. An unusable value counts as the default, and the redraws leave time for other work. */
+    calcUpdatePeriod = () => {
+        const period = this.getText()["updatePeriod"];
+        const seconds = Number.isFinite(period) && period > 0 ? period : defaultDataViewerTdl.text.updatePeriod;
+        // setInterval() cannot wait longer than 2^31 - 1 ms
+        return Math.min(Math.max(seconds * 1000, 50), 2 ** 31 - 1);
+    };
 
-        // ensure there is one update after 1 second
-        setTimeout(() => {
-            if (g_widgets1 === undefined) {
-                return;
-            }
+    private startUpdateInterval = () => {
+        clearInterval(this._updateInterval);
+        this._runningPeriod = this.calcUpdatePeriod();
+        this._updateInterval = setInterval(this.updateMovingPlot, this._runningPeriod);
+        this.addSchedule(this._updateInterval);
+    };
 
-            if (g_widgets1.isEditing()) {
-                return;
-            }
-            const plot = this.getPlot();
-            const xAxis = plot.xAxis;
-            if (plot.traceIsMoving === true) {
-                const DT = xAxis.valMax - xAxis.valMin;
-                const now = Date.now();
-                xAxis.valMax = now;
-                xAxis.valMin = now - DT;
-            }
-            this.updatePlot(true);
-        }, 1000)
+    /** Periodic update: a new sample does not redraw the plot on its own. */
+    private updateMovingPlot = () => {
+        if (g_widgets1 === undefined || g_widgets1.isEditing()) {
+            return;
+        }
+        const plot = this.getPlot();
+        if (plot.traceIsMoving === true) {
+            plot.moveXAxisToNow();
+        }
+        this.updatePlot(true);
+    };
+
+    updatePlot = (doFlush: boolean = true) => {
+        // the period can be changed on the settings page
+        if (this.calcUpdatePeriod() !== this._runningPeriod) {
+            this.startUpdateInterval();
+        }
+        this.getPlot().updatePlot(doFlush);
+    };
+
+    // -------------------- channels and data ----------------
+
+    /** The traces find their channels by position, so a PV that is plotted twice stays in the list twice. */
+    processChannelNames() {
+        super.processChannelNames(false);
     }
 
     mapDbrDataWitNewData = (newDbrData: ChannelBatch) => {
@@ -187,15 +194,30 @@ export class DataViewer extends BaseWidget {
         displayWindowId: string,
         widgetKey: string,
         channelName: string,
-        startTime: number, // ms since epoch // "2024-01-01 01:23:45", no ms
+        startTime: number, // ms since epoch
         endTime: number,
         archiveData: [number[], number[]],
     }) => {
         this.getPlot().mapDbrDataWitNewArchiveData(data);
     };
 
-    updatePlot = (doFlush: boolean = true) => {
-        this.getPlot().updatePlot(doFlush);
+    // override
+    handleChannelDisconnected() {
+        this.getPlot().getPlotDataHelper().handleChannelDisconnected();
+    }
+
+    hasData = () => {
+        for (const yAxis of this.getPlot().yAxes) {
+            if (yAxis["xData"].length > 0 && yAxis["yData"].length > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private clearData = () => {
+        const plot = this.getPlot();
+        plot.yAxes.forEach(yAxis => plot.getPlotDataHelper().clearData(yAxis));
     };
 
     // ----------------- getters and setters ------------------
@@ -212,30 +234,12 @@ export class DataViewer extends BaseWidget {
         return this.getPlot().getSettingsIndex();
     }
 
-    hasData = () => {
-        for (const yAxis of this.getPlot().yAxes) {
-            if (yAxis["xData"].length > 0 && yAxis["yData"].length > 0) {
-                return true;
-            }
-        }
-        return false;
-
-    }
-
     getPlot = () => {
         return this._plot;
     };
 
-    getYAxes = () => {
-        return this.getPlot().yAxes;
-    };
-
     getTraceSetting = () => {
         return this._traceSetting;
-    }
-
-    setTraceSetting = (newSetting: DataViewerTraceSetting) => {
-        this._traceSetting = newSetting;
     }
 
     // -------------------------- tdl -------------------------------
@@ -252,14 +256,10 @@ export class DataViewer extends BaseWidget {
 
     getTdlCopy(newKey: boolean = true) {
         const result = super.getTdlCopy(newKey);
+        // exclude runtime data
         result["yAxes"] = this.getPlot().yAxes.map(({ xData, yData, ticksInfo, ...rest }) => {
-            return structuredClone(rest);
+            return { ...structuredClone(rest), xData: [], yData: [], ticksInfo: structuredClone(defaultDataViewerTicksInfo) };
         });
-        result["yAxes"].map((yAxis: type_DataViewer_yAxis) => {
-            yAxis["xData"] = [];
-            yAxis["yData"] = [];
-            yAxis["ticksInfo"] = structuredClone(defaultDataViewerTicksInfo);
-        })
         return result;
     }
 
@@ -270,7 +270,6 @@ export class DataViewer extends BaseWidget {
         return result;
     };
 
-
     // -------------------------- sidebar ---------------------------
     createSidebar = () => {
         if (this._sidebar === undefined) {
@@ -278,22 +277,15 @@ export class DataViewer extends BaseWidget {
         }
     }
 
+    // -------------------------- mode ---------------------------
+
     jobsAsEditingModeBegins() {
         super.jobsAsEditingModeBegins();
-        // clear traces data
-        for (const yAxis of this.getPlot().yAxes) {
-            yAxis['xData'].length = 0;
-            yAxis['yData'].length = 0;
-        }
+        this.clearData();
     }
-
 
     jobsAsOperatingModeBegins() {
         super.jobsAsOperatingModeBegins();
-        // clear traces data
-        for (const yAxis of this.getPlot().yAxes) {
-            yAxis['xData'].length = 0;
-            yAxis['yData'].length = 0;
-        }
+        this.clearData();
     }
 }

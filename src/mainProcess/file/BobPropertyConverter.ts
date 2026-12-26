@@ -3,36 +3,18 @@ import { ActionButtonHelper } from "./widgetConverters/ActionButton/ActionButton
 import { ArcHelper } from "./widgetConverters/Arc/ArcHelper";
 import { BooleanButtonHelper } from "./widgetConverters/BooleanButton/BooleanButtonHelper";
 import { ByteMonitorHelper } from "./widgetConverters/ByteMonitor/ByteMonitorHelper";
-// import { CheckBoxHelper } from "./widgetConverters/CheckBox/CheckBoxHelper";
-// import { ChoiceButtonHelper } from "./widgetConverters/ChoiceButton/ChoiceButtonHelper";
-// import { ComboBoxHelper } from "./widgetConverters/ComboBox/ComboBoxHelper";
-// import { DataViewerHelper } from "./widgetConverters/DataViewer/DataViewerHelper";
-// import { EmbeddedDisplayHelper } from "./widgetConverters/EmbeddedDisplay/EmbeddedDisplayHelper";
-// import { GroupHelper } from "./widgetConverters/Group/GroupHelper";
 import { LEDHelper } from "./widgetConverters/LED/LEDHelper";
 import { LEDMultiStateHelper } from "./widgetConverters/LEDMultiState/LEDMultiStateHelper";
 import { LabelHelper } from "./widgetConverters/Label/LabelHelper";
 import { MeterHelper } from "./widgetConverters/Meter/MeterHelper";
 import { MediaHelper } from "./widgetConverters/Media/MediaHelper";
 import { PolylineHelper } from "./widgetConverters/Polyline/PolylineHelper";
-// import { ProbeHelper } from "./widgetConverters/Probe/ProbeHelper";
-// import { ProfilesViewerHelper } from "./widgetConverters/ProfilesViewer/ProfilesViewerHelper";
-// import { ProgressBarHelper } from "./widgetConverters/Progressbar/ProgressBarHelper";
-// import { PvTableHelper } from "./widgetConverters/PvTable/PvTableHelper";
-// import { RadioButtonHelper } from "./widgetConverters/RadioButton/RadioButtonHelper";
 import { RectangleHelper } from "./widgetConverters/Rectangle/RectangleHelper";
-// import { ScaledSliderHelper } from "./widgetConverters/ScaledSlider/ScaledSliderHelper";
-// import { SlideButtonHelper } from "./widgetConverters/SlideButton/SlideButtonHelper";
-// import { SpinnerHelper } from "./widgetConverters/Spinner/SpinnerHelper";
-// import { SymbolHelper } from "./widgetConverters/Symbol/SymbolHelper";
-// import { TankHelper } from "./widgetConverters/Tank/TankHelper";
-// import { TdlViewerHelper } from "./widgetConverters/TdlViewer/TdlViewerHelper";
 import { TextEntryHelper } from "./widgetConverters/TextEntry/TextEntryHelper";
-// import { TextSymbolHelper } from "./widgetConverters/TextSymbol/TextSymbolHelper";
 import { TextUpdateHelper } from "./widgetConverters/TextUpdate/TextUpdateHelper";
-// import { ThermometerHelper } from "./widgetConverters/Thermometer/ThermometerHelper";
-// import { ThumbWheelHelper } from "./widgetConverters/ThumbWheel/ThumbWheelHelper";
 import { Log } from "../../common/Log";
+import { stripIaDeclaration } from "../../common/Epics";
+import { v4 as uuidv4 } from "uuid";
 import { TankHelper } from "./widgetConverters/Tank/TankHelper";
 import { SymbolHelper } from "./widgetConverters/Symbol/SymbolHelper";
 import { TextSymbolHelper } from "./widgetConverters/TextSymbol/TextSymbolHelper";
@@ -50,16 +32,66 @@ import { XYPlotHelper } from "./widgetConverters/XYPlot/XYPlotHelper";
 import { EmbeddedDisplayHelper } from "./widgetConverters/EmbeddedDisplay/EmbeddedDisplayHelper";
 import { GroupHelper } from "./widgetConverters/Group/GroupHelper";
 import { RepeaterHelper } from "./widgetConverters/Repeater/RepeaterHelper";
+import { BobExpressionParser } from "./BobExpressionParser";
+import { BobMacroReplacer } from "./BobMacroReplacer";
+import { BobRuleConverter } from "./BobRuleConverter";
+import { splitBobGroup } from "./splitBobGroup";
+import { truthOf } from "./bobTerms";
+import { convertBobPvName } from "./convertBobPvName";
+import { estimateTextWidth } from "./estimateTextWidth";
+import { upgradeBobSeverities, upgradeBobWidget } from "./upgradeBobWidget";
 import { UtilityWindowFactory } from "../windows/UtilityWindow/UtilityWindowFactory";
-import { defaultDataViewerTicksInfo } from "../../common/types/type_widget_tdl";
+import { rgbaStrToRgbaArray } from "../../common/GlobalMethods";
+import { replaceForeignDisplayExtension } from "../../common/types/type_Files";
+import { defaultDataViewerTicksInfo, type_Image_roi } from "../../common/types/type_widget_tdl";
 
 export class BobPropertyConverter {
-    constructor() { }
+    // ------------------------- files and widgets -------------------------
 
-    static hasWidget = (bob: Record<string, any>): boolean => {
-        return Object.keys(bob).includes("widget");
+    /**
+     * Convert the content of a .bob file and add the widgets to `tdl`.
+     *
+     * `openFileNames` are the files that are being read at the moment: this file and the ones that contain it.
+     */
+    static parseBob = async (
+        originalJson: Record<string, any>,
+        tdl: Record<string, any>,
+        fullTdlFileName: string,
+        convertBobSuffix: boolean = false,
+        openFileNames: string[] = [],
+    ) => {
+        const bobJson = BobMacroReplacer.replaceIn(upgradeBobSeverities(originalJson));
+        // the '$' and 'widget' are ignored, all other fields are going to be part of Canvas
+        const canvasTdl = CanvasHelper.convertBobToTdl(bobJson, convertBobSuffix);
+        tdl[canvasTdl["widgetKey"]] = canvasTdl;
+
+        // a display without widgets has no "widget" field
+        const bobWidgetsJson = [...this.getDisplayBackground(bobJson), ...(bobJson["widget"] ?? [])];
+        Object.assign(tdl, await this.convertBobWidgets(bobWidgetsJson, fullTdlFileName, convertBobSuffix, openFileNames));
     };
 
+    /**
+     * The Canvas has no rules. A display with a rule for its background color gets a rectangle behind all widgets.
+     */
+    private static getDisplayBackground = (bobJson: Record<string, any>): Record<string, any>[] => {
+        const isForBackground = (rule: Record<string, any>) => rule["$"]?.["prop_id"] === "background_color";
+        const rules: Record<string, any>[] = bobJson["rules"]?.[0]?.["rule"] ?? [];
+        for (const rule of rules.filter((rule) => !isForBackground(rule))) {
+            BobRuleConverter.report(rule["$"]?.["name"], bobJson, `TDM has no rule for "${rule["$"]?.["prop_id"]}" of a display`);
+        }
+        if (!rules.some(isForBackground)) {
+            return [];
+        }
+        const { width = ["800"], height = ["600"], background_color = [{ color: [{ "$": { name: "Background" } }] }], macros } = bobJson;
+        return [{
+            "$": { type: "rectangle" }, name: ["Background"], width, height, background_color, macros, line_width: ["0"],
+            rules: [{ rule: rules.filter(isForBackground) }],
+        }];
+    };
+
+    /**
+     * Convert the content of a .plt file: a display that is filled with one DataViewer.
+     */
     static parsePlt = async (bobJson: Record<string, any>, tdl: Record<string, any>) => {
         const canvasWidgetTdl = UtilityWindowFactory.creatUtilityBlankTdl("DataViewer")["Canvas"];
         tdl["Canvas"] = canvasWidgetTdl;
@@ -71,192 +103,326 @@ export class BobPropertyConverter {
         widgetTdl.text.singleWidget = true; // make it 100% width and height
         widgetTdl.style.boxSizing = "border-box";
         widgetTdl.style.borderWidth = 0;
-        // widgetTdl.style.padding = 5;
 
         tdl[widgetKey] = widgetTdl;
     }
 
-    static parseBob = async (bobJson: Record<string, any>, tdl: Record<string, any>, fullTdlFileName: string, convertBobSuffix: boolean = false) => {
-        // let tdl: Record<string, any> = {};
-
-        // go through all fields, parse Canvas
-        // the '$' and 'widget' are ignored, all others are going to be part of Canvas
-
-        const widgetTdl = CanvasHelper.convertBobToTdl(bobJson);
-        const widgetKey = widgetTdl["widgetKey"];
-        tdl[widgetKey] = widgetTdl;
-
-        // parse all other widgets other than Canvas
-        // Record<string, any>[], each record is a JSON representing a Bob widget
-        const bobWidgetsJson = bobJson["widget"];
-        for (const bobWidgetJson of bobWidgetsJson) {
-            const bobWidgetType = bobWidgetJson["$"]["type"];
-            if (bobWidgetType === "arc") {
-                const widgetTdl = ArcHelper.convertBobToTdl(bobWidgetJson, "arc");
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "ellipse") {
-                const widgetTdl = ArcHelper.convertBobToTdl(bobWidgetJson, "ellipse");
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "label") {
-                const widgetTdl = LabelHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "picture") {
-                const widgetTdl = MediaHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "polygon") {
-                const widgetTdl = PolylineHelper.convertBobToTdl(bobWidgetJson, "polygon");
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "polyline") {
-                const widgetTdl = PolylineHelper.convertBobToTdl(bobWidgetJson, "polyline");
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "rectangle") {
-                const widgetTdl = RectangleHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "byte_monitor") {
-                const widgetTdl = ByteMonitorHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "led") {
-                const widgetTdl = LEDHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "multi_state_led") {
-                const widgetTdl = LEDMultiStateHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "meter") {
-                const widgetTdl = MeterHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "tank") {
-                const widgetTdl = TankHelper.convertBobToTdl(bobWidgetJson, "tank");
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "progressbar") {
-                const widgetTdl = TankHelper.convertBobToTdl(bobWidgetJson, "progressbar");
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "symbol") {
-                const widgetTdl = SymbolHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "text-symbol") {
-                const widgetTdl = TextSymbolHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "textupdate") {
-                const widgetTdl = TextUpdateHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "thermometer") {
-                const widgetTdl = ThermometerHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "action_button") {
-                const widgetTdl = ActionButtonHelper.convertBobToTdl(bobWidgetJson, convertBobSuffix);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "bool_button") {
-                const widgetTdl = BooleanButtonHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "checkbox") {
-                const widgetTdl = CheckBoxHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "choice") {
-                const widgetTdl = ChoiceButtonHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "combo") {
-                const widgetTdl = ComboBoxHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "radio") {
-                const widgetTdl = RadioButtonHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "scaledslider") {
-                const widgetTdl = ScaledSliderHelper.convertBobToTdl(bobWidgetJson, "scaledslider");
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "scrollbar") {
-                const widgetTdl = ScaledSliderHelper.convertBobToTdl(bobWidgetJson, "scrollbar");
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "slide_button") {
-                const widgetTdl = SlideButtonHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "spinner") {
-                const widgetTdl = SpinnerHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "textentry") {
-                const widgetTdl = TextEntryHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "stripchart") {
-                const widgetTdl = await DataViewerHelper.convertBobToTdl(bobWidgetJson, "stripchart", fullTdlFileName);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "databrowser") {
-                const widgetTdl = await DataViewerHelper.convertBobToTdl(bobWidgetJson, "databrowser", fullTdlFileName);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "image") {
-                const widgetTdl = ImageHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "xyplot") {
-                const widgetTdl = XYPlotHelper.convertBobToTdl(bobWidgetJson);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "embedded") {
-                const widgetTdl = EmbeddedDisplayHelper.convertBobToTdl(bobWidgetJson, "embedded", convertBobSuffix);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "webbrowser") {
-                const widgetTdl = EmbeddedDisplayHelper.convertBobToTdl(bobWidgetJson, "webbrowser", convertBobSuffix);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "navtabs") {
-                const widgetTdl = EmbeddedDisplayHelper.convertBobToTdl(bobWidgetJson, "navtabs", convertBobSuffix);
-                const widgetKey = widgetTdl["widgetKey"];
-                tdl[widgetKey] = widgetTdl;
-            } else if (bobWidgetType === "group") {
-                const widgetsTdl = await GroupHelper.convertBobToTdl(bobWidgetJson, "group", convertBobSuffix);
-                for (const [widgetKey, widgetTdl] of Object.entries(widgetsTdl)) {
-                    tdl[widgetKey] = widgetTdl;
-                }
-            } else if (bobWidgetType === "tabs") {
-                const widgetsTdl = await GroupHelper.convertBobToTdl(bobWidgetJson, "tabs", convertBobSuffix);
-                for (const [widgetKey, widgetTdl] of Object.entries(widgetsTdl)) {
-                    tdl[widgetKey] = widgetTdl;
-                }
-            } else if (bobWidgetType === "template") {
-                const widgetsTdl = await RepeaterHelper.convertBobToTdl(bobWidgetJson, fullTdlFileName);
-                for (const [widgetKey, widgetTdl] of Object.entries(widgetsTdl)) {
-                    tdl[widgetKey] = widgetTdl;
-                }
-            } else {
-                Log.info("Skip converting widget", bobWidgetType);
+    /**
+     * Convert the widgets of a display, a group or a tab.
+     *
+     * Each element of `bobWidgetsJson` is a JSON representing a Bob widget. The result maps
+     * the widget keys to the widgets, including the widgets inside of groups, tabs and templates.
+     */
+    static convertBobWidgets = async (
+        bobWidgetsJson: Record<string, any>[],
+        fullTdlFileName: string,
+        convertBobSuffix: boolean,
+        openFileNames: string[],
+    ) => {
+        const tdl: Record<string, any> = {};
+        for (const originalJson of bobWidgetsJson) {
+            const bobWidgetJson = this.limitPlace(upgradeBobWidget(this.takeLastProperties(originalJson)));
+            const type = bobWidgetJson["$"]?.["type"];
+            // one widget that cannot be converted must not keep the whole display from opening
+            try {
+                Object.assign(tdl, await this.convertBobWidget(bobWidgetJson, type, fullTdlFileName, convertBobSuffix, openFileNames));
+            } catch (e) {
+                Log.error("Cannot convert Phoebus widget", type, `"${this.convertBobString(bobWidgetJson["name"])}"`, "in", fullTdlFileName, e);
             }
         }
-
+        return tdl;
     };
 
+    /** If a property is twice in the file, the last one counts. A widget with an empty PV name has no PV. */
+    private static takeLastProperties = (bobWidgetJson: Record<string, any>): Record<string, any> => {
+        const properties = Object.entries(bobWidgetJson).map(([name, value]) => [name, name === "widget" || !Array.isArray(value) ? value : value.slice(-1)]);
+        return Object.fromEntries(properties.filter(([name, value]) => name !== "pv_name" || this.convertBobString(value).trim() !== ""));
+    };
+
+    /** In Phoebus nothing begins left of the display or group around it, or above it, and a widget has at least one pixel. */
+    private static limitPlace = (bobWidgetJson: Record<string, any>): Record<string, any> => {
+        const smallestValues = Object.entries({ x: 0, y: 0, width: 1, height: 1 });
+        const tooSmall = smallestValues.filter(([name, smallest]) => this.convertBobNum(bobWidgetJson[name], smallest) < smallest);
+        return { ...bobWidgetJson, ...Object.fromEntries(tooSmall.map(([name, smallest]) => [name, [`${smallest}`]])) };
+    };
+
+    /**
+     * Convert one widget. The result has more than one widget if it is a container.
+     */
+    private static convertBobWidget = async (
+        bobWidgetJson: Record<string, any>,
+        type: string | undefined,
+        fullTdlFileName: string,
+        convertBobSuffix: boolean,
+        openFileNames: string[],
+    ): Promise<Record<string, any>> => {
+        if (type === "group" || type === "tabs" || type === "template") {
+            const widgetsTdl = type === "template"
+                ? await RepeaterHelper.convertBobToTdl(bobWidgetJson, fullTdlFileName, convertBobSuffix, openFileNames)
+                : await GroupHelper.convertBobToTdl(
+                    type === "group" && BobRuleConverter.hasVisibilityRule(bobWidgetJson) ? splitBobGroup(bobWidgetJson) : bobWidgetJson,
+                    type, fullTdlFileName, convertBobSuffix, openFileNames,
+                );
+            BobRuleConverter.moveRules(Object.values(widgetsTdl));
+            BobRuleConverter.addContainerRules(bobWidgetJson, Object.values(widgetsTdl));
+            return widgetsTdl;
+        }
+
+        const ledTdls = type === "byte_monitor" ? ByteMonitorHelper.convertBobToLeds(bobWidgetJson) : undefined;
+        if (ledTdls !== undefined) {
+            BobRuleConverter.addContainerRules(bobWidgetJson, ledTdls);
+            return Object.fromEntries(ledTdls.map((ledTdl) => [ledTdl["widgetKey"], ledTdl]));
+        }
+
+        const convertWidget = (widgetJson: Record<string, any>) => this.convertSingleBobWidget(this.limitPlace(widgetJson), type, convertBobSuffix);
+        const widgetTdl = type === "stripchart" || type === "databrowser"
+            ? await DataViewerHelper.convertBobToTdl(bobWidgetJson, type, fullTdlFileName, openFileNames)
+            : convertWidget(bobWidgetJson);
+        if (widgetTdl === undefined) {
+            Log.warn("Skip converting Phoebus widget", type, `"${this.convertBobString(bobWidgetJson["name"])}"`);
+            return {};
+        }
+        // a DataViewer has no rules, so its files need not be read again for them
+        BobRuleConverter.addRules(bobWidgetJson, widgetTdl, (widgetJson) => convertWidget(widgetJson) ?? widgetTdl);
+        return { [widgetTdl["widgetKey"]]: widgetTdl };
+    };
+
+    /**
+     * Convert a widget that is not a container and that reads no other files. Returns undefined if TDM does not have it.
+     */
+    private static convertSingleBobWidget = (
+        bobWidgetJson: Record<string, any>,
+        type: string | undefined,
+        convertBobSuffix: boolean,
+    ): Record<string, any> | undefined => {
+        let widgetTdl: Record<string, any>;
+        if (type === "arc" || type === "ellipse") {
+            widgetTdl = ArcHelper.convertBobToTdl(bobWidgetJson, type);
+        } else if (type === "label") {
+            widgetTdl = LabelHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "picture") {
+            widgetTdl = MediaHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "polygon" || type === "polyline") {
+            widgetTdl = PolylineHelper.convertBobToTdl(bobWidgetJson, type);
+        } else if (type === "rectangle") {
+            widgetTdl = RectangleHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "byte_monitor") {
+            widgetTdl = ByteMonitorHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "led") {
+            widgetTdl = LEDHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "multi_state_led") {
+            widgetTdl = LEDMultiStateHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "meter") {
+            widgetTdl = MeterHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "tank" || type === "progressbar") {
+            widgetTdl = TankHelper.convertBobToTdl(bobWidgetJson, type);
+        } else if (type === "symbol") {
+            widgetTdl = SymbolHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "text-symbol") {
+            widgetTdl = TextSymbolHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "textupdate") {
+            widgetTdl = TextUpdateHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "thermometer") {
+            widgetTdl = ThermometerHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "action_button") {
+            widgetTdl = ActionButtonHelper.convertBobToTdl(bobWidgetJson, convertBobSuffix);
+        } else if (type === "bool_button") {
+            widgetTdl = BooleanButtonHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "checkbox") {
+            widgetTdl = CheckBoxHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "choice") {
+            widgetTdl = ChoiceButtonHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "combo") {
+            widgetTdl = ComboBoxHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "radio") {
+            widgetTdl = RadioButtonHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "scaledslider" || type === "scrollbar") {
+            widgetTdl = ScaledSliderHelper.convertBobToTdl(bobWidgetJson, type);
+        } else if (type === "slide_button") {
+            widgetTdl = SlideButtonHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "spinner") {
+            widgetTdl = SpinnerHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "textentry") {
+            widgetTdl = TextEntryHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "image") {
+            widgetTdl = ImageHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "xyplot") {
+            widgetTdl = XYPlotHelper.convertBobToTdl(bobWidgetJson);
+        } else if (type === "embedded" || type === "webbrowser" || type === "navtabs") {
+            widgetTdl = EmbeddedDisplayHelper.convertBobToTdl(bobWidgetJson, type, convertBobSuffix);
+        } else {
+            return undefined;
+        }
+        return widgetTdl;
+    };
+
+    // ------------------------- texts and numbers -------------------------
+
+    /**
+     * The text of an XML element. It is a string, or { _: "true", "$": { use_class: "true" } }
+     * if the element has an attribute.
+     */
+    private static textOf = (element: unknown): string => {
+        const text = typeof element === "object" && element !== null ? (element as Record<string, unknown>)["_"] : element;
+        return typeof text === "string" ? text : "";
+    };
+
+    /**
+      * from
+      *
+      *     [
+      *         "MPS Ops"
+      *     ]
+      *
+      * to "MPS Ops"
+      */
+    static convertBobString = (
+        propertyValue: string[] | undefined
+    ) => {
+        return this.textOf(propertyValue?.[0]);
+    };
 
     /**
      * From
-     * 
+     *
+     *          [
+     *              {
+     *                  "text": [
+     *                      "Label 0",
+     *                      "Label 1"
+     *                  ]
+     *              }
+     *          ]
+     * to ["Label 0", "Label 1"]
+     */
+    static convertBobStrings = (
+        propertyValue: Record<string, string[]>[],
+        label: string,
+    ) => {
+        const data = propertyValue[0]?.[label] ?? [];
+        return data.map(this.textOf);
+    }
+
+    /**
+     * The name of a display file. When a folder is converted, the links must point to the converted files.
+     *
+     * An .opi file is the older version of a .bob file with the same name. Phoebus opens the new one, and TDM can only read this one.
+     */
+    static convertBobFileName = (
+        propertyValue: string[] | undefined,
+        convertBobSuffix: boolean,
+    ) => {
+        const fileName = this.convertBobString(propertyValue).replace(/\.opi$/, ".bob");
+        return convertBobSuffix ? replaceForeignDisplayExtension(fileName) : fileName;
+    };
+
+    /**
+     * from
+     *     [
+     *         "30"
+     *     ]
+     * or [ { _: '0', '$': { use_class: 'true' } } ]
+     * to 30
+     *
+     * `defaultValue` is the default of the property in Phoebus. It is used for a missing or empty element, and
+     * for a macro, whose value is not known here.
+     */
+    static convertBobNum = (
+        propertyValue: string[] | undefined,
+        defaultValue: number = 0,
+    ) => {
+        const numValue = parseFloat(this.convertBobString(propertyValue));
+        return isNaN(numValue) ? defaultValue : numValue;
+    };
+
+    /**
+     * From
+     *
+     *  [
+     *      "false"
+     *  ]
+     *
+     * to false
+     *
+     * Phoebus also reads "yes", "no", "1", "0" and any upper and lower case. Everything else gives `defaultValue`,
+     * the default of the property in Phoebus: a missing or empty element, or a macro, whose value is not known here.
+     */
+    static convertBobBoolean = (
+        propertyValue: string[] | undefined,
+        defaultValue: boolean,
+    ): boolean => {
+        const text = this.convertBobString(propertyValue).toLowerCase();
+        if (["true", "yes", "1"].includes(text)) {
+            return true;
+        } else if (["false", "no", "0"].includes(text)) {
+            return false;
+        } else {
+            return defaultValue;
+        }
+    }
+
+    /**
+     * From
+     *
+     *    [
+     *        {
+     *            "P": [
+     *                "ICS_MPS"
+     *            ],
+     *            "S": [
+     *                "ICS_MPS:TrgCtl"
+     *            ]
+     *        }
+     *    ]
+     *
+     * to [["P", "ICS_MPS"], ["S", "ICS_MPS:TrgCtl"]]
+     *
+     * A value can also be the name of a display file.
+     */
+    static convertBobMacros = (
+        propertyValue: Record<string, string[]>[] | undefined,
+        convertBobSuffix: boolean,
+    ) => {
+        const result: [string, string][] = [];
+        const data = propertyValue?.[0];
+        if (data !== undefined && typeof data !== "string") {
+            for (const [key, val] of Object.entries(data)) {
+                if (typeof val[0] === "string") {
+                    result.push([key, this.convertBobFileName(val, convertBobSuffix)]);
+                }
+            }
+        }
+        return result;
+    };
+
+    // ------------------------- colors, fonts and styles -------------------------
+
+    /** The predefined colors of Phoebus. Old files give only their names. */
+    private static readonly namedBobColors: Record<string, string> = {
+        OK: "rgba(0, 255, 0, 1)",
+        MINOR: "rgba(255, 128, 0, 1)",
+        MAJOR: "rgba(255, 0, 0, 1)",
+        INVALID: "rgba(255, 0, 255, 1)",
+        DISCONNECTED: `rgba(200, 0, 200, ${200 / 255})`,
+        Text: "rgba(0, 0, 0, 1)",
+        ActiveText: "rgba(255, 255, 0, 1)",
+        Background: "rgba(255, 255, 255, 1)",
+        Read_Background: "rgba(240, 240, 240, 1)",
+        Write_Background: "rgba(128, 255, 255, 1)",
+        Button_Background: "rgba(210, 210, 210, 1)",
+        Header_Background: "rgba(77, 77, 77, 1)",
+        Header_ForeGround: "rgba(255, 255, 255, 1)",
+        On: "rgba(0, 255, 0, 1)",
+        Off: "rgba(60, 100, 60, 1)",
+        Attention: "rgba(255, 160, 0, 1)",
+        STOP: "rgba(255, 0, 0, 1)",
+        Grid: "rgba(128, 128, 128, 1)",
+        Transparent: "rgba(255, 255, 255, 0)",
+    };
+
+    /**
+     * From
+     *
      * [
      *      {
      *          "color": [
@@ -272,8 +438,8 @@ export class BobPropertyConverter {
      *          ]
      *      }
      *  ]
-     * 
-     * to "rgba(200, 0, 200, 0.8)"
+     *
+     * to "rgba(200, 0, 200, 0.7843137254901961)"
      */
     static convertBobColor = (
         propertyValue: {
@@ -297,6 +463,9 @@ export class BobPropertyConverter {
             const red = parseInt(redStr);
             const green = parseInt(greenStr);
             const blue = parseInt(blueStr);
+            if (isNaN(red) || isNaN(green) || isNaN(blue)) {
+                return this.namedBobColors[data["name"] ?? ""] ?? "rgba(0, 0, 0, 1)";
+            }
             let alpha = 1;
             if (alphaStr !== undefined) {
                 alpha = parseInt(alphaStr) / 255;
@@ -308,9 +477,338 @@ export class BobPropertyConverter {
             return "rgba(0,0,0,0)";
         }
     };
+
+    /** The colors that Phoebus gives to the traces of a plot one after the other */
+    private static readonly bobTraceColors = [
+        [0, 0, 255], [255, 0, 0], [0, 255, 0], [170, 0, 255], [255, 255, 0], [0, 234, 255], [255, 127, 0], [191, 255, 0],
+        [0, 149, 255], [255, 0, 170], [255, 212, 0], [237, 185, 185], [185, 215, 237], [231, 233, 185], [220, 185, 237], [185, 237, 224],
+        [143, 35, 35], [35, 98, 143], [143, 106, 35], [107, 35, 143], [79, 143, 35], [0, 0, 0], [115, 115, 115], [204, 204, 204],
+    ].map((rgb) => `rgba(${rgb.join(", ")}, 1)`);
+
+    private static convertBobTraceColor = (
+        propertyValue: Parameters<typeof BobPropertyConverter.convertBobColor>[0] | undefined,
+        traceIndex: number,
+    ) => {
+        return propertyValue === undefined ? this.bobTraceColors[traceIndex % this.bobTraceColors.length] : this.convertBobColor(propertyValue);
+    };
+
     /**
-     * Convert 
-     * 
+     * The same color, but fully transparent: "rgba(1, 2, 3, 1)" to "rgba(1, 2, 3,0)"
+     */
+    static makeTransparent = (rgbaColor: string) => {
+        const rgbaColorArray = rgbaColor.split(",");
+        rgbaColorArray[3] = "0)";
+        return rgbaColorArray.join(",");
+    };
+
+    /**
+     * From
+     *
+     *           [
+     *               {
+     *                   "font": [
+     *                       {
+     *                           "$": {
+     *                               "family": "Libian SC",
+     *                               "style": "REGULAR",
+     *                               "size": "14.0"
+     *                           }
+     *                       }
+     *                   ]
+     *               }
+     *           ]
+     *
+     * to {fontFamily: "Libian SC", fontStyle: "normal", fontWeight: "normal", fontSize: 14}
+     *
+     * A widget without a font gets the default font of Phoebus.
+     */
+    static convertBobFont = (propertyValue:
+        { font: { "$": { family: string, style: "REGULAR" | "BOLD" | "BOLD_ITALIC" | "ITALIC", size: string } }[] }[] | undefined
+    ) => {
+        const data = propertyValue?.[0]?.["font"]?.[0]?.["$"];
+        const fontSize = Math.round(parseFloat(data?.["size"] ?? ""));
+        if (!data?.["family"] || isNaN(fontSize)) {
+            return { ...this.defaultBobFont };
+        }
+        const fontStyleRaw = data["style"];
+        let fontStyle = "normal";
+        let fontWeight = "normal";
+        if (fontStyleRaw === "BOLD") {
+            fontWeight = "bold";
+        } else if (fontStyleRaw === "BOLD_ITALIC") {
+            fontStyle = "italic";
+            fontWeight = "bold";
+        } else if (fontStyleRaw === "ITALIC") {
+            fontStyle = "italic";
+        }
+        return {
+            fontFamily: this.convertBobFontFamily(data["family"]),
+            fontWeight: fontWeight,
+            fontStyle: fontStyle,
+            fontSize: fontSize,
+        }
+    }
+
+    /** The font "Default" of Phoebus */
+    private static readonly defaultBobFont = { fontFamily: "Liberation Sans", fontWeight: "normal", fontStyle: "normal", fontSize: 14 };
+
+    /** Fonts that TDM brings, and others that every computer has or replaces by a similar one */
+    private static readonly availableFonts = [
+        "Liberation Sans", "IBM Plex Mono", "Courier Prime", "Nimbus Roman", "Inter", "TDM Default", "Arial", "Helvetica", "Times New Roman", "Courier New",
+    ].map((family) => family.toLowerCase());
+
+    /**
+     * If a font is not installed, or for a general name like "Sans", Phoebus shows a sans-serif font while a browser
+     * shows a serif one. So the font gets a substitute that TDM brings. A mono font gets one that is equally wide.
+     */
+    private static convertBobFontFamily = (family: string) => {
+        const name = family.toLowerCase();
+        if (this.availableFonts.includes(name)) {
+            return family;
+        }
+        const substitute = name.includes("mono") ? "IBM Plex Mono" : /(^| )serif/.test(name) ? "Nimbus Roman" : "Liberation Sans";
+        const isGeneralName = ["sans", "sansserif", "sans-serif", "system", "mono", "monospace", "monospaced", "serif"].includes(name);
+        return isGeneralName ? substitute : `"${family}", "${substitute}"`;
+    };
+
+    /**
+     * From
+     *            [
+     *                "1"
+     *            ]
+     * to "center"
+     */
+    static convertBobAlignment = (propertyValue: string[]) => {
+        const numValue = this.convertBobNum(propertyValue);
+        if (numValue === 0) {
+            return "flex-start";
+        } else if (numValue === 1) {
+            return "center";
+        } else if (numValue === 2) {
+            return "flex-end";
+        } else {
+            return "flex-start";
+        }
+    }
+
+    /**
+     * from
+     *     [
+     *         "1"
+     *     ]
+     * to "decimal"
+     */
+    static convertBobDigitFormat = (propertyValue: string[]) => {
+        const numValue = this.convertBobNum(propertyValue);
+        if (numValue === 0) {
+            return "default";
+        } else if (numValue === 1) {
+            return "decimal";
+        } else if (numValue === 2 || numValue === 3 || numValue === 5) {
+            // exponential, engineering, compact
+            return "exponential";
+        } else if (numValue === 4) {
+            return "hexadecimal";
+        } else if (numValue === 6) {
+            return "string";
+        } else {
+            return "default";
+        }
+    }
+
+    static convertBobLineStyle = (
+        propertyValue: string[]
+    ) => {
+        const lineStyleNum = this.convertBobNum(propertyValue);
+        if (lineStyleNum === 0) {
+            return "solid";
+        } else if (lineStyleNum === 1) {
+            return "dashed"
+        } else if (lineStyleNum === 2) {
+            return "dotted"
+        } else if (lineStyleNum === 3) {
+            return "dash-dot";
+        } else if (lineStyleNum === 4) {
+            return "dash-dot-dot";
+        } else {
+            return "solid";
+        }
+    }
+
+    // ------------------------- geometry -------------------------
+
+    /**
+     * From
+     *            [
+     *                "1"
+     *            ]
+     * to "rotate(270deg)"
+     *
+     * We must also change the width, height, top and left of the widget, see swapSizeForRotation()
+     */
+    static convertBobAngle = (propertyValue: string[]) => {
+        const numValue = this.convertBobNum(propertyValue);
+        if (numValue === 0) {
+            return "rotate(0deg)";
+        } else if (numValue === 1) {
+            return "rotate(270deg)";
+        } else if (numValue === 2) {
+            return "rotate(180deg)";
+        } else if (numValue === 3) {
+            return "rotate(90deg)";
+        } else {
+            return "rotate(0deg)";
+        }
+    }
+
+    /**
+     * From
+     *            [
+     *                "55"
+     *            ]
+     * to "rotate(55deg)"
+     */
+    static convertBobAngleNum = (propertyValue: string[]) => {
+        const numValue = this.convertBobNum(propertyValue);
+        return `rotate(${numValue}deg)`
+    }
+
+    /**
+     * Phoebus gives the size of a widget after its rotation, TDM the size before it. If the widget
+     * is turned by 90 or 270 degrees, swap width and height, and keep the center where it is.
+     */
+    static swapSizeForRotation = (style: { transform: string, left: number, top: number, width: number, height: number }) => {
+        if (style.transform.includes("rotate(270deg)") || style.transform.includes("rotate(90deg)")) {
+            const { width, height } = style;
+            style.width = height;
+            style.height = width;
+            style.left = style.left + (width - height) / 2;
+            style.top = style.top - (width - height) / 2;
+        }
+    };
+
+    /**
+     * Phoebus only shows the lines of a text that fit into the height of the widget, TDM shows all of them. So the text
+     * must not be wrapped if there is space for one line only, otherwise its end is shown below the widget.
+     *
+     * The size must be the one before the rotation, see swapSizeForRotation()
+     */
+    static unwrapSingleLine = ({ style, text }: { style: { height: number, fontSize: number }, text: { wrapWord: boolean } }) => {
+        // the distance of two lines, in units of the font size
+        const lineHeight = 1.15;
+        if (style.height < 2 * lineHeight * style.fontSize) {
+            text.wrapWord = false;
+        }
+    };
+
+    /**
+     * Convert
+     *
+     * [
+     *     {
+     *         "point": [
+     *             {
+     *                 "$": {
+     *                     "x": "105.0",
+     *                     "y": "0.0"
+     *                 }
+     *             },
+     *             {
+     *                 "$": {
+     *                     "x": "270.0",
+     *                     "y": "30.0"
+     *                 }
+     *             },
+     *             {
+     *                 "$": {
+     *                     "x": "195.0",
+     *                     "y": "195.0"
+     *                 }
+     *             }
+     *         ]
+     *     }
+     * ]
+     *
+     * to {pointsX: [105.0, 270.0, 195.0], pointsY: [0.0, 30.0, 195.0]}
+     */
+    static convertBobPoints = (propertyValue:
+        { point: { "$": { x: string, y: string } }[] }[]
+    ) => {
+        try {
+            const result: { pointsX: number[], pointsY: number[] } = { pointsX: [], pointsY: [] };
+            const data = propertyValue[0]["point"];
+            for (const point of data) {
+                const x = parseFloat(point["$"]["x"]);
+                const y = parseFloat(point["$"]["y"]);
+                result['pointsX'].push(x);
+                result['pointsY'].push(y);
+            }
+            return result;
+        } catch (e) {
+            return {
+                pointsX: [],
+                pointsY: [],
+            }
+        }
+    }
+
+    /**
+     * From
+     * [ "0" ]
+     * to {showArrowHead: false, showArrowTail: false}
+     */
+    static convertBobArrows = (propertyValue: string[]) => {
+        const numValue = this.convertBobNum(propertyValue);
+        if (numValue === 0) {
+            return {
+                "showArrowHead": false,
+                "showArrowTail": false,
+            }
+        } else if (numValue === 1) {
+            return {
+                "showArrowHead": false,
+                "showArrowTail": true,
+            }
+
+        } else if (numValue === 2) {
+            return {
+                "showArrowHead": true,
+                "showArrowTail": false,
+            }
+
+        } else if (numValue === 3) {
+            return {
+                "showArrowHead": true,
+                "showArrowTail": true,
+            }
+        } else {
+            return {
+                "showArrowHead": false,
+                "showArrowTail": false,
+            }
+        }
+    }
+
+    // ------------------------- buttons and LEDs -------------------------
+
+    /**
+     * The color of the text on an LED or a tab. If the text is almost as bright as this, Phoebus shows it in black or white.
+     */
+    static visibleTextColor = (textColor: string, backgroundColor: string) => {
+        const brightnessOf = (color: string) => {
+            const [red, green, blue] = rgbaStrToRgbaArray(color);
+            return (red * 299 + green * 587 + blue * 114) / 255;
+        };
+        const backgroundBrightness = brightnessOf(backgroundColor);
+        if (Math.abs(brightnessOf(textColor) - backgroundBrightness) >= 350) {
+            return textColor;
+        }
+        return backgroundBrightness > 410 ? "rgba(0, 0, 0, 1)" : "rgba(255, 255, 255, 1)";
+    };
+
+    /**
+     * Convert
+     *
      *            [
      *                {
      *                    "state": [
@@ -361,7 +859,7 @@ export class BobPropertyConverter {
      *                    ]
      *                }
      *            ]
-     * to {itemNames: ["State 1", "State 2"], itemValues: [0, 1], itemColors: ["rgba(60, 100, 60)", "rgba(0, 255, 0)"]}
+     * to {itemNames: ["State 1", "State 2"], itemValues: [0, 1], itemColors: ["rgba(60, 100, 60, 1)", "rgba(0, 255, 0, 1)"]}
      */
     static convertBobStates = (
         propertyValue: { state: { value: string[], label: string[], color: { color: { "$": { name?: string, red: string, green: string, blue: string, alpha?: string } }[] }[] }[] }[]
@@ -371,26 +869,33 @@ export class BobPropertyConverter {
             itemValues: [],
             itemColors: [],
         };
-        const statesData = propertyValue[0]["state"];
-        for (const stateData of statesData) {
-            const itemName = stateData["label"][0];
-            result["itemNames"].push(itemName);
-            const itemValue = parseFloat(stateData["value"][0]);
-            result["itemValues"].push(itemValue);
-            const itemColor = this.convertBobColor(stateData["color"]);
-            result["itemColors"].push(itemColor);
+        for (const [index, stateData] of (propertyValue[0]?.["state"] ?? []).entries()) {
+            // the fallbacks are the defaults in Phoebus
+            result["itemNames"].push(stateData["label"] === undefined ? `State ${index + 1}` : this.convertBobString(stateData["label"]));
+            result["itemValues"].push(this.convertBobNum(stateData["value"], index));
+            result["itemColors"].push(stateData["color"] === undefined ? this.defaultBobStateColor(index) : this.convertBobColor(stateData["color"]));
         }
 
         return result;
     }
 
+    /** The color that Phoebus gives to a state of a multi-state LED that has none */
+    private static defaultBobStateColor = (index: number) => {
+        if (index === 0) {
+            return "rgba(60, 100, 60, 1)";
+        } else if (index === 1) {
+            return "rgba(0, 255, 0, 1)";
+        } else {
+            return `rgba(10, 0, ${Math.min(255, 40 * index)}, 1)`;
+        }
+    }
 
     /**
-     * from 
+     * from
      *     [
      *         "1"
      *     ]
-     * to "push and reset"
+     * to "Push"
      */
     static convertBobBoolenButtonMode = (propertyValue: any) => {
         const numVal = this.convertBobNum(propertyValue);
@@ -399,17 +904,123 @@ export class BobPropertyConverter {
         } else if (numVal === 1) {
             return "Push";
         } else if (numVal === 2) {
-            // TDM does not have this mode, it can be realized by setting onValue/offValue to 0/1
             return "Push (inverted)";
         } else {
             return "Toggle";
         }
     }
 
-    // ------------------------- actions ---------------------------
+    /**
+     * Whether a widget asks before it writes: "true" or "false", or for buttons with two states 0 (never),
+     * 1 (always), 2 (only for on) or 3 (only for off). TDM asks each time for 2 and 3.
+     *
+     * Phoebus also reads "no" and any upper and lower case. Everything else, e.g. a macro, asks.
+     */
+    static convertBobConfirmDialog = (propertyValue: string[] | undefined): boolean => {
+        return !["", "0", "false", "no"].includes(this.convertBobString(propertyValue).trim().toLowerCase());
+    }
+
+    /**
+     * The password for the confirmation. Without a password the user only has to confirm.
+     */
+    static convertBobPassword = (propertyValue: string[] | undefined) => {
+        const password = this.convertBobString(propertyValue);
+        return { confirmOnWriteUsePassword: password !== "", confirmOnWritePassword: password };
+    }
+
+    /**
+     * Whether the user can never operate the widget. A widget with a rule for this property can be enabled at some time.
+     */
+    static isBobDisabled = (bobWidgetJson: Record<string, any>): boolean => {
+        const rules: any[] = bobWidgetJson["rules"]?.[0]?.["rule"] ?? [];
+        return !this.convertBobBoolean(bobWidgetJson["enabled"], true) && rules.every((rule) => rule["$"]?.["prop_id"] !== "enabled");
+    };
+
+    /**
+     * Nothing is written to a PV name in brackets, a calculation. This cannot have local PVs.
+     */
+    static protectDisabledPv = (bobWidgetJson: Record<string, any>, channelNames: string[]) => {
+        if (channelNames[0] && this.isBobDisabled(bobWidgetJson) && !/^(loc|glb):|\[/.test(channelNames[0])) {
+            channelNames[0] = `[${channelNames[0]}]`;
+        }
+    };
+
+    /**
+     * Whether a PV name stands for a local PV that holds a text: loc://a = "On"
+     */
+    static isLocalTextPv = (channelName: string | undefined): boolean => {
+        return /^loc:\/\/.* = ".*"$/.test(channelName ?? "");
+    };
+
+    /**
+     * Phoebus breaks the text of a button into lines if there is space for them. TDM shows either these or the
+     * line breaks of the text. Of a line or a word that is too long Phoebus shows the start, TDM would show the middle.
+     *
+     * @param usedWidth the part of the width that the text cannot have
+     */
+    static wrapButtonTexts = (
+        tdl: { style: { width: number, height: number, fontSize: number }, text: { wrapWord: boolean, horizontalAlign: string } },
+        texts: string[],
+        usedWidth: number = 0,
+    ) => {
+        const { style, text } = tdl;
+        text["wrapWord"] = !texts.some((buttonText) => buttonText.includes("\n"));
+        this.unwrapSingleLine(tdl);
+        // the length of a macro is not known
+        const parts = texts.filter((buttonText) => !buttonText.includes("$")).flatMap((buttonText) => buttonText.split(text["wrapWord"] ? " " : "\n"));
+        if (parts.some((part) => estimateTextWidth(part, style["fontSize"]) > style["width"] - usedWidth)) {
+            text["horizontalAlign"] = "flex-start";
+        }
+    };
+
+    /**
+     * The color of the text on a Boolean button or a choice button. Phoebus ignores the one in the file and takes white,
+     * black or dark grey, whichever can be read on the color of the button.
+     */
+    static calcBobButtonTextColor = (buttonColor: string): string => {
+        const [red, green, blue] = rgbaStrToRgbaArray(buttonColor);
+        const brightness = (0.3 * red + 0.59 * green + 0.11 * blue) / 255;
+        return brightness < 0.455 ? "rgba(255, 255, 255, 1)" : brightness < 0.595 ? "rgba(0, 0, 0, 1)" : "rgba(51, 51, 51, 1)";
+    };
+
+    /** Phoebus draws a selected choice button darker than its color, so that it differs from the others with the same color. */
+    static calcBobSelectedColor = (buttonColor: string): string => {
+        const [red, green, blue, opacity] = rgbaStrToRgbaArray(buttonColor);
+        return `rgba(${[red, green, blue].map((value) => Math.round(value * 0.87)).join(", ")}, ${opacity / 100})`;
+    };
+
+    /** The rule that makes the value of a PV the text of an action button */
+    static showPvValueAsText = (channelName: string) => {
+        return { id: uuidv4(), boolExpression: "true", propertyName: "Text", propertyValue: `[${stripIaDeclaration(channelName)}]` };
+    };
+
+    /**
+     * The rule that changes a setting of a button while the button is on in Phoebus: its bit is set, or without a bit
+     * number the whole part of the value is not 0. The rule must not apply while the PV has no value, as "!= 0" would.
+     */
+    static changeWhenOn = (tdl: { channelNames: string[], text: { bit: number } }, propertyName: string, propertyValue: string) => {
+        const channelName = tdl["channelNames"][0];
+        const bit = tdl["text"]["bit"];
+        if (!channelName || bit > 31) {
+            return [];
+        }
+        const isOn = truthOf(BobExpressionParser.parse(bit < 0 ? "abs(pv0) >= 1" : `pvInt0 & ${2 ** bit}`, [stripIaDeclaration(channelName)]));
+        return [{ id: uuidv4(), boolExpression: isOn.text, propertyName, propertyValue }];
+    };
+
+    /**
+     * Without a bit number, a button or an LED in Phoebus is on for every value but 0. In TDM only 1 is on, any other
+     * number gives the fallback color.
+     */
+    static convertBobWholeValue = (tdl: { channelNames: string[], itemColors: string[], text: { bit: number } }) => {
+        return tdl["text"]["bit"] < 0 ? this.changeWhenOn(tdl, "Fallback Color", tdl["itemColors"][1]) : [];
+    };
+
+    // ------------------------- actions -------------------------
+
     /**
      * Convert
-     * 
+     *
      * [
      *   {
      *      action: [
@@ -417,39 +1028,39 @@ export class BobPropertyConverter {
      *              ]
      *   }
      * ]
-     * 
+     *
      * to each-action[]
-     * 
+     *
      */
     static convertBobActions = (propertyValue: any, convertBobSuffix: boolean) => {
         const result: any[] = [];
-        // array of actions
-        if (typeof propertyValue[0] !== "object") {
-            return result;
-        }
-        const actionsData = propertyValue[0]["action"];
-        for (const actionData of actionsData) {
-            const type = actionData["$"]["type"];
-            if (type === "open_display") {
+        for (const actionData of propertyValue[0]?.["action"] ?? []) {
+            // old files have the types in upper case, and other names for some of them
+            const type = actionData["$"]["type"].toLowerCase();
+            if (type === "open_display" || type === "open_opi_in_view") {
                 result.push(this.convertBobAction_open_display(actionData, convertBobSuffix));
             } else if (type === "write_pv") {
                 result.push(this.convertBobAction_write_pv(actionData));
-            } else if (type === "command") {
+            } else if (type === "command" || type === "execute_cmd") {
                 result.push(this.convertBobAction_command(actionData));
             } else if (type === "open_webpage") {
                 result.push(this.convertBobAction_open_webpage(actionData));
-            } else if (type === "execute") { // execute script, not in tdm
+            } else if (type === "close_display") {
+                result.push(this.convertBobAction_close_display(actionData));
+            } else if (type === "execute" || type === "execute_pythonscript" || type === "execute_javascript") { // execute script, not in tdm
                 result.push(this.convertBobAction_execute(actionData));
-            } else if (type === "open_file") { // open file, not in tdm
-                result.push(this.convertBobAction_open_file(actionData));
+            } else if (type === "open_file") {
+                result.push(this.convertBobAction_open_file(actionData, convertBobSuffix));
+            } else {
+                Log.warn("Skip converting Phoebus action", type);
             }
         }
         return result;
     }
 
     /**
-     * Convert 
-     * 
+     * Convert
+     *
      * {
      *      "$": {
      *          "type": "open_display"
@@ -477,13 +1088,13 @@ export class BobPropertyConverter {
      *          "def"
      *      ]
      * }
-     * 
+     *
      * to {    type: "OpenDisplay",
      *         label: "Open Display 111",
      *         fileName: "abc.tdl",
-     *         externalMacros: [["a", "b"], ["c", "d"]];
-     *         useParentMacros: true;
-     *         openInSameWindow: false;
+     *         externalMacros: [["a", "b"], ["c", "d"]],
+     *         useParentMacros: true,
+     *         openInSameWindow: false, // true if the target is "replace"
      *    }
      */
     static convertBobAction_open_display = (
@@ -492,34 +1103,20 @@ export class BobPropertyConverter {
                 "type": "open_display"
             },
             description?: string[],
-            file: string[],
+            file?: string[],
+            path?: string[], // instead of the file in old files
             macros?: Record<string, string[]>[],
-            target: string[], // "tab", "replace", "window"
-            name?: string[], // pane, I don't know what is it
+            target?: string[], // "tab", "replace", "window"
+            replace?: string[], // instead of the target in old files
+            mode?: string[], // instead of the target in old files
+            name?: string[], // the pane in which Phoebus opens the display, not in tdm
         },
         convertBobSuffix: boolean
     ) => {
-        let label = "";
-        if (propertyValue["description"] !== undefined) {
-            label = this.convertBobString(propertyValue["description"]);
-        }
-        let externalMacros: [string, string][] = [];
-        if (propertyValue["macros"] !== undefined) {
-            externalMacros = this.convertBobMacros(propertyValue["macros"]);
-        }
-        let openInSameWindow = false;
-        if (propertyValue["target"] !== undefined) {
-            const targetStr = this.convertBobString(propertyValue["target"]);
-            if (targetStr === "replace") {
-                openInSameWindow = true;
-            }
-        }
-
-        let fileName = this.convertBobString(propertyValue["file"]);
-
-        if (convertBobSuffix === true) {
-            fileName = fileName.replaceAll(".bob", ".tdl").replaceAll(".plt", ".tdl");
-        }
+        const label = this.convertBobString(propertyValue["description"]) || "Open Display";
+        const externalMacros = this.convertBobMacros(propertyValue["macros"], convertBobSuffix);
+        const openInSameWindow = this.convertBobTarget(propertyValue);
+        const fileName = this.convertBobFileName(propertyValue["file"] ?? propertyValue["path"], convertBobSuffix);
 
         return {
             type: "OpenDisplay",
@@ -527,14 +1124,29 @@ export class BobPropertyConverter {
             fileName: fileName,
             externalMacros: externalMacros,
             useParentMacros: true,
-            openInSameWindow: false,
+            openInSameWindow: openInSameWindow,
         }
     }
 
+    /**
+     * Whether a display opens in the same window. This is the default in Phoebus. Old files have a number
+     * in <replace> (0: tab, 1: same window, 2: new window) or <mode> (0: same window) instead of the <target>.
+     */
+    private static convertBobTarget = (
+        propertyValue: { target?: string[], replace?: string[], mode?: string[] }
+    ): boolean => {
+        if (propertyValue["target"] !== undefined) {
+            return this.convertBobString(propertyValue["target"]).toLowerCase() === "replace";
+        } else if (propertyValue["replace"] !== undefined) {
+            return !["0", "2"].includes(this.convertBobString(propertyValue["replace"]));
+        } else {
+            return this.convertBobNum(propertyValue["mode"]) === 0;
+        }
+    }
 
     /**
-     * From 
-     * 
+     * From
+     *
      *  {
      *       "$": {
      *           "type": "write_pv"
@@ -549,7 +1161,7 @@ export class BobPropertyConverter {
      *           "0"
      *       ]
      *   }
-     * 
+     *
      * to {
      *       type: "WritePV",
      *       label: "Write PV 111",
@@ -559,8 +1171,8 @@ export class BobPropertyConverter {
      *       confirmOnWriteUsePassword: false,
      *       confirmOnWritePassword: "",
      *   }
-     * 
-     * The password will be assigned later
+     *
+     * The confirmation and the password are assigned later
      */
     static convertBobAction_write_pv = (
         propertyValue: {
@@ -572,11 +1184,9 @@ export class BobPropertyConverter {
             value: string[],
         }
     ) => {
-        let label = "";
-        if (propertyValue["description"] !== undefined) {
-            label = this.convertBobString(propertyValue["description"]);
-        }
-        const channelName = this.convertBobString(propertyValue["pv_name"]);
+        const label = this.convertBobString(propertyValue["description"]) || "Write PV";
+        // the initial value of a local PV is not a part of the name
+        const channelName = stripIaDeclaration(convertBobPvName(this.convertBobString(propertyValue["pv_name"])));
         const channelValue = this.convertBobString(propertyValue["value"]);
 
         return {
@@ -590,9 +1200,8 @@ export class BobPropertyConverter {
         }
     }
 
-
     /**
-     * From 
+     * From
      *  {
      *      "$": {
      *          "type": "command"
@@ -604,7 +1213,7 @@ export class BobPropertyConverter {
      *          "abcd"
      *      ]
      *  }
-     * to 
+     * to
      *   {
      *       type: "ExecuteCommand",
      *       label: "Execute Command 111",
@@ -621,13 +1230,13 @@ export class BobPropertyConverter {
             },
             description?: string[],
             command: string[],
+            command_directory?: string[], // only in old files
         }
     ) => {
-        let label = "";
-        if (propertyValue["description"] !== undefined) {
-            label = this.convertBobString(propertyValue["description"]);
-        }
-        const command = this.convertBobString(propertyValue["command"]);
+        const label = this.convertBobString(propertyValue["description"]) || "Execute Command";
+        const directory = this.convertBobString(propertyValue["command_directory"]);
+        const commandInDirectory = this.convertBobString(propertyValue["command"]);
+        const command = ["", "$(opi.dir)", "$(user.home)"].includes(directory) ? commandInDirectory : `${directory}/${commandInDirectory}`;
 
         return {
             type: "ExecuteCommand",
@@ -640,8 +1249,8 @@ export class BobPropertyConverter {
     }
 
     /**
-     * From 
-     * 
+     * From
+     *
      *     {
      *         "$": {
      *             "type": "open_webpage"
@@ -657,7 +1266,7 @@ export class BobPropertyConverter {
      *       type: "OpenWebPage",
      *       label: "Open Web Page 111",
      *       url: "abc",
-     *    } 
+     *    }
      */
     static convertBobAction_open_webpage = (
         propertyValue: {
@@ -665,14 +1274,12 @@ export class BobPropertyConverter {
                 "type": "open_webpage"
             },
             description?: string[],
-            url: string[],
+            url?: string[],
+            hyperlink?: string[], // instead of the url in old files
         }
     ) => {
-        let label = "";
-        if (propertyValue["description"] !== undefined) {
-            label = this.convertBobString(propertyValue["description"]);
-        }
-        const url = this.convertBobString(propertyValue["url"]);
+        const label = this.convertBobString(propertyValue["description"]) || "Open Web Page";
+        const url = this.convertBobString(propertyValue["url"] ?? propertyValue["hyperlink"]);
 
         return {
             type: "OpenWebPage",
@@ -681,10 +1288,9 @@ export class BobPropertyConverter {
         }
     }
 
-
     /**
      * Convert
-     * 
+     *
      *     {
      *         "$": {
      *             "type": "execute"
@@ -703,7 +1309,7 @@ export class BobPropertyConverter {
      *             }
      *         ]
      *     }
-     * 
+     *
      * to an invalid ExecuteCommand
      */
     static convertBobAction_execute = (
@@ -722,7 +1328,7 @@ export class BobPropertyConverter {
 
     /**
      * Convert
-     * 
+     *
      *     {
      *         "$": {
      *             "type": "open_file"
@@ -734,12 +1340,24 @@ export class BobPropertyConverter {
      *             "abc"
      *         ]
      *     }
-     * 
-     * to an invalid ExecuteCommand
+     *
+     * to an OpenDisplay if TDM can show the file, otherwise to an invalid ExecuteCommand
      */
     static convertBobAction_open_file = (
-        propertyValue: any
+        propertyValue: any,
+        convertBobSuffix: boolean,
     ) => {
+        const fileName = this.convertBobFileName(propertyValue["file"] ?? propertyValue["path"], convertBobSuffix);
+        if (/\.(bob|plt|tdl)$/i.test(fileName)) {
+            return {
+                type: "OpenDisplay",
+                label: this.convertBobString(propertyValue["description"]) || "Open File",
+                fileName: fileName,
+                externalMacros: [],
+                useParentMacros: false,
+                openInSameWindow: false,
+            };
+        }
 
         const desc = this.convertBobString(propertyValue["description"]);
         return {
@@ -752,1157 +1370,33 @@ export class BobPropertyConverter {
         }
     }
 
-
-    // -------------------- basic conversions ----------------------
-
-    /**
-      * from 
-      * 
-      *     [
-      *         "MPS Ops"
-      *     ]
-      * 
-      * to "MPS Ops"
-      */
-    static convertBobString = (
-        propertyValue: string[]
-    ) => {
-        if (propertyValue.length > 0) {
-            return propertyValue[0];
-        } else {
-            return "";
-        }
-    };
-
-    /**
-     * From 
-     * 
-     *          [
-     *              {
-     *                  "text": [
-     *                      "Label 0",
-     *                      "Label 1"
-     *                  ]
-     *              }
-     *          ]
-     * to ["Label 0", "Label 1"]
-     */
-    static convertBobStrings = (
-        propertyValue: Record<string, string[]>[],
-        label: string,
-    ) => {
-        try {
-            const data = propertyValue[0][label];
-            return data;
-        } catch (e) {
-            Log.error(e);
-            return [];
-        }
-    }
-
-    /**
-     * from 
-     *     [
-     *         "30"
-     *     ]
-     * or [ { _: '0', '$': { use_class: 'true' } } ]
-     * to 30
-     */
-    static convertBobNum = (
-        propertyValue: string[]
-    ) => {
-        try {
-            if (propertyValue.length > 0) {
-                if (typeof propertyValue[0] === "string") {
-                    const numValue = parseFloat(propertyValue[0]);
-                    if (typeof numValue === "number" && !isNaN(numValue)) {
-                        return numValue;
-                    } else {
-                        return 0;
-                    }
-                } else if (typeof propertyValue[0] === "object") {
-                    const valueStr = propertyValue[0]["_"];
-                    const numValue = parseFloat(valueStr);
-                    if (typeof numValue === "number" && !isNaN(numValue)) {
-                        return numValue;
-                    } else {
-                        return 0;
-                    }
-                }
-            } else {
-                return 0;
-            }
-        } catch (e) {
-            Log.error(e);
-            return 0;
-        }
-        return 0;
-    };
-    /**
-     * Convert 
-     * 
-     * [
-     *     {
-     *         "point": [
-     *             {
-     *                 "$": {
-     *                     "x": "105.0",
-     *                     "y": "0.0"
-     *                 }
-     *             },
-     *             {
-     *                 "$": {
-     *                     "x": "270.0",
-     *                     "y": "30.0"
-     *                 }
-     *             },
-     *             {
-     *                 "$": {
-     *                     "x": "195.0",
-     *                     "y": "195.0"
-     *                 }
-     *             }
-     *         ]
-     *     }
-     * ]
-     * 
-     * to {pointsX: [105.0, 270.0, 195.0], pointsY: [0.0, 30.0, 195.0]}
-     */
-    static convertBobPoints = (propertyValue:
-        { point: { "$": { x: string, y: string } }[] }[]
-    ) => {
-        try {
-            const result: { pointsX: number[], pointsY: number[] } = { pointsX: [], pointsY: [] };
-            const data = propertyValue[0]["point"];
-            for (const point of data) {
-                const x = parseInt(point["$"]["x"]);
-                const y = parseInt(point["$"]["y"]);
-                result['pointsX'].push(x);
-                result['pointsY'].push(y);
-            }
-            return result;
-        } catch (e) {
-            return {
-                pointsX: [],
-                pointsY: [],
-            }
-        }
-    }
-
-    /**
-     * From 
-     * 
-     *  [
-     *      "false"
-     *  ]
-     * 
-     * to false
-     */
-    static convertBobBoolean = (propertyValue:
-        ("true" | "false")[]
-    ) => {
-        const booleanStr = propertyValue[0];
-        if (booleanStr === "true") {
-            return true;
-        } else if (booleanStr === "false") {
-            return false;
-        } else {
-            return false;
-        }
-    }
-
-    /**
-     * From 
-     * [ "0" ]
-     * to {showArrowHead: false, showArrowTail: false}
-     */
-    static convertBobArrows = (propertyValue: string[]) => {
-        const numValue = this.convertBobNum(propertyValue);
-        if (numValue === 0) {
-            return {
-                "showArrowHead": false,
-                "showArrowTail": false,
-            }
-        } else if (numValue === 1) {
-            return {
-                "showArrowHead": false,
-                "showArrowTail": true,
-            }
-
-        } else if (numValue === 2) {
-            return {
-                "showArrowHead": true,
-                "showArrowTail": false,
-            }
-
-        } else if (numValue === 3) {
-            return {
-                "showArrowHead": true,
-                "showArrowTail": true,
-            }
-        } else {
-            return {
-                "showArrowHead": false,
-                "showArrowTail": false,
-            }
-        }
-    }
-
-    /**
-     * Todo:
-     * 
-     *    [
-     *        {
-     *            "rule": [
-     *                {
-     *                    "$": {
-     *                        "name": "abc",
-     *                        "prop_id": "width",
-     *                        "out_exp": "false"
-     *                    },
-     *                    "exp": [
-     *                        {
-     *                            "$": {
-     *                                "bool_exp": "$(pv_name)"
-     *                            },
-     *                            "value": [
-     *                                "1500"
-     *                            ]
-     *                        }
-     *                    ],
-     *                    "pv_name": [
-     *                        "val1"
-     *                    ]
-     *                }
-     *            ]
-     *        }
-     *    ]
-     */
-    static convertBobRules = (
-        propertyValue: { rule: Record<string, any>[] }[]
-    ) => {
-        return [];
-    }
-
-    /**
-     * From
-     * 
-     *    [
-     *        {
-     *            "P": [
-     *                "ICS_MPS"
-     *            ],
-     *            "S": [
-     *                "ICS_MPS:TrgCtl"
-     *            ]
-     *        }
-     *    ]
-     * 
-     * to [["P", "ICS_MPS"], ["S", "ICS_MPS:TrgCtl"]]
-     */
-    static convertBobMacros = (
-        propertyValue: Record<string, string[]>[]
-    ) => {
-        const result: [string, string][] = [];
-        const data = propertyValue[0];
-        if (data !== undefined && typeof data !== "string") {
-            for (const [key, val] of Object.entries(data)) {
-                const val0 = val[0];
-                if (typeof val0 === "string") {
-                    result.push([key, val0]);
-                }
-
-            }
-        }
-        return result;
-    };
-
-    static convertBobLineStyle = (
-        propertyValue: string[]
-    ) => {
-        const lineStyleNum = this.convertBobNum(propertyValue);
-        if (lineStyleNum === 0) {
-            // solid
-            return "solid";
-        } else if (lineStyleNum === 1) {
-            // dash
-            return "dashed"
-        } else if (lineStyleNum === 2) {
-            // dot
-            return "dotted"
-        } else if (lineStyleNum === 3) {
-            // dash-dot
-            return "dash-dot";
-        } else if (lineStyleNum === 4) {
-            // dash-dot-dot
-            return "dash-dot-dot";
-        } else {
-            // solid
-            return "solid";
-        }
-    }
-
-    /**
-     * From
-     * 
-     *           [
-     *               {
-     *                   "font": [
-     *                       {
-     *                           "$": {
-     *                               "family": "Libian SC",
-     *                               "style": "REGULAR",
-     *                               "size": "14.0"
-     *                           }
-     *                       }
-     *                   ]
-     *               }
-     *           ]
-     * 
-     * to {fontFamily: "Libian SC", fontStyle: "normal", fontWeight: "normal", fontSize: 14}
-     */
-    static convertBobFont = (propertyValue:
-        { font: { "$": { family: string, style: "REGULAR" | "BOLD" | "BOLD_ITALIC" | "ITALIC", size: string } }[] }[]
-    ) => {
-        try {
-            const data = propertyValue[0]["font"][0]["$"];
-            const fontFamily = data["family"];
-            const fontStyleRaw = data["style"];
-            let fontSize = parseFloat(data["size"]);
-            if (!isNaN(fontSize)) {
-                fontSize = Math.round(fontSize);
-            }
-            let fontStyle = "normal";
-            let fontWeight = "normal";
-            if (fontStyleRaw === "REGULAR") {
-            } else if (fontStyleRaw === "BOLD") {
-                fontWeight = "bold";
-            } else if (fontStyleRaw === "BOLD_ITALIC") {
-                fontStyle = "italic";
-                fontWeight = "bold";
-            } else if (fontStyleRaw === "ITALIC") {
-                fontStyle = "italic";
-            }
-            return {
-                fontFamily: fontFamily,
-                fontWeight: fontWeight,
-                fontStyle: fontStyle,
-                fontSize: fontSize,
-            }
-        } catch (e) {
-            return {
-                fontFamily: "TDM Default",
-                fontSize: 14,
-                fontWeight: "normal",
-                fontStyle: "normal",
-            }
-        }
-    }
-    /**
-     * From
-     *            [
-     *                "1"
-     *            ]
-     * to "flex-start"
-     */
-    static convertBobAlignment = (propertyValue: string[]) => {
-        const numValue = this.convertBobNum(propertyValue);
-        if (numValue === 0) {
-            return "flex-start";
-        } else if (numValue === 1) {
-            return "center";
-        } else if (numValue === 2) {
-            return "flex-end";
-        } else {
-            return "flex-start";
-        }
-    }
-
-    /**
-     * From
-     *            [
-     *                "1"
-     *            ]
-     * to "rotate(90deg)""
-     * 
-     * We must also change the width, height, top and left of the widget
-     */
-    static convertBobAngle = (propertyValue: string[]) => {
-        const numValue = this.convertBobNum(propertyValue);
-        if (numValue === 0) {
-            return "rotate(0deg)";
-        } else if (numValue === 1) {
-            return "rotate(270deg)";
-        } else if (numValue === 2) {
-            return "rotate(180deg)";
-        } else if (numValue === 3) {
-            return "rotate(90deg)";
-        } else {
-            return "rotage(0deg)";
-        }
-    }
-
-    /**
-     * From
-     *            [
-     *                "55"
-     *            ]
-     * to "rotate(55deg)""
-     */
-    static convertBobAngleNum = (propertyValue: string[]) => {
-        const numValue = this.convertBobNum(propertyValue);
-        return `rotate(${numValue}deg)`
-    }
-
-
-    /**
-     * from 
-     *     [
-     *         "1"
-     *     ]
-     * to "decimal"
-     */
-    static convertBobDigitFormat = (propertyValue: string[]) => {
-        const numValue = this.convertBobNum(propertyValue);
-        if (numValue === 0) {
-            return "default";
-        } else if (numValue === 1) {
-            return "decimal";
-        } else if (numValue === 2 || numValue === 3 || numValue === 5) {
-            // exponential, engineering, compact
-            return "exponential";
-        } else if (numValue === 4) {
-            return "hexadecimal";
-        } else if (numValue === 6) {
-            return "string";
-        } else {
-            return "default";
-        }
-    }
-
-    // -------------------- stripchart ----------------------------------
-
-
-    /**
-     * Convert 
-     * 
-     *  [
-     *       {
-     *           "trace": [
-     *               {
-     *                   "name": [
-     *                       "$(traces[0].y_pv)"
-     *                   ],
-     *                   "y_pv": [
-     *                       "val1"
-     *                   ],
-     *                   "axis": [
-     *                       "0"
-     *                   ],
-     *                   "trace_type": [
-     *                       "2"
-     *                   ],
-     *                   "color": [
-     *                       {
-     *                           "color": [
-     *                               {
-     *                                   "$": {
-     *                                       "red": "0",
-     *                                       "green": "0",
-     *                                       "blue": "255"
-     *                                   }
-     *                               }
-     *                           ]
-     *                       }
-     *                   ],
-     *                   "line_width": [
-     *                       "2"
-     *                   ],
-     *                   "point_type": [
-     *                       "0"
-     *                   ],
-     *                   "point_size": [
-     *                       "10"
-     *                   ],
-     *                   "visible": [
-     *                       "true"
-     *                   ]
-     *               }
-     *           ]
-     *       }
-     *   ]
-     * 
-     * to
-     *     {
-     *          "label": "val1",
-     *          "valMin": -100.10000000000001,
-     *          "valMax": 1101.1,
-     *          "lineWidth": 2,
-     *          "lineColor": "rgba(0,0,255,1)",
-     *          "ticks": [
-     *              0,
-     *              200,
-     *              400,
-     *              600,
-     *              800,
-     *              1000
-     *          ],
-     *          "ticksText": [
-     *              0,
-     *              200,
-     *              400,
-     *              600,
-     *              800,
-     *              1000
-     *          ],
-     *          "show": true,
-     *          "bufferSize": 50000,
-     *          "displayScale": "Linear"
-     *      }
-     */
-    static convertBobStripchartTraces = (
-        propertyValue: {
-            trace: {
-                name: string[],
-                y_pv: string[],
-                axis: string[],
-                trace_type: string[],
-                color: { color: { "$": { name?: string, red: string, green: string, blue: string, alpha?: string } }[] }[],
-                line_width: string[],
-                point_type: string[],
-                point_size: string[],
-                visible: ("true" | "false")[],
-            }[]
-        }[]
-    ) => {
-        const tracesData = propertyValue[0]["trace"];
-        const result: any[] = [];
-        for (const traceData of tracesData) {
-            const label = this.convertBobString(traceData["y_pv"]);
-            const lineWidth = this.convertBobNum(traceData["line_width"]);
-            const lineColor = this.convertBobColor(traceData["color"]);
-            const show = this.convertBobBoolean(traceData["visible"]);
-            const axis = this.convertBobNum(traceData["axis"]);
-            result.push(
-                {
-                    "label": label,
-                    "valMin": -100.10000000000001, // will be determined in axis
-                    "valMax": 1101.1, // will be determined in axis
-                    "lineWidth": lineWidth,
-                    "lineColor": lineColor,
-                    "show": show,
-                    "bufferSize": 50000,
-                    "displayScale": "Linear", // will be determined in axis
-                    "axis": axis, // additional data, will be removed later
-                    "xData": [],
-                    "yData": [],
-                    "ticksInfo": structuredClone(defaultDataViewerTicksInfo),
-                }
-            )
-        }
-        return result;
-    }
     /**
      * Convert
-     * 
-     *          [
-     *              {
-     *                  "y_axis": [
-     *                      {
-     *                          "title": [
-     *                              "Y"
-     *                          ],
-     *                          "autoscale": [
-     *                              "false"
-     *                          ],
-     *                          "log_scale": [
-     *                              "false"
-     *                          ],
-     *                          "minimum": [
-     *                              "22.0"
-     *                          ],
-     *                          "maximum": [
-     *                              "100.0"
-     *                          ],
-     *                          "show_grid": [
-     *                              "false"
-     *                          ],
-     *                          "visible": [
-     *                              "true"
-     *                          ],
-     *                          "color": [
-     *                              {
-     *                                  "color": [
-     *                                      {
-     *                                          "$": {
-     *                                              "name": "Text",
-     *                                              "red": "0",
-     *                                              "green": "0",
-     *                                              "blue": "0"
-     *                                          }
-     *                                      }
-     *                                  ]
-     *                              }
-     *                          ]
-     *                      }
-     *                  ]
-     *              }
-     *          ]
-     * to {
-     *       valMin: 22.0,
-     *       valMax: 100.0,
-     *       displayScale: "linear"
-     *    }
+     *
+     *     {
+     *         "$": {
+     *             "type": "close_display"
+     *         },
+     *         "description": [
+     *             "Close Display"
+     *         ]
+     *     }
+     *
+     * to { type: "CloseDisplayWindow", label: "Close Display", quitTDM: false }
      */
-
-    static convertBobStripchartYAxes = (
-        propertyValue: {
-            y_axis: {
-                title: string[],
-                autoscale: string[],
-                log_scale: ("true" | "false")[],
-                minimum: string[],
-                maximum: string[],
-                show_grid: string[],
-                visible: string[],
-                color: any
-            }[]
-        }[]
-    ) => {
-        const result: { valMin: number, valMax: number, displayScale: "Log10" | "Linear", ticks: number[], ticksText: number[] }[] = [];
-        const axesData = propertyValue[0]["y_axis"];
-        for (const axisData of axesData) {
-            const valMin = this.convertBobNum(axisData["minimum"]);
-            const valMax = this.convertBobNum(axisData["maximum"]);
-            const displayScale = this.convertBobBoolean(axisData["log_scale"]) === true ? "Log10" : "Linear";
-            const ticks = this.calcTicksAndLabel(valMin, valMax);
-            result.push({
-                valMin: valMin,
-                valMax: valMax,
-                displayScale: displayScale,
-                ticks: ticks,
-                ticksText: ticks,
-            })
-        }
-        return result;
-    }
-
-    /**
-     * Convert 
-     * 
-     *  [
-     *        {
-     *            "y_axis": [
-     *                {
-     *                    "title": [
-     *                        "abc"
-     *                    ],
-     *                    "autoscale": [
-     *                        "true"
-     *                    ],
-     *                    "log_scale": [
-     *                        "true"
-     *                    ],
-     *                    "minimum": [
-     *                        "22.0"
-     *                    ],
-     *                    "maximum": [
-     *                        "33.0"
-     *                    ],
-     *                    "show_grid": [
-     *                        "true"
-     *                    ],
-     *                    "title_font": [
-     *                        {
-     *                            "font": [
-     *                                {
-     *                                    "$": {
-     *                                        "family": "Liberation Serif",
-     *                                        "style": "BOLD",
-     *                                        "size": "14.0"
-     *                                    }
-     *                                }
-     *                            ]
-     *                        }
-     *                    ],
-     *                    "scale_font": [
-     *                        {
-     *                            "font": [
-     *                                {
-     *                                    "$": {
-     *                                        "family": "Libian SC",
-     *                                        "style": "REGULAR",
-     *                                        "size": "14.0"
-     *                                    }
-     *                                }
-     *                            ]
-     *                        }
-     *                    ],
-     *                    "on_right": [
-     *                        "true"
-     *                    ],
-     *                    "visible": [
-     *                        "false"
-     *                    ],
-     *                    "color": [
-     *                        {
-     *                            "color": [
-     *                                {
-     *                                    "$": {
-     *                                        "name": "Grid",
-     *                                        "red": "128",
-     *                                        "green": "128",
-     *                                        "blue": "128"
-     *                                    }
-     *                                }
-     *                            ]
-     *                        }
-     *                    ]
-     *                }
-     *            ]
-     *        }
-     *    ]
-     * 
-     * to {
-     *        valMin: 22.0,
-     *        valMax: 33.0,
-     *        ticks: [],
-     *        ticksText: [],
-     *        autoScale: true,
-     *        showGrid: true,
-     *        displayScale: "Log10",
-     *    }
-     */
-    static convertBobXYPlotYAxes = (
-        propertyValue: {
-            y_axis: {
-                title: string[],
-                autoscale: ("true" | "false")[],
-                log_scale: ("true" | "false")[],
-                minimum: string[],
-                maximum: string[],
-                show_grid: ("true" | "false")[],
-                title_font: any,
-                scale_font: any,
-                on_right: string[],
-                visible: string[],
-                color: any,
-            }[]
-        }[]
-    ) => {
-        const yAxesData = propertyValue[0]["y_axis"];
-        const result: Record<string, any>[] = [];
-        for (const yAxisData of yAxesData) {
-            const yAxis: Record<string, any> = {};
-            yAxis["valMin"] = this.convertBobNum(yAxisData["minimum"]);
-            yAxis["valMax"] = this.convertBobNum(yAxisData["maximum"]);
-            yAxis["ticks"] = this.calcTicksAndLabel(yAxis["valMin"], yAxis["valMax"]);
-            yAxis["ticksText"] = yAxis["ticks"];
-            yAxis["autoScale"] = this.convertBobBoolean(yAxisData["autoscale"]);
-            yAxis["showGrid"] = this.convertBobBoolean(yAxisData["show_grid"]);
-            yAxis["displayScale"] = this.convertBobBoolean(yAxisData["log_scale"]) === true ? "Log10" : "Linear";
-            result.push(yAxis);
-        }
-        return result;
-    }
-
-    /**
-     * Convert 
-     * 
-     *   [
-     *        {
-     *            "trace": [
-     *                {
-     *                    "name": [
-     *                        "$(traces[0].y_pv)"
-     *                    ],
-     *                    "x_pv": [
-     *                        "ab"
-     *                    ],
-     *                    "y_pv": [
-     *                        "cd"
-     *                    ],
-     *                    "err_pv": [
-     *                        "ef"
-     *                    ],
-     *                    "axis": [
-     *                        "0"
-     *                    ],
-     *                    "trace_type": [
-     *                        "2"
-     *                    ],
-     *                    "color": [
-     *                        {
-     *                            "color": [
-     *                                {
-     *                                    "$": {
-     *                                        "name": "INVALID",
-     *                                        "red": "255",
-     *                                        "green": "0",
-     *                                        "blue": "255"
-     *                                    }
-     *                                }
-     *                            ]
-     *                        }
-     *                    ],
-     *                    "line_width": [
-     *                        "3"
-     *                    ],
-     *                    "line_style": [
-     *                        "1"
-     *                    ],
-     *                    "point_type": [
-     *                        "1"
-     *                    ],
-     *                    "point_size": [
-     *                        "22"
-     *                    ],
-     *                    "visible": [
-     *                        "false"
-     *                    ]
-     *                }
-     *            ]
-     *        }
-     *    ]
-     * 
-     * to {
-     *       label: "cd";
-     *       xPv: "ab", // will be removed
-     *       yPv: "cd", // will be removed
-     *       valMin: 0, // determined later
-     *       valMax: 10, // determined later
-     *       lineWidth: 3,
-     *       lineColor: "rgba(255, 0, 255, 1)",
-     *       ticks: []; // determined later
-     *       ticksText: [], // determined later
-     *       autoScale: false, // determined later
-     *       lineStyle: "dashed",
-     *       pointType: "square",
-     *       pointSize: 22,
-     *       showGrid: true,
-     *       numGrids: 5, 
-     *       displayScale: "Linear", // determined later
-     *    }
-     */
-    static convertBobXYPlotTraces = (
-        propertyValue: {
-            trace: {
-                name: string[],
-                x_pv: string[],
-                y_pv: string[],
-                err_pv: string[],
-                axis: string[],
-                trace_type: string[],
-                color: any,
-                line_width: string[],
-                line_style: string[],
-                point_type: string[],
-                point_size: string[],
-                visible: ("true" | "false")[],
-            }[]
-        }[]
-    ) => {
-        const tracesData = propertyValue[0]["trace"];
-        const result: any[] = [];
-        for (const traceData of tracesData) {
-            const label = this.convertBobString(traceData["y_pv"]);
-            const xPv = this.convertBobString(traceData["x_pv"]);
-            const yPv = this.convertBobString(traceData["y_pv"]);
-            const axis = this.convertBobNum(traceData["axis"]);
-            const valMin = 0;
-            const valMax = 0;
-            const lineWidth = this.convertBobNum(traceData["line_width"]);
-            const lineColor = this.convertBobColor(traceData["color"]);
-            const ticks: number[] = [];
-            const ticksText: (number | string)[] = [];
-            const autoScale = false;
-            const lineStyle = this.convertBobLineStyle(traceData["line_style"]);
-            const pointType = this.convertBobPointType(traceData["point_type"]);
-            const pointSize = this.convertBobNum(traceData["point_size"]);
-            const showGrid = true;
-            const numGrids = 5;
-            const displayScale = "Linear";
-            result.push({
-                label: label,
-                xPv: xPv,  // will be removed
-                yPv: yPv,  // will be removed
-                axis: axis, // will be removed
-                valMin: valMin, // determined later
-                valMax: valMax, // determined later
-                lineWidth: lineWidth,
-                lineColor: lineColor,
-                ticks: ticks, // determined later
-                ticksText: ticksText, // determined later
-                autoScale: autoScale, // determined later
-                lineStyle: lineStyle,
-                pointType: pointType,
-                pointSize: pointSize,
-                showGrid: showGrid, // determined later
-                numGrids: numGrids,
-                displayScale: displayScale, // determined later
-            })
-        }
-        return result;
-    }
-
-    /**
-     * Convert ["1"] to "square"
-     */
-    static convertBobPointType = (
-        propertyValue: string[],
-    ) => {
-        const numVal = this.convertBobNum(propertyValue);
-        if (numVal === 0) {
-            return "none";
-        } else if (numVal === 1) {
-            return "square";
-        } else if (numVal === 2) {
-            return "circle";
-        } else if (numVal === 3) {
-            return "diamond";
-        } else if (numVal === 4) {
-            return "x";
-        } else if (numVal === 5) {
-            return "triangle";
-        } else {
-            return "none";
-        }
-    }
-
-    static calcTicksAndLabel = (valMin: number, valMax: number) => {
-
-        const ticks: number[] = [];
-        const ticksText: (number | string)[] = [];
-
-        const yAxisInterval0 = (valMax - valMin) / 5;
-        const yAxisInterval = parseFloat(yAxisInterval0.toExponential(0));
-
-        for (let val = Math.ceil(valMin / yAxisInterval); val < Math.ceil(valMax / yAxisInterval); val = val + 1) {
-            ticks.push(val * yAxisInterval);
-            ticksText.push(val * yAxisInterval);
-        }
-        return ticks;
+    static convertBobAction_close_display = (propertyValue: { description?: string[] }) => {
+        return {
+            type: "CloseDisplayWindow",
+            label: this.convertBobString(propertyValue["description"]) || "Close Display",
+            quitTDM: false,
+        };
     };
 
-
-    /**
-     * Convert 
-     *           [
-     *               {
-     *                   "name": [
-     *                       "JET"
-     *                   ]
-     *               }
-     *           ]
-     * 
-     * to "jet"
-     */
-    static convertBobColorMap = (
-        propertyValue: { name: string[] }[]
-    ) => {
-        const str = propertyValue[0]["name"][0];
-        if (str === "JET") {
-            return "jet"
-        } else if (str === "GRAY") {
-            return "gray";
-        } else if (str === "SPECTRUM") {
-            return "spectral";
-        } else if (str === "HOT") {
-            return "hot";
-        } else if (str === "COOL") {
-            return "cool";
-        } else if (str === "SHADED") { // not in tdm
-            return "viridis";
-        } else if (str === "MAGMA") {
-            return "magma";
-        } else {
-            return "viridis";
-        }
-    }
-
-
-    /**
-     * Convert 
-     *           [
-     *               {
-     *                   "title": [
-     *                       "X1"
-     *                   ],
-     *                   "autoscale": [
-     *                       "true"
-     *                   ],
-     *                   "log_scale": [
-     *                       "true"
-     *                   ],
-     *                   "minimum": [
-     *                       "5.0"
-     *                   ],
-     *                   "maximum": [
-     *                       "55.0"
-     *                   ],
-     *                   "show_grid": [
-     *                       "true"
-     *                   ],
-     *                   "title_font": [
-     *                       {
-     *                           "font": [
-     *                               {
-     *                                   "$": {
-     *                                       "family": "Liberation Serif",
-     *                                       "style": "BOLD",
-     *                                       "size": "14.0"
-     *                                   }
-     *                               }
-     *                           ]
-     *                       }
-     *                   ],
-     *                   "scale_font": [
-     *                       {
-     *                           "font": [
-     *                               {
-     *                                   "$": {
-     *                                       "family": "LingWai TC",
-     *                                       "style": "REGULAR",
-     *                                       "size": "14.0"
-     *                                   }
-     *                               }
-     *                           ]
-     *                       }
-     *                   ],
-     *                   "visible": [
-     *                       "true"
-     *                   ]
-     *               }
-     *           ]
-     * 
-     * to  {
-     *         label: "X1",
-     *         valMin: 5.0,
-     *         valMax: 55.0,
-     *         ticks: [], // auto generate
-     *         ticksText: [], // auto generate
-     *         autoScale: true,
-     *         showGrid: true,
-     *         numGrids: 5,
-     *     }
-     */
-    static convertBobXYPlotXAxis = (
-        propertyValue: {
-            title: string[],
-            autoscale: ("true" | "false")[],
-            log_scale: string[],
-            minimum: string[],
-            maximum: string[],
-            show_grid: ("true" | "false")[],
-            title_font: any,
-            scale_font: any,
-            visible: string[],
-        }[]
-    ) => {
-        const data = propertyValue[0];
-        const label = this.convertBobString(data["title"]);
-        const valMin = this.convertBobNum(data["minimum"]);
-        const valMax = this.convertBobNum(data["maximum"]);
-        const ticks = this.calcTicksAndLabel(valMin, valMax);
-        const ticksText = ticks;
-        const autoScale = this.convertBobBoolean(data["autoscale"]);
-        const showGrid = this.convertBobBoolean(data["show_grid"]);
-        const numGrids = 5;
-        return {
-            label: label,
-            valMin: valMin,
-            valMax: valMax,
-            // ticks: ticks,
-            // ticksText: ticksText,
-            autoScale: autoScale,
-            showGrid: showGrid,
-            numGrids: numGrids,
-        }
-    }
-
-    /**
-     * Convert ["1"] to "fit"
-     */
-    static convertBobEmbeddedDisplayResize = (
-        propertyValue: string[]
-    ) => {
-        const numVal = this.convertBobNum(propertyValue);
-        if (numVal === 0) {
-            return "none";
-        } else if (numVal === 1) {
-            return "fit";
-        } else if (numVal === 2) {
-            return "fit";
-        } else if (numVal === 3) {
-            return "fit";
-        } else if (numVal === 4) {
-            return "crop";
-        } else {
-            return "fit";
-        }
-    }
-
-    /**
-     * Convert 
-     *           [
-     *               {
-     *                   "$": {
-     *                       "type": "label",
-     *                       "version": "2.0.0"
-     *                   },
-     *                   "name": [
-     *                       "Label"
-     *                   ],
-     *                   "x": [
-     *                       "27"
-     *                   ],
-     *                   "y": [
-     *                       "27"
-     *                   ],
-     *                   "width": [
-     *                       "180"
-     *                   ],
-     *                   "height": [
-     *                       "120"
-     *                   ],
-     *                   "background_color": [
-     *                       {
-     *                           "color": [
-     *                               {
-     *                                   "$": {
-     *                                       "name": "INVALID",
-     *                                       "red": "255",
-     *                                       "green": "0",
-     *                                       "blue": "255"
-     *                                   }
-     *                               }
-     *                           ]
-     *                       }
-     *                   ],
-     *                   "transparent": [
-     *                       "false"
-     *                   ]
-     *               }
-     *           ]
-     * 
-     * to a tdl-like json file
-     * 
-     */
-
-    static convertBobGroupWidgets = async (
-        propertyValue: any[],
-        convertBobSufffix: boolean,
-    ) => {
-        const tdl: Record<string, any> = {};
-        await this.parseBob({ widget: propertyValue }, tdl, "", convertBobSufffix);
-        delete tdl["Canvas"];
-        return tdl;
-    }
-
+    // ------------------------- groups, tabs and embedded displays -------------------------
 
     /**
      * Convert ["1"] to true or false
-     * 
+     *
      * The true/false is for tdl["text"]["showBox"]
      */
     static convertBobGroupStyle = (
@@ -1917,8 +1411,8 @@ export class BobPropertyConverter {
     }
 
     /**
-     * Convert 
-     * 
+     * Convert
+     *
      *    [
      *          {
      *              "tab": [
@@ -1965,7 +1459,7 @@ export class BobPropertyConverter {
      *              ]
      *          }
      *      ]
-     * to {itemNames: ["Tab 1"], widgets: [widgetTdl, ...]}
+     * to {itemNames: ["Tab 1", "Tab 2"], widgetKeys: [[], ["TextSymbol_xxx"]], widgetsTdl: {"TextSymbol_xxx": widgetTdl}}
      */
     static convertBobTabsTabs = async (
         propertyValue: {
@@ -1974,53 +1468,29 @@ export class BobPropertyConverter {
                 children: { widget: Record<string, any>[] }[]
             }[]
         }[],
-        convertBobSufffix: boolean
+        fullTdlFileName: string,
+        convertBobSuffix: boolean,
+        openFileNames: string[],
     ) => {
-        const tabsData = propertyValue[0]['tab'];
+        const tabsData = propertyValue[0]?.["tab"] ?? [];
         const result: { itemNames: string[], widgetKeys: string[][], widgetsTdl: Record<string, any> } = {
             itemNames: [], // ["tab-1", "tab-2"]
             widgetsTdl: {}, // list of widget tdls
             widgetKeys: [], // [["TextUpdate-xxx", "TextUpdate-xxx"], ["TextUpdate-xxx", "TextUpdate-xxx"]]
         };
-        for (const tabData of tabsData) {
-            const tabResult = await this.convertBobTabsTab(tabData, convertBobSufffix);
-            result["itemNames"].push(tabResult["itemName"]);
-            result["widgetsTdl"] = { ...result["widgetsTdl"], ...tabResult["widgetsTdl"] };
-            result["widgetKeys"].push(tabResult["widgetKeys"]);
+        for (const [index, tabData] of tabsData.entries()) {
+            const widgetsData = tabData["children"]?.[0]?.["widget"] ?? [];
+            const widgetsTdl = await this.convertBobWidgets(widgetsData, fullTdlFileName, convertBobSuffix, openFileNames);
+            result["itemNames"].push(tabData["name"] === undefined ? `Tab ${index + 1}` : this.convertBobString(tabData["name"]));
+            Object.assign(result["widgetsTdl"], widgetsTdl);
+            result["widgetKeys"].push(Object.keys(widgetsTdl));
         }
         return result;
     }
 
-    static convertBobTabsTab = async (
-        tabData: {
-            name: string[],
-            children: { widget: Record<string, any>[] }[]
-        },
-        convertBobSufffix: boolean
-    ) => {
-        let itemName = "";
-        try {
-            itemName = this.convertBobString(tabData["name"]);
-            const widgetsData = tabData["children"][0]["widget"];
-            const widgetsTdl = await this.convertBobGroupWidgets(widgetsData, convertBobSufffix)
-            return {
-                itemName: itemName,
-                widgetsTdl: widgetsTdl,
-                widgetKeys: Object.keys(widgetsTdl),
-            }
-        } catch (e) {
-            return {
-                itemName: itemName,
-                widgetsTdl: {},
-                widgetKeys: [],
-            }
-        }
-    }
-
-
     /**
-     * From 
-     * 
+     * From
+     *
      *      [
      *           {
      *               "tab": [
@@ -2062,7 +1532,8 @@ export class BobPropertyConverter {
      *               ]
      *           }
      *       ]
-     * 
+     *
+     * to {itemNames: ["Tab 1", "Tab 2"], tdlFileNames: ["abc", "def"], itemMacros: [[["a", "b"], ["c", "d"]], []]}
      */
     static convertBobNavTabsTabs = (
         propertyValue: {
@@ -2072,25 +1543,51 @@ export class BobPropertyConverter {
                 group_name: string[],
                 macros: Record<string, string[]>[]
             }[]
-        }[]
+        }[],
+        convertBobSuffix: boolean,
     ) => {
-        const tabsData = propertyValue[0]['tab'];
+        const tabsData = propertyValue[0]?.["tab"] ?? [];
         const result: { itemNames: string[], tdlFileNames: string[], itemMacros: [string, string][][] } = {
             itemNames: [], // ["tab-1", "tab-2"]
             tdlFileNames: [], // ["file1.tdl", "file2.tdl"]
             itemMacros: [], // [[["A", "Ring"], ["B", "Linac"]], [["A", "Ring"], ["B", "Linac"]]]
         };
-        for (const tabData of tabsData) {
-            result["itemNames"].push(this.convertBobString(tabData["name"]));
-            result["tdlFileNames"].push(this.convertBobString(tabData["file"]));
-            result["itemMacros"].push(this.convertBobMacros(tabData["macros"]));
+        for (const [index, tabData] of tabsData.entries()) {
+            result["itemNames"].push(tabData["name"] === undefined ? `Tab ${index + 1}` : this.convertBobString(tabData["name"]));
+            result["tdlFileNames"].push(this.convertBobFileName(tabData["file"], convertBobSuffix));
+            result["itemMacros"].push(this.convertBobMacros(tabData["macros"], convertBobSuffix));
         }
         return result;
     }
 
     /**
-     * Convert 
-     * 
+     * Convert ["1"] to "fit"
+     *
+     * 0 is no change, 1 resizes the content, 2 resizes the widget, 3 stretches the content, and 4 crops it.
+     * The widget has the size of its content in files with 2.
+     */
+    static convertBobEmbeddedDisplayResize = (
+        propertyValue: string[]
+    ) => {
+        const numVal = this.convertBobNum(propertyValue);
+        if (numVal === 0) {
+            return "none";
+        } else if (numVal === 1) {
+            return "fit";
+        } else if (numVal === 2) {
+            return "none";
+        } else if (numVal === 3) {
+            return "fit";
+        } else if (numVal === 4) {
+            return "crop";
+        } else {
+            return "fit";
+        }
+    }
+
+    /**
+     * Convert
+     *
      * [
      *      {
      *          "instance": [
@@ -2101,7 +1598,7 @@ export class BobPropertyConverter {
      *                              "b"
      *                          ],
      *                          "c": [
-     *                              "c"
+     *                              "d"
      *                          ]
      *                      }
      *                  ]
@@ -2113,7 +1610,7 @@ export class BobPropertyConverter {
      *                              "bb"
      *                          ],
      *                          "cc": [
-     *                              "cc"
+     *                              "dd"
      *                          ]
      *                      }
      *                  ]
@@ -2121,25 +1618,260 @@ export class BobPropertyConverter {
      *          ]
      *      }
      *  ]
-     * 
+     *
      * to [[["a", "b"], ["c", "d"]], [["aa", "bb"], ["cc", "dd"]]]
      */
     static convertBobTemplateInstances = (
-        propertyValue: { instance: { macros: Record<string, string[]>[] }[] }[]
+        propertyValue: { instance: { macros: Record<string, string[]>[] }[] }[],
+        convertBobSuffix: boolean,
     ) => {
-        const instancesData = propertyValue[0]["instance"];
+        const instancesData = propertyValue[0]?.["instance"] ?? [];
         const result: [string, string][][] = [];
         for (const instanceData of instancesData) {
-            const macorsData = instanceData["macros"];
-            result.push(this.convertBobMacros(macorsData));
+            const macrosData = instanceData["macros"];
+            result.push(this.convertBobMacros(macrosData, convertBobSuffix));
         }
         return result;
     }
 
+    // ------------------------- stripchart -------------------------
 
     /**
-     * Convert 
-     * 
+     * The name of a trace. By default this is a macro for the name of its PV, "$(traces[0].y_pv)".
+     */
+    private static convertBobTraceName = (
+        propertyValue: string[] | undefined,
+        tracesData: { x_pv?: string[], y_pv?: string[] }[],
+        traceIndex: number,
+    ): string => {
+        const name = propertyValue === undefined ? `$(traces[${traceIndex}].y_pv)` : this.convertBobString(propertyValue);
+        return name.replace(/\$[({]traces\[(\d+)\]\.(x_pv|y_pv)[)}]/g, (_, index: string, pv: "x_pv" | "y_pv") => {
+            return this.convertBobString(tracesData[Number(index)]?.[pv]).trim();
+        });
+    };
+
+    /**
+     * Convert
+     *
+     *  [
+     *       {
+     *           "trace": [
+     *               {
+     *                   "name": [
+     *                       "$(traces[0].y_pv)"
+     *                   ],
+     *                   "y_pv": [
+     *                       "val1"
+     *                   ],
+     *                   "axis": [
+     *                       "0"
+     *                   ],
+     *                   "trace_type": [
+     *                       "2"
+     *                   ],
+     *                   "color": [
+     *                       {
+     *                           "color": [
+     *                               {
+     *                                   "$": {
+     *                                       "red": "0",
+     *                                       "green": "0",
+     *                                       "blue": "255"
+     *                                   }
+     *                               }
+     *                           ]
+     *                       }
+     *                   ],
+     *                   "line_width": [
+     *                       "2"
+     *                   ],
+     *                   "point_type": [
+     *                       "0"
+     *                   ],
+     *                   "point_size": [
+     *                       "10"
+     *                   ],
+     *                   "visible": [
+     *                       "true"
+     *                   ]
+     *               }
+     *           ]
+     *       }
+     *   ]
+     *
+     * to
+     *     {
+     *          "label": "val1",
+     *          "channelName": "val1",
+     *          "valMin": -100.10000000000001,
+     *          "valMax": 1101.1,
+     *          "lineWidth": 2,
+     *          "lineColor": "rgba(0,0,255,1)",
+     *          "show": true,
+     *          "bufferSize": 50000,
+     *          "displayScale": "Linear",
+     *          "axis": 0,
+     *          "xData": [],
+     *          "yData": [],
+     *          "ticksInfo": {...}
+     *      }
+     */
+    static convertBobStripchartTraces = (
+        propertyValue: {
+            trace: {
+                name: string[],
+                y_pv: string[],
+                axis: string[],
+                trace_type: string[],
+                color: { color: { "$": { name?: string, red: string, green: string, blue: string, alpha?: string } }[] }[],
+                line_width: string[],
+                point_type: string[],
+                point_size: string[],
+                visible: ("true" | "false")[],
+            }[]
+        }[]
+    ) => {
+        const tracesData = propertyValue[0]?.["trace"] ?? [];
+        const result: any[] = [];
+        for (const [index, traceData] of tracesData.entries()) {
+            const label = this.convertBobTraceName(traceData["name"], tracesData, index);
+            const channelName = this.convertBobString(traceData["y_pv"]).trim();
+            const lineWidth = this.convertBobNum(traceData["line_width"], 2);
+            const lineColor = this.convertBobTraceColor(traceData["color"], index);
+            const show = this.convertBobBoolean(traceData["visible"], true);
+            const axis = this.convertBobNum(traceData["axis"]);
+            result.push(
+                {
+                    "label": label,
+                    "channelName": channelName, // additional data, will be removed later
+                    "valMin": -100.10000000000001, // will be determined in axis
+                    "valMax": 1101.1, // will be determined in axis
+                    "lineWidth": lineWidth,
+                    "lineColor": lineColor,
+                    "show": show,
+                    "bufferSize": 50000,
+                    "displayScale": "Linear", // will be determined in axis
+                    "axis": axis, // additional data, will be removed later
+                    "xData": [],
+                    "yData": [],
+                    "ticksInfo": structuredClone(defaultDataViewerTicksInfo),
+                }
+            )
+        }
+        return result;
+    }
+
+    /**
+     * Convert
+     *
+     *          [
+     *              {
+     *                  "y_axis": [
+     *                      {
+     *                          "title": [
+     *                              "Y"
+     *                          ],
+     *                          "autoscale": [
+     *                              "false"
+     *                          ],
+     *                          "log_scale": [
+     *                              "false"
+     *                          ],
+     *                          "minimum": [
+     *                              "22.0"
+     *                          ],
+     *                          "maximum": [
+     *                              "100.0"
+     *                          ],
+     *                          "show_grid": [
+     *                              "false"
+     *                          ],
+     *                          "visible": [
+     *                              "true"
+     *                          ],
+     *                          "color": [
+     *                              {
+     *                                  "color": [
+     *                                      {
+     *                                          "$": {
+     *                                              "name": "Text",
+     *                                              "red": "0",
+     *                                              "green": "0",
+     *                                              "blue": "0"
+     *                                          }
+     *                                      }
+     *                                  ]
+     *                              }
+     *                          ]
+     *                      }
+     *                  ]
+     *              }
+     *          ]
+     * to {
+     *       title: "Y",
+     *       valMin: 22.0,
+     *       valMax: 100.0,
+     *       displayScale: "Linear"
+     *    }
+     */
+    static convertBobStripchartYAxes = (
+        propertyValue: {
+            y_axis: {
+                title: string[],
+                autoscale: string[],
+                log_scale: ("true" | "false")[],
+                minimum: string[],
+                maximum: string[],
+                show_grid: string[],
+                visible: string[],
+                color: any
+            }[]
+        }[]
+    ) => {
+        const result: { title: string, valMin: number, valMax: number, displayScale: "Log10" | "Linear" }[] = [];
+        const axesData = propertyValue[0]?.["y_axis"] ?? [];
+        for (const axisData of axesData) {
+            const valMin = this.convertBobNum(axisData["minimum"]);
+            const valMax = this.convertBobNum(axisData["maximum"], 100);
+            const displayScale = this.convertBobBoolean(axisData["log_scale"], false) === true ? "Log10" : "Linear";
+            result.push({
+                title: this.convertBobString(axisData["title"]),
+                valMin: valMin,
+                valMax: valMax,
+                displayScale: displayScale,
+            })
+        }
+        return result;
+    }
+
+    // ------------------------- data browser -------------------------
+
+    /**
+     * Convert [ { red: ["255"], green: ["0"], blue: ["0"] } ] to "rgba(255, 0, 0, 1)"
+     */
+    static convertBobDataBrowserColor = (propertyValue: { red?: string[], green?: string[], blue?: string[] }[]) => {
+        const { red, green, blue } = propertyValue[0];
+        return `rgba(${[red, green, blue].map((value) => this.convertBobNum(value)).join(", ")}, 1)`;
+    };
+
+    /**
+     * Convert ["Liberation Sans|14|1"], a font with its size and its style: 0 regular, 1 bold, 2 italic, 3 both
+     */
+    static convertBobDataBrowserFont = (propertyValue: string[]) => {
+        const [family, size, style] = this.convertBobString(propertyValue).split("|");
+        const styles = ["REGULAR", "BOLD", "ITALIC", "BOLD_ITALIC"] as const;
+        return this.convertBobFont([{ font: [{ "$": { family, size, style: styles[Number(style)] ?? "REGULAR" } }] }]);
+    };
+
+    /** The data browser of Phoebus gives the first unused color to a PV that has none */
+    private static readonly bobDataBrowserColors = [
+        [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 128, 0], [0, 255, 128], [128, 0, 255],
+        [255, 255, 0], [0, 255, 255], [255, 0, 255], [128, 255, 0], [0, 128, 255], [255, 0, 128],
+    ].map((rgb) => `rgba(${rgb.join(", ")}, 1)`);
+
+    /**
+     * Convert
+     *
      *   [
      *       {
      *           "axis": [
@@ -2192,14 +1924,11 @@ export class BobPropertyConverter {
      *       },
      *       ...
      *   ]
-     * 
-     * to an array of type_yAxis subset in DataViewer, 
+     *
+     * to an array of type_yAxis subset in DataViewer,
      *   {
      *       valMin: number,
      *       valMax: number,
-     *       ticks: number[],
-     *       ticksText: number[],
-     *       show: boolean,
      *       displayScale: "Log10" | "Linear",
      *   }[]
      */
@@ -2223,43 +1952,23 @@ export class BobPropertyConverter {
         const result: {
             valMin: number,
             valMax: number,
-            // ticks: number[],
-            // ticksText: number[],
-            show: boolean,
             displayScale: "Log10" | "Linear",
         }[] = [];
 
-        for (const axisData of propertyValue[0]["axis"]) {
-
-            // label: string;
-            const valMin = this.convertBobNum(axisData["min"]);
-            const valMax = this.convertBobNum(axisData["max"]);
-            // lineWidth: number;
-            // lineColor: string;
-            const ticks = this.calcTicksAndLabel(valMin, valMax);
-            const ticksText = ticks;
-            const show = this.convertBobBoolean(axisData["visible"]);
-            // bufferSize: number;
-            const displayScale = this.convertBobBoolean(axisData["log_scale"]) === true ? "Log10" : "Linear";
-            // a subset of type_yAxis in DataViewer
-            result.push(
-                {
-                    valMin,
-                    valMax,
-                    // ticks,
-                    // ticksText,
-                    show,
-                    displayScale,
-                }
-            )
+        for (const axisData of propertyValue[0]?.["axis"] ?? []) {
+            result.push({
+                valMin: this.convertBobNum(axisData["min"]),
+                valMax: this.convertBobNum(axisData["max"], 10),
+                displayScale: this.convertBobBoolean(axisData["log_scale"], false) === true ? "Log10" : "Linear",
+            });
         }
         return result;
     }
 
     /**
      * Convert
-     * 
-     *.  [
+     *
+     *   [
      *       {
      *           "pv": [
      *               {
@@ -2343,6 +2052,8 @@ export class BobPropertyConverter {
      *           ]
      *       }
      *   ]
+     *
+     * to a subset of type_yAxis in DataViewer, together with the name of the PV and the index of its axis
      */
     static convertBobDataBrowserPvlist = (
         propertyValue: {
@@ -2351,7 +2062,7 @@ export class BobPropertyConverter {
                 visible: string[],
                 name: string[],
                 axis: string[],
-                color: { red: string[], green: string[], blue: string[] }[],
+                color?: { red: string[], green: string[], blue: string[] }[],
                 trace_type: string[],
                 linewidth: string[],
                 line_style: string[],
@@ -2365,33 +2076,482 @@ export class BobPropertyConverter {
             }[]
         }[]
     ) => {
-        // a subset of type_yAxis in DataViewer
         const result: {
             label: string,
             lineWidth: number,
             lineColor: string,
+            show: boolean,
             bufferSize: number,
-            axisIndex: number, // additional data, will be removed
-            channelName: string, // additional data, will be removed
+            // additional data, will be removed
+            channelName: string,
+            axisIndex: number,
         }[] = [];
 
-        const pvsData = propertyValue[0]["pv"];
-        for (const pvData of pvsData) {
-            const label = this.convertBobString(pvData["display_name"]);
-            const lineWidth = this.convertBobNum(pvData["linewidth"]);
-
-            const redValue = this.convertBobNum(pvData["color"][0]["red"]);
-            const greenValue = this.convertBobNum(pvData["color"][0]["green"]);
-            const blueValue = this.convertBobNum(pvData["color"][0]["blue"]);
-            const lineColor = `rgba(${redValue}, ${greenValue}, ${blueValue}, 1)`;
-            const bufferSize = this.convertBobNum(pvData["ring_size"]);
-
-            const axisIndex = this.convertBobNum(pvData["axis"]);
+        for (const pvData of propertyValue[0]?.["pv"] ?? []) {
+            let lineColor = this.bobDataBrowserColors.find((unused) => result.every((pv) => pv["lineColor"] !== unused)) ?? "rgba(0, 0, 0, 1)";
+            if (pvData["color"] !== undefined) {
+                lineColor = this.convertBobDataBrowserColor(pvData["color"]);
+            }
             const channelName = this.convertBobString(pvData["name"]);
             result.push({
-                label, lineWidth, lineColor, bufferSize, axisIndex, channelName
+                channelName,
+                label: this.convertBobString(pvData["display_name"]) || channelName,
+                lineWidth: this.convertBobNum(pvData["linewidth"], 2),
+                lineColor,
+                show: this.convertBobBoolean(pvData["visible"], true),
+                bufferSize: this.convertBobNum(pvData["ring_size"], 5000),
+                axisIndex: this.convertBobNum(pvData["axis"]),
+            });
+        }
+        return result;
+    }
+
+    // ------------------------- xyplot and image -------------------------
+
+    /**
+     * Convert
+     *           [
+     *               {
+     *                   "title": [
+     *                       "X1"
+     *                   ],
+     *                   "autoscale": [
+     *                       "true"
+     *                   ],
+     *                   "log_scale": [
+     *                       "true"
+     *                   ],
+     *                   "minimum": [
+     *                       "5.0"
+     *                   ],
+     *                   "maximum": [
+     *                       "55.0"
+     *                   ],
+     *                   "show_grid": [
+     *                       "true"
+     *                   ],
+     *                   "title_font": [
+     *                       {
+     *                           "font": [
+     *                               {
+     *                                   "$": {
+     *                                       "family": "Liberation Serif",
+     *                                       "style": "BOLD",
+     *                                       "size": "14.0"
+     *                                   }
+     *                               }
+     *                           ]
+     *                       }
+     *                   ],
+     *                   "scale_font": [
+     *                       {
+     *                           "font": [
+     *                               {
+     *                                   "$": {
+     *                                       "family": "LingWai TC",
+     *                                       "style": "REGULAR",
+     *                                       "size": "14.0"
+     *                                   }
+     *                               }
+     *                           ]
+     *                       }
+     *                   ],
+     *                   "visible": [
+     *                       "true"
+     *                   ]
+     *               }
+     *           ]
+     *
+     * to  {
+     *         label: "X1",
+     *         valMin: 5.0,
+     *         valMax: 55.0,
+     *         autoScale: true,
+     *         showGrid: true,
+     *         numGrids: 5,
+     *     }
+     */
+    static convertBobXYPlotXAxis = (
+        propertyValue: {
+            title?: string[],
+            autoscale?: ("true" | "false")[],
+            log_scale?: string[],
+            minimum?: string[],
+            maximum?: string[],
+            show_grid?: ("true" | "false")[],
+            title_font?: any,
+            scale_font?: any,
+            visible?: string[],
+        }[]
+    ) => {
+        const data = propertyValue[0];
+        const label = data["title"] === undefined ? "X" : this.convertBobString(data["title"]);
+        const valMin = this.convertBobNum(data["minimum"]);
+        const valMax = this.convertBobNum(data["maximum"], 100);
+        const autoScale = this.convertBobBoolean(data["autoscale"], false);
+        const showGrid = this.convertBobBoolean(data["show_grid"], false);
+        const numGrids = 5;
+        return {
+            label: label,
+            valMin: valMin,
+            valMax: valMax,
+            autoScale: autoScale,
+            showGrid: showGrid,
+            numGrids: numGrids,
+        }
+    }
+
+    /**
+     * Convert
+     *
+     *  [
+     *        {
+     *            "y_axis": [
+     *                {
+     *                    "title": [
+     *                        "abc"
+     *                    ],
+     *                    "autoscale": [
+     *                        "true"
+     *                    ],
+     *                    "log_scale": [
+     *                        "true"
+     *                    ],
+     *                    "minimum": [
+     *                        "22.0"
+     *                    ],
+     *                    "maximum": [
+     *                        "33.0"
+     *                    ],
+     *                    "show_grid": [
+     *                        "true"
+     *                    ],
+     *                    "title_font": [
+     *                        {
+     *                            "font": [
+     *                                {
+     *                                    "$": {
+     *                                        "family": "Liberation Serif",
+     *                                        "style": "BOLD",
+     *                                        "size": "14.0"
+     *                                    }
+     *                                }
+     *                            ]
+     *                        }
+     *                    ],
+     *                    "scale_font": [
+     *                        {
+     *                            "font": [
+     *                                {
+     *                                    "$": {
+     *                                        "family": "Libian SC",
+     *                                        "style": "REGULAR",
+     *                                        "size": "14.0"
+     *                                    }
+     *                                }
+     *                            ]
+     *                        }
+     *                    ],
+     *                    "on_right": [
+     *                        "true"
+     *                    ],
+     *                    "visible": [
+     *                        "false"
+     *                    ],
+     *                    "color": [
+     *                        {
+     *                            "color": [
+     *                                {
+     *                                    "$": {
+     *                                        "name": "Grid",
+     *                                        "red": "128",
+     *                                        "green": "128",
+     *                                        "blue": "128"
+     *                                    }
+     *                                }
+     *                            ]
+     *                        }
+     *                    ]
+     *                }
+     *            ]
+     *        }
+     *    ]
+     *
+     * to {
+     *        title: "abc", // will be removed
+     *        valMin: 22.0,
+     *        valMax: 33.0,
+     *        autoScale: true,
+     *        showGrid: true,
+     *        displayScale: "Log10",
+     *    }
+     */
+    static convertBobXYPlotYAxes = (
+        propertyValue: {
+            y_axis: {
+                title: string[],
+                autoscale: ("true" | "false")[],
+                log_scale: ("true" | "false")[],
+                minimum: string[],
+                maximum: string[],
+                show_grid: ("true" | "false")[],
+                title_font: any,
+                scale_font: any,
+                on_right: string[],
+                visible: string[],
+                color: any,
+            }[]
+        }[]
+    ) => {
+        const yAxesData = propertyValue[0]?.["y_axis"] ?? [];
+        const result: Record<string, any>[] = [];
+        for (const yAxisData of yAxesData) {
+            const yAxis: Record<string, any> = {};
+            yAxis["title"] = this.convertBobString(yAxisData["title"]);
+            yAxis["valMin"] = this.convertBobNum(yAxisData["minimum"]);
+            yAxis["valMax"] = this.convertBobNum(yAxisData["maximum"], 100);
+            yAxis["autoScale"] = this.convertBobBoolean(yAxisData["autoscale"], false);
+            yAxis["showGrid"] = this.convertBobBoolean(yAxisData["show_grid"], false);
+            yAxis["displayScale"] = this.convertBobBoolean(yAxisData["log_scale"], false) === true ? "Log10" : "Linear";
+            result.push(yAxis);
+        }
+        return result;
+    }
+
+    /**
+     * Convert
+     *
+     *   [
+     *        {
+     *            "trace": [
+     *                {
+     *                    "name": [
+     *                        "$(traces[0].y_pv)"
+     *                    ],
+     *                    "x_pv": [
+     *                        "ab"
+     *                    ],
+     *                    "y_pv": [
+     *                        "cd"
+     *                    ],
+     *                    "err_pv": [
+     *                        "ef"
+     *                    ],
+     *                    "axis": [
+     *                        "0"
+     *                    ],
+     *                    "trace_type": [
+     *                        "2"
+     *                    ],
+     *                    "color": [
+     *                        {
+     *                            "color": [
+     *                                {
+     *                                    "$": {
+     *                                        "name": "INVALID",
+     *                                        "red": "255",
+     *                                        "green": "0",
+     *                                        "blue": "255"
+     *                                    }
+     *                                }
+     *                            ]
+     *                        }
+     *                    ],
+     *                    "line_width": [
+     *                        "3"
+     *                    ],
+     *                    "line_style": [
+     *                        "1"
+     *                    ],
+     *                    "point_type": [
+     *                        "1"
+     *                    ],
+     *                    "point_size": [
+     *                        "22"
+     *                    ],
+     *                    "visible": [
+     *                        "false"
+     *                    ]
+     *                }
+     *            ]
+     *        }
+     *    ]
+     *
+     * to {
+     *       label: "cd",
+     *       xPv: "ab", // will be removed
+     *       yPv: "cd", // will be removed
+     *       axis: 0, // will be removed, the other fields of the trace come from this axis
+     *       lineWidth: 3,
+     *       lineColor: "rgba(255, 0, 255, 1)",
+     *       lineStyle: "dashed",
+     *       pointType: "square",
+     *       pointSize: 22,
+     *       numGrids: 5,
+     *       visible: false, // will be removed
+     *    }
+     */
+    static convertBobXYPlotTraces = (
+        propertyValue: {
+            trace: {
+                name: string[],
+                x_pv: string[],
+                y_pv: string[],
+                err_pv: string[],
+                axis: string[],
+                trace_type: string[],
+                color: any,
+                line_width: string[],
+                line_style: string[],
+                point_type: string[],
+                point_size: string[],
+                visible: ("true" | "false")[],
+            }[]
+        }[]
+    ) => {
+        const tracesData = propertyValue[0]?.["trace"] ?? [];
+        const result: any[] = [];
+        for (const [index, traceData] of tracesData.entries()) {
+            const label = this.convertBobTraceName(traceData["name"], tracesData, index);
+            const xPv = this.convertBobString(traceData["x_pv"]);
+            const yPv = this.convertBobString(traceData["y_pv"]);
+            const axis = this.convertBobNum(traceData["axis"]);
+            // the thinnest line has the width 0 or 1
+            const lineWidth = Math.max(this.convertBobNum(traceData["line_width"], 1), 1);
+            const lineColor = this.convertBobTraceColor(traceData["color"], index);
+            // the trace type 0 has only points and 3 only error bars, the other types have a line
+            const traceType = this.convertBobNum(traceData["trace_type"], 1);
+            const lineStyle = traceType === 0 || traceType === 3 ? "none" : this.convertBobLineStyle(traceData["line_style"]);
+            let pointType = this.convertBobPointType(traceData["point_type"]);
+            if (traceType === 3 && pointType === "none") {
+                // there are no error bars in tdm, show at least the values
+                pointType = "x";
+            }
+            const pointSize = this.convertBobNum(traceData["point_size"], 10);
+            const visible = this.convertBobBoolean(traceData["visible"], true);
+            const numGrids = 5;
+            result.push({
+                label: label,
+                xPv: xPv,  // will be removed
+                yPv: yPv,  // will be removed
+                axis: axis, // will be removed
+                lineWidth: lineWidth,
+                lineColor: lineColor,
+                lineStyle: lineStyle,
+                pointType: pointType,
+                pointSize: pointSize,
+                numGrids: numGrids,
+                visible: visible, // will be removed
             })
         }
         return result;
+    }
+
+    /**
+     * Convert ["1"] to "square"
+     */
+    static convertBobPointType = (
+        propertyValue: string[],
+    ) => {
+        const numVal = this.convertBobNum(propertyValue);
+        if (numVal === 0) {
+            return "none";
+        } else if (numVal === 1) {
+            return "square";
+        } else if (numVal === 2) {
+            return "circle";
+        } else if (numVal === 3) {
+            return "diamond";
+        } else if (numVal === 4) {
+            return "x";
+        } else if (numVal === 5) {
+            return "triangle";
+        } else {
+            return "none";
+        }
+    }
+
+    /**
+     * The title of an axis of an image, nothing if the axis is hidden
+     */
+    static convertBobImageAxisTitle = (propertyValue: { title?: string[], visible?: string[] }[], defaultTitle: string) => {
+        const { title, visible } = propertyValue[0];
+        if (!this.convertBobBoolean(visible, true)) {
+            return "";
+        }
+        return title === undefined ? defaultTitle : this.convertBobString(title);
+    };
+
+    /**
+     * Convert
+     *
+     *   [
+     *        {
+     *            "roi": [
+     *                {
+     *                    "name": [ "ROI 0" ],
+     *                    "color": [ { "color": [ { "$": { "red": "255", "green": "0", "blue": "0" } } ] } ],
+     *                    "visible": [ "true" ],
+     *                    "interactive": [ "true" ],
+     *                    "x_pv": [ "a" ],
+     *                    "y_pv": [ "b" ],
+     *                    "width_pv": [ "c" ],
+     *                    "height_pv": [ "d" ]
+     *                }
+     *            ]
+     *        }
+     *    ]
+     *
+     * to [{ xPv: "a", yPv: "b", widthPv: "c", heightPv: "d", color: "rgba(255, 0, 0, 1)" }]
+     *
+     * A region that the user cannot move in Phoebus is left out, because in TDM moving a region writes its PVs.
+     */
+    static convertBobImageRois = (propertyValue: { roi?: Record<string, any>[] }[]): type_Image_roi[] => {
+        return (propertyValue[0]?.["roi"] ?? [])
+            .filter((roi) => this.convertBobBoolean(roi["visible"], true) && this.convertBobBoolean(roi["interactive"], true))
+            .map((roi) => ({
+                xPv: convertBobPvName(this.convertBobString(roi["x_pv"])),
+                yPv: convertBobPvName(this.convertBobString(roi["y_pv"])),
+                widthPv: convertBobPvName(this.convertBobString(roi["width_pv"])),
+                heightPv: convertBobPvName(this.convertBobString(roi["height_pv"])),
+                color: roi["color"] === undefined ? "rgba(255, 0, 0, 1)" : this.convertBobColor(roi["color"]),
+            }))
+            .filter(({ xPv, yPv, widthPv, heightPv }) => [xPv, yPv, widthPv, heightPv].some((pv) => pv !== ""));
+    };
+
+    /**
+     * Convert
+     *           [
+     *               {
+     *                   "name": [
+     *                       "JET"
+     *                   ]
+     *               }
+     *           ]
+     *
+     * to "jet"
+     */
+    static convertBobColorMap = (
+        propertyValue: { name?: string[] }[]
+    ) => {
+        // a color map that is not predefined has sections instead of a name
+        const str = this.convertBobString(propertyValue[0]?.["name"]);
+        if (str === "JET") {
+            return "jet"
+        } else if (str === "GRAY") {
+            return "gray";
+        } else if (str === "SPECTRUM") {
+            return "spectral";
+        } else if (str === "HOT") {
+            return "hot";
+        } else if (str === "COOL") {
+            return "cool";
+        } else if (str === "SHADED") { // not in tdm
+            return "viridis";
+        } else if (str === "MAGMA") {
+            return "magma";
+        } else {
+            return "viridis";
+        }
     }
 }

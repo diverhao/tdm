@@ -1,12 +1,10 @@
 import { defaultCanvasTdl } from "../../common/types/type_widget_tdl";
 import { DataViewerHelper } from "./widgetConverters/DataViewer/DataViewerHelper";
 
-
+/**
+ * Converts the plot configuration files of StripTool (.stp).
+ */
 export class StpConverter {
-
-    constructor() { }
-
-
     static parseStp = (
         stpJSON: Record<string, any>,
         tdl: Record<string, any>,
@@ -24,23 +22,14 @@ export class StpConverter {
         tdl[widgetKey] = widgetTdl;
     };
 
-
     static convertStpToJSON = (fileLines: string[]) => {
         const result: Record<string, string> = {};
         for (const line of fileLines) {
-            if (line.trim() === "") {
-                continue;
-            } else {
-                const lineArray = line.trim().split(/[\s\t]+/);
-                if (lineArray.length > 1) {
-                    const key = lineArray[0];
-                    lineArray.shift()
-                    const value = lineArray.join(" ");
-                    result[key] = value;
-                }
+            const [key, ...values] = line.trim().split(/\s+/);
+            if (values.length > 0) {
+                result[key] = values.join(" ");
             }
         }
         return result;
     }
-
 }

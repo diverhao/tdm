@@ -1,0 +1,42 @@
+const assert = require("node:assert/strict");
+const { test } = require("node:test");
+const { openWindow } = require("./support/browser-window.cjs");
+
+/** The window that shows the contents of a display file */
+function openViewer(t) {
+    const window = openWindow(t);
+    window.loadTool("TdlViewer", {
+        tdl: { Canvas: { type: "Canvas" } }, externalMacros: [["P", "psu1:"], ["Q", ""]], tdlFileName: "/displays/a.tdl",
+        scriptFileContents: "print(1)", scriptFullFileName: "/displays/a.py",
+    });
+    window.take();
+    return window;
+}
+
+test("each page of the viewer shows one part of the display", t => {
+    const { page } = openViewer(t);
+    const shown = () => ["/displays/a.tdl", "psu1:", "print(1)"].filter(text => page.has(text));
+    assert.deepEqual(shown(), ["/displays/a.tdl"]);
+    page.click("Copy");
+    page.click("Macros");
+    assert.deepEqual(shown(), ["psu1:"]);
+    page.click("Script");
+    assert.deepEqual(shown(), ["print(1)"]);
+    page.click("Copy");
+    page.click("TDL File");
+    assert.deepEqual(shown(), ["/displays/a.tdl"]);
+    assert.deepEqual(page.copied, [JSON.stringify({ Canvas: { type: "Canvas" } }, null, 4), "print(1)"]);
+});
+
+test("the display opens with the macros that it was shown with, and the script in a text editor", t => {
+    const { page, take } = openViewer(t);
+    page.click("Open");
+    const [{ tdlFileNames, macros, mode, windowId }] = take("open-tdl-file");
+    assert.deepEqual({ tdlFileNames, macros, mode, windowId }, {
+        tdlFileNames: ["/displays/a.tdl"], macros: [["P", "psu1:"], ["Q", ""]], mode: "operating", windowId: "1-1",
+    });
+    page.click("Script");
+    page.click("Open in Text Editor");
+    const [{ utilityType, utilityOptions }] = take("create-utility-display-window");
+    assert.deepEqual([utilityType, utilityOptions.fileName, utilityOptions.openNewWindow], ["TextEditor", "/displays/a.py", true]);
+});

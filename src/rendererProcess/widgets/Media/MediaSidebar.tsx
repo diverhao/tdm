@@ -1,11 +1,10 @@
 import * as React from "react";
 import { Media } from "./Media";
 import { BaseWidgetSidebar } from "../BaseWidget/BaseWidgetSidebar";
+import { useSidebarUpdates } from "../BaseWidget/useSidebarUpdates";
 import { SidebarCheckBox } from "../../helperWidgets/SidebarComponents/SidebarCheckBox";
 import { SidebarPictureOpacity } from "../../helperWidgets/SidebarComponents/SidebarPictureOpacity";
 import { SidebarMediaOpenFile } from "../../helperWidgets/SidebarComponents/SidebarMediaOpenFile";
-import { Log } from "../../../common/Log";
-import { g_widgets1, calcSidebarWidth } from "../../global/GlobalVariables";
 
 export class MediaSidebar extends BaseWidgetSidebar {
     _sidebarPictureStretchToFit;
@@ -27,53 +26,20 @@ export class MediaSidebar extends BaseWidgetSidebar {
     getSidebarPictureOpacity = () => {
         return this._sidebarPictureOpacity;
     };
+
     getSidebarMediaOpenFile = () => {
         return this._sidebarMediaOpenFile;
     };
 
     // ------------------------------------- elements --------------------------------------
-    // mockup definition to let TypeScript stop complaining
-    updateFromWidget = (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => { };
+    /** Defined by useSidebarUpdates(). */
+    updateFromWidget: BaseWidgetSidebar["updateFromWidget"] = () => { };
 
     _Element = (): React.JSX.Element => {
-        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous 
-        // calculation of window size, 
-        // check the window vertical scrollbar width one more time to have a correct sidebar width
-        const [sidebarWidthUpdater, setSidebarWidthUpdater] = React.useState<number>(calcSidebarWidth());
-        React.useEffect(() => {
-            if (sidebarWidthUpdater !== calcSidebarWidth()) {
-                setSidebarWidthUpdater(calcSidebarWidth());
-                g_widgets1.updateSidebar(true);
-            }
-        })
+        useSidebarUpdates(this, {
+            "select-a-file": (fileName) => this.getSidebarMediaOpenFile().getUpdateFromWidget()(fileName),
+        });
 
-        // formally defined in main widget, actually defined in sidebar, invoked from main widget
-        const _updateFromWidget = React.useCallback(
-            (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => {
-                switch (propertyName) {
-                    case "left":
-                        this.getSidebarX().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "top":
-                        this.getSidebarY().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "width":
-                        this.getSidebarWidth().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "height":
-                        this.getSidebarHeight().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "select-a-file":
-                        this.getSidebarMediaOpenFile().getUpdateFromWidget()(propertyValue as string);
-                        break;
-                    default:
-                        Log.error("Unknown property from sidebar: ", propertyName);
-                }
-            },
-            []
-        );
-        // update every time
-        this.updateFromWidget = _updateFromWidget;
         return (
             <div style={{ ...this.getStyle() }}
                 onMouseDown={this.handleMouseDown}

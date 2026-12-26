@@ -1,18 +1,13 @@
 import * as React from "react";
 import { TextSymbol } from "./TextSymbol";
 import { BaseWidgetSidebar } from "../BaseWidget/BaseWidgetSidebar";
-import { SidebarPictureOpacity } from "../../helperWidgets/SidebarComponents/SidebarPictureOpacity";
-import { Log } from "../../../common/Log";
-import { g_widgets1, calcSidebarWidth } from "../../global/GlobalVariables";
+import { useSidebarUpdates } from "../BaseWidget/useSidebarUpdates";
 import { SidebarStringInput } from "../../helperWidgets/SidebarComponents/SidebarStringInput";
 import { SidebarCheckBox } from "../../helperWidgets/SidebarComponents/SidebarCheckBox";
 import { SidebarDiscreteStateItems } from "../../helperWidgets/SidebarComponents/SidebarDiscreteStateItems";
 import { SidebarColor } from "../../helperWidgets/SidebarComponents/SidebarColor";
 
 export class TextSymbolSidebar extends BaseWidgetSidebar {
-    _sidebarPictureStretchToFit;
-    _sidebarPictureOpacity: SidebarPictureOpacity;
-    _sidebarTextSymbolShowPvValue;
     _sidebarLEDMultiStateFallbackText;
     _sidebarChoiceButtonUseChannelItems;
     _sidebarDiscreteStateItems: SidebarDiscreteStateItems;
@@ -24,25 +19,10 @@ export class TextSymbolSidebar extends BaseWidgetSidebar {
     constructor(symbol: TextSymbol) {
         super(symbol);
         const text = this.getMainWidget().getText();
-        this._sidebarPictureStretchToFit = new SidebarCheckBox(this, text, "stretchToFit", "Stretch to fit");
-        this._sidebarPictureOpacity = new SidebarPictureOpacity(this);
-        this._sidebarTextSymbolShowPvValue = new SidebarCheckBox(this, text, "showPvValue", "Show PV");
         this._sidebarLEDMultiStateFallbackText = new SidebarStringInput(this, text, "fallbackText", "Text");
         this._sidebarChoiceButtonUseChannelItems = new SidebarCheckBox(this, text, "useChannelItems", "Use channel items");
         this._sidebarDiscreteStateItems = new SidebarDiscreteStateItems(this);
         this._sidebarLEDFallbackColor = new SidebarColor(this, text, "fallbackColor", "Fallback color");
-    }
-
-    getSidebarPictureStretchToFit = () => {
-        return this._sidebarPictureStretchToFit;
-    };
-
-    getSidebarPictureOpacity = () => {
-        return this._sidebarPictureOpacity;
-    };
-
-    getSidebarTextSymbolShowPvValue = () => {
-        return this._sidebarTextSymbolShowPvValue;
     }
 
     getSidebarDiscreteStateItems = () => {
@@ -61,47 +41,13 @@ export class TextSymbolSidebar extends BaseWidgetSidebar {
         return this._sidebarLEDFallbackColor;
     }
 
-
     // ------------------------------------- elements --------------------------------------
-    // mockup definition to let TypeScript stop complaining
-    updateFromWidget = (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => { };
+    /** Defined by useSidebarUpdates(). */
+    updateFromWidget: BaseWidgetSidebar["updateFromWidget"] = () => { };
 
     _Element = (): React.JSX.Element => {
-        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous 
-        // calculation of window size, 
-        // check the window vertical scrollbar width one more time to have a correct sidebar width
-        const [sidebarWidthUpdater, setSidebarWidthUpdater] = React.useState<number>(calcSidebarWidth());
-        React.useEffect(() => {
-            if (sidebarWidthUpdater !== calcSidebarWidth()) {
-                setSidebarWidthUpdater(calcSidebarWidth());
-                g_widgets1.updateSidebar(true);
-            }
-        })
+        useSidebarUpdates(this);
 
-        // formally defined in main widget, actually defined in sidebar, invoked from main widget
-        const _updateFromWidget = React.useCallback(
-            (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => {
-                switch (propertyName) {
-                    case "left":
-                        this.getSidebarX().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "top":
-                        this.getSidebarY().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "width":
-                        this.getSidebarWidth().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "height":
-                        this.getSidebarHeight().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    default:
-                        Log.error("Unknown property from sidebar: ", propertyName);
-                }
-            },
-            []
-        );
-        // update every time
-        this.updateFromWidget = _updateFromWidget;
         return (
             <div style={{ ...this.getStyle() }}
                 onMouseDown={this.handleMouseDown}
@@ -125,12 +71,10 @@ export class TextSymbolSidebar extends BaseWidgetSidebar {
                 </this._BlockTitle>
                 <this._BlockBody>
                     {this.getSidebarChannelName().getElement()}
-                    {this.getSidebarShowUnit().getElement()}
                     {this.getSidebarAlarmText().getElement()}
                     {this.getSidebarAlarmBackground().getElement()}
                     {this.getSidebarAlarmBorder().getElement()}
                     {this.getSidebarAlarmLevel().getElement()}
-                    {this.getSidebarTextSymbolShowPvValue().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
                 {/* ---------------- background -------------------------- */}
@@ -197,5 +141,4 @@ export class TextSymbolSidebar extends BaseWidgetSidebar {
             </div>
         );
     };
-
 }

@@ -10,7 +10,6 @@ type type_workerData = {
 export class WsPvClient {
     ws: WebSocket;
     workerData: type_workerData;
-    GETtimeout: number = 1000; // ms
     // commands buffer
     dataTmp: any[] = [];
     displayWindowId: string;
@@ -59,25 +58,15 @@ export class WsPvClient {
         // received on connection established with server
         // all monitor/get/put must start from here
         this.ws.on("open", () => {
-            for (let ii = 0; ii < this.dataTmp.length; ii++) {
-                const data = this.dataTmp[ii];
-                // in case the connection is interrupted during this for loop
-                if (this.ws.readyState === 1) {
-                    this.ws.send(JSON.stringify(data));
-                } else {
-                    this.dataTmp.splice(0, ii);
-                    break;
-                }
+            for (const data of this.dataTmp.splice(0)) {
+                // it goes back to the buffer if the connection is interrupted during this for loop
+                this.sendData(data);
             }
         });
 
         this.ws.on("message", (rawData: WebSocket.RawData) => {
             const data = JSON.parse(rawData.toString());
             const command = data["command"];
-            this.log("debug", "--------------- message --------------")
-            this.log("debug", JSON.stringify(data, null, 4))
-            this.log("debug", "--------------------------------------")
-
 
             if (command === "MONITOR") {
                 const dbrDataObj = data["dbrDataObj"];
@@ -87,12 +76,7 @@ export class WsPvClient {
                 }
                 for (let channelNameRaw of Object.keys(dbrDataObj)) {
                     const channelName = this.stripChannelName(channelNameRaw);
-                    if (Object.keys(this.monitorChannels).includes(channelName)) {
-                        const callback = this.monitorChannels[channelName]["callback"];
-                        if (callback !== undefined) {
-                            callback(dbrDataObj[channelNameRaw]);
-                        }
-                    }
+                    this.monitorChannels[channelName]?.callback?.(dbrDataObj[channelNameRaw]);
                 }
             } else if (command === "GET") {
                 const channelName = this.stripChannelName(data["channelName"]);
@@ -141,7 +125,7 @@ export class WsPvClient {
 
     // send out GET
     // after timeout we obtain a {value: undefined}, which must be handled by callback
-    // if the CA channel does not exist, the main process returns immediately, it won't try to establish a CA connection with IOC
+    // if the channel name is not valid or the display window is closed, the main process returns immediately
     get = (channelName: string, timeout: number = 1, callback: ((dbrData: Record<string, any>) => void) | undefined) => {
         const id = uuidv4();
         if (this.getChannels[channelName] === undefined) {
@@ -165,7 +149,7 @@ export class WsPvClient {
     // register MONITOR
     monitor = (channelName: string, callback: (dbrData: Record<string, any>) => void | undefined) => {
         // only the first monitor request is honored
-        if (Object.keys(this.monitorChannels).includes(channelName)) {
+        if (this.monitorChannels[channelName] !== undefined) {
             this.log("error", "Monitor", channelName, "already exists, ignore this monitor request");
             return;
         }

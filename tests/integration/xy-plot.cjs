@@ -1,0 +1,244 @@
+// The picture of an XY Plot is read with the numbers of its axes, and the plot is used with the mouse.
+const assert = require("node:assert/strict");
+const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+const { HiddenDisplay, definitions, runWithElectron, widget } = require("../support/hidden-display.cjs");
+const { assertNear, clickText, findSpots, isColor, readAxes, readTexts } = require("../support/plot-reading.cjs");
+
+const red = [200, 30, 60];
+const place = [20, 20, 560, 360];
+const trace = fields => ({ ...structuredClone(definitions.defaultXYPlotYAxis), label: "trace", lineColor: `rgba(${red},1)`, showGrid: false, ...fields });
+const plot = ({ pvs = ["X", "Y"], traces = [{}], xAxis, ...fields } = {}) => widget("XYPlot", "XYPlot_1", {
+    place, pvs, yAxes: traces.map(trace), xAxis: { ...definitions.defaultXYPlotTdl.xAxis, showGrid: false, ...xAxis }, ...fields,
+});
+const plotBox = async display => (await display.find("canvas"))[0];
+const cursor = async display => (await readTexts(display)).find(({ text }) => /^\(.*, .*\)$/.test(text))?.text;
+
+/** Points with these values are where the axes have these numbers. */
+async function testPositions(display) {
+    const x = [10, 50, 90], y = [20, 80, 40];
+    const cases = {
+        "a plain plot": { x, y },
+        "negative values": { x: [-90, 0, 70], y: [-80, 60, -40], xAxis: { valMin: -100, valMax: 100 }, trace: { valMin: -100, valMax: 100 } },
+        "tiny values": { x: [1e-9, 2e-9, 4e-9], y: [1e-12, 3e-12, 2e-12], xAxis: { valMin: 0, valMax: 5e-9 }, trace: { valMax: 4e-12 } },
+        "a Log10 axis": { x, y: [2, 500, 40], trace: { valMin: 0.1, valMax: 1e4, displayScale: "Log10" } },
+        "an automatic range": { x: [10, 50, 90, 30], y: [20, 80, 40, 5], trace: { autoScale: true }, points: 2 },
+        "a reversed x axis": { x, y, xAxis: { valMin: 100, valMax: 0 } },
+        "a reversed y axis": { x, y, trace: { valMin: 100, valMax: 0 } },
+        "a wide plot": { x, y, place: [10, 10, 1000, 220] },
+        "a zoomed window": { x, y, zoom: 2, place: [10, 10, 500, 330] },
+        "a window zoomed out": { x, y, zoom: 0.5 },
+    };
+    for (const [name, { x, y, xAxis, trace, zoom = 1, ...fields }] of Object.entries(cases)) {
+        display.page.setZoomFactor(zoom);
+        display.ioc.set("ca://X", { value: x, count: x.length });
+        display.ioc.set("ca://Y", { value: y, count: y.length });
+        await display.load([plot({ ...fields, xAxis, traces: [{ pointType: "square", pointSize: 8, lineStyle: "none", ...trace }] })], { canvas: { width: 1100, height: 800 } });
+        const box = await plotBox(display), log = trace?.displayScale === "Log10";
+        const axes = await readAxes(display, box, { log });
+        const spots = findSpots(await display.picture(), box, isColor(red)).filter(({ width, height }) => width > 7 && height > 7);
+        const expected = x.map((value, index) => [axes.x.positionOf(value), axes.y.positionOf(y[index])]).sort((a, b) => a[0] - b[0]);
+        // a point at the end of the automatic range is only half inside
+        const visible = expected.filter(([, at]) => at > box.y + 5 && at < box.y + box.height - 5);
+        assert.equal(spots.length, visible.length, name);
+        visible.forEach(([atX, atY], index) => {
+            assertNear(spots[index].x, atX, 2, `${name}, x of point ${index}`);
+            assertNear(spots[index].y, atY, 2, `${name}, y of point ${index}`);
+        });
+    }
+    display.page.setZoomFactor(1);
+}
+
+/** Lengths of the dashes and the gaps between them along a line, without the first and the last dash */
+function readDashes(picture, box, isVertical) {
+    const spots = findSpots(picture, box, isColor(red, 60)).map(({ x, y, width, height }) => isVertical ? [y - height / 2, height] : [x - width / 2, width]).sort((a, b) => a[0] - b[0]);
+    return spots.slice(1, -2).flatMap(([start, length], index) => [length, spots[index + 2][0] - start - length]);
+}
+
+async function testLines(display) {
+    const canvas = { width: 1100, height: 800 };
+    display.ioc.set("ca://X", { value: [0, 100], count: 2 });
+    display.ioc.set("ca://Y", { value: [50, 50], count: 2 });
+    display.ioc.set("ca://X2", { value: [50, 50.001], count: 2 });
+    display.ioc.set("ca://Y2", { value: [0, 100], count: 2 });
+    // the lengths are multiples of the line width of 4
+    const patterns = { dashed: [16, 8], dotted: [4, 8], "dash-dot": [16, 8, 4, 8], "dash-dot-dot": [16, 8, 4, 8, 4, 8] };
+    for (const [lineStyle, pattern] of Object.entries(patterns)) {
+        for (const [pvs, isVertical] of [[["X", "Y"], false], [["X2", "Y2"], true]]) {
+            await display.load([plot({ pvs, traces: [{ lineStyle, lineWidth: 4 }] })], { canvas });
+            const dashes = readDashes(await display.picture(), await plotBox(display), isVertical);
+            assert.ok(dashes.length >= pattern.length * 2, lineStyle);
+            const offset = lineStyle === "dash-dot-dot" || lineStyle === "dash-dot" ? dashes.findIndex((length, index) => index % 2 === 0 && length > 10) : 0;
+            dashes.slice(offset).forEach((length, index) => assertNear(length, pattern[index % pattern.length], 1.1, `${lineStyle}, vertical ${isVertical}, part ${index}`));
+        }
+    }
+
+    // the grid is behind the curve, and a half transparent line is half transparent
+    for (const [alpha, color] of [[1, red], [0.5, red.map(value => (value + 255) / 2)]]) {
+        await display.load([plot({ xAxis: { showGrid: true }, traces: [{ lineWidth: 10, lineColor: `rgba(${red},${alpha})`, showGrid: true, numGrids: 10 }] })], { canvas });
+        const { x, y, width, height } = await plotBox(display);
+        const line = { x: x + 2, y: y + height / 2 - 3, width: width - 4, height: 6 };
+        const picture = await display.picture();
+        const total = picture.find(line, () => true).length;
+        assert.ok(total > 1000);
+        // through a half transparent line the grid is visible
+        const share = picture.find(line, isColor(color)).length / total;
+        assert.ok(alpha === 1 ? share === 1 : share > 0.85, `transparency ${alpha}: ${share}`);
+    }
+
+    // the tip of a triangle is at the top
+    display.ioc.set("ca://Y", { value: [50], count: 1 });
+    display.ioc.set("ca://X", { value: [50], count: 1 });
+    await display.load([plot({ traces: [{ lineStyle: "none", pointType: "triangle", pointSize: 40 }] })], { canvas });
+    const box = await plotBox(display), picture = await display.picture();
+    const widthAt = y => picture.find({ x: box.x, y, width: box.width, height: 1 }, isColor(red)).length;
+    const middle = box.y + box.height / 2;
+    assert.ok(widthAt(middle - 12) > 0 && widthAt(middle - 12) < widthAt(middle) && widthAt(middle) < widthAt(middle + 8));
+
+    // a diamond is as large as in the legend
+    await display.load([plot({ traces: [{ lineStyle: "none", pointType: "diamond", pointSize: 36 }], text: { showLegend: true }, style: { fontSize: 36 } })], { canvas });
+    const diamonds = findSpots(await display.picture(), await plotBox(display), isColor(red)).filter(({ width }) => width > 30);
+    assert.equal(diamonds.length, 2);
+    for (const { width, height, count } of diamonds) {
+        assertNear(width, 36, 1.5, "width of a diamond");
+        assertNear(height, 36, 1.5, "height of a diamond");
+        assertNear(count / await display.run("devicePixelRatio ** 2") / (width * height), 0.5, 0.05, "area of a diamond");
+    }
+}
+
+async function testAxes(display) {
+    const canvas = { width: 1100, height: 800 };
+    // without the axes the plot fills the widget
+    display.ioc.set("ca://X", { value: [25, 75], count: 2 });
+    display.ioc.set("ca://Y", { value: [90, 10], count: 2 });
+    await display.load([plot({ text: { showFrame: false }, traces: [{ pointType: "square", pointSize: 8, lineStyle: "none" }] })], { canvas });
+    const spots = findSpots(await display.picture(), { x: 0, y: 0, width: 1100, height: 800 }, isColor(red));
+    assert.deepEqual(spots.map(({ x, y }) => [Math.round(x), Math.round(y)]), [[20 + 140, 20 + 36], [20 + 420, 20 + 324]]);
+    assert.deepEqual(await readTexts(display), []);
+
+    // the axes show their range also when the PV of the selected trace never connects
+    await display.load([plot({ pvs: ["", "NOWHERE", "X", "Y"], xAxis: { valMax: 200 }, traces: [{ valMin: -5, valMax: 5 }, {}] })], { canvas });
+    const box = await plotBox(display), axes = await readAxes(display, box);
+    assert.deepEqual([axes.x.numbers[0], axes.x.numbers.at(-1), axes.y.numbers.at(-1), axes.y.numbers[0]], [0, 200, -4, 4]);
+    assert.deepEqual(display.problems, []);
+
+    // a plot without a trace has the same layout, its x label is below the middle
+    await display.load([plot({ pvs: [], traces: [] })], { canvas });
+    const labels = await readTexts(display);
+    assert.deepEqual(labels.map(({ text }) => text), ["x"]);
+    assertNear(labels[0].x, box.x + box.width / 2, 5, "the x label");
+    await display.load([plot()], { canvas });
+
+    // the curves stay sharp when the window is zoomed, also without new data
+    const sharpness = () => display.run(() => { const canvas = document.querySelector("canvas"); return canvas.width / canvas.getBoundingClientRect().width / devicePixelRatio; });
+    assert.equal(await sharpness(), 1);
+    display.page.setZoomFactor(2);
+    await display.until("the zoomed curves", async () => await display.run("innerWidth") < 600 && await sharpness() === 1);
+    display.page.setZoomFactor(1);
+
+    // the grid follows a plot whose size changes while it runs, also without new data
+    const folder = mkdtempSync(join(tmpdir(), "tdm-plot-"));
+    const content = plot({ place: [20, 20, 360, 260], xAxis: { showGrid: true, numGrids: 5 } });
+    writeFileSync(join(folder, "plot.tdl"), JSON.stringify({ Canvas: { ...definitions.defaultCanvasTdl, style: { ...definitions.defaultCanvasTdl.style, width: 400, height: 300 } }, XYPlot_1: content }));
+    const rules = [["Width", 800], ["Height", 600]].map(([propertyName, value], id) => ({ boolExpression: "[SIZE] == 1", propertyName, propertyValue: `${value}`, id: `${id}` }));
+    display.allowed.add("read-embedded-display-tdl");
+    display.ioc.set("ca://SIZE", { value: 0 });
+    await display.load([widget("EmbeddedDisplay", "EmbeddedDisplay_1", {
+        place: [20, 20, 400, 300], displays: [{ tdlFileName: join(folder, "plot.tdl"), name: "", macros: [], isWebpage: false }], text: { resize: "fit" }, rules,
+    })], { canvas, fileName: join(folder, "main.tdl") });
+    for (const size of [0, 1]) {
+        display.ioc.set("ca://SIZE", { value: size });
+        const box = await display.until("the plot", async () => {
+            const box = await plotBox(display);
+            return box?.width === (size === 0 ? 300 : 660) && box;
+        });
+        await display.settle();
+        const { x } = await readAxes(display, box), picture = await display.picture();
+        const isGridAt = value => picture.find({ x: x.positionOf(value) - 1.5, y: box.y, width: 3, height: box.height }, isColor([190, 190, 190], 30)).length > 50;
+        assert.deepEqual([20, 30, 40, 50, 60].map(isGridAt), [true, false, true, false, true], `grid of size ${size}`);
+        await display.move(x.positionOf(50), box.y + box.height / 2);
+        await display.settle(1);
+        assert.equal(await cursor(display), "(50.00, 50.00)");
+    }
+    rmSync(folder, { recursive: true });
+
+    // too small for a plot
+    await display.load([plot({ place: [10, 10, 40, 30] })], { canvas });
+    assert.deepEqual(display.problems, []);
+}
+
+async function testMouse(display) {
+    const canvas = { width: 1100, height: 800 };
+    display.ioc.set("ca://X", { value: [10, 50, 90], count: 3 });
+    display.ioc.set("ca://Y", { value: [20, 80, 40], count: 3 });
+    const traces = [{ label: "one" }, { label: "two", valMax: 1000, lineColor: "rgba(0,0,255,1)" }];
+    for (const angle of [0, 90, 30]) {
+        await display.load([plot({ pvs: ["X", "Y", "X", "Y"], traces, text: { showLegend: true }, style: { transform: `rotate(${angle}deg)` } })], { canvas });
+        // a widget turns around its center; the plot region is 500 x 300 and begins 60 from the left
+        const [sin, cos] = [Math.sin(angle * Math.PI / 180), Math.cos(angle * Math.PI / 180)];
+        const at = (x, y) => {
+            const dx = 60 + x * 5 - place[2] / 2, dy = 300 - y * 3 - place[3] / 2;
+            return [place[0] + place[2] / 2 + dx * cos - dy * sin, place[1] + place[3] / 2 + dx * sin + dy * cos];
+        };
+        await display.move(...at(30, 60));
+        await display.settle(1);
+        const [x, y] = (await cursor(display)).slice(1, -1).split(", ").map(Number);
+        assertNear(x, 30, 0.3, `x under the mouse, ${angle} degrees`);
+        assertNear(y, 60, 0.5, `y under the mouse, ${angle} degrees`);
+    }
+
+    await display.load([plot({ pvs: ["X", "Y", "X", "Y"], traces, text: { showLegend: true } })], { canvas });
+    const box = await plotBox(display);
+    const numbers = async () => (await readAxes(display, box)).y.numbers.toSorted((a, b) => a - b).at(-1);
+    assert.equal(await numbers(), 100);
+    // the right button is for the context menu
+    await clickText(display, "two", { button: "right" });
+    assert.equal(await numbers(), 100);
+    // a click on a name shows the axis of that trace, and the values under the mouse belong to it
+    await clickText(display, "two");
+    assert.equal(await numbers(), 1000);
+    const { y: axis } = await readAxes(display, box);
+    assertNear(Number((await cursor(display)).slice(1, -1).split(", ")[1]), axis.valueAt(display.position[1]), 10, "the value after the click");
+    await display.move(5, 5);
+    await display.settle(1);
+    assert.equal(await cursor(display), undefined);
+
+    // the third button hides the names, not while editing
+    const [, , legendButton] = await display.find("img");
+    await display.click(legendButton.x + 5, legendButton.y + 5);
+    assert.ok(!(await readTexts(display)).some(({ text }) => text === "one"));
+    assert.deepEqual(display.ioc.writes, []);
+    await display.edit();
+    assert.equal((await display.tdl()).XYPlot_1.text.showLegend, true);
+    assert.deepEqual(display.problems, []);
+}
+
+/** The wheel scrolls a display that is larger than its window. The value under the mouse is that of the new place. */
+async function testScrolling(display) {
+    await display.load([plot(), widget("Rectangle", "Rectangle_1", { place: [20, 2000, 100, 100] })], { canvas: { width: 1100, height: 3000 } });
+    display.window.setContentSize(1000, 700);
+    await display.until("the smaller window", () => display.run("innerHeight === 700"));
+    await display.settle();
+    const { x, y } = await plotBox(display);
+    await display.move(x + 100, y + 200);
+    await display.settle(1);
+    await display.wheel(x + 100, y + 200, 60);
+    await display.until("the scrolled page", async () => { await display.picture(); return await display.run("scrollY") === 60; });
+    await display.settle();
+    const box = await plotBox(display), axes = await readAxes(display, box);
+    assert.equal(box.y, y - 60);
+    assertNear(Number((await cursor(display)).slice(1, -1).split(", ")[1]), axes.y.valueAt(y + 200), 0.5, "the value below the mouse");
+    assert.deepEqual(display.problems, []);
+}
+
+runWithElectron("XY Plot", async () => {
+    const pv = { value: [0], count: 1 };
+    const display = await HiddenDisplay.open({ "ca://X": { ...pv }, "ca://Y": { ...pv }, "ca://X2": { ...pv }, "ca://Y2": { ...pv }, "ca://SIZE": { value: 0 } });
+    await testPositions(display);
+    await testLines(display);
+    await testAxes(display);
+    await testMouse(display);
+    await testScrolling(display);
+    display.close();
+});

@@ -13,9 +13,7 @@
 			const urlParams = new URLSearchParams(window.location.search);
 			const ipcServerPort = urlParams.get("ipcServerPort");
 			const mainWindowId = urlParams.get("mainWindowId");
-            const hostnameRaw = urlParams.get("hostname"); // might be null
-			const hostname = hostnameRaw === null ? undefined : hostnameRaw;
-			new window.MainWindowClientClass(mainWindowId, parseInt(ipcServerPort), hostname);
+			new window.MainWindowClientClass(mainWindowId, parseInt(ipcServerPort));
 		</script>
 	</body>
 </html>

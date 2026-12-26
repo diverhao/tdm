@@ -1,12 +1,23 @@
 import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
-import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
+import { convertBobPvName } from "../../convertBobPvName";
+import { BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import { EdlConverter } from "../../EdlConverter";
 import { v4 as uuidv4 } from "uuid";
 import path from "path";
-import { defaultActionButtonTdl, type_ActionButton_tdl, type_action_opendisplay_tdl_schema, type_action_opendisplay_tdl, type_actions_tdl } from "../../../../common/types/type_widget_tdl";
+import {
+    defaultActionButtonTdl,
+    type_ActionButton_tdl,
+    type_ChoiceButton_tdl,
+    type_ComboBox_tdl,
+    type_RadioButton_tdl,
+    type_action_opendisplay_tdl_schema,
+    type_action_opendisplay_tdl,
+    type_actions_tdl,
+} from "../../../../common/types/type_widget_tdl";
 import { generateWidgetKey } from "../../../../common/GlobalMethods";
 import { isOfType } from "../../../../common/types/type_checker";
+import { stripIaDeclaration } from "../../../../common/Epics";
 
 
 export class ActionButtonHelper extends BaseWidgetHelper {
@@ -298,7 +309,7 @@ export class ActionButtonHelper extends BaseWidgetHelper {
     };
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>, convertBobSuffix: boolean): type_ActionButton_tdl => {
-        Log.info("\n------------", `Parsing "action_button"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "action_button"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -320,9 +331,11 @@ export class ActionButtonHelper extends BaseWidgetHelper {
             "font",
             "foreground_color",
             "background_color",
-            "transparent", // not in tdm
+            "transparent",
+            "horizontal_alignment",
+            "vertical_alignment",
             "rotation_step",
-            "enabled", // not in tdm
+            "enabled",
             "show_confirm_dialog",
             "confirm_message", // not in tdm
             "password",
@@ -337,15 +350,15 @@ export class ActionButtonHelper extends BaseWidgetHelper {
         tdl["style"]["height"] = 30;
         tdl["text"]["appearance"] = "contemporary";
         tdl["text"]["text"] = "$(actions)";
+        tdl["text"]["alarmBorder"] = true;
+        // the button has no border in Phoebus, a transparent button is only its text
+        tdl["style"]["borderWidth"] = 0;
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -353,46 +366,46 @@ export class ActionButtonHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "actions") {
                     tdl["actions"] = BobPropertyConverter.convertBobActions(propertyValue, convertBobSuffix);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "border_alarm_sensitive") {
-                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "text") {
                     tdl["text"]["text"] = BobPropertyConverter.convertBobString(propertyValue);
                 } else if (propertyName === "font") {
-                    const data = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = data["fontSize"];
-                    tdl["style"]["fontFamily"] = data["fontFamily"];
-                    tdl["style"]["fontStyle"] = data["fontStyle"];
-                    tdl["style"]["fontWeight"] = data["fontWeight"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "background_color") {
                     tdl["style"]["backgroundColor"] = BobPropertyConverter.convertBobColor(propertyValue);
+                } else if (propertyName === "horizontal_alignment") {
+                    tdl["text"]["horizontalAlign"] = BobPropertyConverter.convertBobAlignment(propertyValue);
+                } else if (propertyName === "vertical_alignment") {
+                    tdl["text"]["verticalAlign"] = BobPropertyConverter.convertBobAlignment(propertyValue);
                 } else if (propertyName === "rotation_step") {
                     tdl["style"]["transform"] = BobPropertyConverter.convertBobAngle(propertyValue);
                 } else if (propertyName === "show_confirm_dialog") {
-                    confirmDialog = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    confirmDialog = BobPropertyConverter.convertBobConfirmDialog(propertyValue);
                 } else if (propertyName === "password") {
                     password = BobPropertyConverter.convertBobString(propertyValue);
                 } else if (propertyName === "transparent") {
-                    isTransparent = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    isTransparent = BobPropertyConverter.convertBobBoolean(propertyValue, false);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
 
-
+        // in old files, an action can have the question for a confirmation
+        const bobActions: Record<string, any>[] = bobWidgetJson["actions"]?.[0]?.["action"] ?? [];
+        confirmDialog ||= bobActions.some((action) => BobPropertyConverter.convertBobString(action["confirm_message"]).trim() !== "");
         const actions = tdl["actions"];
         for (const action of actions) {
             if (action["type"] === "WritePV" || action["type"] === "ExecuteCommand") {
@@ -401,37 +414,74 @@ export class ActionButtonHelper extends BaseWidgetHelper {
                 (action as any)["confirmOnWritePassword"] = password;
             }
         }
-        if (tdl["text"]["text"] === "$(actions)") {
-            if (actions.length === 1) {
+        if (tdl["text"]["text"] === "$(pv_value)") {
+            // the button shows the value of its PV
+            tdl["text"]["text"] = "";
+            if (tdl["channelNames"].length > 0) {
+                tdl["rules"].push(BobPropertyConverter.showPvValueAsText(tdl["channelNames"][0]));
+            }
+        } else if (tdl["text"]["text"] === "$(actions)") {
+            if (actions.length === 0) {
+                tdl["text"]["text"] = "EMPTY";
+            } else if (actions.length === 1) {
                 tdl["text"]["text"] = actions[0]["label"];
             } else {
                 tdl["text"]["text"] = `Choose 1 of ${actions.length}`;
             }
         }
 
-
         if (isTransparent) {
-            const originalRgbaColor = tdl["style"]["backgroundColor"];
-            const rgbaColorArray = originalRgbaColor.split(",");
-            rgbaColorArray[3] = "0)";
-            tdl["style"]["backgroundColor"] = rgbaColorArray.join(",");
+            tdl["style"]["backgroundColor"] = BobPropertyConverter.makeTransparent(tdl["style"]["backgroundColor"]);
+            if (tdl["text"]["text"] === "" && tdl["rules"].length === 0) {
+                // the button lies over another widget, so the arrow of a menu must not be in the middle
+                tdl["text"]["horizontalAlign"] = "flex-end";
+            }
         }
 
-
-        if (tdl["style"]["transform"].includes("rotate(270deg)") || tdl["style"]["transform"].includes("rotate(90deg)")) {
-            // modify the x, y, width and height
-            const x = tdl["style"]["left"];
-            const y = tdl["style"]["top"];
-            const w = tdl["style"]["width"];
-            const h = tdl["style"]["height"];
-
-            tdl["style"]["width"] = h
-            tdl["style"]["height"] = w;
-            tdl["style"]["left"] = x + (w - h) / 2;
-            tdl["style"]["top"] = y - (w - h) / 2;
+        if (BobPropertyConverter.isBobDisabled(bobWidgetJson)) {
+            tdl["actions"] = [];
         }
+        const { execute_as_one, hook_all } = bobWidgetJson["actions"]?.[0]?.["$"] ?? {};
+        if (tdl["actions"].length > 1 && [execute_as_one, hook_all].includes("true")) {
+            Log.warn("Phoebus action button", `"${tdl["text"]["text"]}"`, "runs all its actions with one click, TDM shows a menu of them");
+        }
+
+        BobPropertyConverter.swapSizeForRotation(tdl["style"]);
+        // the arrow of a menu and the gap beside it
+        BobPropertyConverter.wrapButtonTexts(tdl, [tdl["text"]["text"]], tdl["actions"].length > 1 ? tdl["style"]["fontSize"] * 0.7 + 5 : 0);
 
         return tdl;
     };
 
+    /**
+     * A menu that writes one of these texts to the PV and shows the present one.
+     *
+     * The choice widgets of TDM write only numbers, so this takes the place of a Phoebus combo box, choice button or
+     * radio button whose PV holds a text.
+     *
+     * @param tdl the widget as it was converted for a PV that is not a text
+     * @param isDisabled the user cannot choose anything
+     */
+    static generateTextMenuTdl = (
+        tdl: type_ComboBox_tdl | type_ChoiceButton_tdl | type_RadioButton_tdl,
+        backgroundColor: string,
+        isDisabled: boolean,
+    ): type_ActionButton_tdl => {
+        const result = this.generateDefaultTdl();
+        Object.assign(result["style"], tdl["style"], { backgroundColor });
+        const { alarmBorder, invisibleInOperation, confirmOnWrite, confirmOnWriteUsePassword, confirmOnWritePassword } = tdl["text"];
+        Object.assign(result["text"], { text: "", horizontalAlign: "flex-start", alarmBorder, invisibleInOperation });
+        result["channelNames"] = tdl["channelNames"];
+        result["rules"].push(BobPropertyConverter.showPvValueAsText(tdl["channelNames"][0]));
+        result["actions"] = isDisabled ? [] : tdl["itemNames"].map((text) => ({
+            type: "WritePV",
+            label: text,
+            channelName: stripIaDeclaration(tdl["channelNames"][0]),
+            channelValue: text,
+            confirmOnWrite,
+            confirmOnWriteUsePassword,
+            confirmOnWritePassword,
+        }));
+        return result;
+    };
 }

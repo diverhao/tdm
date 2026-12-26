@@ -4,9 +4,9 @@ import os
 import numpy as np
 
 # TDM lib
-# the path is `TDM package/resources/app.asar.unpacked/dist/mainProcess/wsPv`
+# the path is `TDM package/resources/app.asar.unpacked/dist/mainProcess/mainProcess`
 base_path = os.path.dirname(os.path.abspath(__file__))
-sys.path.append(os.path.join(base_path, "../../mainProcess/wsPv"))
+sys.path.append(os.path.join(base_path, "../../mainProcess/mainProcess"))
 import WsPvClient
 
 wsPvClient = WsPvClient.WsPvClient()

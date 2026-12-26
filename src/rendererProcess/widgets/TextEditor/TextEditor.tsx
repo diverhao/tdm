@@ -1,15 +1,7 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
-import { Compartment, EditorState } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
-import { StreamLanguage, defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { c, cpp } from "@codemirror/legacy-modes/mode/clike";
-import { javascript, json, typescript } from "@codemirror/legacy-modes/mode/javascript";
-import { julia } from "@codemirror/legacy-modes/mode/julia";
-import { python } from "@codemirror/legacy-modes/mode/python";
-import { rust } from "@codemirror/legacy-modes/mode/rust";
-import { shell } from "@codemirror/legacy-modes/mode/shell";
-import { xml } from "@codemirror/legacy-modes/mode/xml";
+import type { Text } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { defaultFontSize } from "../../../common/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
@@ -19,33 +11,14 @@ import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
 import path from "path";
 import { defaultTextEditorTdl, type_TextEditor_tdl } from "../../../common/types/type_widget_tdl";
+import { lazyCodeMirror } from "../../lazy/lazyLibraries";
 
-const textEditorLanguageExtensions: Record<string, any> = {
-    ".py": StreamLanguage.define(python),
-    ".js": StreamLanguage.define(javascript),
-    ".jsx": StreamLanguage.define(javascript),
-    ".mjs": StreamLanguage.define(javascript),
-    ".cjs": StreamLanguage.define(javascript),
-    ".tdl": StreamLanguage.define(json),
-    ".ts": StreamLanguage.define(typescript),
-    ".tsx": StreamLanguage.define(typescript),
-    ".mts": StreamLanguage.define(typescript),
-    ".cts": StreamLanguage.define(typescript),
-    ".sh": StreamLanguage.define(shell),
-    ".bash": StreamLanguage.define(shell),
-    ".zsh": StreamLanguage.define(shell),
-    ".c": StreamLanguage.define(c),
-    ".h": StreamLanguage.define(c),
-    ".db": StreamLanguage.define(julia),
-    ".cpp": StreamLanguage.define(cpp),
-    ".cc": StreamLanguage.define(cpp),
-    ".cxx": StreamLanguage.define(cpp),
-    ".hpp": StreamLanguage.define(cpp),
-    ".hh": StreamLanguage.define(cpp),
-    ".hxx": StreamLanguage.define(cpp),
-    ".bob": StreamLanguage.define(xml),
-    ".plt": StreamLanguage.define(xml),
-    ".rs": StreamLanguage.define(rust),
+/**
+ * CodeMirror ends every line with "\n". A file that has only "\r\n" gets them back when it is saved.
+ */
+const detectLineEnding = (text: string) => {
+    const hasOther = /\r(?!\n)|(?:^|[^\r])\n/.test(text);
+    return !hasOther && text.includes("\r\n") ? "\r\n" : "\n";
 };
 
 /**
@@ -59,15 +32,29 @@ const textEditorLanguageExtensions: Record<string, any> = {
  * - manages open/save/save-as IPC requests,
  * - tracks modified state for close confirmation,
  * - updates window title with file name and modified marker.
+ *
+ * The text lives in the CodeMirror editor, not in a React state: it can be large and it changes with every key.
  */
-
 export class TextEditor extends BaseWidget {
-    private setFileContent: any;
-    setFileNameState: any;
+    private setFileNameState: ((fileName: string) => void) | undefined = undefined;
+    private setReadOnlyState: ((isReadOnly: boolean) => void) | undefined = undefined;
 
     private _fileName: string = "";
+    /** A web page shows a file of the server, but it cannot save it. */
+    private _isReadOnly: boolean = false;
     private _modified: boolean = false;
-    getFileContent = () => { return "" };
+
+    private _editorView: EditorView | undefined = undefined;
+    /** The text exactly as it was loaded, or the document of the editor after the user has edited it. */
+    private _document: string | Text = "";
+    private _lineEnding: string = "\n";
+    private _isLoadingText: boolean = false;
+    /** The file with this name is not read yet, so the text here must not be written to it. */
+    private _isWaitingForFile: boolean;
+    /** The text of the last save request for the present file */
+    private _savedText: string | undefined = undefined;
+    /** The text of the last request that asks for a file name. The user can go on typing and saving meanwhile. */
+    private _savedAsText: string | undefined = undefined;
 
     constructor(widgetTdl: type_TextEditor_tdl) {
         super(widgetTdl);
@@ -76,6 +63,8 @@ export class TextEditor extends BaseWidget {
         this.setReadWriteType("write");
 
         this._fileName = widgetTdl.text["fileName"];
+        this._isWaitingForFile = this._fileName !== "";
+        this.loadText(this.getText()["fileContent"]);
 
         this.registerUtilityWindowResizeCallback((_event: UIEvent) => {
             g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
@@ -83,7 +72,7 @@ export class TextEditor extends BaseWidget {
         });
     }
 
-    // ------------------------------ elements ---------------------------------
+    // ------------------------------- elements -------------------------------
 
     _ElementRaw = () => {
         // guard the widget from double rendering
@@ -95,15 +84,13 @@ export class TextEditor extends BaseWidget {
 
         this.updateAllStyleAndText();
 
-
         return (
             <ErrorBoundary style={{ ...this.getStyle(), boxSizing: "border-box" }} widgetKey={this.getWidgetKey()}>
                 <div
                     style={{
                         ...this.getElementBodyRawStyle(),
                         overflow: "hidden",
-                    }
-                    }
+                    }}
                 >
                     <this._ElementArea></this._ElementArea>
                 </div>
@@ -111,27 +98,22 @@ export class TextEditor extends BaseWidget {
         );
     };
 
-
-
     _ElementAreaRaw = (): React.JSX.Element => {
-        const [fileContent, setFileContent] = React.useState(this.getText()["fileContent"]);
-        this.setFileContent = setFileContent;
-        this.getFileContent = () => { return fileContent };
-
         const [fileName, setFileName] = React.useState(this.getFileName());
         this.setFileNameState = setFileName;
+        const [isReadOnly, setIsReadOnly] = React.useState(this._isReadOnly);
+        this.setReadOnlyState = setIsReadOnly;
 
         const editorContainerRef = React.useRef<HTMLDivElement>(null);
-        const editorViewRef = React.useRef<EditorView | null>(null);
-        const languageCompartment = React.useRef(new Compartment()).current;
-        const suppressEditorChangeRef = React.useRef(false);
+        const codeMirror = lazyCodeMirror();
+        const languageCompartment = React.useRef(new codeMirror.Compartment()).current;
+        const readOnlyCompartment = React.useRef(new codeMirror.Compartment()).current;
 
-        // request file content if the file name is not empty
+        // request file content if the file name is not empty, but not again: the user may have edited it
         React.useEffect(() => {
-            if (this.getFileName() === "") {
-                return;
+            if (this._isWaitingForFile) {
+                this.initFileContent();
             }
-            this.initFileContent();
         }, []);
 
         // create the editor element, it will be attached under element editorContainerRef.current
@@ -140,99 +122,48 @@ export class TextEditor extends BaseWidget {
                 return;
             }
 
-            editorViewRef.current = new EditorView({
-                state: EditorState.create({
-                    // doc: fileContentsRef.current,
+            const editorView = new codeMirror.EditorView({
+                state: codeMirror.EditorState.create({
                     // initial content displayed
-                    doc: fileContent,
+                    doc: this._document,
                     extensions: [
-                        syntaxHighlighting(defaultHighlightStyle),
+                        codeMirror.syntaxHighlighting(codeMirror.defaultHighlightStyle),
                         languageCompartment.of(this.getLanguageExtension(fileName)),
-                        // user edit callback function
-                        // it is also invoked when the content is changed programtically, however
-                        // the suppressEditorChangeRef.current guards the change, preventing
-                        // the editor to doubly update
-                        EditorView.updateListener.of((update) => {
-                            // if document is not change, or when the program is automatically updating the content
-                            // stop here
-                            if (!update.docChanged || suppressEditorChangeRef.current) {
-                                return;
+                        readOnlyCompartment.of(codeMirror.EditorState.readOnly.of(isReadOnly)),
+                        // it is also invoked when loadText() changes the content
+                        codeMirror.EditorView.updateListener.of((update) => {
+                            if (update.docChanged && !this._isLoadingText) {
+                                this.handleEdit(update.state.doc);
                             }
-                            const newFileContents = update.state.doc.toString();
-                            this.setModified(true);
-                            this.upateWindowTitle(this.getFileName());
-                            setFileContent(newFileContents);
                         }),
-                        EditorView.theme({
-                            "&": {
-                                height: "100%",
-                                fontSize: `${defaultFontSize}px`,
-                                backgroundColor: "rgba(255, 255, 255, 1)",
-                            },
-                            ".cm-scroller": {
-                                overflow: "auto",
-                                fontFamily: "Consolas,Monaco,'Andale Mono','Ubuntu Mono',monospace",
-                                lineHeight: "1.5",
-                            },
-                            ".cm-content": {
-                                padding: "0",
-                                caretColor: "rgba(0,0,0,1)",
-                            },
-                            ".cm-line": {
-                                padding: "0",
-                            },
-                            "&.cm-focused": {
-                                outline: "none",
-                            },
-                            ".cm-selectionBackground, ::selection": {
-                                backgroundColor: "rgba(173, 214, 255, 0.45)",
-                            },
+                        // the window opens a dropped file, the editor must not insert its text
+                        codeMirror.EditorView.domEventHandlers({
+                            drop: (event) => (event.dataTransfer?.files.length ?? 0) > 0,
                         }),
+                        codeMirror.textEditorTheme,
                     ],
                 }),
                 parent: editorContainerRef.current,
             });
+            this._editorView = editorView;
 
             return () => {
-                editorViewRef.current?.destroy();
-                editorViewRef.current = null;
+                editorView.destroy();
+                this._editorView = undefined;
             };
         }, []);
 
-        // programtically change the file content: e.g. when the file content is read
-        // this is triggered by this.setFileContent(...)
         React.useEffect(() => {
-            const editorView = editorViewRef.current;
-            if (editorView === null) {
-                return;
-            }
-
-            const currentDoc = editorView.state.doc.toString();
-            if (currentDoc === fileContent) {
-                return;
-            }
-
-            suppressEditorChangeRef.current = true;
-            editorView.dispatch({
-                changes: {
-                    from: 0,
-                    to: currentDoc.length,
-                    insert: fileContent,
-                },
-            });
-            suppressEditorChangeRef.current = false;
-        }, [fileContent]);
-
-        React.useEffect(() => {
-            const editorView = editorViewRef.current;
-            if (editorView === null) {
-                return;
-            }
-
-            editorView.dispatch({
+            this._editorView?.dispatch({
                 effects: languageCompartment.reconfigure(this.getLanguageExtension(fileName)),
             });
         }, [fileName, languageCompartment]);
+
+        React.useEffect(() => {
+            this._editorView?.dispatch({
+                effects: readOnlyCompartment.reconfigure(codeMirror.EditorState.readOnly.of(isReadOnly)),
+            });
+        }, [isReadOnly, readOnlyCompartment]);
 
         return (
             <div
@@ -273,7 +204,7 @@ export class TextEditor extends BaseWidget {
                 <div style={{
                     paddingLeft: 30,
                     boxSizing: "border-box",
-                    fontSize: defaultFontSize * 1,
+                    fontSize: defaultFontSize,
                 }}>
                     <div>
                         {fileName === "" ? "[Empty file name]" : fileName}
@@ -314,7 +245,6 @@ export class TextEditor extends BaseWidget {
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
-
     TextEditorOpenFileButton = () => {
         const mainProcessMode = g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode();
         return (
@@ -350,74 +280,7 @@ export class TextEditor extends BaseWidget {
         );
     };
 
-    // -------------------- helpers ----------------
-
-    /**
-     * Initialize editor content from the current file name.
-     *
-     * This runs when TextEditor starts with a non-empty file name. In desktop/ssh mode,
-     * it requests file content from main process; in web mode, it delegates to the web
-     * open-file flow. The reply is handled by `updateFileContents`.
-     */
-    initFileContent = () => {
-        const fileName = this.getFileName();
-        if (fileName === "") {
-            return;
-        }
-
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        if (displayWindowClient.getMainProcessMode() === "web") {
-            displayWindowClient.getDisplayWindowFile().openTextFileInTextEditorInWebMode(this);
-            return;
-        }
-
-        displayWindowClient.getIpcManager().sendFromRendererProcess("open-text-file", {
-            displayWindowId: displayWindowClient.getWindowId(),
-            widgetKey: this.getWidgetKey(),
-            fileName: fileName,
-            fileContent: "",
-            manualOpen: false,
-            openNewWindow: false,
-        });
-    }
-    /**
-     * Apply file name/content returned by the open-file IPC response.
-     *
-     * This updates local editor state, clears modified status, and refreshes window title.
-     */
-    updateFileContents = (result: {
-        fileName: string,
-        fileContent: string
-        readable: boolean,
-        writable: boolean,
-    }) => {
-        const fileName = result["fileName"];
-        this.setFileName(fileName);
-        if (this.setFileNameState !== undefined) {
-            this.setFileNameState(fileName);
-        }
-        if (this.setFileContent !== undefined) {
-            this.setFileContent(result["fileContent"]);
-        }
-        this.setModified(false);
-        this.upateWindowTitle(fileName);
-    }
-
-    /**
-     * Update file name after a successful save/save-as operation.
-     *
-     * This resets modified status, updates title, and re-renders filename UI.
-     */
-    updateFileName = (newFileName: string) => {
-        this.setFileName(newFileName);
-        this.setModified(false);
-        this.upateWindowTitle(newFileName);
-        // re-render
-        if (this.setFileNameState !== undefined) {
-            this.setFileNameState(newFileName);
-        }
-    }
-
+    // ----------------------------- open a file -----------------------------
 
     /**
      * Open file action from toolbar.
@@ -449,6 +312,63 @@ export class TextEditor extends BaseWidget {
         });
     }
 
+    /**
+     * Initialize editor content from the current file name.
+     *
+     * This runs when TextEditor starts with a non-empty file name. It requests the file content from the main
+     * process. In web mode this is a file on the server, which may refuse it. The reply is handled by
+     * `updateFileContents`.
+     */
+    initFileContent = () => {
+        const fileName = this.getFileName();
+        if (fileName === "") {
+            return;
+        }
+
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        displayWindowClient.getIpcManager().sendFromRendererProcess("open-text-file", {
+            displayWindowId: displayWindowClient.getWindowId(),
+            widgetKey: this.getWidgetKey(),
+            fileName: fileName,
+            fileContent: "",
+            manualOpen: false,
+            openNewWindow: false,
+        });
+    }
+
+    /**
+     * Apply file name/content returned by the open-file IPC response.
+     *
+     * This updates local editor state, clears modified status, and refreshes window title.
+     *
+     * A file that could not be read only loses its name here. Otherwise "Save File" would replace it by the text that
+     * is shown, which is usually empty.
+     */
+    updateFileContents = (result: {
+        fileName: string,
+        fileContent: string
+        readable: boolean,
+        writable: boolean,
+    }) => {
+        const fileName = result["fileName"];
+        if (!result["readable"]) {
+            if (fileName === this.getFileName()) {
+                this._isWaitingForFile = false;
+                this.showFileName("");
+            }
+            return;
+        }
+        this._isWaitingForFile = false;
+        this.loadText(result["fileContent"]);
+        // in desktop mode the text of a write-protected file can be edited and saved as another file
+        const isWebMode = g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web";
+        this._isReadOnly = isWebMode && !result["writable"];
+        this.setReadOnlyState?.(this._isReadOnly);
+        this.setModified(false);
+        this.showFileName(fileName);
+    }
+
+    // ---------------------------- save the file ----------------------------
 
     /**
      * Save current editor content to the current file path.
@@ -456,13 +376,9 @@ export class TextEditor extends BaseWidget {
      * If no file path is set, main process treats this as save-as flow.
      */
     saveFile = () => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        displayWindowClient.getIpcManager().sendFromRendererProcess("save-text-file", {
-            displayWindowId: displayWindowClient.getWindowId(),
-            widgetKey: this.getWidgetKey(),
-            fileName: this.getFileName(),
-            fileContents: this.getFileContent(),
-        });
+        if (!this._isWaitingForFile) {
+            this.sendSaveRequest(this.getFileName());
+        }
     }
 
     /**
@@ -471,22 +387,94 @@ export class TextEditor extends BaseWidget {
      * In web mode this downloads a file to the browser client. In desktop/ssh mode,
      * this triggers save-as in main process by sending an empty file name.
      */
-    saveFileAs = () => {
+    saveFileAs = async () => {
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        if (displayWindowClient.getMainProcessMode() === "web") {
-            const blob = new Blob([this.getFileContent()], { type: "text/text" });
-            const relativePath = path.basename(this.getFileName());
-            displayWindowClient.getDisplayWindowFile().downloadData(blob, relativePath, "Save Text File", "text/text", []);
+        if (displayWindowClient.getMainProcessMode() !== "web") {
+            this.sendSaveRequest("");
             return;
+        }
+        const text = this.getFileContent();
+        const blob = new Blob([text], { type: "text/text" });
+        const relativePath = path.basename(this.getFileName());
+        const isSaved = await displayWindowClient.getDisplayWindowFile().downloadData(blob, relativePath, "Save Text File", "text/text", []);
+        if (isSaved) {
+            this._savedText = text;
+            this.handleSaved();
+        }
+    }
+
+    private sendSaveRequest = (fileName: string) => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        const text = this.getFileContent();
+        if (fileName === "") {
+            this._savedAsText = text;
+        } else {
+            this._savedText = text;
         }
         displayWindowClient.getIpcManager().sendFromRendererProcess("save-text-file", {
             displayWindowId: displayWindowClient.getWindowId(),
             widgetKey: this.getWidgetKey(),
-            fileName: "",
-            fileContents: this.getFileContent(),
+            fileName: fileName,
+            fileContents: text,
         });
     }
 
+    /**
+     * Update file name after a successful save-as operation. The text belongs to this file from now on.
+     */
+    updateFileName = (newFileName: string) => {
+        this._isWaitingForFile = false;
+        this.setFileName(newFileName);
+        this.setFileNameState?.(newFileName);
+        this._savedText = this._savedAsText;
+        this.handleSaved();
+    }
+
+    /**
+     * The text of the last save request is written. The user may have gone on typing in the meantime.
+     */
+    handleSaved = () => {
+        this.setModified(this._savedText !== undefined && this._savedText !== this.getFileContent());
+        this.upateWindowTitle(this.getFileName());
+    }
+
+    // -------------------------- text in the editor --------------------------
+
+    /** Show another text in the editor. It does not count as a modification by the user. */
+    private loadText = (text: string) => {
+        this._document = text;
+        this._lineEnding = detectLineEnding(text);
+        const editorView = this._editorView;
+        if (editorView !== undefined) {
+            this._isLoadingText = true;
+            editorView.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: text } });
+            this._isLoadingText = false;
+        }
+    }
+
+    /** Invoked for each key, so the document is only turned into a string when it is needed. */
+    private handleEdit = (newText: Text) => {
+        this._document = newText;
+        this.setModified(true);
+        this.upateWindowTitle(this.getFileName());
+    }
+
+    getFileContent = (): string => {
+        return typeof this._document === "string" ? this._document : this._document.sliceString(0, undefined, this._lineEnding);
+    }
+
+    getLanguageExtension = (fileName: string) => {
+        const extension = path.extname(fileName).toLowerCase();
+        return lazyCodeMirror().languageOfExtension[extension] ?? [];
+    };
+
+    // ---------------------- file name and window title ----------------------
+
+    private showFileName = (fileName: string) => {
+        this.setFileName(fileName);
+        this.setFileNameState?.(fileName);
+        this.upateWindowTitle(fileName);
+    }
 
     /**
      * Recompute and apply the utility window title for TextEditor.
@@ -521,16 +509,7 @@ export class TextEditor extends BaseWidget {
         }
     }
 
-
-    getLanguageExtension = (fileName: string) => {
-        const extension = path.extname(fileName).toLowerCase();
-        return textEditorLanguageExtensions[extension] ?? [];
-    };
-
-
-    // -------------------- getters and setters ---------------------
-
-
+    // ------------------------- getters and setters -------------------------
 
     getModified = () => {
         return this._modified;
@@ -544,18 +523,30 @@ export class TextEditor extends BaseWidget {
         return this._fileName;
     }
 
+    /** Empty, which asks the user for a name, as long as the file is not read. */
+    getFileNameForSaving = () => {
+        return this._isWaitingForFile ? "" : this._fileName;
+    }
+
     setFileName = (newName: string) => {
         this._fileName = newName;
     }
 
-
-
-    // -------------------------- tdl -------------------------------
+    // --------------------------------- tdl ---------------------------------
 
     static generateDefaultTdl = () => {
         const defaultTdl: type_TextEditor_tdl = structuredClone(defaultTextEditorTdl);
         defaultTdl["widgetKey"] = GlobalMethods.generateWidgetKey(defaultTdl["type"]);
         return defaultTdl;
+    };
+
+    generateDefaultTdl: () => any = TextEditor.generateDefaultTdl;
+
+    static generateWidgetTdl = (utilityOptions: Record<string, any>): type_TextEditor_tdl => {
+        const result = this.generateDefaultTdl();
+        result.text["fileName"] = utilityOptions["fileName"] ?? "";
+        result.text["fileContent"] = utilityOptions["fileContent"] ?? "";
+        return result;
     };
 
     getTdlCopy(newKey: boolean = true): Record<string, any> {
@@ -565,16 +556,8 @@ export class TextEditor extends BaseWidget {
         return result;
     }
 
-    generateDefaultTdl: () => any = TextEditor.generateDefaultTdl;
+    // ------------------------------- sidebar -------------------------------
 
-    static generateWidgetTdl = (utilityOptions: Record<string, any>): type_TextEditor_tdl => {
-        const result = this.generateDefaultTdl();
-        result.text["fileName"] = utilityOptions["fileName"];
-        result.text["fileContent"] = utilityOptions["fileContent"] ?? "";
-        return result;
-    };
-
-    // -------------------------- sidebar ---------------------------
     createSidebar = () => {
     }
 }

@@ -1,10 +1,8 @@
 import * as React from "react";
-import { Collapsible } from "../../helperWidgets/ColorPicker/Collapsible";
 import { DataViewer } from "./DataViewer";
 import { BaseWidgetSidebar } from "../BaseWidget/BaseWidgetSidebar";
+import { useSidebarUpdates } from "../BaseWidget/useSidebarUpdates";
 import { SidebarDataViewerChannelNames } from "../../helperWidgets/SidebarComponents/SidebarDataViewerChannelNames";
-import { Log } from "../../../common/Log";
-import { g_widgets1, calcSidebarWidth } from "../../global/GlobalVariables";
 import { SidebarStringChoices } from "../../helperWidgets/SidebarComponents/SidebarStringChoices";
 import { FontsData } from "../../global/FontsData";
 import { SidebarNumberChoices } from "../../helperWidgets/SidebarComponents/SidebarNumberChoices";
@@ -96,49 +94,12 @@ export class DataViewerSidebar extends BaseWidgetSidebar {
         return this._sidebarBackgroundColor_setting_page;
     }
 
-    _showChannelNames: boolean = false;
-
     // ------------------------------------- elements --------------------------------------
-    // mockup definition to let TypeScript stop complaining
-    updateFromWidget = (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => { };
+    /** Defined by useSidebarUpdates(). */
+    updateFromWidget: BaseWidgetSidebar["updateFromWidget"] = () => { };
 
-    // override
     _Element = (): React.JSX.Element => {
-        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous 
-        // calculation of window size, 
-        // check the window vertical scrollbar width one more time to have a correct sidebar width
-        const [sidebarWidthUpdater, setSidebarWidthUpdater] = React.useState<number>(calcSidebarWidth());
-        React.useEffect(() => {
-            if (sidebarWidthUpdater !== calcSidebarWidth()) {
-                setSidebarWidthUpdater(calcSidebarWidth());
-                g_widgets1.updateSidebar(true);
-            }
-        })
-
-        // defined in sidebar, invoked from main widget
-        const _updateFromWidget = React.useCallback(
-            (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => {
-                switch (propertyName) {
-                    case "left":
-                        this.getSidebarX().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "top":
-                        this.getSidebarY().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "width":
-                        this.getSidebarWidth().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "height":
-                        this.getSidebarHeight().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    default:
-                        Log.error("Unknown property from sidebar: ", propertyName);
-                }
-            },
-            []
-        );
-        // update every time
-        this.updateFromWidget = _updateFromWidget;
+        useSidebarUpdates(this);
 
         return (
             <div style={{ ...this.getStyle() }}
@@ -194,26 +155,4 @@ export class DataViewerSidebar extends BaseWidgetSidebar {
             </div>
         );
     };
-
-    // defined in super class
-    // _HorizontalLine()
-    // _BlockBody()
-    // _BlockTitle()
-
-    // ---------------------- getters --------------------------
-
-    // defined in super class
-    // getWidgetKey()
-    // getMainWidget()
-    // getUpdateFromSidebar()
-    // getStyle()
-    // getFormStyle()
-    // getInputStyle()
-
-    // ------------------------- style -------------------------
-
-    // defined in super class
-    // _style
-    // _inputStyle
-    // _formStyle
 }

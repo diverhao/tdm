@@ -1,40 +1,5 @@
 import * as React from "react";
 
-export const ElementUpDownButtonOnSidebar = ({ children, additionalStyle, handleClick }: any) => {
-    const refElement = React.useRef<HTMLDivElement>(null);
-    return (
-        <div
-            ref={refElement}
-            style={{
-                display: "inline-flex",
-                width: 15,
-                alignItems: "center",
-                justifyContent: "center",
-                color: "rgba(180, 180, 180",
-                fontWeight: "bold",
-                ...additionalStyle,
-            }}
-            onMouseEnter={() => {
-                if (refElement.current !== null) {
-                    refElement.current.style["color"] = "rgba(64,64,64)";
-                    refElement.current.style["cursor"] = "pointer";
-                }
-            }}
-            onMouseLeave={() => {
-                if (refElement.current !== null) {
-                    refElement.current.style["color"] = "rgba(180, 180, 180)";
-                    refElement.current.style["cursor"] = "default";
-                }
-            }}
-            onClick={(event: any) => {
-                handleClick(event);
-            }}
-        >
-            {children}
-        </div >
-    )
-};
-
 export const ElementProfileBlockNameInput = ({ additionalStyle, value, onChange }: {
     additionalStyle: Record<string, any>,
     value: string,

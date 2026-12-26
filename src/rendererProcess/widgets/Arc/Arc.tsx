@@ -1,13 +1,13 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
-import { g_setWidgets1, g_widgets1 } from "../../global/GlobalVariables";
+import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
-import { BaseWidgetRules, type_rules_tdl } from "../BaseWidget/BaseWidgetRules";
+import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { ArcRule } from "./ArcRule";
 import { ArcSidebar } from "./ArcSidebar";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { defaultArcTdl, type_Arc_tdl, type_Label_tdl } from "../../../common/types/type_widget_tdl";
-
+import { strokeDasharray } from "../strokeDasharray";
+import { defaultArcTdl, type_Arc_tdl } from "../../../common/types/type_widget_tdl";
 
 export class Arc extends BaseWidget {
 
@@ -105,18 +105,21 @@ export class Arc extends BaseWidget {
         const points = this.calcPoints();
 
         // if the arc is larger than 180 degrees
-        const angleRange = Math.min(allText["angleRange"], 359.5);
+        const angleRange = this.calcAngleRange();
         const largeArcFlag = Math.abs(angleRange) > 180 ? "1" : "0";
+
+        // a full turn has no gap between the end and the start
+        const isClosed = Math.abs(allText["angleRange"]) >= 360;
+        const closingArc = isClosed ? `A ${rX} ${rY} 0 0 0 ${points[0][0]} ${points[0][1]}` : "";
 
         // show radius lines or not
         const showRadius = allText["showRadius"];
         const showRadiusCommand =
             showRadius === "radius"
-                ? `L ${centerX} ${centerY} L ${points[0][0]} ${points[0][1]}`
+                ? `L ${centerX} ${centerY} z`
                 : showRadius === "secant"
                     ? "z"
                     : "";
-
 
         // fill color for arrow and arc body
         const fillColor = this._getElementAreaRawFillStyle();
@@ -139,7 +142,7 @@ export class Arc extends BaseWidget {
         const aHalf = arrowWidth * lineWidth / 2;
 
         // line is dashed/dotted/...
-        const lineData = this.calcStrokeDasharray();
+        const lineData = strokeDasharray(allText["lineStyle"], lineWidth);
 
         return (
             <svg
@@ -154,7 +157,7 @@ export class Arc extends BaseWidget {
             >
                 {/* Arc + radius/secant closing lines */}
                 <path
-                    d={`M ${points[0][0]} ${points[0][1]} A ${rX} ${rY} 0 ${largeArcFlag} 0 ${points[1][0]} ${points[1][1]} ${showRadiusCommand}`}
+                    d={`M ${points[0][0]} ${points[0][1]} A ${rX} ${rY} 0 ${largeArcFlag} 0 ${points[1][0]} ${points[1][1]} ${closingArc} ${showRadiusCommand}`}
                     strokeWidth={lineWidth}
                     stroke={lineColor}
                     strokeDasharray={lineData}
@@ -183,6 +186,11 @@ export class Arc extends BaseWidget {
 
     // -------------------- helper functions ----------------
 
+    /** One SVG arc cannot draw a full circle, because its start and end would be the same point. */
+    calcAngleRange = (): number => {
+        return Math.max(-359.5, Math.min(359.5, this.getAllText()["angleRange"]));
+    };
+
     calcPoints = (): [[number, number], [number, number]] => {
         const pi = 3.1415926;
 
@@ -191,9 +199,10 @@ export class Arc extends BaseWidget {
         const a = this.getAllStyle()["width"] / 2;
         const b = this.getAllStyle()["height"] / 2;
 
+        const angleRange = this.calcAngleRange();
         let angleStart = this.getAllText()["angleStart"];
-        let angleEnd = Math.min(this.getAllText()["angleRange"], 359.5) + angleStart;
-        if (this.getAllText()["angleRange"] < 0) {
+        let angleEnd = angleRange + angleStart;
+        if (angleRange < 0) {
             const tmp = angleEnd;
             angleEnd = angleStart;
             angleStart = tmp;
@@ -205,23 +214,6 @@ export class Arc extends BaseWidget {
         ];
     };
 
-    calcStrokeDasharray = () => {
-        const lineWidth = this.getAllText()["lineWidth"];
-        switch (this.getAllText()["lineStyle"]) {
-            case "solid":
-                return ``;
-            case "dotted":
-                return `${lineWidth},${lineWidth}`;
-            case "dashed":
-                return `${4 * lineWidth},${2 * lineWidth}`;
-            case "dash-dot":
-                return `${4 * lineWidth},${lineWidth},${lineWidth},${lineWidth}`;
-            case "dash-dot-dot":
-                return `${4 * lineWidth},${lineWidth},${lineWidth},${lineWidth},${lineWidth},${lineWidth}`;
-            default:
-                return "";
-        }
-    };
     // -------------------------- tdl -------------------------------
 
     static generateDefaultTdl = (): type_Arc_tdl => {
@@ -230,7 +222,6 @@ export class Arc extends BaseWidget {
             ...defaultArcTdl,
             widgetKey: widgetKey,
         });
-
     };
 
     generateDefaultTdl: () => any = Arc.generateDefaultTdl;

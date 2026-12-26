@@ -6,10 +6,9 @@ import { defaultCanvasTdl, type_Canvas_tdl } from "../../../../common/types/type
 
 export class CanvasHelper {
 
-    // not getDefaultTdl(), always generate a new key
+    // the key of a Canvas is always "Canvas"
     static generateDefaultTdl = (): type_Canvas_tdl => {
-        const result = structuredClone(defaultCanvasTdl);
-        return result;
+        return structuredClone(defaultCanvasTdl);
     };
 
     // ------------------------------- converter ---------------------
@@ -82,11 +81,12 @@ export class CanvasHelper {
 
         return tdl;
     };
+
     /**
      * Convert .bob to .tdl
      */
-    static convertBobToTdl = (bobJson: Record<string, any>): type_Canvas_tdl => {
-        Log.info("---------------", `Parsing "display to Canvas"`, "------------------\n");
+    static convertBobToTdl = (bobJson: Record<string, any>, convertBobSuffix: boolean): type_Canvas_tdl => {
+        Log.debug("---------------", `Parsing "display to Canvas"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -99,13 +99,13 @@ export class CanvasHelper {
             "height",
             "macros",
             "name",
-            "actions", // todo
-            "rules", // todo
-            "scripts", // todo
+            "actions", // not in tdm
+            "rules", // see BobPropertyConverter.parseBob()
+            "scripts", // not in tdm
             "type", // not in tdm
             "width",
             "x", // always 0 in tdm
-            "y", // alwasy 0 in tdm
+            "y", // always 0 in tdm
         ];
 
 
@@ -114,24 +114,20 @@ export class CanvasHelper {
         tdl["showGrid"] = true;
         tdl["xGridSize"] = 10;
         tdl["yGridSize"] = 10;
-        tdl["gridColor"] = "rgba(128, 128, 128, 10)";
+        tdl["gridColor"] = "rgba(128, 128, 128, 1)"; // almost transparent below
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "name") {
                     tdl["windowName"] = BobPropertyConverter.convertBobString(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "background_color") {
                     const rgbaColor = BobPropertyConverter.convertBobColor(propertyValue);
                     tdl["style"]["backgroundColor"] = rgbaColor;
@@ -139,17 +135,15 @@ export class CanvasHelper {
                     const rgbaColor = BobPropertyConverter.convertBobColor(propertyValue);
                     tdl["gridColor"] = rgbaColor;
                 } else if (propertyName === "grid_step_x") {
-                    tdl["xGridSize"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["xGridSize"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["xGridSize"]);
                 } else if (propertyName === "grid_step_y") {
-                    tdl["yGridSize"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["yGridSize"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["yGridSize"]);
                 } else if (propertyName === "grid_visible") {
-                    tdl["showGrid"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["showGrid"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "macros") {
-                    tdl["macros"] = BobPropertyConverter.convertBobMacros(propertyValue);
-                } else if (propertyName === "rules") {
-                    (tdl as unknown as Record<string, any>)["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["macros"] = BobPropertyConverter.convertBobMacros(propertyValue, convertBobSuffix);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
@@ -166,7 +160,6 @@ export class CanvasHelper {
             const rgbaColorStr = rgbaArrayToRgbaStr(rgbaColorArray);
             tdl["gridColor"] = rgbaColorStr;
         }
-
 
         return tdl;
     };

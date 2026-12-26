@@ -1,24 +1,21 @@
 import { DataViewer } from "./DataViewer";
 import * as React from "react";
 import { ElementProfileBlockNameInput } from "../../mainWindow/MainWindowStyledComponents";
-import * as GlobalMethods from "../../../common/GlobalMethods";
 import { defaultFontSize } from "../../../common/GlobalVariables";
-import { ChannelBatch, ChannelSample } from "../../../common/Epics";
-import { g_widgets1, getMouseEventClientX, getMouseEventClientY } from "../../global/GlobalVariables";
+import { ChannelBatch } from "../../../common/Epics";
+import { g_widgets1 } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
-import { OrthographicCamera, Scene, WebGLRenderer, Color, Vector2 } from "three";
-import { Line2 } from 'three/examples/jsm/lines/Line2';
-import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial';
-import { LineGeometry } from 'three/examples/jsm/lines/LineGeometry';
-import { Scale } from "../../helperWidgets/SharedElements/Scale";
+import { GridLines } from "../../helperWidgets/SharedElements/GridLines";
+import { fixedLabelSpace, Scale } from "../../helperWidgets/SharedElements/Scale";
 import { DataViewerPlotControls } from "./DataViewerPlotControls";
 import { DataViewerPlotTraceHelper } from "./DataViewerPlotTraceHelper";
 import { DataViewerPlotDataHelper } from "./DataViewerPlotDataHelper";
 import { DataViewerPlotMouseHelper } from "./DataViewerPlotMouseHelper";
+import { DataViewerPlotWebGl } from "./DataViewerPlotWebGl";
+import { findVisiblePoints } from "./traceData";
 import { type_DataViewer_yAxis } from "../../../common/types/type_widget_tdl";
 import { EpicsDate } from "../../../common/EpicsDate";
-import { calcTickPositions, calcTicks, mapPointToXy, mapXYsToPointsWebGl } from "../../global/PlotHelpers";
-
+import { calcLog10Limits, calcMousePosition, calcTickPositions, calcTicks, changeAxisLimits, mapPointToXy, mapXYsToSegmentsWebGl, minMaxOnScale } from "../../global/PlotHelpers";
 
 type type_xAxis = {
     label: string;
@@ -26,73 +23,20 @@ type type_xAxis = {
     valMax: number;
 };
 
-
-// no more than 50 traces
+/** Which settings page is shown. A number from 0 on is the page of the trace with this index. */
 export enum settingsIndexChoices {
     NONE = -2,
     MAIN = -1,
-    TRACE_0 = 0,
-    TRACE_1,
-    TRACE_2,
-    TRACE_3,
-    TRACE_4,
-    TRACE_5,
-    TRACE_6,
-    TRACE_7,
-    TRACE_8,
-    TRACE_9,
-    TRACE_10,
-    TRACE_11,
-    TRACE_12,
-    TRACE_13,
-    TRACE_14,
-    TRACE_15,
-    TRACE_16,
-    TRACE_17,
-    TRACE_18,
-    TRACE_19,
-    TRACE_20,
-    TRACE_21,
-    TRACE_22,
-    TRACE_23,
-    TRACE_24,
-    TRACE_25,
-    TRACE_26,
-    TRACE_27,
-    TRACE_28,
-    TRACE_29,
-    TRACE_30,
-    TRACE_31,
-    TRACE_32,
-    TRACE_33,
-    TRACE_34,
-    TRACE_35,
-    TRACE_36,
-    TRACE_37,
-    TRACE_38,
-    TRACE_39,
-    TRACE_40,
-    TRACE_41,
-    TRACE_42,
-    TRACE_43,
-    TRACE_44,
-    TRACE_45,
-    TRACE_46,
-    TRACE_47,
-    TRACE_48,
-    TRACE_49,
 }
 
-
 // layout
-export const titleHeight = 50;
-export const yAxisLabelWidth = 30;
-export const yAxisTickWidth = 30;
-export const xAxisLabelHeight = 30;
-export const xAxisTickHeight = 30;
+const titleHeight = 50;
+const yAxisLabelWidth = 30;
+const yAxisTickWidth = 30;
+const xAxisLabelHeight = 30;
+const xAxisTickHeight = 30;
 export const toolbarHeight = 30;
-export const legendWidth = 170;
-
+const legendWidth = 170;
 
 /**
  * -----------------------------------------------------------------------------------
@@ -134,6 +78,7 @@ export const legendWidth = 170;
  */
 
 export class DataViewerPlot {
+    _mainWidget: DataViewer;
 
     // helper class for toolbar controls
     _controls: DataViewerPlotControls;
@@ -143,16 +88,11 @@ export class DataViewerPlot {
     _plotDataHelper: DataViewerPlotDataHelper;
     // helper class for mouse event handlers
     _plotMouseHelper: DataViewerPlotMouseHelper;
+    // helper class for drawing the traces
+    private readonly _plotWebGl: DataViewerPlotWebGl;
 
-    minLiveDataTime: number = Number.MAX_VALUE;
-
-    // the traces may be discontinued when the plot is dragged horizontally
-    // each time the mouse is up on plot, the event.clientX is recorded
-    // then the plot min and max are recalculated based on this number
-    // In addition, this widget is always rendered each time
+    // Whether the right button was clicked less than 300 ms ago. The next click is a double click then.
     rightButtonClicked: boolean = false;
-
-    _mainWidget: DataViewer;
 
     // update cursor values without updating everything
     setCursorValue: React.Dispatch<React.SetStateAction<string>> | ((input: string) => void) = () => { };
@@ -160,16 +100,17 @@ export class DataViewerPlot {
     // trace
     // which trace is being selected
     _selectedTraceIndex: number = 0;
-    // for settings: which setting is shown, a setting could be main setting or trace setting
     _settingsIndex: settingsIndexChoices = settingsIndexChoices.NONE;
     traceIsMoving: boolean = true;
 
     // plot
-    _plotWidth: number;
-    _plotHeight: number;
+    _plotWidth: number = 0;
+    _plotHeight: number = 0;
+    readonly plotRegionRef = React.createRef<HTMLDivElement>();
+    // where the mouse is in the window
     lastCursorPointXY: [number, number] = [-100000, -100000];
 
-    // only one x axis, ticks and ticksText are the same for each data set
+    // only one x axis
     xAxis: type_xAxis = {
         label: "Time from now",
         valMin: -10 * 60 * 1000,
@@ -179,32 +120,17 @@ export class DataViewerPlot {
     // multiple y axes
     yAxes: type_DataViewer_yAxis[] = [];
 
-
     constructor(mainWidget: DataViewer) {
         this._mainWidget = mainWidget;
+        this.moveXAxisToNow();
 
         this._controls = new DataViewerPlotControls(this);
         this._plotTraceHelper = new DataViewerPlotTraceHelper(this);
         this._plotDataHelper = new DataViewerPlotDataHelper(this);
         this._plotMouseHelper = new DataViewerPlotMouseHelper(this);
+        this._plotWebGl = new DataViewerPlotWebGl(this);
 
-        const style = this.getStyle();
-        this._plotWidth = style.width - yAxisLabelWidth - yAxisTickWidth - legendWidth;
-        this._plotHeight = style.height - titleHeight - xAxisLabelHeight - xAxisTickHeight - toolbarHeight;
-
-        // stop moving with space key down
-        window.addEventListener("keydown", (event: KeyboardEvent) => {
-            if (event.code === "Space") {
-                this.traceIsMoving = !this.traceIsMoving;
-                if (this.traceIsMoving) {
-                    // update this.getPlot().xAxis.valMin and valMax
-                    const DT = this.xAxis.valMax - this.xAxis.valMin;
-                    this.xAxis.valMax = Date.now();
-                    this.xAxis.valMin = Date.now() - DT;
-                }
-                this.updatePlot();
-            }
-        })
+        this.updatePlotWidthHeight();
     }
 
     // --------------------------- element ------------------------------------
@@ -216,13 +142,12 @@ export class DataViewerPlot {
             this.updatePlotWidthHeight();
         }
 
-        if (g_widgets1.getRoot().getDisplayWindowClient().getIsUtilityWindow() && this.getMainWidget().getYAxes().length === 0) {
+        if (g_widgets1.getRoot().getDisplayWindowClient().getIsUtilityWindow() && this.yAxes.length === 0) {
             this.updatePlotWidthHeight();
         }
 
         const width = this.getStyle()["width"];
         const height = this.getStyle()["height"];
-        const plotWidth = this.getPlotWidth();
         const plotHeight = this.getPlotHeight();
 
         return (
@@ -304,13 +229,13 @@ export class DataViewerPlot {
         );
     };
 
-
     _ElementTitle = () => {
         const changeTitle = (event: React.ChangeEvent<HTMLInputElement>) => {
             event.preventDefault();
             this.getText().title = event.target.value;
             this.updatePlot();
         };
+        const title = `${this.getText().title}`;
         return (
             <div
                 style={{
@@ -330,7 +255,7 @@ export class DataViewerPlot {
                     additionalStyle={{
                         fontSize: 25,
                     }}
-                    value={`${this.getText().title}`}
+                    value={g_widgets1.isEditing() ? title : this.getMainWidget().getAllMacros().apply(title)}
                     onChange={changeTitle}
                 ></ElementProfileBlockNameInput>
             </div>
@@ -340,7 +265,6 @@ export class DataViewerPlot {
     _ElementYLabel = () => {
         const color = this.calcSelectedTraceColor();
         const yAxis = this.getSelectedYAxis();
-
 
         if (g_widgets1.isEditing() || yAxis === undefined) {
             return (
@@ -358,9 +282,6 @@ export class DataViewerPlot {
                 </div>
             );
         }
-
-        const label = yAxis["label"];
-
 
         return (
             <div
@@ -380,7 +301,7 @@ export class DataViewerPlot {
                         whiteSpace: "nowrap",
                     }}
                 >
-                    {label}
+                    {this.getMainWidget().expandText(yAxis["label"])}
                 </div>
             </div>
         );
@@ -413,30 +334,19 @@ export class DataViewerPlot {
                         length={this.getPlotHeight()}
                         scale={"Linear"}
                         color={color}
+                        fontSize={this.getStyle().fontSize}
+                        labelSpace={fixedLabelSpace}
                         compact={false}
                         showTicks={false}
                         showLabels={true}
                         showAxis={false}
                     >
                     </Scale>
-
                 </div>
             );
         }
 
-
-        const { xValMin,
-            xValMax,
-            yValMin,
-            yValMax,
-            xLength,
-            yLength,
-            numXgrid,
-            numYgrid,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions } = yAxis["ticksInfo"];
+        const { scale, yValMin, yValMax, numYgrid } = yAxis["ticksInfo"];
 
         return (
             <div
@@ -456,9 +366,12 @@ export class DataViewerPlot {
                     position={"left"}
                     show={true}
                     length={this.getPlotHeight()}
-                    scale={"Linear"}
+                    scale={scale}
                     color={color}
+                    fontSize={this.getStyle().fontSize}
+                    labelSpace={fixedLabelSpace}
                     compact={false}
+                    fillDecade={true}
                     showTicks={false}
                     showLabels={true}
                     showAxis={false}
@@ -468,59 +381,56 @@ export class DataViewerPlot {
         )
     };
 
-
     // plot body
     _ElementPlot = () => {
-        const plotRef = React.useRef<HTMLDivElement>(null);
+        const isUtilityWindow = g_widgets1.getRoot().getDisplayWindowClient().getIsUtilityWindow();
+        const showDummy = g_widgets1.isEditing() || (isUtilityWindow && this.yAxes.length === 0);
 
-        if (g_widgets1.isEditing() === true) {
-            return <this._ElementPlotDummy></this._ElementPlotDummy>
-        }
+        React.useEffect(() => {
+            window.addEventListener("keydown", this.handleKeyDown);
+            return () => window.removeEventListener("keydown", this.handleKeyDown);
+        }, []);
 
-        if (g_widgets1.getRoot().getDisplayWindowClient().getIsUtilityWindow() && this.getMainWidget().getYAxes().length === 0) {
+        React.useEffect(() => {
+            const element = this.plotRegionRef.current;
+            const { handleWheelOnPlot } = this.getPlotMouseHelper();
+            // React listens to the wheel passively, then the page would scroll while the plot is zoomed
+            element?.addEventListener("wheel", handleWheelOnPlot, { passive: false });
+            return () => {
+                element?.removeEventListener("wheel", handleWheelOnPlot);
+                // An element that disappears under the mouse gets no "mouseleave" or "mouseup" event.
+                this.removeMouseListeners();
+            };
+        }, [showDummy]);
+
+        if (showDummy) {
             return <this._ElementPlotDummy></this._ElementPlotDummy>
         }
 
         return (
             <div
-                id={"DataViewerPlot-" + Math.random().toString()}
-                ref={plotRef}
+                // the start of this id tells that a right click belongs to the plot
+                id={"DataViewerPlot-" + this.getMainWidget().getWidgetKey()}
+                ref={this.plotRegionRef}
                 style={{
                     width: `${this.getPlotWidth()}px`,
                     height: `${this.getPlotHeight()}px`,
                     outline: "1px solid black",
                 }}
                 onMouseEnter={() => {
-                    if (!g_widgets1.isEditing()) {
-                        window.addEventListener("mousemove", this.updateCursorElement);
-                    }
+                    window.addEventListener("mousemove", this.updateCursorElement);
                 }}
                 onMouseLeave={() => {
                     this.lastCursorPointXY = [-100000, -100000];
                     this.setCursorValue("");
                     window.removeEventListener("mousemove", this.updateCursorElement);
                 }}
-                onMouseDown={(event: React.MouseEvent) => {
-                    if (event.button === 0) {
-                        window.addEventListener("mousemove", this.getPlotMouseHelper().handleMouseMoveOnPlotX);
-                    } else if (event.button === 2) {
-                        window.addEventListener("mousemove", this.getPlotMouseHelper().handleMouseMoveOnPlotY);
-                    }
-                    window.addEventListener("mouseup", this.getPlotMouseHelper().handleMouseUpOnPlot);
-                }}
-
-                onWheel={(event: React.WheelEvent) => {
-                    if (event.ctrlKey === true) {
-                        this.handleWheelOnPlotY(event);
-                    } else {
-                        this.handleWheelOnPlotX(event);
-                    }
-                }}
+                onMouseDown={this.getPlotMouseHelper().handleMouseDownOnPlot}
                 onDoubleClick={() => {
                     this.fetchArchiveData();
                 }}
 
-                // double click to auto scale current Y axis
+                // a double click with the right button scales the selected Y axis
                 onContextMenu={(event: React.MouseEvent) => {
                     // right click
                     if (event.button !== 2) {
@@ -529,47 +439,7 @@ export class DataViewerPlot {
                     if (this.rightButtonClicked === true) {
                         this.rightButtonClicked = false;
 
-                        const yAxis = this.yAxes[this.getSelectedTraceIndex()];
-                        if (yAxis === undefined) {
-                            return;
-                        }
-                        const yValMinMax = this.findVisibleYValueRange(this.getSelectedTraceIndex());
-
-                        if (yValMinMax !== undefined) {
-                            if (yAxis !== undefined) {
-                                const Dy = yValMinMax[1] - yValMinMax[0];
-                                // Create a new yAxis object with updated valMin and valMax
-                                const updatedYAxis = {
-                                    ...yAxis,
-                                    valMin: yValMinMax[0] - Dy * 0.1,
-                                    valMax: yValMinMax[1] + Dy * 0.1,
-                                };
-                                this.yAxes[this.getSelectedTraceIndex()] = updatedYAxis;
-                            }
-                        }
-
-                        if (Math.abs(yAxis.valMin - yAxis.valMax) < 1e-20) {
-                            let newValMin, newValMax;
-                            if (Math.abs(yAxis.valMax) < 1e-20) {
-                                newValMin = -1;
-                                newValMax = 1;
-                            } else if (yAxis.valMax > 0) {
-                                newValMin = yAxis.valMin * 0.9;
-                                newValMax = yAxis.valMax * 1.1;
-                            } else if (yAxis.valMax < 0) {
-                                newValMin = yAxis.valMin * 1.1;
-                                newValMax = yAxis.valMax * 0.9;
-                            }
-                            if (newValMin !== undefined && newValMax !== undefined) {
-                                const updatedYAxis = {
-                                    ...yAxis,
-                                    valMin: newValMin,
-                                    valMax: newValMax,
-                                };
-                                this.yAxes[this.getSelectedTraceIndex()] = updatedYAxis;
-                            }
-                        }
-
+                        this.autoScaleYAxis(this.getSelectedTraceIndex());
                         this.updatePlot();
                     } else {
                         this.rightButtonClicked = true;
@@ -582,20 +452,18 @@ export class DataViewerPlot {
                 {/* tick lines first */}
                 <this._ElementGridLines></this._ElementGridLines>
                 {/* data */}
-                <this._ElementLines></this._ElementLines>
+                <this._plotWebGl._ElementLines></this._plotWebGl._ElementLines>
             </div>
         );
     };
 
+    /** The plot in editing mode. */
     _ElementPlotDummy = () => {
-
         const width = this.getPlotWidth();
         const height = this.getPlotHeight();
 
-        const xTickValues = calcTicks(-10, 0, 10 + 1, { scale: "Linear" });
-        const xTickPositions = calcTickPositions(xTickValues, -10, 0, width, { scale: "Linear" }, "horizontal");
-        const yTickValues = calcTicks(0, 10, 5 + 1, { scale: "Linear" });
-        const yTickPositions = calcTickPositions(yTickValues, 0, 10, height, { scale: "Linear" }, "vertical");
+        const xTickPositions = calcTickPositions(calcTicks(-10, 0, 10 + 1, { scale: "Linear" }), -10, 0, width, { scale: "Linear" }, "horizontal");
+        const yTickPositions = calcTickPositions(calcTicks(0, 10, 5 + 1, { scale: "Linear" }), 0, 10, height, { scale: "Linear" }, "vertical");
 
         return (
             <div
@@ -605,175 +473,22 @@ export class DataViewerPlot {
                     outline: "1px solid black",
                 }}
             >
-                <svg
-                    width={`${width}`}
-                    height={`${height}`}
-                    x="0"
-                    y="0"
-                    style={{
-                        position: "absolute",
-                    }}
-                >
-                    {xTickPositions.map((tickPosition: number, index: number) => {
-
-                        return (
-                            <polyline
-                                key={`x-${tickPosition}-${index}`}
-                                points={`${tickPosition} 0 ${tickPosition} ${height}`}
-                                strokeWidth="1"
-                                stroke="rgb(190,190,190)"
-                                strokeDasharray={"5, 5"}
-                                fill="none"
-                            ></polyline>
-                        );
-                    })}
-                    {yTickPositions.map((tickPosition: number, index: number) => {
-                        return (
-                            <polyline
-                                key={`y-${tickPosition}-${index}`}
-                                points={`0 ${tickPosition} ${width} ${tickPosition}`}
-                                strokeWidth="1"
-                                stroke="rgb(190,190,190)"
-                                strokeDasharray={"5, 5"}
-                                fill="none"
-                            ></polyline>
-                        );
-                    })}
-                </svg>
-
+                <GridLines width={width} height={height} xPositions={xTickPositions} yPositions={yTickPositions} />
             </div>
-        )
-
-    }
-
-    _ElementGridLines = () => {
-
-        const yAxis = this.getSelectedYAxis();
-        if (yAxis === undefined) {
-            return null
-        }
-
-        const xAxis = this.xAxis;
-
-        const { xValMin,
-            xValMax,
-            yValMin,
-            yValMax,
-            xLength,
-            yLength,
-            numXgrid,
-            numYgrid,
-            xTickValMin,
-            xTickValMax,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions,
-            xTickUnit } = yAxis["ticksInfo"];
-        const height = this.getPlotHeight();
-        const width = this.getPlotWidth();
-
-        return (
-            <svg
-                width={`${width}`}
-                height={`${height}`}
-                x="0"
-                y="0"
-                style={{
-                    position: "absolute",
-                }}
-            >
-                {xTickPositions.map((tickPosition: number, index: number) => {
-
-                    return (
-                        <polyline
-                            key={`x-${tickPosition}-${index}`}
-                            points={`${tickPosition} 0 ${tickPosition} ${height}`}
-                            strokeWidth="1"
-                            stroke="rgb(190,190,190)"
-                            strokeDasharray={"5, 5"}
-                            fill="none"
-                        ></polyline>
-                    );
-                })}
-                {yTickPositions.map((tickPosition: number, index: number) => {
-                    return (
-                        <polyline
-                            key={`y-${tickPosition}-${index}`}
-                            points={`0 ${tickPosition} ${width} ${tickPosition}`}
-                            strokeWidth="1"
-                            stroke="rgb(190,190,190)"
-                            strokeDasharray={"5, 5"}
-                            fill="none"
-                        ></polyline>
-                    );
-                })}
-            </svg>
-        )
-    }
-
-
-    _ElementLines = () => {
-        const mountRef = React.useRef<HTMLDivElement>(null);
-
-        const fun1 = () => {
-            const scene = new Scene();
-            const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
-
-            camera.position.z = 1;
-            const containerWidth = this.getPlotWidth();
-            const containerHeight = this.getPlotHeight();
-
-            const pixelWorldUnitRatioX = containerWidth / 2;
-            const pixelWorldUnitRatioY = containerHeight / 2;
-
-            const renderer = new WebGLRenderer({ alpha: true });
-            renderer.setPixelRatio(window.devicePixelRatio);
-            renderer.setSize(containerWidth, containerHeight);
-            mountRef.current!.appendChild(renderer.domElement);
-
-            this.yAxes.forEach((yAxis: type_DataViewer_yAxis, index: number) => {
-
-                const positions = this.mapXYsToPointsWebGl(index);
-                const color = yAxis.lineColor;
-
-                const showLine = yAxis.show;
-
-                // ---------------- line ----------------
-                if (showLine === true && positions.length >= 6) {
-                    const lineGeometry = new LineGeometry();
-                    lineGeometry.setPositions(positions);
-
-                    // const lineWidth = this.yAxes[this.getYIndex(index)].lineWidth;
-                    const lineWidth = this.yAxes[index].lineWidth;
-
-                    const lineMaterial = new LineMaterial({
-                        worldUnits: false,
-                        color: new Color(color),
-                        linewidth: lineWidth,
-                        resolution: new Vector2(containerWidth, containerHeight),
-                    });
-
-                    const line = new Line2(lineGeometry, lineMaterial);
-                    line.computeLineDistances();
-
-                    scene.add(line);
-                }
-            });
-
-            renderer.render(scene, camera);
-
-            return () => {
-                mountRef.current?.removeChild(renderer.domElement);
-                renderer.dispose();
-            };
-        };
-
-        React.useEffect(fun1);
-
-        return <div ref={mountRef} style={{ width: this.getPlotWidth(), height: this.getPlotWidth() }} />;
+        );
     };
 
+    _ElementGridLines = () => {
+        const yAxis = this.getSelectedYAxis();
+        if (yAxis === undefined) {
+            return null;
+        }
+
+        const { xTickPositions, yTickPositions } = yAxis["ticksInfo"];
+        return (
+            <GridLines width={this.getPlotWidth()} height={this.getPlotHeight()} xPositions={xTickPositions} yPositions={yTickPositions} />
+        );
+    };
 
     _ElementXTicks = () => {
         const yAxis = this.getSelectedYAxis();
@@ -799,6 +514,8 @@ export class DataViewerPlot {
                         length={this.getPlotWidth()}
                         scale={"Linear"}
                         color={"rgba(0,0,0,1)"}
+                        fontSize={this.getStyle().fontSize}
+                        labelSpace={fixedLabelSpace}
                         compact={false}
                         showTicks={false}
                         showLabels={true}
@@ -809,21 +526,7 @@ export class DataViewerPlot {
             );
         }
 
-        const { xValMin,
-            xValMax,
-            yValMin,
-            yValMax,
-            xLength,
-            yLength,
-            numXgrid,
-            numYgrid,
-            xTickValMin,
-            xTickValMax,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions,
-            xTickUnit } = yAxis["ticksInfo"];
+        const { numXgrid, xTickValMin, xTickValMax } = yAxis["ticksInfo"];
 
         const color = this.calcSelectedTraceColor();
 
@@ -848,6 +551,8 @@ export class DataViewerPlot {
                     length={this.getPlotWidth()}
                     scale={"Linear"}
                     color={color}
+                    fontSize={this.getStyle().fontSize}
+                    labelSpace={fixedLabelSpace}
                     compact={false}
                     showTicks={false}
                     showLabels={true}
@@ -878,22 +583,7 @@ export class DataViewerPlot {
             );
         }
 
-
-        const { xValMin,
-            xValMax,
-            yValMin,
-            yValMax,
-            xLength,
-            yLength,
-            numXgrid,
-            numYgrid,
-            xTickValMin,
-            xTickValMax,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions,
-            xTickUnit } = yAxis["ticksInfo"];
+        const { xTickUnit } = yAxis["ticksInfo"];
 
         return (
             <div
@@ -911,15 +601,14 @@ export class DataViewerPlot {
         );
     };
 
-
     _ElementLegend = () => {
+        const elementAddTraceRef = React.useRef<HTMLDivElement>(null);
 
         if (g_widgets1.isEditing()) {
             return (
                 <div
                     style={{
                         width: legendWidth,
-                        // height: "100%",
                         height: this.getPlotHeight(),
                         display: "inline-flex",
                         flexFlow: "column",
@@ -933,13 +622,10 @@ export class DataViewerPlot {
             )
         }
 
-        const elementAddTraceRef = React.useRef<HTMLDivElement>(null);
-
         return (
             <div
                 style={{
                     width: legendWidth,
-                    // height: "100%",
                     height: this.getPlotHeight(),
                     display: "inline-flex",
                     flexFlow: "column",
@@ -950,20 +636,19 @@ export class DataViewerPlot {
                 }}
             >
                 {this.yAxes.map((yAxis: type_DataViewer_yAxis, index: number) => {
-                    const xData = yAxis["xData"];
-                    const yData = yAxis["yData"];
                     let timeStr = "0000-00-00 00:00:00.000";
-                    let valueStr = "0";
-                    if (xData.length > 1) {
-                        // the last element is a patch
-                        timeStr = EpicsDate.fromUnixTimeMs(xData[xData.length - 2]).toString();
-                        valueStr = yData[yData.length - 1].toString();
+                    // a PV without a sample has no value, the line stays free
+                    let valueStr = "\u00a0";
+                    const lastSample = this.getPlotDataHelper().findLastSample(yAxis);
+                    if (lastSample !== undefined) {
+                        timeStr = EpicsDate.fromUnixTimeMs(lastSample[0]).toString();
+                        valueStr = lastSample[1].toString();
                     }
                     const backgroundColor = this.getSelectedTraceIndex() === index ? "rgba(210, 210, 210, 1)" : "rgba(0,0,0,0)";
                     const color = yAxis.show ? yAxis.lineColor : "rgba(0,0,0,0.5)";
                     return (
                         <div
-                            key={this.yAxes[index].label + `-${index}`}
+                            key={yAxis.label + `-${index}`}
                             style={{
                                 display: "inline-flex",
                                 flexFlow: "column",
@@ -976,7 +661,7 @@ export class DataViewerPlot {
                                 backgroundColor: backgroundColor,
                             }}
                             onMouseEnter={() => {
-                                this.setCursorValue("Click to selected the trace, double-click to configure the trace.")
+                                this.setCursorValue("Click to select the trace, double-click to configure the trace.")
                             }}
                             onMouseLeave={() => {
                                 this.setCursorValue("")
@@ -999,7 +684,7 @@ export class DataViewerPlot {
                                 this.updatePlot();
                             }}
                         >
-                            <div>{yAxis.show === true ? "" : "(hidden) "} {yAxis.label}&nbsp;</div>
+                            <div>{yAxis.show === true ? "" : "(hidden) "} {this.getMainWidget().expandText(yAxis.label)}&nbsp;</div>
                             <div>{timeStr}</div>
                             <div>{`${valueStr}`}</div>
                         </div>
@@ -1026,14 +711,11 @@ export class DataViewerPlot {
                             return;
                         }
                         this.addTrace("");
-                        const newIndex = this.getChannelNames().length - 1;
-                        this.setSelectedTraceIndex(newIndex);
-                        this.getMainWidget().setSettingsIndex(newIndex);
+                        this.getMainWidget().setSettingsIndex(this.getSelectedTraceIndex());
                         this.updatePlot();
                     }}
                     onMouseEnter={() => {
                         if (elementAddTraceRef.current !== null) {
-                            // elementAddTraceRef.current.style["outline"] = "solid 3px rgba(180, 180, 180, 1)";
                             elementAddTraceRef.current.style["opacity"] = "1";
                         }
                         this.setCursorValue("Add trace")
@@ -1047,44 +729,43 @@ export class DataViewerPlot {
                 >
                     <div style={{ fontSize: defaultFontSize * 1.5 }}>+</div>
                 </div>
-
-
             </div >
         );
     };
 
+    // ------------------------ keyboard and mouse ----------------------------
 
-    // ------------------------ trace (delegated to _plotTrace) ----------------------------
-
-    addTrace = async (newChannelName: string, doFlush: boolean = true) => {
-        return this.getPlotTraceHelper().addTrace(newChannelName, doFlush);
+    /** The space key stops and resumes the moving trace. */
+    private handleKeyDown = (event: KeyboardEvent) => {
+        const target = event.target;
+        const isTyping = target instanceof HTMLElement
+            && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
+        if (event.code !== "Space" || isTyping || g_widgets1.isEditing()) {
+            return;
+        }
+        this.toggleTraceIsMoving();
     };
 
-    renameTrace = async (index: number, newTraceName: string, doFlush: boolean = true, forceUpdate: boolean = false) => {
-        return this.getPlotTraceHelper().renameTrace(index, newTraceName, doFlush, forceUpdate);
+    private removeMouseListeners = () => {
+        window.removeEventListener("mousemove", this.updateCursorElement);
+        this.getPlotMouseHelper().stopDragging();
+    };
+
+    // ------------------------ trace (delegated to _plotTraceHelper) ----------------------------
+
+    addTrace = (newChannelName: string) => {
+        this.getPlotTraceHelper().addTrace(newChannelName);
+    };
+
+    renameTrace = (index: number, newTraceName: string) => {
+        this.getPlotTraceHelper().renameTrace(index, newTraceName);
     };
 
     removeTrace = (index: number) => {
         this.getPlotTraceHelper().removeTrace(index);
     };
 
-    updateTraceShowOrHide = (index: number, showTrace: boolean) => {
-        this.getPlotTraceHelper().updateTraceShowOrHide(index, showTrace);
-    };
-
-    updateTraceLineWidth = (index: number, newWidth: number) => {
-        this.getPlotTraceHelper().updateTraceLineWidth(index, newWidth);
-    };
-
-    updateTraceBufferSize = (index: number, newSize: number) => {
-        this.getPlotTraceHelper().updateTraceBufferSize(index, newSize);
-    };
-
-    updateTraceScale = (index: number, newScale: "Linear" | "Log10") => {
-        this.getPlotTraceHelper().updateTraceScale(index, newScale);
-    };
-
-    // ---------------------- data (delegated to _plotData) -------------------------------
+    // ---------------------- data (delegated to _plotDataHelper) -------------------------------
 
     fetchArchiveData = () => {
         this.getPlotDataHelper().fetchArchiveData();
@@ -1105,10 +786,6 @@ export class DataViewerPlot {
         this.getPlotDataHelper().mapDbrDataWitNewData(dbrDataList);
     };
 
-    addOneDbrData = (data: ChannelSample | undefined, yAxis: type_DataViewer_yAxis) => {
-        this.getPlotDataHelper().addOneDbrData(data, yAxis);
-    };
-
     exportData = () => {
         this.getPlotDataHelper().exportData();
     };
@@ -1117,29 +794,28 @@ export class DataViewerPlot {
         return this.getPlotDataHelper().prepareExportData();
     };
 
-    // ----------------------------- helpers -----------------------
+    // ----------------------------- update -----------------------
 
     /**
-     * Invoked when the plot should be updated, i.e. 
-     * 
-     * (1) scheduled periodic plot update (every second), or
-     * 
+     * Invoked when the plot should be updated, i.e.
+     *
+     * (1) scheduled periodic plot update, or
+     *
      * (2) user operations: zoom in/out, pan left/right/up/down, change plot x/y plot range, add/remove trace, start/stop play
-     * 
-     * Note: the trace is a polyline, it is calculated during rendering. The data reduction is also done during trace rendering.
-     * 
+     *
+     * Note: the lines of the traces are calculated during rendering, only for the visible time range.
+     *
      * It does:
-     * 
-     * (1) patch the data to prevent , this is a low-cost operation, do it anyway
-     *    (1.1) remove the old patch point Z'
-     *    (1.2) add new patch point Z, with new (current) time stamp, and last value
-     * 
+     *
+     * (1) patch the data, this is a low-cost operation, do it anyway
+     *    (1.1) end the line of a PV that is not connected
+     *    (1.2) move the last point to the present time, so that the last value reaches it
+     *
      * (2) update runtime plot info, such as x/y value min/max, tick positions
-     * 
+     *
      * (3) calculate cursor value
-     * 
+     *
      * (4) update the widget
-     * 
      */
     updatePlot = (doFlush: boolean = true) => {
         if (g_widgets1.isEditing()) {
@@ -1147,30 +823,16 @@ export class DataViewerPlot {
         }
 
         // (1)
-        const yAxes = this.yAxes;
-        for (const yAxis of yAxes) {
-            const xData = yAxis["xData"];
-            const yData = yAxis["yData"];
-            if (xData.length > 1) {
-                // (1)
-                xData.pop();
-                const oldY = yData.pop();
-
-                // (2)
-                if (oldY !== undefined) {
-                    xData.push(Date.now());
-                    yData.push(oldY);
-                }
-            }
-        }
+        this.getPlotDataHelper().beginGaps();
+        this.getPlotDataHelper().extendLines();
 
         // (2)
-        for (let ii = 0; ii < yAxes.length; ii++) {
+        for (let ii = 0; ii < this.yAxes.length; ii++) {
             this.updateTicksInfo(ii);
         }
 
         // (3)
-        this.updateCursorElement(this.lastCursorPointXY);
+        this.updateCursorElement();
 
         // (4)
         g_widgets1.addToForceUpdateWidgets(this.getMainWidget().getWidgetKey());
@@ -1179,138 +841,146 @@ export class DataViewerPlot {
         }
     };
 
+    /**
+     * Move the time window to the present time. It keeps its width.
+     */
+    moveXAxisToNow = () => {
+        const width = this.xAxis.valMax - this.xAxis.valMin;
+        this.xAxis.valMax = Date.now();
+        this.xAxis.valMin = this.xAxis.valMax - width;
+    };
+
+    /** Stop the plot at the present time window, or let it follow the time again. */
+    toggleTraceIsMoving = () => {
+        this.traceIsMoving = !this.traceIsMoving;
+        if (this.traceIsMoving) {
+            this.moveXAxisToNow();
+        }
+        this.updatePlot();
+    };
+
+    // ----------------------------- ranges and coordinates -----------------------
+
+    /**
+     * Fit the Y axis of a trace to its visible values, with some space above and below.
+     *
+     * It changes the axis itself and does not replace it, because the data and the settings page belong to this object.
+     */
+    autoScaleYAxis = (index: number) => {
+        const yAxis = this.yAxes[index];
+        if (yAxis === undefined) {
+            return;
+        }
+        const range = this.findVisibleYValueRange(index);
+        if (yAxis.displayScale === "Log10") {
+            if (range !== undefined) {
+                [yAxis.valMin, yAxis.valMax] = changeAxisLimits(...range, "Log10", (logMin, logMax) => {
+                    // a constant value needs a range, too
+                    const margin = (logMax - logMin) * 0.1 || 0.05;
+                    return [logMin - margin, logMax + margin];
+                });
+            }
+            return;
+        }
+        if (range !== undefined) {
+            const margin = (range[1] - range[0]) * 0.1;
+            yAxis.valMin = range[0] - margin;
+            yAxis.valMax = range[1] + margin;
+        }
+
+        // a constant value needs a range, too
+        if (Math.abs(yAxis.valMin - yAxis.valMax) < 1e-20) {
+            if (Math.abs(yAxis.valMax) < 1e-20) {
+                yAxis.valMin = -1;
+                yAxis.valMax = 1;
+            } else if (yAxis.valMax > 0) {
+                yAxis.valMin = yAxis.valMin * 0.9;
+                yAxis.valMax = yAxis.valMax * 1.1;
+            } else {
+                yAxis.valMin = yAxis.valMin * 1.1;
+                yAxis.valMax = yAxis.valMax * 0.9;
+            }
+        }
+    };
+
+    /**
+     * Zoom or pan a Y axis. The function `change` gets and returns the limits, on a Log10 scale their logarithms.
+     */
+    changeYRange = (yAxis: type_DataViewer_yAxis, change: (min: number, max: number) => [number, number]) => {
+        [yAxis.valMin, yAxis.valMax] = changeAxisLimits(yAxis.valMin, yAxis.valMax, yAxis.displayScale, change);
+    };
+
+    /**
+     * Smallest and largest number that a trace has on the plot, or undefined if there is none. On a Log10 scale
+     * these are the smallest and the largest number above 0.
+     */
     findVisibleYValueRange = (index: number): [number, number] | undefined => {
         const yAxis = this.yAxes[index];
         if (yAxis === undefined) {
             return undefined;
         }
-        const xData0 = yAxis["xData"];
-        const yData0 = yAxis["yData"];
-
-        if (yData0 === undefined) {
+        const { xData, yData } = yAxis;
+        const { valMin, valMax } = this.xAxis;
+        if (xData[xData.length - 1] < valMin || xData[0] > valMax) {
             return undefined;
         }
-
-        if (xData0[xData0.length - 1] < this.xAxis.valMin) {
-            return undefined;
-        }
-        if (xData0[0] > this.xAxis.valMax) {
-            return undefined;
-        }
-
-        let xMinIndex = xData0.findIndex((element: number) => element >= this.xAxis.valMin);
-        if (xMinIndex > 1) {
-            xMinIndex = xMinIndex - 1;
-        }
-        let xMaxIndex = xData0.findIndex((element: number) => element >= this.xAxis.valMax);
-
-        if (xMaxIndex === -1) {
-            xMaxIndex = xData0.length;
-        }
-        if (xMaxIndex < xData0.length) {
-            xMaxIndex = xMaxIndex + 1;
-        }
-
-        if (xMinIndex === -1 || xMaxIndex === -1) {
-            return undefined;
-        }
-        // only calculate the data in visible region
-        const yData = yData0.slice(xMinIndex, xMaxIndex);
-        let yValMax = Number.MIN_VALUE;
-        let yValMin = Number.MAX_VALUE;
-
-        for (let ii = 0; ii < yData.length; ii++) {
-            const element = yData[ii];
-            if (typeof element === "number") {
-                yValMax = Math.max(yValMax, element);
-                yValMin = Math.min(yValMin, element);
-            }
-        }
-
-        return [yValMin, yValMax];
+        return minMaxOnScale(yData.slice(...findVisiblePoints(xData, valMin, valMax)), yAxis.displayScale);
     }
 
-
-    mapXYsToPointsWebGl = (index: number): Float32Array => {
-
-        const yAxis = this.getMainWidget().getYAxes()[index];
-        if (yAxis === undefined) {
-            return new Float32Array(0);
-        }
-
-        // x and y data are odd and even indices
-        let xData = yAxis["xData"];
-        let yData = yAxis["yData"];
-
-        // patch xData
-        if (xData.length === 0) {
-            xData = [...Array(yData.length).keys()];
-        }
-        const ticksInfo = yAxis["ticksInfo"];
-        let { xValMax, xValMin, yValMax, yValMin } = ticksInfo;
-        return mapXYsToPointsWebGl(xData, yData, xValMin, xValMax, yValMin, yValMax);
+    /**
+     * The visible part of a trace in WebGL coordinates, see mapXYsToSegmentsWebGl() in PlotHelpers.
+     */
+    mapXYsToSegmentsWebGl = (index: number): Float32Array => {
+        const { xData, yData, ticksInfo } = this.yAxes[index];
+        const { scale, xValMin, xValMax, yValMin, yValMax } = ticksInfo;
+        const [start, end] = findVisiblePoints(xData, xValMin, xValMax);
+        return mapXYsToSegmentsWebGl(xData, yData, xValMin, xValMax, yValMin, yValMax, start, end, scale);
     };
 
     /**
-     * Set the React state value setter for cursor text on the plot. It causes the cursor text to update.
+     * Show the time and the value under the mouse in the toolbar.
      *
-     * @param {event: MouseEvent | [number, number]} Input could be an mouse event, or a [number, number] array
-                        */
-    updateCursorElement = (event: MouseEvent | [number, number]) => {
-
+     * The place comes from the element and not from the settings of the widget: in Casw, CA Snooper and the Profiles
+     * Viewer the plot is moved into another part of the page.
+     *
+     * @param event undefined if the mouse did not move, but the axes
+     */
+    updateCursorElement = (event?: MouseEvent) => {
         const yAxis = this.getSelectedYAxis();
-        if (yAxis === undefined) {
+        const plotRegion = this.plotRegionRef.current;
+        if (yAxis === undefined || plotRegion === null) {
             return;
         }
 
-
-        let pointX0 = -100000;
-        let pointY0 = -100000;
-
-        if (event instanceof MouseEvent) {
-            // event callback
-            this.lastCursorPointXY = [getMouseEventClientX(event), getMouseEventClientY(event)];
-            pointX0 = getMouseEventClientX(event);
-            pointY0 = getMouseEventClientY(event);
-        } else if (typeof event[0] === "number" && typeof event[1] === "number") {
-            // current cursor position on web page
-            pointX0 = event[0];
-            pointY0 = event[1];
-        } else {
-            return;
+        if (event !== undefined) {
+            this.lastCursorPointXY = [event.clientX, event.clientY];
         }
-
+        const [clientX, clientY] = this.lastCursorPointXY;
         // special case: the mouse is not on the plot region
-        if (pointX0 === -100000) {
-            // this.setCursorValue(``);
+        if (clientX === -100000) {
             return;
         }
 
-        const ticksInfo = yAxis["ticksInfo"];
-        const pointX = pointX0 - yAxisLabelWidth - yAxisTickWidth - this.getStyle().left;
-        const pointY = pointY0 - titleHeight - this.getStyle().top;
-        const xValMin = ticksInfo.xValMin;
-        const xValMax = ticksInfo.xValMax;
-        const yValMin = ticksInfo.yValMin;
-        const yValMax = ticksInfo.yValMax;
-
-        const [valX, valY] = mapPointToXy(pointX, pointY, xValMin, xValMax, yValMin, yValMax, this.getPlotWidth(), this.getPlotHeight());
+        const [width, height] = [this.getPlotWidth(), this.getPlotHeight()];
+        const [pointX, pointY] = calcMousePosition({ clientX, clientY }, plotRegion, width, height, this.getStyle().transform);
+        const { scale, xValMin, xValMax, yValMin, yValMax } = yAxis["ticksInfo"];
+        const [valX, valY] = mapPointToXy(pointX, pointY, xValMin, xValMax, yValMin, yValMax, width, height, scale);
 
         const timeStr = EpicsDate.fromUnixTimeMs(valX).toString();
-        const valYStr = valY.toPrecision(4).toString();
+        const valYStr = valY.toPrecision(4);
         this.setCursorValue(`(${timeStr}, ${valYStr})`);
     };
 
     updateTicksInfo = (index: number) => {
-
         this.updatePlotWidthHeight();
 
-        const scale = "Linear";
         const yAxis = this.yAxes[index];
 
         if (yAxis === undefined) {
             return;
         }
+        // the time axis is always linear
+        const scale = yAxis.displayScale;
 
         const { xValMin, xValMax, yValMin, yValMax } = this.calcXyValMinMax(index);
 
@@ -1322,9 +992,9 @@ export class DataViewerPlot {
 
         const { xTickValMin, xTickValMax, xTickUnit } = this.calcXTickRange(xValMin, xValMax);
 
-        const xTickValues = calcTicks(xTickValMin, xTickValMax, numXgrid + 1, { scale: scale });
-        const xTickPositions = calcTickPositions(xTickValues, xTickValMin, xTickValMax, xLength, { scale: scale }, "horizontal");
-        const yTickValues = calcTicks(yValMin, yValMax, numYgrid + 1, { scale: scale });
+        const xTickValues = calcTicks(xTickValMin, xTickValMax, numXgrid + 1, { scale: "Linear" });
+        const xTickPositions = calcTickPositions(xTickValues, xTickValMin, xTickValMax, xLength, { scale: "Linear" }, "horizontal");
+        const yTickValues = calcTicks(yValMin, yValMax, numYgrid + 1, { scale: scale, fillDecade: true });
         const yTickPositions = calcTickPositions(yTickValues, yValMin, yValMax, yLength, { scale: scale }, "vertical");
         yAxis["ticksInfo"] = {
             scale,
@@ -1346,62 +1016,31 @@ export class DataViewerPlot {
         };
     }
 
-
     updatePlotWidthHeight = () => {
-        const allStyle = this.getMainWidget().getAllStyle();
-        const width = allStyle["width"];
-        const height = allStyle["height"];
-        this.setPlotWidth(width - yAxisLabelWidth - yAxisTickWidth - legendWidth);
-        this.setPlotHeight(height - titleHeight - xAxisLabelHeight - xAxisTickHeight - toolbarHeight);
+        // getAllStyle() has the old size until the widget is drawn, but the ticks are calculated before that
+        const { width, height } = { ...this.getMainWidget().getStyle(), ...this.getMainWidget().getRulesStyle() };
+        // a small widget has no space for the plot
+        this.setPlotWidth(Math.max(width - yAxisLabelWidth - yAxisTickWidth - legendWidth, 0));
+        this.setPlotHeight(Math.max(height - titleHeight - xAxisLabelHeight - xAxisTickHeight - toolbarHeight, 0));
     }
 
-
     calcXyValMinMax = (index: number) => {
-
-        const yAxis = this.getMainWidget().getYAxes()[index];
-        // if (yAxis === undefined) {
-        //     return {
-        //         xValMin: 0,
-        //         xValMax: 100,
-        //         yValMin: 0,
-        //         yValMax: 100,
-        //     }
-        // }
-        const xData = yAxis["xData"];
-        const yData = yAxis["yData"];
-
-        // if (yData.length === 0) {
-        //     return {
-        //         xValMin: -10*60*1000,
-        //         xValMax: 0,
-        //         yValMin: 0,
-        //         yValMax: 100,
-        //     }
-        // }
+        const yAxis = this.yAxes[index];
 
         // x
-        let xValMin = this.xAxis["valMin"];
-        let xValMax = this.xAxis["valMax"];
+        const xValMin = this.xAxis["valMin"];
+        const xValMax = this.xAxis["valMax"];
 
         // y
         let yValMin = yAxis["valMin"];
         let yValMax = yAxis["valMax"];
 
-        if (yData.length === 0) {
-            yValMin = 0;
-            yValMax = 100;
+        if (yAxis.displayScale === "Log10") {
+            [yValMin, yValMax] = calcLog10Limits(yValMin, yValMax);
         }
 
-        return (
-            {
-                xValMin: xValMin,
-                xValMax: xValMax,
-                yValMin: yValMin,
-                yValMax: yValMax,
-            }
-        )
+        return { xValMin, xValMax, yValMin, yValMax };
     }
-
 
     /**
      * Convert epoch millisecond bounds to human-readable values relative to now.
@@ -1451,41 +1090,16 @@ export class DataViewerPlot {
         };
     };
 
+    // ---------------------- getters and setters -------------------------------
 
     /**
-     * get the currently selected trace's color
+     * Get the color of the selected trace
      */
     calcSelectedTraceColor = () => {
         const selectedYAxis = this.getSelectedYAxis();
         return selectedYAxis === undefined ? "rgba(0, 0, 0, 1)" : selectedYAxis.lineColor;
     }
 
-
-
-    // ------------------ mouse event handlers (delegated to _mouse) ----------------------
-
-    handleWheelOnPlotX = (event: React.WheelEvent) => {
-        this.getPlotMouseHelper().handleWheelOnPlotX(event);
-    };
-
-    handleWheelOnPlotY = (event: React.WheelEvent) => {
-        this.getPlotMouseHelper().handleWheelOnPlotY(event);
-    };
-
-    handleMouseMoveOnPlotX = (event: MouseEvent) => {
-        this.getPlotMouseHelper().handleMouseMoveOnPlotX(event);
-    };
-
-    handleMouseMoveOnPlotY = (event: MouseEvent) => {
-        this.getPlotMouseHelper().handleMouseMoveOnPlotY(event);
-    };
-
-    handleMouseUpOnPlot = (event: MouseEvent) => {
-        this.getPlotMouseHelper().handleMouseUpOnPlot(event);
-    };
-
-
-    // ---------------------- getters and setters -------------------------------
     getMainWidget = () => {
         return this._mainWidget;
     };
@@ -1509,6 +1123,7 @@ export class DataViewerPlot {
     getText = () => {
         return this.getMainWidget().getText();
     };
+
     getChannelNames = () => {
         return this.getMainWidget().getChannelNames();
     };
@@ -1549,7 +1164,6 @@ export class DataViewerPlot {
     setPlotHeight = (newHeight: number) => {
         this._plotHeight = newHeight;
     }
-
 
     setSettingsIndex = (newIndex: settingsIndexChoices) => {
         this._settingsIndex = newIndex;

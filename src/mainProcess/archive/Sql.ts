@@ -1,31 +1,39 @@
-import oracledb, { ResultSet } from 'oracledb';
-import { Log } from '../../common/Log';
+import type oracledb from "oracledb";
+import { Log } from "../../common/Log";
+import { withTimeLimit } from "../global/withTimeLimit";
 
-export enum SqlState {
-    "DISCONNECTED",
-    "CONNECTING",
-    "CONNECTED",
-};
+// The database refused the login. Trying again with the same password can lock the account.
+const LOGIN_REFUSED_CODES = ["ORA-01017", "ORA-28000", "ORA-28001"];
 
+/**
+ * Reads archived samples from an Oracle database.
+ *
+ * The connection is opened when the object is created. After the connection was lost, or
+ * could not be opened, the next request for data opens a new one.
+ */
 export class Sql {
     private _connection: oracledb.Connection | undefined = undefined;
-    private _state: SqlState = SqlState["DISCONNECTED"];
-    private _periodicTask: NodeJS.Timeout;
-    private _dialect: "oracle" | "mysql" | "elasticsearch" = "oracle";
-    private readonly _userName: string = '';
-    private readonly _password: string = "";
+    // the attempt to connect that is in progress
+    private _connecting: Promise<void> | undefined = undefined;
+    // no new attempt to connect before this time, on the clock of performance.now()
+    private _nextConnectTime: number = 0;
+    // quit() was called, or the database refused the login
+    private _closed: boolean = false;
+    // the last request in the queue, it never rejects
+    private _lastRequest: Promise<unknown> = Promise.resolve();
+    private readonly _userName: string;
+    private readonly _password: string;
+    private readonly _connectionString: string;
 
-    // SNS connection
-    // connectionString = `
-    //     (DESCRIPTION=
-    //     (LOAD_BALANCE=OFF)
-    //     (FAILOVER=ON)
-    //     (ADDRESS=(PROTOCOL=TCP)(HOST=snsappa.sns.ornl.gov)(PORT=1610))
-    //     (ADDRESS=(PROTOCOL=TCP)(HOST=snsappb.sns.ornl.gov)(PORT=1610))
-    //     (CONNECT_DATA=(SERVICE_NAME=prod_controls))
-    //     )
-    //     `;
-    connectionString = "";
+    // how long to wait after a failed attempt to connect
+    readonly reconnectDelayMs = 10000;
+    // An attempt to connect is given up after this time. The driver has a time limit for each address in the connection
+    // string, and none for the login, which a database that hangs does not answer.
+    readonly connectTimeLimitMs = 120000;
+    // the server stops a call that takes longer than this
+    readonly callTimeoutMs = 30000;
+    // a server that is gone does not stop a call, then the connection is given up after this time
+    readonly noAnswerTimeoutMs = 35000;
 
     constructor(input: {
         userName: string,
@@ -34,117 +42,196 @@ export class Sql {
     }) {
         this._userName = input["userName"];
         this._password = input["password"];
-        this.connectionString = input["connectionString"].replaceAll("\\n", "\n");
+        this._connectionString = input["connectionString"].replaceAll("\\n", "\n");
         this.connectDb();
-        this._periodicTask = setInterval(() => {
-            // this.periodicTaskFunc();
-        }, 2000)
     }
 
-    periodicTaskFunc = async () => {
+    // --------------------------- connection ---------------------------
 
-        if (this.getState() === SqlState.CONNECTING) {
-            Log.info("We are connecting to SQL db.");
-            return;
+    /**
+     * Open the connection. It never rejects. Callers that come while an attempt is in progress share it.
+     */
+    connectDb = (): Promise<void> => {
+        if (this._connecting === undefined) {
+            this._connecting = this.openConnection().finally(() => {
+                this._connecting = undefined;
+            });
         }
-
-        await this.checkConnectionStatus();
-
-        if (this.getState() === SqlState.CONNECTED) {
-            Log.info("We are connected to SQL db.");
-            return;
-        } else {
-            Log.error("Seems like the SQL db connection is broken, re-connect.")
-            this.reconnectDb()
-        }
+        return this._connecting;
     }
 
-    connectDb = async () => {
-        if (this.getState() === SqlState.CONNECTED || this.getState() === SqlState.CONNECTING) {
-            Log.info("We already initiated to connect SQL db, be patient ...");
+    private openConnection = async (): Promise<void> => {
+        if (this._closed || this._connection !== undefined || performance.now() < this._nextConnectTime) {
             return;
         }
-        this.setState(SqlState.CONNECTING);
+        const attempt = this.requestConnection();
         try {
-            this.setConnection(await oracledb.getConnection(
-                {
-                    user: this.getUserName(),
-                    password: this.getPassword(),
-                    connectionString: this.connectionString,
-                }
-            ));
-            this.setState(SqlState.CONNECTED);
+            const connection = await withTimeLimit(attempt, this.connectTimeLimitMs, "The connection to Oracle Database");
+            if (this._closed) {
+                // quit() was called in the meantime
+                this.closeConnection(connection);
+                return;
+            }
+            connection.callTimeout = this.callTimeoutMs;
+            this._connection = connection;
             Log.info("Successfully connected to Oracle Database");
         } catch (e) {
-            this.setState(SqlState.DISCONNECTED);
-            this.setConnection(undefined);
-            Log.error(e);
+            this._nextConnectTime = performance.now() + this.reconnectDelayMs;
+            this.stopIfLoginRefused(e);
+            // the database may still answer after the time limit
+            attempt.then(this.closeConnection, this.stopIfLoginRefused);
+            Log.error("Cannot connect to Oracle Database", e);
         }
     }
 
-    disconnectDb = () => {
-        this.setState(SqlState["DISCONNECTED"]);
-        const connection = this.getConnection();
-        if (connection !== undefined) {
-            connection.close();
-            this.setConnection(undefined);
+    private requestConnection = async (): Promise<oracledb.Connection> => {
+        const driver = await this.loadDriver();
+        return driver.getConnection({
+            user: this._userName,
+            password: this._password,
+            connectionString: this._connectionString,
+            // [s] for each address in the connection string: until the computer answers, and until the database does
+            transportConnectTimeout: 20,
+            connectTimeout: 30,
+        });
+    }
+
+    private stopIfLoginRefused = (e: unknown) => {
+        if (LOGIN_REFUSED_CODES.includes((e as { code?: string }).code ?? "")) {
+            this._closed = true;
         }
     }
 
-    reconnectDb = async () => {
-        if (this.getState() === SqlState.CONNECTED || this.getState() === SqlState.CONNECTING) {
-            return;
+    quit = () => {
+        this._closed = true;
+        if (this._connection !== undefined) {
+            this.dropConnection(this._connection);
         }
-        this.disconnectDb();
-        await this.connectDb();
     }
 
-    // time format: "2013-05-21 00:00:00"
-    getChannelData = async (channelName: string, startTime: string, endTime: string) => {
-        const queryString = `
-            SELECT s.smpl_time AS Time, s.float_val AS Value, e.name AS Severity, m.name as Status
-            FROM chan_arch.sample s
-            JOIN chan_arch.channel c  ON c.channel_id = s.channel_id
-            JOIN chan_arch.severity e ON e.severity_id = s.severity_id
-            JOIN chan_arch.status m   ON m.status_id = s.status_id
-            WHERE c.name='${channelName}'
-            AND s.smpl_time BETWEEN TO_DATE('${startTime}', 'YYYY-MM-DD HH24:MI:SS') AND TO_DATE('${endTime}', 'YYYY-MM-DD HH24:MI:SS')
-            ORDER BY smpl_time ASC
-            `;
-        return this.executeQuery(queryString);
+    // most profiles have no Oracle archive, so the driver is not loaded at start
+    private loadDriver = async () => {
+        return (await import("oracledb")).default;
     }
 
-    requestArchiveData = async (channelName: string, startTime: number, endTime: number): Promise<[number[], number[]] | undefined> => {
+    /**
+     * Get the connection, open one if necessary.
+     */
+    private obtainConnection = async (): Promise<oracledb.Connection | undefined> => {
+        if (this._connection === undefined) {
+            await this.withTimeLimit(this.connectDb());
+        }
+        return this._connection;
+    }
+
+    private closeConnection = (connection: oracledb.Connection) => {
+        connection.close().catch(e => Log.debug("Error closing the Oracle connection", e));
+    }
+
+    private dropConnection = (connection: oracledb.Connection) => {
+        if (this._connection === connection) {
+            this._connection = undefined;
+            this.closeConnection(connection);
+        }
+    }
+
+    /**
+     * Find out after a failed query if the connection still works. If not, it is dropped.
+     */
+    private checkConnection = async (connection: oracledb.Connection): Promise<boolean> => {
+        if (this._connection !== connection) {
+            return false;
+        }
         try {
-            const archiveData = await this.getChannelDataForDataViewer(channelName, startTime, endTime);
-            if (archiveData === undefined) {
-                Log.error("Cannot obtain archive data for", channelName, "from", startTime, "to", endTime);
+            if (connection.isHealthy()) {
+                await this.withTimeLimit(connection.ping(), connection);
+                return true;
             }
-            return archiveData;
         } catch (e) {
-            Log.error("Failed to request archive data", e);
-            return undefined;
+            Log.debug("Oracle connection does not answer", e);
+        }
+        this.dropConnection(connection);
+        return false;
+    }
+
+    /**
+     * Wait for the database, but not for ever. A connection that does not answer in time is dropped.
+     */
+    private withTimeLimit = async <T>(call: Promise<T>, connection?: oracledb.Connection): Promise<T> => {
+        let timer: NodeJS.Timeout | undefined = undefined;
+        const timeLimit = new Promise<never>((_resolve, reject) => {
+            timer = setTimeout(() => {
+                if (connection !== undefined) {
+                    this.dropConnection(connection);
+                }
+                reject(new Error(`No answer from Oracle Database within ${this.noAnswerTimeoutMs / 1000} s`));
+            }, this.noAnswerTimeoutMs);
+        });
+        try {
+            return await Promise.race([call, timeLimit]);
+        } finally {
+            clearTimeout(timer);
         }
     }
 
-    getChannelDataForDataViewer = async (channelName: string, startTime: number, endTime: number): Promise<[number[], number[]] | undefined> => {
-        const connection = this.getConnection();
+    // ------------------------------ data ------------------------------
+
+    /**
+     * Read the samples of one channel as [times, values]. It returns `undefined` upon any failure.
+     */
+    requestArchiveData = (channelName: string, startTime: number, endTime: number): Promise<[number[], number[]] | undefined> => {
+        // The connection handles one call after the other. The requests wait here instead of
+        // in the driver, so that the waiting does not count for the time limit of a call.
+        const request = this._lastRequest.then(async () => {
+            try {
+                const archiveData = await this.getChannelDataForDataViewer(channelName, startTime, endTime);
+                if (archiveData === undefined) {
+                    Log.error("Cannot obtain archive data for", channelName, "from", startTime, "to", endTime);
+                }
+                return archiveData;
+            } catch (e) {
+                Log.error("Failed to request archive data for", channelName, e);
+                return undefined;
+            }
+        });
+        this._lastRequest = request;
+        return request;
+    }
+
+    private getChannelDataForDataViewer = async (channelName: string, startTime: number, endTime: number): Promise<[number[], number[]] | undefined> => {
+        const connection = await this.obtainConnection();
         if (connection === undefined) {
             return undefined;
         }
-
-        if (this.getState() !== SqlState.CONNECTED) {
+        try {
+            return await this.readSamples(connection, channelName, startTime, endTime);
+        } catch (e) {
+            if (await this.checkConnection(connection)) {
+                // the query is wrong, not the connection
+                throw e;
+            }
+            Log.error("Lost the connection to Oracle Database, connect again", e);
+        }
+        const newConnection = await this.obtainConnection();
+        if (newConnection === undefined) {
             return undefined;
         }
+        return this.readSamples(newConnection, channelName, startTime, endTime);
+    }
 
-        // get channel ID
-        const channelIdData = await this.getChannelIdFromChannelName(channelName);
-        if (channelIdData === undefined) {
-            return undefined;
-        }
-        const channelIdRows = channelIdData["rows"] as number[][];
-        const channelId = channelIdRows[0][0];
-        if (typeof channelId !== "number") {
+    private getChannelId = async (connection: oracledb.Connection, channelName: string): Promise<number | undefined> => {
+        const result = await this.withTimeLimit(
+            connection.execute<unknown[]>("SELECT channel_id FROM chan_arch.channel WHERE NAME = :name", { name: channelName }),
+            connection
+        );
+        const channelId = result.rows?.[0]?.[0];
+        return typeof channelId === "number" ? channelId : undefined;
+    }
+
+    private readSamples = async (connection: oracledb.Connection, channelName: string, startTime: number, endTime: number): Promise<[number[], number[]] | undefined> => {
+        const channelId = await this.getChannelId(connection, channelName);
+        if (channelId === undefined) {
+            // this channel is not archived
             return undefined;
         }
 
@@ -155,46 +242,53 @@ export class Sql {
         END;
       `;
 
-        // get the cursor
-        const execResult = await connection.execute(
-            sql,
-            {
-                out_param: { dir: oracledb.BIND_OUT, type: oracledb.CURSOR }, // OUT parameter for result set (cursor)
-                channel_id: channelId,
-                start_time: new Date(startTime),
-                end_time: new Date(endTime),
-                count: 6000, // total number of data we want to fetch
-            },
-            {
-                fetchArraySize: 1000,
-                resultSet: true,
-            }
+        const driver = await this.loadDriver();
+        const execResult = await this.withTimeLimit(
+            connection.execute<{ out_param?: oracledb.ResultSet<unknown[]> }>(
+                sql,
+                {
+                    out_param: { dir: driver.BIND_OUT, type: driver.CURSOR }, // OUT parameter for result set (cursor)
+                    channel_id: channelId,
+                    start_time: new Date(startTime),
+                    end_time: new Date(endTime),
+                    count: 6000, // total number of data we want to fetch
+                },
+                {
+                    fetchArraySize: 1000,
+                    resultSet: true,
+                }
+            ),
+            connection
         );
 
-        const outBinds = execResult.outBinds as any;
-        if (outBinds === undefined) {
+        const cursor = execResult.outBinds?.out_param;
+        if (!cursor) {
             return undefined;
         }
 
-        let cursor = outBinds.out_param as ResultSet<any>;
-        if (cursor === undefined) {
-            return undefined;
+        try {
+            return await this.readCursor(connection, cursor);
+        } finally {
+            // an open cursor counts against the limit of the database session
+            cursor.close().catch(e => Log.debug("Error closing the Oracle cursor", e));
         }
+    }
 
+    private readCursor = async (connection: oracledb.Connection, cursor: oracledb.ResultSet<unknown[]>): Promise<[number[], number[]]> => {
         const numRows = 1000;
-        const numColumns = cursor.metaData.length;
-        let rows = await cursor.getRows(numRows); // each transmission send 1000 rows of data
-
-        // const result: [number, number][] = [];
+        const isDownSampled = cursor.metaData.length === 9;
         const x: number[] = [];
         const y: number[] = [];
+
+        // each transmission sends 1000 rows of data
+        let rows = await this.withTimeLimit(cursor.getRows(numRows), connection);
         while (rows.length > 0) {
             for (const row of rows) {
-                if (numColumns === 9) {
+                if (isDownSampled) {
                     // down sampled data
                     // [
                     //     2,                        // index, invalide data has index of -1
-                    //     2025-03-01T09:00:04.937Z, // time stamp, string
+                    //     2025-03-01T09:00:04.937Z, // time stamp, Date
                     //     null,                     // severity
                     //     null,                     // alarm
                     //     1711419.2919311523,       // min value
@@ -203,129 +297,32 @@ export class Sql {
                     //     null,                     //
                     //     3                         // # of data in this time span
                     // ]
-                    const timeStampe = row[1];
-                    const valMin = row[4];
-                    const valMax = row[5];
-                    const valAvg = row[6];
-                    if (timeStampe instanceof Date && typeof valMin === "number" && typeof valMax === "number" && typeof valAvg === "number") {
-                        x.push(timeStampe.getTime());
-                        x.push(timeStampe.getTime());
-                        x.push(timeStampe.getTime());
-
-                        y.push(valMin);
-                        y.push(valMax);
-                        y.push(valAvg);
+                    const [, timeStamp, , , valMin, valMax, valAvg] = row;
+                    if (timeStamp instanceof Date && this.isSample(valMin) && this.isSample(valMax) && this.isSample(valAvg)) {
+                        const time = timeStamp.getTime();
+                        x.push(time, time, time);
+                        y.push(valMin, valMax, valAvg);
                     }
                 } else {
                     // full data, each row corresponds to one data
+                    // SMPL_TIME, SEVERITY_ID, STATUS_ID, NUM_VAL, FLOAT_VAL, STR_VAL
                     // [ 2025-03-01T08:59:59.937Z, 8, 35, null, 1709252.630493164, null ]
-                    const timeStampe = row[0];
-                    const val = row[4];
-                    if (timeStampe instanceof Date && typeof val === "number") {
-                        x.push(timeStampe.getTime());
+                    // integer and enum channels have NUM_VAL, and FLOAT_VAL is null
+                    const [timeStamp, , , numVal, floatVal] = row;
+                    const val = floatVal ?? numVal;
+                    if (timeStamp instanceof Date && this.isSample(val)) {
+                        x.push(timeStamp.getTime());
                         y.push(val);
                     }
                 }
             }
-            rows = await cursor.getRows(numRows); // fetch multiple rows each time
+            rows = await this.withTimeLimit(cursor.getRows(numRows), connection);
         }
-
-        await cursor.close();
         return [x, y];
     }
 
-
-    getChannelIdFromChannelName = async (channelName: string) => {
-        const queryString = `
-            SELECT channel_id 
-            FROM chan_arch.channel 
-            WHERE NAME='${channelName}'
-            `;
-        return this.executeQuery(queryString);
+    // NaN and Infinity cannot be plotted
+    private isSample = (value: unknown): value is number => {
+        return Number.isFinite(value);
     }
-
-    getChannelDataFromChannelId = async (channelId: number, startTime: string, endTime: string) => {
-        const queryString = `
-            SELECT * 
-            FROM chan_arch.sample
-            WHERE channel_id=${channelId}
-            AND smpl_time BETWEEN TO_DATE('${startTime}', 'YYYY-MM-DD HH24:MI:SS') AND TO_DATE('${endTime}', 'YYYY-MM-DD HH24:MI:SS')
-            `;
-        return this.executeQuery(queryString);
-    }
-
-    executeQuery = async (queryString: string) => {
-        const connection = this.getConnection();
-        if (connection !== undefined && this.getState() === SqlState.CONNECTED) {
-            try {
-                const result = await connection.execute(queryString);
-                return result;
-            } catch (e) {
-                this.reconnectDb();
-                return undefined;
-            }
-        } else {
-            this.reconnectDb();
-            return undefined;
-        }
-    }
-
-
-    checkConnectionStatus = async () => {
-        const connection = this.getConnection();
-        if (connection === undefined) {
-            return SqlState.DISCONNECTED;
-        }
-        try {
-            await connection.ping();
-            Log.debug("Connection is active.");
-            return SqlState.CONNECTED;
-        } catch (err) {
-            Log.error("Connection lost:", err);
-            return SqlState.DISCONNECTED;
-        }
-    }
-
-
-    getState = () => {
-        return this._state;
-    }
-
-    getPeriodicTask = () => {
-        return this._periodicTask;
-    }
-
-    setState = (newState: SqlState) => {
-        this._state = newState;
-    }
-
-    getConnection = () => {
-        return this._connection;
-    }
-
-    setConnection = (newConnection: oracledb.Connection | undefined) => {
-        this._connection = newConnection;
-    }
-
-    getDialect = () => {
-        return this._dialect;
-    }
-
-    setDialect = (newDialect: "oracle" | "mysql" | "elasticsearch") => {
-        this._dialect = newDialect;
-    }
-
-    quit = () => {
-        this.disconnectDb();
-        clearInterval(this.getPeriodicTask())
-    }
-
-    getUserName = () => {
-        return this._userName;
-    }
-
-    getPassword = () => {
-        return this._password;
-    }
-
 }

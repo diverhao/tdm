@@ -1,64 +1,85 @@
 import * as React from "react";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../common/GlobalVariables";
+import type { IpcMainWinToMainProc } from "../../common/types/IpcEventArgType";
 import { MainWindowClient } from "../windows/MainWindow/MainWindowClient";
 import { ElementRectangleButton } from "../helperWidgets/SharedElements/RectangleButton";
-import { SidebarLargeInput } from "../widgets/BaseWidget/SidebarLargeInput";
-import path from "path";
+import { findStartFolder } from "../widgets/FileBrowser/findStartFolder";
 import { getBasePath, mainWindowBackgroundStyle } from "../global/GlobalVariables";
 
 export class MainWindowProfileRunPage {
-    private _profiles: Record<string, any>;
     private readonly _selectedProfile: Record<string, any>;
     private readonly _selectedProfileName: string = "";
     private _mainWindowClient: MainWindowClient;
-    private _largeInput: SidebarLargeInput;
+
+    thumbnailGallery: Record<
+        string,
+        {
+            image: string;
+            windowName: string;
+            tdlFileName: string;
+        }
+    > = {};
+
+    // both are set when the page is shown
+    forceUpdateThumbnailGallery = () => { };
+    forceUpdateWsOpenerPort = () => { };
 
     constructor(mainWindowClient: MainWindowClient) {
         this._mainWindowClient = mainWindowClient;
         this._selectedProfileName = mainWindowClient.getSelectedProfileName();
-        // make local copies
-        this._profiles = structuredClone(mainWindowClient.getProfiles());
-
+        // make a local copy
         this._selectedProfile = structuredClone(mainWindowClient.getSelectedProfile());
-        this._largeInput = new SidebarLargeInput();
     }
 
-    updateProfiles = (newProfiles: Record<string, any>) => {
-        this._profiles = structuredClone(newProfiles);
+    // ------------------------- windows -------------------------
+
+    /**
+     * Open one of the windows that come with TDM
+     */
+    private openUtilityWindow = (
+        utilityType: IpcMainWinToMainProc["create-utility-display-window"]["utilityType"],
+        utilityOptions: Record<string, unknown> = {}
+    ) => {
+        this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
+            {
+                utilityType: utilityType,
+                utilityOptions: utilityOptions,
+                windowId: this.getMainWindowClient().getWindowId(),
+            }
+        );
     };
 
-    getMainWindowClient = () => {
-        return this._mainWindowClient;
+    createNewDisplay = () => {
+        this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-blank-display-window",
+            {
+                windowId: this.getMainWindowClient().getWindowId(),
+            }
+        );
     };
 
-    // ----------------------- profile run page --------------------
+    // ------------------------- elements -------------------------
 
-    // public element
+    getElement = () => {
+        return <this.ProfileRunPage></this.ProfileRunPage>
+    }
+
     ProfileRunPage = () => {
-        const tdlOpenerRef = React.useRef<HTMLDivElement>(null);
         const refWsOpenerPort = React.useRef<HTMLDivElement>(null);
         const openFile = () => {
-            // window id
-            // no tdl file name, no macro, do not replace macro
-            // this.getMainWindowClient().getIpcManager().sendFromRendererProcess("open-tdl-file", undefined, "operating", false, [], false);
+            // no tdl file name: the user selects the file
             this.getMainWindowClient().getIpcManager().sendFromRendererProcess("open-tdl-file",
                 {
-                    // tdlFileNames?: string[];
                     mode: "operating",
                     editable: false,
                     macros: [],
-                    replaceMacros: false,
-                    // currentTdlFolder?: string;
                     windowId: this.getMainWindowClient().getWindowId(),
                 }
             );
         };
         const openRemoteFile = async () => {
-            // open the large input
             const mainWindowClient = this.getMainWindowClient();
             const prompt = mainWindowClient.getPrompt();
             const tdlFileName = await prompt.showInputBox({
-                title: "",
                 text: "Input remote file path",
                 defaultContent: "",
             });
@@ -70,138 +91,25 @@ export class MainWindowProfileRunPage {
                         mode: "operating",
                         editable: false,
                         macros: [],
-                        replaceMacros: false,
-                        // currentTdlFolder?: string;
                         windowId: this.getMainWindowClient().getWindowId(),
                     }
                 );
             }
-
-            // this._largeInput.createElement("", (newValue: "string") => { }, "Remote TDL File Path", (newValue: string) => {
-            //     this.getMainWindowClient().getIpcManager().sendFromRendererProcess("open-tdl-file",
-            //         {
-            //             tdlFileNames: [newValue],
-            //             mode: "operating",
-            //             editable: false,
-            //             macros: [],
-            //             replaceMacros: false,
-            //             // currentTdlFolder?: string;
-            //             windowId: this.getMainWindowClient().getWindowId(),
-            //         }
-            //     );
-            // }, false, "MainWindow")
         };
-        // const openFileBrowser = (event: any) => {
-        //     this.getMainWindowClient().getIpcManager().sendFromRendererProcess("new-tdm-process");
-        // };
 
-
+        // the first folder in the settings of the profile, or the home folder
         const openFileBrowser = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            // priority:
-            // the valid input path variable which should be an absolute path
-            // this tdl file's path
-            // the first absolute default TDL file path
-            // the first absolute default search path
-            // HOME folder
-            let openPath = "";
-
-            // try input path
-            // try {
-            //     const normalized = path.normalize(inputPath);
-            //     if (typeof normalized === 'string' && normalized.length > 0 && path.isAbsolute(inputPath)) {
-            //         openPath = inputPath;
-            //     }
-            // } catch {
-            // }
-
-            // try this TDL file's folder
-            // if (openPath === "") {
-            //     const tdlFileName = this.getRoot().getDisplayWindowClient().getTdlFileName();
-            //     if (tdlFileName !== "" && path.isAbsolute(tdlFileName)) {
-            //         const tdlFilePath = path.dirname(tdlFileName);
-            //         openPath = tdlFilePath;
-            //     }
-            // }
-
-            // try first absoluate default search path
-            if (openPath === "") {
-                if (this._selectedProfile["EPICS Custom Environment"] !== undefined) {
-                    if (this._selectedProfile["EPICS Custom Environment"]["Default TDL Files"] !== undefined) {
-                        const defaultTdlFiles = this._selectedProfile["EPICS Custom Environment"]["Default TDL Files"]["value"];
-                        if (Array.isArray(defaultTdlFiles)) {
-                            for (const tdlFileName of defaultTdlFiles) {
-                                if (tdlFileName !== "" && path.isAbsolute(tdlFileName)) {
-                                    const tdlFilePath = path.dirname(tdlFileName);
-                                    openPath = tdlFilePath;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // try first absoluate default search path
-            if (openPath === "") {
-                if (this._selectedProfile["EPICS Custom Environment"] !== undefined) {
-                    if (this._selectedProfile["EPICS Custom Environment"]["Default Search Paths"] !== undefined) {
-                        const defaultSearchPaths = this._selectedProfile["EPICS Custom Environment"]["Default Search Paths"]["value"];
-                        if (Array.isArray(defaultSearchPaths)) {
-                            for (const searchPath of defaultSearchPaths) {
-                                if (path.isAbsolute(searchPath)) {
-                                    openPath = searchPath;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // fall back to home dir
-            if (openPath === "") {
-                openPath = "$HOME"
-            }
-
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "FileBrowser",
-                    utilityOptions: { path: openPath, modal: false },
-                    windowId: mainWindowId,
-                }
-            );
+            const openPath = findStartFolder({
+                getTdlFileName: () => "",
+                getProfileEntry: (category, entry) => this._selectedProfile[category]?.[entry]?.["value"],
+            });
+            this.openUtilityWindow("FileBrowser", { path: openPath, modal: false });
         };
 
         const [, forceUpdate] = React.useState({});
 
         this.forceUpdateWsOpenerPort = () => {
             forceUpdate({});
-        };
-
-        const showProfileInfo = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            // window id
-            // no tdl file name, no macro, do not replace macro
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "ProfilesViewer",
-                    utilityOptions: {},
-                    windowId: mainWindowId,
-                }
-            );
-        };
-        const showLogInfo = () => {
-            // window id
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            // no tdl file name, no macro, do not replace macro
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "LogViewer",
-                    utilityOptions: {},
-                    windowId: mainWindowId
-                }
-            );
         };
 
         const newTdmProcess = () => {
@@ -213,131 +121,6 @@ export class MainWindowProfileRunPage {
             });
         }
 
-        // utility windows
-        const openProbeWindow = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "Probe",
-                    utilityOptions: { channelNames: [] },
-                    windowId: mainWindowId,
-                }
-            );
-        }
-
-        const openChannelGraphWindow = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "ChannelGraph",
-                    utilityOptions: { channelNames: [] },
-                    windowId: mainWindowId,
-                }
-            );
-        }
-        const openSeqGraphWindow = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "SeqGraph",
-                    utilityOptions: {},
-                    windowId: mainWindowId,
-                }
-            );
-        }
-
-        const openPvMonitorWindow = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "PvMonitor",
-                    utilityOptions: { channelNames: [] },
-                    windowId: mainWindowId,
-                }
-            );
-        }
-
-        const openCaSnooperWindow = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "CaSnooper",
-                    utilityOptions: {},
-                    windowId: mainWindowId,
-                }
-            );
-        }
-        const openCaswWindow = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "Casw",
-                    utilityOptions: {},
-                    windowId: mainWindowId,
-                }
-            );
-        }
-        const openFileConverterWindow = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "FileConverter",
-                    utilityOptions: {},
-                    windowId: mainWindowId,
-                }
-            );
-        }
-        const openPvTablesWindow = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "PvTable",
-                    utilityOptions: { channelNames: [] },
-                    windowId: mainWindowId,
-                }
-            );
-        }
-
-        const openDataViewerWindow = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "DataViewer",
-                    utilityOptions: { channelNames: [] },
-                    windowId: mainWindowId,
-                }
-            );
-        }
-        const openCalculatorWindow = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "Calculator",
-                    utilityOptions: {},
-                    windowId: mainWindowId,
-                }
-            );
-        }
-        const openTerminalWindow = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "Terminal",
-                    utilityOptions: {},
-                    windowId: mainWindowId,
-                }
-            );
-        }
-        const openTextEditorWindow = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "TextEditor",
-                    utilityOptions: { fileName: "", fileContent: "" },
-                    windowId: mainWindowId,
-                }
-            );
-        }
         const openHelpWindow = () => {
             // special character ${tdm_root} is replaced by the main process
             const url = "file://${tdm_root}/dist/webpack/HelpWindow.html";
@@ -349,44 +132,34 @@ export class MainWindowProfileRunPage {
             this.getMainWindowClient().getIpcManager().sendFromRendererProcess("quit-tdm-process", { confirmToQuit: false });
         }
         const openTalhk = () => {
-            const mainWindowId = this.getMainWindowClient().getWindowId();
             // todo: include alarm handler server address
-            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-utility-display-window",
-                {
-                    utilityType: "Talhk",
-                    utilityOptions: { serverAddress: "http://127.0.0.1:4000" },
-                    windowId: mainWindowId,
-                }
-            );
+            this.openUtilityWindow("Talhk", { serverAddress: "http://127.0.0.1:4000" });
         }
 
-
-        const buttonFunctions: Record<string, any> = {
+        const buttonFunctions: Record<string, () => void> = {
             "Open file": openFile,
             "Open file from remote": openRemoteFile,
             "File Browser": openFileBrowser,
             "Create new display": this.createNewDisplay,
             "Open default windows": openDefaultDisplayWindows,
-            "Data Viewer": openDataViewerWindow,
-            "Probe": openProbeWindow,
-            "Channel Graph": openChannelGraphWindow,
-            "Seq Graph": openSeqGraphWindow,
-            "PV Table": openPvTablesWindow,
-            "PV Monitor": openPvMonitorWindow,
+            "Data Viewer": () => this.openUtilityWindow("DataViewer", { channelNames: [] }),
+            "Probe": () => this.openUtilityWindow("Probe", { channelNames: [] }),
+            "Channel Graph": () => this.openUtilityWindow("ChannelGraph", { channelNames: [] }),
+            "Seq Graph": () => this.openUtilityWindow("SeqGraph"),
+            "PV Table": () => this.openUtilityWindow("PvTable", { channelNames: [] }),
+            "PV Monitor": () => this.openUtilityWindow("PvMonitor", { channelNames: [] }),
             // "Talhk": openTalhk,
-            "CaSnooper": openCaSnooperWindow,
-            "Casw": openCaswWindow,
-            "Calculator": openCalculatorWindow,
-            // "Terminal": openTerminalWindow,
-            "Text Editor": openTextEditorWindow,
-            "Profile and runtime info": showProfileInfo,
-            // "TDM Log": showLogInfo,
+            "CaSnooper": () => this.openUtilityWindow("CaSnooper"),
+            "Casw": () => this.openUtilityWindow("Casw"),
+            "Calculator": () => this.openUtilityWindow("Calculator"),
+            "Text Editor": () => this.openUtilityWindow("TextEditor", { fileName: "", fileContent: "" }),
+            "Profile and runtime info": () => this.openUtilityWindow("ProfilesViewer"),
+            "TDM Log": () => this.openUtilityWindow("LogViewer"),
             "New TDM process": newTdmProcess,
-            "File Converter": openFileConverterWindow,
+            "File Converter": () => this.openUtilityWindow("FileConverter"),
             "Help": openHelpWindow,
             "Exit": quitTdmProcess,
         };
-
 
         return (
             <div style={{
@@ -430,15 +203,6 @@ export class MainWindowProfileRunPage {
                             style={{
                                 display: "inline-flex"
                             }}
-                            onMouseDown={() => {
-                                if (tdlOpenerRef.current !== null) {
-                                    if (tdlOpenerRef.current.style["display"] === "none") {
-                                        tdlOpenerRef.current.style["display"] = "inline-flex";
-                                    } else {
-                                        tdlOpenerRef.current.style["display"] = "none";
-                                    }
-                                }
-                            }}
                         >
                             {this._selectedProfileName}
                         </h1>
@@ -476,6 +240,7 @@ export class MainWindowProfileRunPage {
                             const func = buttonFunctions[buttonText];
                             return (
                                 <ElementRectangleButton
+                                    key={buttonText}
                                     handleClick={func}
                                     marginLeft={5}
                                     marginRight={5}
@@ -501,19 +266,6 @@ export class MainWindowProfileRunPage {
             </div>
         );
     };
-
-    getElement = () => {
-        return <this.ProfileRunPage></this.ProfileRunPage>
-    }
-
-    thumbnailGallery: Record<
-        string,
-        {
-            image: string;
-            windowName: string;
-            tdlFileName: string;
-        }
-    > = {};
 
     _ElementThumbnailGallery = () => {
         const [, forceUpdate] = React.useState({});
@@ -633,13 +385,13 @@ export class MainWindowProfileRunPage {
                     setTdlFileName("");
                 }}
             >
-                <img style={{ width: "100%", height: "100%", objectFit: "contain" }} src={imageBase64}></img>;
+                <img style={{ width: "100%", height: "100%", objectFit: "contain" }} src={imageBase64}></img>
             </div>
         );
     };
 
-    forceUpdateThumbnailGallery = () => { };
-    forceUpdateWsOpenerPort = () => { };
+    // ------------------------- thumbnails -------------------------
+
     updateThumbnailGallery = (
         data: Record<
             string,
@@ -675,14 +427,11 @@ export class MainWindowProfileRunPage {
             }
         }
         this.forceUpdateThumbnailGallery();
-        // do nothing at first
     };
 
-    createNewDisplay = () => {
-        this.getMainWindowClient().getIpcManager().sendFromRendererProcess("create-blank-display-window",
-            {
-                windowId: this.getMainWindowClient().getWindowId(),
-            }
-        );
+    // ------------------------- getters -------------------------
+
+    getMainWindowClient = () => {
+        return this._mainWindowClient;
     };
 }

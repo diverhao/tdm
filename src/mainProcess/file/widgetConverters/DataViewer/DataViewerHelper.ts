@@ -1,4 +1,5 @@
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { convertBobPvName } from "../../convertBobPvName";
 import { Log } from "../../../../common/Log";
 import { BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import * as GlobalMethods from "../../../../common/GlobalMethods";
@@ -16,8 +17,19 @@ export class DataViewerHelper extends BaseWidgetHelper {
         });
     };
 
+    /**
+     * Convert a StripTool color, "65535 32768 0" for red, green and blue, to "rgba(255, 127.5, 0, 100)"
+     */
+    private static convertStpColor = (value: string): string | undefined => {
+        const rgb = value.trim().split(/\s+/).map((text) => parseInt(text) / 65535 * 255);
+        if (rgb.length !== 3 || rgb.some(isNaN)) {
+            return undefined;
+        }
+        return `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 100)`;
+    };
+
     static convertStpToTdl = (edl: Record<string, string>, type: "Data Viewer"): type_DataViewer_tdl => {
-        Log.info("\n------------", `Parsing ${type}`, "------------------\n");
+        Log.debug("\n------------", `Parsing ${type}`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
 
@@ -140,14 +152,11 @@ export class DataViewerHelper extends BaseWidgetHelper {
         let bufferSize = 5000;
         let lineWidth = 2;
         tdl.text.singleWidget = true;
-        // tdl.style.boxSizing = "border-box";
-        // tdl.style.padding = 5;
 
         for (const propertyName of propertyNames) {
             const propertyValue = edl[propertyName];
-            Log.info(propertyName, propertyName.match(/^Strip.Curve\.\d\.[a-zA-Z0-9]+$/), propertyValue)
             if (propertyValue === undefined) {
-                Log.info("Property", `"${propertyName}"`, "is not in stp file");
+                Log.debug("Property", `"${propertyName}"`, "is not in stp file");
                 continue;
             } else {
                 if (propertyName === "Strip.Time.NumSamples") {
@@ -155,26 +164,9 @@ export class DataViewerHelper extends BaseWidgetHelper {
                         bufferSize = parseInt(propertyValue);
                     }
                 } else if (propertyName === "Strip.Color.Background") {
-                    const valueArray = propertyValue.trim().split(/[\s\t]+/);
-                    if (valueArray.length === 3) {
-                        const redValue = parseInt(valueArray[0]);
-                        const blueValue = parseInt(valueArray[1]);
-                        const greenValue = parseInt(valueArray[2]);
-                        if (!isNaN(redValue) && !isNaN(greenValue) && !isNaN(blueValue)) {
-                            tdl["style"]["backgroundColor"] = `rgba(${redValue / 65535 * 255}, ${greenValue / 65535 * 255}, ${blueValue / 65535 * 255}, 100)`;
-                        }
-                    }
-
+                    tdl["style"]["backgroundColor"] = this.convertStpColor(propertyValue) ?? tdl["style"]["backgroundColor"];
                 } else if (propertyName === "Strip.Color.Foreground") {
-                    const valueArray = propertyValue.trim().split(/[\s\t]+/);
-                    if (valueArray.length === 3) {
-                        const redValue = parseInt(valueArray[0]);
-                        const blueValue = parseInt(valueArray[1]);
-                        const greenValue = parseInt(valueArray[2]);
-                        if (!isNaN(redValue) && !isNaN(greenValue) && !isNaN(blueValue)) {
-                            tdl["style"]["color"] = `rgba(${redValue / 65535 * 255}, ${greenValue / 65535 * 255}, ${blueValue / 65535 * 255}, 100)`;
-                        }
-                    }
+                    tdl["style"]["color"] = this.convertStpColor(propertyValue) ?? tdl["style"]["color"];
                 } else if (propertyName === "Strip.Option.GraphLineWidth") {
                     if (!isNaN(parseInt(propertyValue))) {
                         lineWidth = parseInt(propertyValue);
@@ -182,7 +174,6 @@ export class DataViewerHelper extends BaseWidgetHelper {
                 } else if (propertyName.match(/^Strip.Curve\.\d\.[a-zA-Z0-9]+$/) !== null) {
                     const propertyNameReduced = propertyName.replace("Strip.Curve.", "");
                     const propertyNameReducedArray = propertyNameReduced.trim().split(".");
-                    Log.info("propertyNameReducedArray = ", propertyNameReducedArray)
                     if (propertyNameReducedArray.length === 2) {
                         const index = parseInt(propertyNameReducedArray[0]);
                         const name = propertyNameReducedArray[1];
@@ -224,24 +215,11 @@ export class DataViewerHelper extends BaseWidgetHelper {
         }
 
         // find the color for each curve
-        for (const colorPropertyName of propertyNames) {
-            const propertyValue = edl[colorPropertyName];
-            if (colorPropertyName.match(/^Strip.Color.Color[0-9]+/)) {
-                const colorIndex = parseInt(colorPropertyName.replace("Strip.Color.Color", ""));
-                if (!isNaN(colorIndex)) {
-                    const index = colorIndex - 1;
-                    if (tdl["yAxes"][index] !== undefined) {
-                        const valueArray = propertyValue.trim().split(/[\s\t]+/);
-                        if (valueArray.length === 3) {
-                            const redValue = parseInt(valueArray[0]);
-                            const blueValue = parseInt(valueArray[1]);
-                            const greenValue = parseInt(valueArray[2]);
-                            if (!isNaN(redValue) && !isNaN(greenValue) && !isNaN(blueValue)) {
-                                tdl["yAxes"][index]["lineColor"] = `rgba(${redValue / 65535 * 255}, ${greenValue / 65535 * 255}, ${blueValue / 65535 * 255}, 100)`;
-                            }
-                        }
-                    }
-                }
+        for (const [index, yAxis] of tdl["yAxes"].entries()) {
+            const propertyValue = edl[`Strip.Color.Color${index + 1}`];
+            // the file does not need to have all curves and colors
+            if (yAxis !== undefined && propertyValue !== undefined) {
+                yAxis["lineColor"] = this.convertStpColor(propertyValue) ?? yAxis["lineColor"];
             }
         }
 
@@ -249,23 +227,22 @@ export class DataViewerHelper extends BaseWidgetHelper {
             if (tdl["yAxes"][ii] === undefined) {
                 tdl["yAxes"][ii] = structuredClone(defaultDataViewerYAxis);
             }
-            const yAxis = tdl["yAxes"][ii];
-            yAxis["lineWidth"] = lineWidth;
-            yAxis["bufferSize"] = bufferSize;
-        }
-        for (let ii = 0; ii < tdl["channelNames"].length; ii++) {
             if (tdl["channelNames"][ii] === undefined) {
                 tdl["channelNames"][ii] = "";
             }
+            const yAxis = tdl["yAxes"][ii];
+            // the label of a trace is the name of its PV
+            yAxis["label"] = tdl["channelNames"][ii];
+            yAxis["lineWidth"] = lineWidth;
+            yAxis["bufferSize"] = bufferSize;
         }
 
-        // Log.info("===", tdl)
         return tdl;
     };
 
 
-    static convertBobToTdl = async (bobWidgetJson: Record<string, any>, type: "stripchart" | "databrowser", fullTdlFileName: string): Promise<type_DataViewer_tdl> => {
-        Log.info("\n------------", `Parsing "stripchart"`, "------------------\n");
+    static convertBobToTdl = async (bobWidgetJson: Record<string, any>, type: "stripchart" | "databrowser", fullTdlFileName: string, openFileNames: string[]): Promise<type_DataViewer_tdl> => {
+        Log.debug("\n------------", `Parsing "${type}"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -279,11 +256,11 @@ export class DataViewerHelper extends BaseWidgetHelper {
             "actions", // not in tdm
             "rules",
             "scripts", // not in tdm
-            "visible",
+            "visible", // not in tdm
             "tooltip", // not in tdm
             "foreground_color",
             "background_color",
-            "show_grid",
+            "show_grid", // not in tdm
             "title",
             "title_font", // not in tdm
             "label_font", // not in tdm
@@ -321,17 +298,20 @@ export class DataViewerHelper extends BaseWidgetHelper {
             "selection_value_pv", // not in tdm
         ];
 
-        let showGrid = true;
+        tdl["style"]["width"] = 400;
+        tdl["style"]["height"] = 300;
+        tdl["style"]["borderWidth"] = 0;
+        tdl["text"]["title"] = "";
+
         let bobYAxes: any[] = [];
+        // an axis that was never edited is not in the file
+        const defaultBobYAxis = { title: "Y", valMin: 0, valMax: 100, displayScale: "Linear" };
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -339,27 +319,17 @@ export class DataViewerHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
-                } else if (propertyName === "visible") {
-                    // tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "background_color") {
                     tdl["style"]["backgroundColor"] = BobPropertyConverter.convertBobColor(propertyValue);
-                } else if (propertyName === "show_grid") {
-                    showGrid = BobPropertyConverter.convertBobBoolean(propertyValue);
                 } else if (propertyName === "title") {
                     tdl["text"]["title"] = BobPropertyConverter.convertBobString(propertyValue);
                 } else if (propertyName === "scale_font") {
-                    const data = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = data["fontSize"];
-                    tdl["style"]["fontFamily"] = data["fontFamily"];
-                    tdl["style"]["fontStyle"] = data["fontStyle"];
-                    tdl["style"]["fontWeight"] = data["fontWeight"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "traces") {
                     tdl["yAxes"] = BobPropertyConverter.convertBobStripchartTraces(propertyValue);
                 } else if (propertyName === "y_axes") {
@@ -368,37 +338,40 @@ export class DataViewerHelper extends BaseWidgetHelper {
                     // read the file for DataBrowser
                     const fileName = BobPropertyConverter.convertBobString(propertyValue);
                     const currentFolder = path.dirname(fullTdlFileName);
-                    const childTdlData = await FileReader.readTdlFile(fileName, undefined, currentFolder);
-                    if (childTdlData !== undefined) {
-                        const dataViewerWidgetTdl = Object.values(childTdlData["tdl"])[1] as type_DataViewer_tdl;
+                    const childTdlData = await FileReader.readTdlFile(fileName, undefined, currentFolder, false, openFileNames);
+                    const dataViewerWidgetTdl = Object.values(childTdlData?.["tdl"] ?? {})
+                        .find((widgetTdl) => widgetTdl["type"] === "DataViewer") as type_DataViewer_tdl | undefined;
+                    if (dataViewerWidgetTdl !== undefined) {
+                        // the widget has only a place and a size of its own
+                        const { left, top, width, height, borderWidth } = tdl["style"];
+                        tdl["style"] = { ...dataViewerWidgetTdl["style"], left, top, width, height, borderWidth, boxSizing: "content-box" };
                         tdl["yAxes"] = dataViewerWidgetTdl["yAxes"];
                         tdl["channelNames"] = dataViewerWidgetTdl["channelNames"];
+                        tdl["text"]["title"] = dataViewerWidgetTdl["text"]["title"];
+                        tdl["text"]["updatePeriod"] = dataViewerWidgetTdl["text"]["updatePeriod"];
                     }
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
 
         if (type === "stripchart") {
             for (const yAxis of tdl["yAxes"]) {
-                // channel name is the "label"
-                const channelName = yAxis["label"].trim();
-                tdl["channelNames"].push(channelName);
+                tdl["channelNames"].push(convertBobPvName((yAxis as any)["channelName"]));
+                delete (yAxis as any)["channelName"];
 
                 const bobYAxisIndex = (yAxis as any)["axis"];
-                const bobYAxis = bobYAxes[bobYAxisIndex];
-                if (bobYAxis !== undefined) {
-                    yAxis["valMin"] = bobYAxis["valMin"];
-                    yAxis["valMax"] = bobYAxis["valMax"];
-                    yAxis["displayScale"] = bobYAxis["displayScale"];
-                }
+                const bobYAxis = bobYAxes[bobYAxisIndex] ?? defaultBobYAxis;
+                // next to a trace without a name Phoebus shows only the title of its axis
+                yAxis["label"] = yAxis["label"] || bobYAxis["title"];
+                yAxis["valMin"] = bobYAxis["valMin"];
+                yAxis["valMax"] = bobYAxis["valMax"];
+                yAxis["displayScale"] = bobYAxis["displayScale"];
                 delete (yAxis as any)["axis"];
             }
         } else if (type === "databrowser") {
             tdl.text.singleWidget = false;
-            // tdl.style.boxSizing = "border-box";
-            // tdl.style.padding = 0;
         }
 
         return tdl;
@@ -406,10 +379,10 @@ export class DataViewerHelper extends BaseWidgetHelper {
 
 
     /**
-     * it converts the contents inside <databrowser> ... </databrowser> to a DataViewer widget
+     * Convert the contents inside <databrowser> ... </databrowser> of a .plt file to a DataViewer widget
      */
     static convertBobToTdl_databrowser = (bobWidgetJson: Record<string, any>): type_DataViewer_tdl => {
-        Log.info("\n------------", `Parsing "databrowser"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "databrowser"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -421,7 +394,7 @@ export class DataViewerHelper extends BaseWidgetHelper {
             "start", // not in tdm
             "end", // not in tdm
             "archive_rescale", // not in tdm
-            "foreground", // not in tdm
+            "foreground",
             "background",
             "title_font", // not in tdm
             "label_font", // not in tdm
@@ -432,91 +405,59 @@ export class DataViewerHelper extends BaseWidgetHelper {
             "pvlist",
         ];
 
-        let bobAxes: {
-            valMin: number,
-            valMax: number,
-            // ticks: number[],
-            // ticksText: number[],
-            show: boolean,
-            displayScale: "Log10" | "Linear",
-        }[] = [];
+        tdl["text"]["title"] = "";
 
-        let bobPvs: {
-            label: string,
-            lineWidth: number,
-            lineColor: string,
-            bufferSize: number,
-            axisIndex: number,
-            channelName: string,
-        }[] = [];
+        let bobAxes: ReturnType<typeof BobPropertyConverter.convertBobDataBrowserAxes> = [];
+        let bobPvs: ReturnType<typeof BobPropertyConverter.convertBobDataBrowserPvlist> = [];
+        // Phoebus adds the axes that a PV uses but that are not in the file
+        const defaultBobAxis = { valMin: 0, valMax: 10, displayScale: "Linear" as const };
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "title") {
                     tdl["text"]["title"] = BobPropertyConverter.convertBobString(propertyValue);
                 } else if (propertyName === "update_period") {
-                    tdl["text"]["updatePeriod"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["text"]["updatePeriod"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["updatePeriod"]);
+                } else if (propertyName === "foreground") {
+                    tdl["style"]["color"] = BobPropertyConverter.convertBobDataBrowserColor(propertyValue);
                 } else if (propertyName === "background") {
-                    const redValue = BobPropertyConverter.convertBobNum(propertyValue[0]["red"]);
-                    const greenValue = BobPropertyConverter.convertBobNum(propertyValue[0]["green"]);
-                    const blueValue = BobPropertyConverter.convertBobNum(propertyValue[0]["blue"]);
-                    tdl["style"]["backgroundColor"] = `rgba(${redValue}, ${greenValue}, ${blueValue}, 1)`;
+                    tdl["style"]["backgroundColor"] = BobPropertyConverter.convertBobDataBrowserColor(propertyValue);
                 } else if (propertyName === "scale_font") {
-                    const data = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = data["fontSize"];
-                    tdl["style"]["fontFamily"] = data["fontFamily"];
-                    tdl["style"]["fontStyle"] = data["fontStyle"];
-                    tdl["style"]["fontWeight"] = data["fontWeight"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobDataBrowserFont(propertyValue));
                 } else if (propertyName === "axes") {
                     bobAxes = BobPropertyConverter.convertBobDataBrowserAxes(propertyValue);
                 } else if (propertyName === "pvlist") {
                     bobPvs = BobPropertyConverter.convertBobDataBrowserPvlist(propertyValue);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
-
-        const yAxes: type_DataViewer_yAxis[] = [];
 
         for (const bobPv of bobPvs) {
-            const axisIndex = bobPv["axisIndex"];
-            const axisData = bobAxes[axisIndex];
-            if (axisData !== undefined) {
-                const yAxisTmp = { ...bobPv, ...axisData };
-                const yAxis: type_DataViewer_yAxis = {
-                    label: yAxisTmp["label"],
-                    valMin: yAxisTmp["valMin"],
-                    valMax: yAxisTmp["valMax"],
-                    lineWidth: yAxisTmp["lineWidth"],
-                    lineColor: yAxisTmp["lineColor"],
-                    show:yAxisTmp["show"],
-                    bufferSize: yAxisTmp["bufferSize"],
-                    displayScale: yAxisTmp["displayScale"],
-                    xData: [],
-                    yData: [],
-                    ticksInfo: structuredClone(defaultDataViewerTicksInfo),
-                }
-                yAxes.push(yAxis);
-                tdl["channelNames"].push(bobPv["channelName"]);
-                delete (bobPv as any)["axisIndex"];
-                delete (bobPv as any)["channelName"];
-            }
+            const bobAxis = bobAxes[bobPv["axisIndex"]] ?? defaultBobAxis;
+            const yAxis: type_DataViewer_yAxis = {
+                label: bobPv["label"],
+                valMin: bobAxis["valMin"],
+                valMax: bobAxis["valMax"],
+                lineWidth: bobPv["lineWidth"],
+                lineColor: bobPv["lineColor"],
+                show: bobPv["show"], // a hidden axis does not hide its traces
+                bufferSize: bobPv["bufferSize"],
+                displayScale: bobAxis["displayScale"],
+                xData: [],
+                yData: [],
+                ticksInfo: structuredClone(defaultDataViewerTicksInfo),
+            };
+            tdl["yAxes"].push(yAxis);
+            tdl["channelNames"].push(convertBobPvName(bobPv["channelName"]));
         }
-
-        tdl["yAxes"] = yAxes;
-
 
         return tdl;
     };
-
-
 }

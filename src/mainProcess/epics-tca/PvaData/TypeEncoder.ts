@@ -1,0 +1,417 @@
+import { type_typeIndex, checkType, obtainElementType, SIZE_TYPE } from "./PvaData_typeEncoding"
+import { encodeData } from "./DataEncoder";
+import { createSizeBuffer, ENDIAN, writeInt16, writeInt32, writeUInt8 } from "./PvaMethods";
+
+
+/**
+ * Create ID and TAG Buffer for a type.
+ */
+export const createIdTagBuffer = (type: { typeIndex: type_typeIndex, id?: number, tag?: number, elementId?: number, elementTag?: number } & Record<string, any>, endian: ENDIAN): Buffer => {
+    if (type["id"] === undefined) {
+        return Buffer.alloc(0);
+    } else {
+        if (type["tag"] === undefined) {
+            const buffer = Buffer.alloc(3);
+            writeUInt8(0xfd, buffer, 0, endian);
+            writeInt16(type["id"], buffer, 1, endian);
+            return buffer;
+        } else {
+            const buffer = Buffer.alloc(7);
+            writeUInt8(0xfc, buffer, 0, endian);
+            writeInt16(type["id"], buffer, 1, endian); // signed short
+            writeInt32(type["tag"], buffer, 3, endian); // signed integer
+            return buffer;
+        }
+    }
+}
+
+/**
+ * Encode a PVA type to  a Buffer.
+ * 
+ * @param {any} type The type to be encoded, it is an object in form of {typeIndex: "0x81", name: "NTScalar", fields: {...}} 
+ *                   or simply {typeIndex: "0x43"}
+ * 
+ * @param {ENDIAN} endian The endian used for encoding the type.
+ * 
+ * @returns {Buffer} The Buffer object that contains the type.
+ * 
+ * @throws if the encoding fails.
+ *         There are variety of reason that the encoding could fail. For example, the type misses fields, 
+ *         {typeInde: "0x80", fields: {...}} where the "name" field is missing and the "typeIndex" field is
+ *         misspelled to "typeInde",
+ *         or the typeIndex does not exist, e.g. {typeIndex: "0xa2"} where "0xa2" type does not exist.
+ */
+export const encodeType = (
+    type: any,
+    endian: ENDIAN) => {
+
+    // type guard
+    checkType(type);
+
+    const typeIndexStr = type["typeIndex"] as type_typeIndex;
+    const encoder = TypeEncoder[typeIndexStr];
+    if (encoder === undefined) {
+        throw new Error(`Cannot find type encoder function for type index ${typeIndexStr}`);
+    }
+
+    // Buffer for ID and TAG
+    const idTagBuffer = createIdTagBuffer(type, endian);
+
+    // Buffer for type index, 1 byte, it indicates the type, e.g 0x80 for struct, 0x60 for string
+    // parse string "0x80" to number 0x80
+    const typeIndexBuffer = Buffer.alloc(1, parseInt(type["typeIndex"], 16));
+
+    // additional data for the type
+    // most primitive types do not have additional data, e.g. integer_variableSizeArray_signedInt
+    // some types need a "size" to indicate the array limit or size
+    // the complex types need more info: name of the type, types of fields, and more
+    const payloadBuffer = encoder(type, endian);
+
+    return Buffer.concat([idTagBuffer, typeIndexBuffer, payloadBuffer]);
+}
+
+/**
+ * Encode the part of a structure or union type after its type index: the name, the number of fields,
+ * then the name and the type of each field
+ */
+const encodeNameAndFields = (type: { name: string, sizeType?: SIZE_TYPE, fields: Record<string, any> }, endian: ENDIAN): Buffer => {
+    const fields = Object.entries(type["fields"]);
+    // names are encoded as variable size strings
+    return Buffer.concat([
+        encodeData({ typeIndex: "0x60" }, type["name"], endian),
+        createSizeBuffer(fields.length, endian, type["sizeType"]),
+        ...fields.flatMap(([fieldName, fieldType]) => [encodeData({ typeIndex: "0x60" }, fieldName, endian), encodeType(fieldType, endian)]),
+    ]);
+}
+
+type type_typeEncoder = (type: any, endian: ENDIAN) => Buffer;
+
+const TypeEncoder: Partial<Record<type_typeIndex, type_typeEncoder>> = {
+
+    // complex_variableSizeArray_variantUnion, 0x8a
+    "0x8a": (type: { typeIndex: "0x8a", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // complex_variableSizeArray_union, 0x89
+    "0x89": (type: { typeIndex: "0x89", name: string, id?: number, tag?: number, elementId?: number, elementTag: number, sizeType?: SIZE_TYPE, elementSizeType?: SIZE_TYPE, fields: Record<string, any> }, endian: ENDIAN) => {
+        return encodeType(obtainElementType(type, "0x81"), endian);
+    },
+
+    // complex_variableSizeArray_structure, 0x88
+    "0x88": (type: { typeIndex: "0x88", name: string, id?: number, tag?: number, elementId?: number, elementTag: number, sizeType?: SIZE_TYPE, elementSizeType?: SIZE_TYPE, fields: Record<string, any> }, endian: ENDIAN) => {
+        return encodeType(obtainElementType(type, "0x80"), endian);
+    },
+
+    // complex_scalar_boundedString, 0x83
+    "0x83": (type: { typeIndex: "0x83", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+        return sizeBuffer;
+    },
+
+    // complex_scalar_variantUnion, 0x82
+    "0x82": (type: { typeIndex: "0x82", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // complex_scalar_union, 0x81
+    "0x81": (type: { typeIndex: "0x81", name: string, id?: number, tag?: number, sizeType?: SIZE_TYPE, fields: Record<string, any> }, endian: ENDIAN) => {
+        return encodeNameAndFields(type, endian);
+    },
+
+    // complex_scalar_structure, 0x80
+    "0x80": (type: { typeIndex: "0x80", name: string, id?: number, tag?: number, sizeType?: SIZE_TYPE, fields: Record<string, any> }, endian: ENDIAN) => {
+        return encodeNameAndFields(type, endian);
+    },
+
+    // string_fixedSizeArray, 0x78
+    "0x78": (type: { typeIndex: "0x78", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // string_boundedSizeArray, 0x70
+    "0x70": (type: { typeIndex: "0x70", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // string_variableSizeArray, 0x68
+    "0x68": (type: { typeIndex: "0x68", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // string_scalar, 0x60
+    "0x60": (type: { typeIndex: "0x60", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // floatingPoint_fixedSizeArray_binary64, 0x5b
+    "0x5b": (type: { typeIndex: "0x5b", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // floatingPoint_fixedSizeArray_binary32, 0x5a
+    "0x5a": (type: { typeIndex: "0x5a", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // floatingPoint_boundedSizeArray_binary64, 0x53
+    "0x53": (type: { typeIndex: "0x53", size: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // floatingPoint_boundedSizeArray_binary32, 0x52
+    "0x52": (type: { typeIndex: "0x52", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // floatingPoint_variableSizeArray_binary64, 0x4b
+    "0x4b": (type: { typeIndex: "0x4b", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // floatingPoint_variableSizeArray_binary32, 0x4a
+    "0x4a": (type: { typeIndex: "0x4a", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // floatingPoint_scalar_binary64, 0x43
+    "0x43": (type: { typeIndex: "0x43", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // floatingPoint_scalar_binary32, 0x42
+    "0x42": (type: { typeIndex: "0x42", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_fixedSizeArray_unsignedLong, 0x3f
+    "0x3f": (type: { typeIndex: "0x3f", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_fixedSizeArray_unsignedInt, 0x3e
+    "0x3e": (type: { typeIndex: "0x3e", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_fixedSizeArray_unsignedShort, 0x3d
+    "0x3d": (type: { typeIndex: "0x3d", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_fixedSizeArray_unsignedByte, 0x3c
+    "0x3c": (type: { typeIndex: "0x3c", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_fixedSizeArray_signedLong, 0x3b
+    "0x3b": (type: { typeIndex: "0x3b", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_fixedSizeArray_signedInt, 0x3a
+    "0x3a": (type: { typeIndex: "0x3a", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_fixedSizeArray_signedShort, 0x39
+    "0x39": (type: { typeIndex: "0x39", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_fixedSizeArray_signedByte, 0x38
+    "0x38": (type: { typeIndex: "0x38", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_boundedSizeArray_unsignedLong, 0x37
+    "0x37": (type: { typeIndex: "0x37", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_boundedSizeArray_unsignedInt, 0x36
+    "0x36": (type: { typeIndex: "0x36", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_boundedSizeArray_unsignedShort, 0x35
+    "0x35": (type: { typeIndex: "0x35", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_boundedSizeArray_unsignedByte, 0x34
+    "0x34": (type: { typeIndex: "0x34", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_boundedSizeArray_signedLong, 0x33
+    "0x33": (type: { typeIndex: "0x33", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_boundedSizeArray_signedInt, 0x32
+    "0x32": (type: { typeIndex: "0x32", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_boundedSizeArray_signedShort, 0x31
+    "0x31": (type: { typeIndex: "0x31", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_boundedSizeArray_signedByte, 0x30
+    "0x30": (type: { typeIndex: "0x30", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // integer_variableSizeArray_unsignedLong, 0x2f
+    "0x2f": (type: { typeIndex: "0x2f", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_variableSizeArray_unsignedInt, 0x2e
+    "0x2e": (type: { typeIndex: "0x2e", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_variableSizeArray_unsignedShort, 0x2d
+    "0x2d": (type: { typeIndex: "0x2d", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_variableSizeArray_unsignedByte, 0x2c
+    "0x2c": (type: { typeIndex: "0x2c", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_variableSizeArray_signedLong, 0x2b
+    "0x2b": (type: { typeIndex: "0x2b", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_variableSizeArray_signedInt, 0x2a
+    "0x2a": (type: { typeIndex: "0x2a", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_variableSizeArray_signedShort, 0x29
+    "0x29": (type: { typeIndex: "0x29", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_variableSizeArray_signedByte, 0x28
+    "0x28": (type: { typeIndex: "0x28", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_scalar_unsignedLong, 0x27
+    "0x27": (type: { typeIndex: "0x27", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_scalar_unsignedInt, 0x26
+    "0x26": (type: { typeIndex: "0x26", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_scalar_unsignedShort, 0x25
+    "0x25": (type: { typeIndex: "0x25", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_scalar_unsignedByte, 0x24
+    "0x24": (type: { typeIndex: "0x24", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_scalar_signedLong, 0x23
+    "0x23": (type: { typeIndex: "0x23", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_scalar_signedInt, 0x22
+    "0x22": (type: { typeIndex: "0x22", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_scalar_signedShort, 0x21
+    "0x21": (type: { typeIndex: "0x21", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // integer_scalar_signedByte, 0x20
+    "0x20": (type: { typeIndex: "0x20", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // boolean_fixedSizeArray, 0x18
+    "0x18": (type: { typeIndex: "0x18", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // boolean_boundedSizeArray, 0x10
+    "0x10": (type: { typeIndex: "0x10", size: number, id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        const sizeBuffer = createSizeBuffer(type["size"], endian, type["sizeType"]);
+
+        return sizeBuffer;
+    },
+
+    // boolean_variableSizeArray, 0x8
+    "0x8": (type: { typeIndex: "0x8", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+    // boolean_scalar, 0x0
+    "0x0": (type: { typeIndex: "0x0", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) => {
+        return Buffer.alloc(0);
+    },
+
+}

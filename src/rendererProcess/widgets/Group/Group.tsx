@@ -7,14 +7,17 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { defaultGroupTdl, type_Group_tdl } from "../../../common/types/type_widget_tdl";
 import { GroupItem } from "./GroupItem";
+import { coversWidget } from "../coversWidget";
+import { setWidgetsHidden } from "../setWidgetsHidden";
+import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { v4 as uuidv4 } from "uuid";
 
 export class Group extends BaseWidget {
 
     private _items: GroupItem[] = [];
     private _selectedItem: GroupItem;
+    private _isUpdatingAppearance = false;
     private _groupKey: string = `group_widget_group_${uuidv4()}`;
-
 
     constructor(widgetTdl: type_Group_tdl) {
         super(widgetTdl);
@@ -23,11 +26,11 @@ export class Group extends BaseWidget {
         this.setReadWriteType("write");
 
         for (const itemTdl of widgetTdl["items"]) {
-            this._items.push(new GroupItem(this, itemTdl));
+            this._items.push(new GroupItem(itemTdl));
         }
 
         if (this._items.length === 0) {
-            this._items.push(new GroupItem(this, { name: "Group1", backgroundColor: "rgba(255,255,255,1)", widgetKeys: [] }))
+            this._items.push(new GroupItem({ name: "Group1", backgroundColor: "rgba(255,255,255,1)", widgetKeys: [] }))
         }
         this._selectedItem = this._items[0];
 
@@ -36,15 +39,8 @@ export class Group extends BaseWidget {
                 this.getGroupNames().splice(ii, 1);
             }
         }
-        this.getGroupNames().push(this.getGroupKey());
-    }
-
-    getSelectedItem = () => {
-        return this._selectedItem;
-    }
-
-    setSelectedItem = (item: GroupItem) => {
-        this._selectedItem = item;
+        // the last name is the outermost group, so the group that the user made with other widgets stays there
+        this.getGroupNames().unshift(this.getGroupKey());
     }
 
     // ------------------------------ elements ---------------------------------
@@ -74,8 +70,7 @@ export class Group extends BaseWidget {
         );
     };
 
-
-    _ElementArea = ({ }: any): React.JSX.Element => {
+    _ElementArea = (): React.JSX.Element => {
         const allText = this.getAllText();
         const allStyle = this.getAllStyle();
         const whiteSpace = allText.wrapWord ? "pre-line" : "nowrap";
@@ -111,16 +106,22 @@ export class Group extends BaseWidget {
                         this.updateCoverage();
                     }
                     this.updateAppearance();
+                    const wasSelected = this.isSelected();
                     this._handleMouseDown(event);
                     if (g_widgets1.isEditing()) {
-                        this.selectChildWidgets()
+                        if (this.isSelected()) {
+                            this.selectChildWidgets();
+                        } else if (wasSelected) {
+                            // Shift + click has taken this Group out of the selection
+                            this.deselectChildWidgets();
+                            g_widgets1.updateSidebar(false);
+                        }
+                        g_flushWidgets();
                     }
-
                 }}
                 onDoubleClick={this._handleMouseDoubleClick}
 
             >
-                {/* <this._ElementTabs></this._ElementTabs> */}
                 <this._ElementGroup></this._ElementGroup>
             </div>
         );
@@ -138,8 +139,6 @@ export class Group extends BaseWidget {
         const fontSize = allStyle["fontSize"];
         const containerHeight = height - fontSize / 2;
         const labelHeight = fontSize;
-
-        const maxTabWidth = this.calcTabMaxWidth();
 
         return (
             <div
@@ -161,7 +160,6 @@ export class Group extends BaseWidget {
                         borderBottom: `solid 1px ${borderColor}`,
                         borderLeft: `solid 1px ${borderColor}`,
                         borderRight: `solid 1px ${borderColor}`,
-                        // position: "relative",
                     }}
                 >
                 </div>
@@ -181,8 +179,8 @@ export class Group extends BaseWidget {
                         lineHeight: `${labelHeight}px`
                     }}
                 >
-                    {this.getItems().map((item: GroupItem, index: number) => {
-                        const itemName = item.getName();
+                    {this.getItems().map((item: GroupItem) => {
+                        const itemName = BaseWidget.expandChannelName(item.getName(), this.getAllMacros());
                         let textDecoration = "none";
                         if (this.getSelectedItem() === item && this.getItems().length > 1) {
                             textDecoration = "underline";
@@ -195,15 +193,14 @@ export class Group extends BaseWidget {
                                     style={{
                                         height: 1,
                                         width: 10,
+                                        // the lines give way before the names do
+                                        flexShrink: 1000,
                                         backgroundColor: borderColor,
                                     }}
                                 >
                                 </div>
                                 <div
                                     style={{
-                                        // position: "absolute",
-                                        // top: -1 * fontSize / 2,
-                                        // left: 10,
                                         display: "inline-flex",
                                         justifyContent: "flex-start",
                                         alignItems: "flex-start",
@@ -213,10 +210,9 @@ export class Group extends BaseWidget {
                                         paddingLeft: 5,
                                         paddingRight: 5,
                                         whiteSpace: "nowrap",
-                                        maxWidth: maxTabWidth,
-                                        // overflow: "hidden",
-                                        textOverflow: "hidden",
-
+                                        // if there is not enough space for all names, their ends are cut off
+                                        minWidth: 0,
+                                        overflowX: "clip",
                                         textDecorationLine: textDecoration,
                                         textDecorationStyle: "solid",
                                         textDecorationColor: "#0b63ce",
@@ -224,18 +220,25 @@ export class Group extends BaseWidget {
                                         textUnderlineOffset: labelHeight / 4,
                                     }}
                                     onMouseDown={(event: React.MouseEvent<HTMLDivElement>) => {
-
+                                        // the other buttons do the same as elsewhere on this widget, and a new widget
+                                        // can be drawn from here, too
+                                        if (event.button !== 0 || g_widgets1.getRendererWindowStatus() === rendererWindowState.creatingWidget) {
+                                            return;
+                                        }
                                         event.stopPropagation();
+                                        g_widgets1.getRoot().getDisplayWindowClient().getContextMenu().hideElement();
                                         this.getSelectedItem().hideWidgets(false);
                                         if (g_widgets1.isEditing()) {
                                             this.updateCoverage();
                                         }
                                         this.setSelectedItem(item);
                                         this.updateAppearance();
+                                        if (g_widgets1.isEditing() && !this.isSelected()) {
+                                            this.deselectWidgetsOnClosedTabs();
+                                        }
                                         g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
                                         g_widgets1.updateSidebar(true);
                                         g_flushWidgets();
-
                                     }}
                                 >
                                     {itemName}
@@ -258,6 +261,8 @@ export class Group extends BaseWidget {
         )
     }
 
+    // -------------------- members ----------------
+
     /**
      * go over all widgets in the display, determine the inclusion of them into this Group widget
      * it modifies
@@ -270,7 +275,8 @@ export class Group extends BaseWidget {
      * if a widget is within this Group widget's boundary, then 
      *  - if this widget is already included in one item of this Group widget, then include this widget again
      *    the purpose is to update the random group number
-     *  - if this widget is not included in an item of this Group widget, include it to the currently selected item
+     *  - if this widget is not included in an item of this Group widget, include it to the currently selected item,
+     *    but not if it belongs to a Group that lies only partly over this one
      * 
      * if a widget is outside this Group widget's boundary, then
      *  - if this widget is not included in any item of this Group widget, then do nothing
@@ -278,14 +284,8 @@ export class Group extends BaseWidget {
      */
     updateCoverage = () => {
 
-        const style = this.getStyle();
-        // "mouse selection region" boundary
-        let regionLeft = style.left;
-        let regionTop = style.top;
-        let regionRight = regionLeft + style.width;
-        let regionDown = regionTop + style.height;
-
         const selectedItem = this.getSelectedItem();
+        const widgetKeysOfNeighbors = this.getWidgetKeysOfNeighbors();
 
         // if the widget does not exist, remove it from item.widgetKeys
         for (const item of this.getItems()) {
@@ -305,22 +305,12 @@ export class Group extends BaseWidget {
 
             const widgetKey = widget.getWidgetKey();
 
-            const widgetStyle = widget.getStyle();
-            let widgetLeft = widgetStyle.left;
-            let widgetTop = widgetStyle.top;
-            let widgetRight = widgetLeft + widgetStyle.width;
-            let widgetDown = widgetTop + widgetStyle.height;
-
-            const isInside = regionLeft <= widgetLeft && regionTop <= widgetTop && regionDown >= widgetDown && regionRight >= widgetRight;
-            if (isInside === false) {
+            if (!coversWidget(this, widget)) {
                 if (this.belongToThisGroupWidget(widgetKey)) {
                     // if the widget belonged to this Group, but not anymore
                     // remove and unhide it
                     this.excludeWidget(widget);
                     widget.unhide(false);
-                } else {
-                    // if the widget did not belong to this group
-                    // do nothing
                 }
             } else {
                 // the widget is inside the Group boundary
@@ -329,7 +319,7 @@ export class Group extends BaseWidget {
                 const widgetIsHidden = widget.isHidden();
                 if (item === undefined) {
                     // the widget did not belong to any item
-                    if (widgetIsHidden === false) {
+                    if (widgetIsHidden === false && !widgetKeysOfNeighbors.has(widgetKey)) {
                         // the widget did not belong to this Group
                         // and the widget is not hidden, 
                         // then include this widget to the currently selected item
@@ -339,24 +329,36 @@ export class Group extends BaseWidget {
                         this.excludeWidget(widget);
                         // then include it to the currently selected item
                         this.includeWidget(selectedItem, widget);
-                    } else {
-                        // tricky business:
-                        // if the widget does not belong to any item in this Group widget,
-                        // then it must belong to a hidden item of this Group's parent Group
                     }
-                } else if (item === selectedItem) {
-                    // do nothing here
-                    // the widget already belongs to the selected item
-                    // no matter if it is hidden or not, it will be unhide in updateAppearance()
-                } else {
-                    // do nothing
-                    // the widget already belongs to an item
-                    // no matter if it is hidden or not, it will be unhide in updateAppearance()
+                    // a hidden widget that does not belong to any item of this Group widget
+                    // must belong to a hidden item of this Group's parent Group
                 }
+                // a widget that already belongs to an item stays there, hidden or not:
+                // updateAppearance() shows or hides it
             }
         }
         this.shuffleWidgets();
     };
+
+    /**
+     * The widgets of the Groups that lie only partly over this one, such as the original of a copy that was just pasted
+     * beside it. They stay in their Group, only Groups inside of each other share their widgets.
+     */
+    private getWidgetKeysOfNeighbors = (): Set<string> => {
+        const widgetKeys = new Set<string>();
+        for (const group of g_widgets1.getWidgets2().values()) {
+            if (!(group instanceof Group) || coversWidget(group, this) || coversWidget(this, group)) {
+                continue;
+            }
+            for (const widgetKey of group.getMemberKeys()) {
+                const widget = g_widgets1.getBaseWidget(widgetKey);
+                if (widget !== undefined && coversWidget(group, widget)) {
+                    widgetKeys.add(widgetKey);
+                }
+            }
+        }
+        return widgetKeys;
+    }
 
     /**
      * a widgetKey can only stay inside one item, unconditionally remove excessive 
@@ -396,35 +398,7 @@ export class Group extends BaseWidget {
      * if the widgetKey belongs to any of the item in this Group widget
      */
     belongToThisGroupWidget = (widgetKey: string) => {
-        for (const item of this.getItems()) {
-            const widgetKeys = item.getWidgetKeys();
-            if (widgetKeys.includes(widgetKey)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    /**
-     * (1) select this widget (skip, it is done by )
-     * 
-     * (2) select all children widgets
-     */
-
-    selectChildWidgets = () => {
-        for (const item of this.getItems()) {
-            for (const widgetKey of item.getWidgetKeys()) {
-                try {
-                    const widget = g_widgets1.getWidget2(widgetKey);
-                    if (widget instanceof BaseWidget) {
-                        widget.simpleSelect(false);
-                    }
-                } catch (e) {
-
-                }
-            }
-        }
-        g_flushWidgets();
+        return this.getItemOfWidgetKey(widgetKey) !== undefined;
     }
 
     includeWidget = (item: GroupItem, widget: BaseWidget) => {
@@ -450,9 +424,68 @@ export class Group extends BaseWidget {
     }
 
     /**
+     * The keys of all widgets on the given tabs, and on all tabs of the Groups among them.
+     *
+     * Groups on top of each other contain each other, so every widget is looked at once.
+     */
+    getMemberKeys = (items: GroupItem[] = this.getItems()): Set<string> => {
+        const memberKeys = new Set<string>();
+        const collect = (items: GroupItem[]) => {
+            for (const widgetKey of items.flatMap(item => item.getWidgetKeys())) {
+                if (widgetKey === this.getWidgetKey() || memberKeys.has(widgetKey)) {
+                    continue;
+                }
+                memberKeys.add(widgetKey);
+                const widget = g_widgets1.getBaseWidget(widgetKey);
+                if (widget instanceof Group) {
+                    collect(widget.getItems());
+                }
+            }
+        };
+        collect(items);
+        return memberKeys;
+    }
+
+    /** The members of all tabs are selected and moved together with this Group widget. */
+    selectChildWidgets = () => {
+        for (const widgetKey of this.getMemberKeys()) {
+            g_widgets1.getBaseWidget(widgetKey)?.simpleSelect(false);
+        }
+    }
+
+    deselectChildWidgets = () => {
+        for (const widgetKey of this.getMemberKeys()) {
+            g_widgets1.getBaseWidget(widgetKey)?.simpleDeselect(false);
+        }
+    }
+
+    /**
+     * The user does not see the widgets on the closed tabs, so the next key must not move or delete them. A group that
+     * the user made with widgets that are still visible stays together.
+     */
+    private deselectWidgetsOnClosedTabs = () => {
+        const selectedWidgets = [...g_widgets1.getGroupSelection2().getWidgets().values()];
+        const visibleGroupNames = new Set(selectedWidgets.filter(widget => !widget.isHidden()).flatMap(widget => widget.getTopGroupName() ?? []));
+        for (const widgetKey of this.getMemberKeys(this.getItems().filter(item => item !== this.getSelectedItem()))) {
+            const widget = g_widgets1.getBaseWidget(widgetKey);
+            const groupName = widget?.getTopGroupName();
+            if (groupName === undefined || !visibleGroupNames.has(groupName)) {
+                widget?.simpleDeselect(false);
+            }
+        }
+    }
+
+    deselectOnMouseUp() {
+        super.deselectOnMouseUp();
+        this.deselectChildWidgets();
+    }
+
+    // -------------------- items ----------------
+
+    /**
      * remove an item
      * 
-     * (1) remove all the widgets
+     * (1) remove all the widgets, also those on the hidden tabs of a Group in this item
      * 
      * (2) remove this item
      * 
@@ -469,16 +502,17 @@ export class Group extends BaseWidget {
             return;
         }
         // (1)
-        for (const widgetKey of item.getWidgetKeys()) {
+        for (const widgetKey of this.getMemberKeys([item])) {
             g_widgets1.removeBaseWidget(widgetKey, false);
         }
         // (2)
         this.getItems().splice(index, 1);
-        // (3)
         const sidebar = this.getSidebar();
         if (sidebar instanceof GroupSidebar) {
             const sidebarMembers = sidebar.getSidebarGroupItems().getMembers();
             sidebarMembers.splice(index, 1);
+            // the members find their item by its index
+            sidebarMembers.forEach((member, ii) => member.setIndex(ii));
         }
         // (3)
         if (this.getItems()[index] !== undefined) {
@@ -497,13 +531,7 @@ export class Group extends BaseWidget {
             return;
         }
 
-        let oldIndex = -1;
-        for (let ii = 0; ii < items.length; ii++) {
-            if (items[ii] === item) {
-                oldIndex = ii;
-                break;
-            }
-        }
+        const oldIndex = items.indexOf(item);
         if (oldIndex === newIndex || oldIndex === -1) {
             return;
         }
@@ -516,201 +544,144 @@ export class Group extends BaseWidget {
         this.updateAppearance();
     }
 
-    updateAppearance = () => {
+    // -------------------- hide, show and order of the members ----------------
 
-        const thisWidgetIsHidden = this.isHidden();
-        for (const item of this.getItems()) {
-            if (item === this.getSelectedItem() && thisWidgetIsHidden === false) {
-                item.unhideWidgets(false);
-                // if the child widget is a Group, update its appearance
+    /**
+     * Show the widgets of the selected item and hide those of the other items, also for the
+     * Groups inside this Group.
+     *
+     * A widget that is hidden by one Group stays hidden, whatever the other Groups say. A Group is
+     * looked at once as visible and once as hidden, because Groups on top of each other contain each other.
+     */
+    updateAppearance = (flush: boolean = true) => {
+        // a Repeater of the same size and place is a member, but this Group is its template: it hides and shows this Group
+        if (this._isUpdatingAppearance) {
+            return;
+        }
+        const isHidden = this.isHidden();
+        const shown = new Set<string>();
+        const hidden = new Set<string>();
+        const collect = (group: Group, groupIsHidden: boolean) => {
+            for (const item of group.getItems()) {
+                const itemIsHidden = groupIsHidden || item !== group.getSelectedItem();
+                const widgetKeys = itemIsHidden ? hidden : shown;
                 for (const widgetKey of item.getWidgetKeys()) {
-                    try {
-                        const widget = g_widgets1.getWidget2(widgetKey);
-                        if (widget instanceof Group) {
-                            widget.updateAppearance();
-                        }
-                    } catch (e) {
+                    if (widgetKey === this.getWidgetKey() || widgetKeys.has(widgetKey)) {
+                        continue;
+                    }
+                    widgetKeys.add(widgetKey);
+                    const widget = g_widgets1.getBaseWidget(widgetKey);
+                    if (widget instanceof Group) {
+                        collect(widget, itemIsHidden);
                     }
                 }
-            } else {
-                item.hideWidgets(false);
+            }
+        };
+        collect(this, isHidden);
+
+        for (const widgetKey of hidden) {
+            shown.delete(widgetKey);
+        }
+        this._isUpdatingAppearance = true;
+        try {
+            setWidgetsHidden(shown, false);
+            setWidgetsHidden(hidden, true);
+        } finally {
+            this._isUpdatingAppearance = false;
+            if (this.isHidden() !== isHidden) {
+                setWidgetsHidden([this.getWidgetKey()], isHidden);
             }
         }
-        g_flushWidgets();
+        if (flush) {
+            g_flushWidgets();
+        }
     }
 
-    calcTabMaxWidth = () => {
+    /**
+     * After all widgets of a container were shown, hide those on the unselected tabs of the Groups among them again.
+     */
+    static hideUnselectedItems = (widgetKeys: Iterable<string>) => {
+        for (const widgetKey of widgetKeys) {
+            const widget = g_widgets1.getBaseWidget(widgetKey);
+            if (widget instanceof Group) {
+                widget.updateAppearance(false);
+            }
+        }
+    }
 
-        const allStyle = this.getAllStyle();
-        const width = allStyle["width"];
-        const numTabs = this.getItems().length;
-        const maxWidth = (width - 10) / numTabs;
-        return maxWidth;
+    /**
+     * move the current Group widget behind any of its child widget, and child Group's children
+     *
+     * Groups on top of each other contain each other: a Group is not moved behind one that it
+     * was reached from, and every Group is handled once.
+     */
+    shuffleWidgets = (parents: Group[] = [], visited: Set<Group> = new Set()) => {
+        visited.add(this);
+        const parentWidgetKeys = parents.map(parent => parent.getWidgetKey());
+        const childWidgetKeys = new Set(this.getItems().flatMap(item => item.getWidgetKeys()));
+        for (const widgetKey of [this.getWidgetKey(), ...parentWidgetKeys]) {
+            childWidgetKeys.delete(widgetKey);
+        }
+
+        for (const childWidgetKey of childWidgetKeys) {
+            const widget = g_widgets1.getBaseWidget(childWidgetKey);
+            if (widget instanceof Group && !visited.has(widget)) {
+                widget.shuffleWidgets([...parents, this], visited);
+            }
+        }
+
+        const widgets = g_widgets1.getBaseWidgets();
+        for (const widgetKey of widgets.keys()) {
+            if (widgetKey === this.getWidgetKey()) {
+                // already behind all of them
+                return;
+            }
+            if (childWidgetKeys.has(widgetKey)) {
+                GlobalMethods.moveMapKeyBefore(widgets, this.getWidgetKey(), widgetKey);
+                return;
+            }
+        }
     }
 
     /**
      * callback function when this Group widget is removed
      * 
-     *  (1) show all its included widgets
+     *  (1) show all its included widgets, but not the unselected items of a Group among them
      * 
      *  (2) remove this Group widget's group from the widgets
-     * 
-     *  (3) append the widgets to the force updated list
      */
     removeThisWidget = () => {
-
+        const widgetKeys = this.getItems().flatMap(item => item.getWidgetKeys());
         // (1)
-        for (const item of this.getItems()) {
-            const widgetKeys = item.getWidgetKeys();
-            for (const widgetKey of widgetKeys) {
-                try {
-                    const widget = g_widgets1.getWidget2(widgetKey);
-                    if (widget instanceof BaseWidget) {
-                        // (1)
-                        const widgetStyle = widget.getStyle();
-                        widgetStyle["display"] = "inline-flex";
-                        // (2)
-                        for (let ii = widget.getGroupNames().length - 1; ii >= 0; ii--) {
-                            if (widget.getGroupNames()[ii].startsWith("group_widget_group_")) {
-                                widget.getGroupNames().splice(ii, 1);
-                            }
-                        }
-                        // (3)
-                        g_widgets1.addToForceUpdateWidgets(widget.getWidgetKey());
-                    }
-                } catch (e) {
-                }
-
-            }
-        }
-    }
-
-    moveMapKeyToIndex<K, V>(map: Map<K, V>, key: K, index: number) {
-        if (!map.has(key)) {
-            return;
-        }
-
-        const value = map.get(key)!;
-        map.delete(key);
-
-        const entries = [...map.entries()];
-        entries.splice(index, 0, [key, value]);
-
-        map.clear();
-        for (const [entryKey, entryValue] of entries) {
-            map.set(entryKey, entryValue);
-        }
-    }
-
-    moveMapKeyAfter<K, V>(map: Map<K, V>, keyToMove: K, afterKey: K) {
-        if (!map.has(keyToMove) || !map.has(afterKey) || keyToMove === afterKey) {
-            return;
-        }
-
-        const valueToMove = map.get(keyToMove)!;
-        map.delete(keyToMove);
-
-        const entries: [K, V][] = [];
-
-        for (const [key, value] of map) {
-            entries.push([key, value]);
-
-            if (key === afterKey) {
-                entries.push([keyToMove, valueToMove]);
-            }
-        }
-
-        map.clear();
-        for (const [key, value] of entries) {
-            map.set(key, value);
-        }
-    }
-
-    moveMapKeyBefore<K, V>(map: Map<K, V>, keyToMove: K, beforeKey: K) {
-        if (!map.has(keyToMove) || !map.has(beforeKey) || keyToMove === beforeKey) {
-            return;
-        }
-
-        const valueToMove = map.get(keyToMove)!;
-        map.delete(keyToMove);
-
-        const entries: [K, V][] = [];
-
-        for (const [key, value] of map) {
-            if (key === beforeKey) {
-                entries.push([keyToMove, valueToMove]);
-            }
-
-            entries.push([key, value]);
-        }
-
-        map.clear();
-        for (const [key, value] of entries) {
-            map.set(key, value);
-        }
-    }
-
-
-
-    /**
-     * move the current Group widget behind any of its child widget, and child Group's children
-     */
-    shuffleWidgets = (parentWidget: Group | undefined = undefined) => {
-        const thisWidgetKey = this.getWidgetKey();
-        const parentWidgetKey = parentWidget?.getWidgetKey();
-        const childWidgetKeys = new Set<string>();
-        for (const item of this.getItems()) {
-            for (const widgetKey of item.getWidgetKeys()) {
-                if (widgetKey !== thisWidgetKey && widgetKey !== parentWidgetKey) {
-                    childWidgetKeys.add(widgetKey);
+        setWidgetsHidden(widgetKeys, false);
+        Group.hideUnselectedItems(widgetKeys);
+        // (2)
+        for (const widgetKey of widgetKeys) {
+            const groupNames = g_widgets1.getBaseWidget(widgetKey)?.getGroupNames() ?? [];
+            for (let ii = groupNames.length - 1; ii >= 0; ii--) {
+                if (groupNames[ii].startsWith("group_widget_group_")) {
+                    groupNames.splice(ii, 1);
                 }
             }
         }
-
-        if (childWidgetKeys.size === 0) {
-            return;
-        }
-
-        for (const childWidgetKey of childWidgetKeys) {
-            try {
-                const widget = g_widgets1.getWidget2(childWidgetKey);
-                if (widget instanceof Group) {
-                    widget.shuffleWidgets(this);
-                }
-            } catch (e) {
-
-            }
-        }
-
-        const widgets = g_widgets1.getBaseWidgets();
-        const widgetKeys = [...widgets.keys()];
-        let thisWidgetIndex = -1;
-        let firstChildWidgetIndex = -1;
-        let firstChildWidgetKey: string | undefined = undefined;
-
-        for (let ii = 0; ii < widgetKeys.length; ii++) {
-            const widgetKey = widgetKeys[ii];
-            if (widgetKey === thisWidgetKey) {
-                thisWidgetIndex = ii;
-            } else if (firstChildWidgetKey === undefined && childWidgetKeys.has(widgetKey)) {
-                firstChildWidgetIndex = ii;
-                firstChildWidgetKey = widgetKey;
-            }
-        }
-
-        if (firstChildWidgetKey !== undefined && thisWidgetIndex > firstChildWidgetIndex) {
-            this.moveMapKeyBefore(widgets, thisWidgetKey, firstChildWidgetKey);
-        }
-
     }
 
+    // --------------------- getters and setters -------------------------
 
-    // -------------------- helper functions ----------------
-    getGroupKey = () => {
-        return this._groupKey;
-    }
     getItems = () => {
         return this._items;
+    }
+
+    getSelectedItem = () => {
+        return this._selectedItem;
+    }
+
+    setSelectedItem = (item: GroupItem) => {
+        this._selectedItem = item;
+    }
+
+    getGroupKey = () => {
+        return this._groupKey;
     }
 
     // -------------------------- tdl -------------------------------
@@ -725,7 +696,7 @@ export class Group extends BaseWidget {
 
     generateDefaultTdl: () => any = Group.generateDefaultTdl;
 
-    // defined in super class
+    // override
     getTdlCopy(newKey: boolean) {
         const result = super.getTdlCopy(newKey);
         result["items"] = [];
@@ -736,20 +707,22 @@ export class Group extends BaseWidget {
     }
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new GroupSidebar(this);
         }
     }
 
+    // -------------------- editing and operating mode ----------------
+
     jobsAsEditingModeBegins() {
-        this.updateAppearance();
+        this.updateAppearance(false);
         super.jobsAsEditingModeBegins();
     }
 
-
     jobsAsOperatingModeBegins(): void {
-        this.updateAppearance();
+        this.updateAppearance(false);
         super.jobsAsOperatingModeBegins()
     }
 }

@@ -15,7 +15,6 @@ export class ArcRule extends BaseWidgetRule {
 			"Border Color": "RuleBorderColor",
 			"Border Width": "RuleBorderWidth",
             "Background Color": "RuleBackgroundColor",
-            // we use style["color"] to control line color
             "Line Color": "RuleLineColor",
             "Line Width": "RuleLineWidth",
             "Line Style": "RuleLineStyle",
@@ -29,11 +28,6 @@ export class ArcRule extends BaseWidgetRule {
             "Angle Range": "RuleArcAngleRange",
             "Show Radius": "RuleArcShowRadius",
             "Alarm Border": "RuleAlarmBorder",
-
-            // "Font Size": "RuleFontSize",
-            // "Text": "RuleText",
-            // "Wrap Word": "RuleWrapWord",
-            // "Alarm Border": "RuleAlarmBorder",
 			"Invisible in Operation": "RuleInvisibleInOperation",
 		};
 

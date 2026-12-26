@@ -1,108 +1,118 @@
 import * as React from "react";
-import * as GlobalMethods from "../../common/GlobalMethods";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../common/GlobalVariables";
 import { ElementDropDownMenu } from "../helperWidgets/SharedElements/DropDownMenu";
 import { Log } from "../../common/Log";
-import { SidebarLargeInput } from "../widgets/BaseWidget/SidebarLargeInput";
 import { MainWindowClient, mainWindowState } from "../windows/MainWindow/MainWindowClient";
 import { generateDefaultProfile } from "../../common/ProfileCategoryGenerators";
 import { getBasePath, mainWindowBackgroundStyle } from "../global/GlobalVariables";
+import { moveShownProperty } from "./moveShownProperty";
 
+// common settings in the profiles file, not a profile
+const FOR_ALL_PROFILES = "For All Profiles";
 
 export class MainWindowStartupPage {
     private _mainWindowClient: MainWindowClient;
     forceUpdate: any = () => { }
-    private _largeInput: SidebarLargeInput = new SidebarLargeInput();
 
     constructor(mainWindowClient: MainWindowClient) {
         this._mainWindowClient = mainWindowClient;
     }
 
-    // ----------------------- methods -----------------------------
+    // ------------------------- profiles -------------------------
 
     /**
-     * Save the profiles to hard drive.
+     * Save the profiles to hard drive, and update the display.
      * 
      * If the profiles failed to be saved, only show warning message, do not revert the profile on this page.
      */
-    private saveProfile = () => {
-        const profiles = this.getMainWindowClient().getProfiles();
-        Log.debug("Trying to save profiles to hard drive ...");
-        this.getMainWindowClient().getIpcManager().sendFromRendererProcess("save-profiles", {
-            modifiedProfiles: profiles
-        });
-    };
-
-    /**
-     * Move the profile up, save the profiles, and update the display.
-     */
-    private moveProfileUp = (name: string) => {
-        const profiles = this.getMainWindowClient().getProfiles();
-        const profileNames = Object.keys(profiles);
-        const oldIndex = profileNames.indexOf(name);
-        if (oldIndex < 1) {
-            Log.error("Failed to move the profile up: it either does not exist or it is already the first profile.");
-            return;
-        }
-        const newIndex = oldIndex - 1;
-        const propertyValue = profiles[name];
-        delete profiles[name];
-        GlobalMethods.insertToObjectAtIndex(profiles, newIndex, name, propertyValue);
-        this.saveProfile();
+    private saveProfilesAndUpdate = () => {
+        this.getMainWindowClient().saveProfiles();
         this.forceUpdate();
     };
 
     /**
-     * Move the profile down, save the profiles, and update the display.
+     * Move the profile before the previous (-1) or after the next (1) one on this page.
      */
-    private moveProfileDown = (name: string) => {
+    private moveProfile = (name: string, direction: -1 | 1) => {
         const profiles = this.getMainWindowClient().getProfiles();
-        const oldIndex = Object.keys(profiles).indexOf(name);
-        if (oldIndex === Object.keys(profiles).length - 1 || oldIndex < 0) {
-            Log.error("Failed to move the profile up: it either does not exist or it is already the last profile.");
-            return;
+        if (moveShownProperty(profiles, name, direction, otherName => otherName !== FOR_ALL_PROFILES)) {
+            this.saveProfilesAndUpdate();
+        } else {
+            Log.error(`Failed to move the profile ${direction === -1 ? "up" : "down"}: it either does not exist or it is already the ${direction === -1 ? "first" : "last"} profile.`);
         }
-        const newIndex = oldIndex + 1;
-        const propertyValue = profiles[name];
-        delete profiles[name];
-        GlobalMethods.insertToObjectAtIndex(profiles, newIndex, name, propertyValue);
-        this.saveProfile();
-        this.forceUpdate();
     };
 
     /**
-     * Create a new blank profile, save the profile and update the display.
+     * Copy a profile, save the profiles and update the display.
      * 
-     * If name is an empty string, create a new blank profile with name Untitled-1.
+     * If name is an empty string, create a new default profile with name Untitled-1.
      */
     private cloneProfile = (name: string) => {
         const profiles = this.getMainWindowClient().getProfiles();
         let newName = `${name}-1`;
-        let propertyValue = generateDefaultProfile();
-
-
         if (name === "") {
             newName = "Untitled-1";
-        }
-
-        if (profiles[name] !== undefined) {
-            propertyValue = structuredClone(profiles[name]);
         }
 
         while (Object.keys(profiles).includes(newName)) {
             newName = `${newName}-1`;
         }
 
-        const newIndex = Object.keys(profiles).length;
-
-        GlobalMethods.insertToObjectAtIndex(profiles, newIndex, newName, propertyValue);
-        this.saveProfile();
-        this.forceUpdate();
+        profiles[newName] = profiles[name] !== undefined ? structuredClone(profiles[name]) : generateDefaultProfile();
+        this.saveProfilesAndUpdate();
     };
 
-    // ------------------------ elements --------------------------------
+    // ------------------------- log file -------------------------
 
-    private _Element = ({ }: any) => {
+    /**
+     * Ask for the log file name and save it
+     */
+    private changeLogFile = async () => {
+        const newName = await this.getMainWindowClient().getPrompt().showInputBox({
+            text: "Log File Name",
+            defaultContent: this.getLogFileFromProfiles().trim(),
+        });
+        if (newName === undefined) {
+            return;
+        }
+        if (this.setLogFileToProfile(newName)) {
+            this.saveProfilesAndUpdate();
+        } else {
+            Log.error("Failed to change the log file: the profiles do not have this setting.");
+        }
+    };
+
+    getLogFileFromProfiles = () => {
+        try {
+            const profiles = this.getMainWindowClient().getProfiles();
+            const logFileName = profiles[FOR_ALL_PROFILES]["Log"]["General Log File"]["value"];
+            if (typeof logFileName === "string") {
+                return logFileName;
+            } else {
+                return "";
+            }
+        } catch (e) {
+            return "";
+        }
+    }
+
+    setLogFileToProfile = (newName: string) => {
+        try {
+            const profiles = this.getMainWindowClient().getProfiles();
+            profiles[FOR_ALL_PROFILES]["Log"]["General Log File"]["value"] = newName;
+            return true;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    // ------------------------- elements -------------------------
+
+    getElement = (): React.JSX.Element => {
+        return <this._Element></this._Element>;
+    };
+
+    private _Element = () => {
         const [, updateState] = React.useState({});
         this.forceUpdate = () => { updateState({}) };
         const style = {
@@ -131,75 +141,6 @@ export class MainWindowStartupPage {
                 <this._ElementIntroduction />
                 <this._ElementProfiles />
             </div >
-        );
-    };
-
-    getElement = (): React.JSX.Element => {
-        return <this._Element></this._Element>;
-    };
-
-    // ---------------------- child elements -----------------------------
-
-    /**
-     * profiles buttons and add-new-profile button
-     */
-    private _ElementProfiles = () => {
-        const profiles = this.getMainWindowClient().getProfiles();
-        const profilesNames = Object.keys(profiles);
-        const style = {
-            display: "inline-flex",
-            flexDirection: "row",
-            justifyContent: "center",
-            flexWrap: "wrap",
-            paddingLeft: "10%",
-            paddingRight: "10%",
-        } as React.CSSProperties;
-
-        return (
-            <div
-                style={style}
-            >
-                {/* profiles buttons */}
-                {
-                    profilesNames.map((profileName, index) => {
-                        if (profileName === "For All Profiles") {
-                            return null;
-                        } else {
-                            return (
-                                <this._ElementProfile
-                                    key={`${profileName}-${index}`}
-                                    profileName={profileName}
-                                    index={index}
-                                />
-                            );
-                        }
-                    })
-                }
-                {/* add-new-profile button */}
-                <this._ElementNewProfile />
-            </div>
-        )
-    }
-
-    /**
-     * container for background pictures
-     */
-    private _ElementBackgroundContainer = ({ fileName, top, left }: any) => {
-        const style = {
-            position: "absolute",
-            width: "70",
-            height: "70",
-            top: `${top}`,
-            left: `${left}`,
-            overflow: "visible",
-        } as React.CSSProperties;
-
-        return (
-            <div
-                style={style}
-            >
-                <img src={fileName}></img>
-            </div>
         );
     };
 
@@ -269,6 +210,28 @@ export class MainWindowStartupPage {
     };
 
     /**
+     * container for background pictures
+     */
+    private _ElementBackgroundContainer = ({ fileName, top, left }: any) => {
+        const style = {
+            position: "absolute",
+            width: "70",
+            height: "70",
+            top: `${top}`,
+            left: `${left}`,
+            overflow: "visible",
+        } as React.CSSProperties;
+
+        return (
+            <div
+                style={style}
+            >
+                <img src={fileName}></img>
+            </div>
+        );
+    };
+
+    /**
      * TDM logo on top of the window
      */
     private _ElementTdmLogo = () => {
@@ -321,6 +284,8 @@ export class MainWindowStartupPage {
             flexDirection: "column",
             fontSize: 15,
             marginBottom: 15,
+            // a long file name would be cut at both ends
+            overflowWrap: "anywhere",
         } as React.CSSProperties;
 
         return (
@@ -357,13 +322,7 @@ export class MainWindowStartupPage {
                             cursor: "pointer",
                             textDecoration: "underline dotted",
                         }}
-                        onMouseDown={() => {
-                            this._largeInput.createElement(this.getLogFileFromProfiles(), (newValue: "string") => { }, "Log File Name", (newValue: string) => {
-                                this.setLogFileToProfile(newValue);
-                                this.getMainWindowClient().saveProfiles();
-                                this.forceUpdate();
-                            })
-                        }}
+                        onClick={this.changeLogFile}
                     >
                         here
                     </span> {" "}
@@ -372,31 +331,6 @@ export class MainWindowStartupPage {
             </div>
         );
     };
-
-    getLogFileFromProfiles = () => {
-        try {
-            const profiles = this.getMainWindowClient().getProfiles();
-            const logFileName = profiles["For All Profiles"]["Log"]["General Log File"]["value"];
-            if (typeof logFileName === "string") {
-                return logFileName;
-            } else {
-                return "";
-            }
-        } catch (e) {
-            return "";
-        }
-    }
-
-    setLogFileToProfile = (newName: string) => {
-        try {
-            const profiles = this.getMainWindowClient().getProfiles();
-            profiles["For All Profiles"]["Log"]["General Log File"]["value"] = newName;
-            return true;
-        } catch (e) {
-            return false;
-        }
-
-    }
 
     /**
      * Dropdown menu for actions applicable to the profile.
@@ -426,7 +360,7 @@ export class MainWindowStartupPage {
     };
 
     /**
-     * the profile name in <_ElementIntroduction />
+     * the name of the profiles file in <_ElementIntroduction />
      */
     private _ElementProfilesFileName = () => {
         const profilesFileName = this.getMainWindowClient().getProfilesFileName();
@@ -464,6 +398,57 @@ export class MainWindowStartupPage {
         );
     };
 
+    /**
+     * profiles buttons and add-new-profile button
+     */
+    private _ElementProfiles = () => {
+        const profiles = this.getMainWindowClient().getProfiles();
+        const profilesNames = Object.keys(profiles);
+        const style = {
+            display: "inline-flex",
+            flexDirection: "row",
+            justifyContent: "center",
+            flexWrap: "wrap",
+            paddingLeft: "10%",
+            paddingRight: "10%",
+        } as React.CSSProperties;
+
+        return (
+            <div
+                style={style}
+            >
+                {/* profiles buttons */}
+                {
+                    profilesNames.map((profileName, index) => {
+                        if (profileName === FOR_ALL_PROFILES) {
+                            return null;
+                        } else {
+                            return (
+                                <this._ElementProfile
+                                    key={`${profileName}-${index}`}
+                                    profileName={profileName}
+                                />
+                            );
+                        }
+                    })
+                }
+                {/* add-new-profile button */}
+                <this._ElementNewProfile />
+            </div>
+        )
+    }
+
+    /**
+     * block for one profile 
+     */
+    private _ElementProfile = ({ profileName }: { profileName: string }) => {
+        return (
+            <this._ElementProfileWrapper>
+                <this._ElementProfileBlock profileName={profileName} />
+                <this._ElementMoreAction profileName={profileName} />
+            </this._ElementProfileWrapper>
+        );
+    };
 
     /**
      * the create-a-new-profile block
@@ -480,21 +465,9 @@ export class MainWindowStartupPage {
     }
 
     /**
-     * block for one profile 
-     */
-    private _ElementProfile = ({ profileName }: any) => {
-        return (
-            <this._ElementProfileWrapper profileName={profileName}>
-                <this._ElementProfileBlock profileName={profileName} />
-                <this._ElementMoreAction profileName={profileName} />
-            </this._ElementProfileWrapper>
-        );
-    };
-
-    /**
      * hold the appearance of the profile block
      */
-    private _ElementProfileWrapper = ({ children }: any) => {
+    private _ElementProfileWrapper = ({ children }: { children: React.ReactNode }) => {
         const elementRef = React.useRef<HTMLDivElement>(null);
         const style = {
             position: "relative",
@@ -545,92 +518,69 @@ export class MainWindowStartupPage {
     /**
      * hold the functionalities of the profile block
      */
-    private _ElementProfileBlock = ({ profileName }: any) => {
+    private _ElementProfileBlock = ({ profileName }: { profileName: string }) => {
 
         const mainProcessMode = this.getMainWindowClient().getMainProcessMode();
 
         // when the user drags and drops tdl files to this particular profile element,
         // we select this profile and open these tdl files
-        const handleDrop = React.useCallback((event: any) => {
+        const handleDrop = React.useCallback((event: React.DragEvent<HTMLDivElement>) => {
             event.preventDefault();
             event.stopPropagation();
-            if (this.getMainWindowClient().getSelectedProfileName() === "") {
-                // if no profile is selected, let the profile button handle the event
-                const tdlFileNames: string[] = [];
-                for (const file of event.dataTransfer.files) {
-                    // full name
-                    const tdlFileName = file.path;
+            // "+" is not a profile
+            if (profileName === "+" || this.getMainWindowClient().getSelectedProfileName() !== "") {
+                return;
+            }
+            const tdlFileNames: string[] = [];
+            for (const file of event.dataTransfer.files) {
+                // only the preload script can tell the full name of a file
+                const tdlFileName = (window as any).electronAPI?.getFilePath?.(file);
+                if (typeof tdlFileName === "string" && tdlFileName !== "") {
                     tdlFileNames.push(tdlFileName);
                 }
-                this.getMainWindowClient().getIpcManager().sendFromRendererProcess("profile-selected",
-                    {
-                        selectedProfileName: profileName,
-                        args: {
-                            macros: [],
-                            settings: "",
-                            profile: profileName,
-                            alsoOpenDefaults: false,
-                            fileNames: tdlFileNames,
-                            attach: -1,
-                            flexibleAttach: true,
-                            cwd: "",
-                            mainProcessMode: "desktop", // | "web"; // "ssh-server" or "ssh-client" mode process can only be created inside the program
-                            httpServerPort: 3000,
-                            httpServerBasePath: "/",
-                            site: "",
-                        }
-
-                    }
-                );
-            } else {
-                // profile is already selected, window knows using which profile to open the tdl files
             }
-        }, [profileName])
+            if (tdlFileNames.length === 0) {
+                return;
+            }
+            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("profile-selected",
+                {
+                    selectedProfileName: profileName,
+                    args: {
+                        macros: [],
+                        settings: "",
+                        profile: profileName,
+                        alsoOpenDefaults: false,
+                        fileNames: tdlFileNames,
+                        attach: -1,
+                        flexibleAttach: true,
+                        cwd: "",
+                        mainProcessMode: "desktop",
+                        httpServerPort: 3000,
+                        httpServerBasePath: "/",
+                        site: "",
+                    }
+                }
+            );
+        }, [profileName]);
 
-
-        // memorize the function
-        const handleClick = React.useCallback((event: any) => {
+        const handleClick = React.useCallback(() => {
             // the create-a-new-profile block: create a new profile
             if (profileName === "+") {
                 this.cloneProfile("");
                 return;
             }
 
+            // in web mode the profile is selected when the web server starts
             if (mainProcessMode === "desktop") {
                 Log.info("Selected profile", profileName);
                 // tell the main process to create the corresponding EPICS CA context
                 // after that, the main process sends back the `after-profile-selected` event
-                this.getMainWindowClient().getIpcManager().sendFromRendererProcess("profile-selected", 
+                this.getMainWindowClient().getIpcManager().sendFromRendererProcess("profile-selected",
                     {
                         selectedProfileName: profileName
                     }
                 );
             }
-            // web-version
-            // in the desktop version, the above "profile-selected" event creates the display windows (BrowserWindow) 
-            // from main process. In web version, we cannot create a new web browser tab/window from server side.
-            // Basically we ask for the ipcServerPort and displayWindowId from web server.
-            // else if (mainProcessMode === "web") {
-                // const currentSite = window.location.href;
-                // fetch(`${currentSite}command`, {
-                //     method: "POST",
-                //     headers: {
-                //         'Content-Type': 'application/json',
-                //     },
-                //     body: JSON.stringify({
-                //         command: "profile-selected",
-                //         data: profileName
-                //     })
-                // }).then((response: any) => {
-                //     // decode string
-                //     return response.json()
-                // }).then(data => {
-                //     const ipcServerPort = data["ipcServerPort"];
-                //     const displayWindowId = data["displayWindowId"];
-                //     // window.open(`${currentSite}DisplayWindow.html?ipcServerPort=${ipcServerPort}&displayWindowId=${displayWindowId}`)
-                //     window.open(`${currentSite}DisplayWindow.html?displayWindowId=${displayWindowId}`)
-                // })
-            // }
         }, [profileName, mainProcessMode]);
 
         return (
@@ -642,6 +592,8 @@ export class MainWindowStartupPage {
                 fontSize: "13px",
                 textAlign: "center",
                 overflowY: "hidden",
+                // a long name without spaces would be cut at both ends
+                overflowWrap: "anywhere",
                 alignItems: "center",
                 justifyContent: "center",
             }}
@@ -656,7 +608,7 @@ export class MainWindowStartupPage {
     /**
      * Dropdown menu for actions of a profile block
      */
-    private _ElementMoreAction = ({ profileName }: any) => {
+    private _ElementMoreAction = ({ profileName }: { profileName: string }) => {
         const mainProcessMode = this.getMainWindowClient().getMainProcessMode();
         const dropdownMenuCallbacks = {
             Edit: () => {
@@ -665,13 +617,13 @@ export class MainWindowStartupPage {
                 this.getMainWindowClient().forceUpdate({});
             },
             "Move Up": () => {
-                this.moveProfileUp(profileName)
+                this.moveProfile(profileName, -1);
             },
             "Move Down": () => {
-                this.moveProfileDown(profileName);
+                this.moveProfile(profileName, 1);
             },
             "Clone": () => {
-                this.cloneProfile(profileName)
+                this.cloneProfile(profileName);
             },
         };
 
@@ -681,21 +633,7 @@ export class MainWindowStartupPage {
         )
     };
 
-
-    // --------------------- methods --------------------------
-
-    renameObjProperty = (oldName: string, newName: string, obj: Record<string, any>) => {
-        const keys = Object.keys(obj);
-        const index = keys.indexOf(oldName);
-        if (index === -1) {
-            return;
-        }
-        const value = obj[oldName];
-        delete obj[oldName];
-        GlobalMethods.insertToObjectAtIndex(obj, index, newName, value);
-    };
-
-    // ------------------- setter and getter ------------------
+    // ------------------------- getters -------------------------
 
     getMainWindowClient = () => {
         return this._mainWindowClient;

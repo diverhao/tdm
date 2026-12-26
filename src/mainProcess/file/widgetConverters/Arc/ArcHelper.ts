@@ -161,7 +161,7 @@ export class ArcHelper extends BaseWidgetHelper {
     };
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>, type: "ellipse" | "arc"): type_Arc_tdl => {
-        Log.info("\n------------", `Parsing ${type}`, "------------------\n");
+        Log.debug("\n------------", `Parsing ${type}`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -198,18 +198,12 @@ export class ArcHelper extends BaseWidgetHelper {
         } else if (type === "ellipse") {
             tdl["style"]["width"] = 100;
             tdl["style"]["height"] = 50;
-            tdl["text"]["angleRange"] = 359;
-            tdl["text"]["showRadius"] = "none";
         }
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "line_style") {
@@ -217,31 +211,33 @@ export class ArcHelper extends BaseWidgetHelper {
                 } else if (propertyName === "line_color") {
                     tdl["text"]["lineColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "line_width") {
-                    tdl["text"]["lineWidth"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["text"]["lineWidth"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["lineWidth"]);
                 } else if (propertyName === "x") {
                     tdl["style"]["left"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "start_angle") {
                     tdl["text"]["angleStart"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "total_angle") {
-                    tdl["text"]["angleRange"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["text"]["angleRange"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["angleRange"]);
                 } else if (propertyName === "transparent") {
-                    tdl["text"]["fill"] = BobPropertyConverter.convertBobBoolean(propertyValue);
-                    tdl["text"]["showRadius"] = "none";
+                    const isTransparent = BobPropertyConverter.convertBobBoolean(propertyValue, false);
+                    tdl["text"]["fill"] = !isTransparent;
+                    if (isTransparent) {
+                        // Phoebus draws an open arc
+                        tdl["text"]["showRadius"] = "none";
+                    }
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "background_color") {
                     const rgbaColor = BobPropertyConverter.convertBobColor(propertyValue);
                     tdl["text"]["fillColor"] = rgbaColor;
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
@@ -251,7 +247,5 @@ export class ArcHelper extends BaseWidgetHelper {
             tdl["text"]["showRadius"] = "none";
         }
         return tdl;
-
-
-    }
+    };
 }

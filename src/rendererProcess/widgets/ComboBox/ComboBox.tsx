@@ -7,7 +7,6 @@ import { ComboBoxSidebar } from "./ComboBoxSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { ComboBoxRule } from "./ComboBoxRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { Log } from "../../../common/Log";
 import { deepMerge } from "../../../common/GlobalMethods";
 import { type_ComboBox_tdl, defaultComboBoxTdl } from "../../../common/types/type_widget_tdl";
 
@@ -25,16 +24,16 @@ export class ComboBox extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
-
-        const defaultTdl = this.generateDefaultTdl();
-        this._itemNames = deepMerge(defaultTdl.itemNames, widgetTdl.itemNames);
-        this._itemColors = deepMerge(defaultTdl.itemColors, widgetTdl.itemColors);
-        this._itemValues = deepMerge(defaultTdl.itemValues, widgetTdl.itemValues);
-        // ensure the same number of states
-        const numStates = Math.min(this._itemNames.length, this._itemColors.length, this._itemValues.length);
+        // a list that is shorter than the default is complete: the user removed the other items
+        this._itemNames = [...widgetTdl.itemNames];
+        this._itemValues = [...widgetTdl.itemValues];
+        // ensure the same number of states. A missing color does not hide an item: older files that
+        // were converted from Phoebus have only two colors.
+        const numStates = Math.min(this._itemNames.length, this._itemValues.length);
         this._itemNames.splice(numStates);
-        this._itemColors.splice(numStates);
         this._itemValues.splice(numStates);
+        const itemColors = deepMerge(defaultComboBoxTdl.itemColors, widgetTdl.itemColors);
+        this._itemColors = this._itemNames.map((_, index) => itemColors[index] ?? itemColors[0]);
 
         this._rules = new BaseWidgetRules(this, widgetTdl, ComboBoxRule);
     }
@@ -63,11 +62,10 @@ export class ComboBox extends BaseWidget {
         );
     };
 
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
+    _ElementAreaRaw = (): React.JSX.Element => {
         const whiteSpace = this.getAllText().wrapWord ? "normal" : "pre";
         const outline = this._getElementAreaRawOutlineStyle();
         const backgroundColor = this.getAllText()["invisibleInOperation"] ? "rgba(0,0,0,0)" : this._getElementAreaRawBackgroundStyle();
-
 
         return (
             <div
@@ -96,7 +94,6 @@ export class ComboBox extends BaseWidget {
         const elementRef = React.useRef<HTMLDivElement>(null);
 
         const allStyle = this.getAllStyle();
-        const allText = this.getAllText();
         const itemNames = this.calcItemTexts();
         const itemIndex = this.calcItemIndex();
 
@@ -116,7 +113,8 @@ export class ComboBox extends BaseWidget {
                 ? "right"
                 : "center";
 
-        const threeDButtonStyle = this.get3dButtonStyle(true);
+        // its color covers the background of the outer element
+        const threeDButtonStyle = this.get3dButtonStyle(true, this._getElementAreaRawBackgroundStyle());
 
         return (
             <div
@@ -127,18 +125,25 @@ export class ComboBox extends BaseWidget {
                     ...threeDButtonStyle,
                     width: "100%",
                     height: "100%",
+                    boxSizing: "border-box",
                 }}
                 onMouseEnter={(event) => this.hanldeMouseEnterWriteWidget(event, elementRef)}
                 onMouseLeave={(event) => this.handleMouseLeaveWriteWidget(event, elementRef)}
             >
-                <form
+                <div
                     style={{
                         display: "inline-flex",
                         flexDirection: "column",
-                        justifyContent: "flex-start",
+                        // a text that is higher than the widget is in the middle of it
+                        justifyContent: "center",
+                        overflow: "clip",
+                        overflowClipMargin: "border-box",
                         alignItems: "flex-start",
                         width: "100%",
                         height: "100%",
+                        boxSizing: "border-box",
+                        // the line that browsers draw around a menu, it is complete also if the menu is too high
+                        border: "1px solid rgb(118, 118, 118)",
                         // make the dropdown selection transparent to mouse event (in particular mosue down)
                         // so that we won't control it if it is not writable
                         pointerEvents: pointerEvent,
@@ -149,6 +154,9 @@ export class ComboBox extends BaseWidget {
                             color: color,
                             width: "100%",
                             height: "100%",
+                            // otherwise the lower part of the text is cut off
+                            minHeight: Math.floor(1.15 * fontSize),
+                            border: "none",
                             fontSize: fontSize,
                             fontFamily: fontFamily,
                             fontStyle: fontStyle,
@@ -156,6 +164,7 @@ export class ComboBox extends BaseWidget {
                             backgroundColor: "rgba(0,0,0,0)",
                             outline: "none",
                             textAlignLast: textAlignLast,
+                            cursor: "inherit",
                         }}
                         onChange={(event) => {
                             this.handleMouseClick(event);
@@ -178,27 +187,20 @@ export class ComboBox extends BaseWidget {
                             );
                         })}
                     </select>
-                </form>
+                </div>
             </div >
         );
     };
 
-
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
-    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
     // -------------------- helper functions ----------------
 
     /**
-     * when the mouse is down or up on the button, do something
+     * write the value of the selected item
      */
     handleMouseClick = (event: React.ChangeEvent<HTMLSelectElement>) => {
         event.preventDefault();
-
-        // no button field
-        // if (event.button !== 0) {
-        //     return;
-        // }
 
         // do nothing during editing
         if (g_widgets1.isEditing()) {
@@ -259,6 +261,7 @@ export class ComboBox extends BaseWidget {
     };
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new ComboBoxSidebar(this);

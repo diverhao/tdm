@@ -1,10 +1,16 @@
 import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { convertBobPvName } from "../../convertBobPvName";
 import { BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import * as GlobalMethods from "../../../../common/GlobalMethods";
-import { rgbaArrayToRgbaStr, rgbaStrToRgbaArray } from "../../../../common/GlobalMethods";
+import { rgbaArrayToRgbaStr } from "../../../../common/GlobalMethods";
 import { EdlConverter } from "../../EdlConverter";
-import { defaultByteMonitorTdl, type_ByteMonitor_tdl } from "../../../../common/types/type_widget_tdl";
+import { LEDHelper } from "../LED/LEDHelper";
+import { v4 as uuidv4 } from "uuid";
+import { defaultByteMonitorTdl, type_ByteMonitor_tdl, type_LED_tdl } from "../../../../common/types/type_widget_tdl";
+
+/** The distance of a label from its bit */
+const labelGap = 4;
 
 export class ByteMonitorHelper extends BaseWidgetHelper {
 
@@ -119,7 +125,7 @@ export class ByteMonitorHelper extends BaseWidgetHelper {
     };
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_ByteMonitor_tdl => {
-        Log.info("\n------------", `Parsing "byte_monitor"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "byte_monitor"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -153,28 +159,22 @@ export class ByteMonitorHelper extends BaseWidgetHelper {
         tdl["style"]["left"] = 0;
         tdl["style"]["width"] = 160;
         tdl["style"]["height"] = 20;
+        tdl["text"]["lineColor"] = "rgba(50, 50, 50, 0.7)"; // cannot be changed in Phoebus
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "bitReverse") {
-                    const bitReversed = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    const bitReversed = BobPropertyConverter.convertBobBoolean(propertyValue, false);
                     tdl["text"]["sequence"] = bitReversed === true ? "reverse" : "positive";
                 } else if (propertyName === "border_alarm_sensitive") {
-                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "font") {
-                    const font = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = font["fontSize"];
-                    tdl["style"]["fontFamily"] = font["fontFamily"];
-                    tdl["style"]["fontStyle"] = font["fontStyle"];
-                    tdl["style"]["fontWeight"] = font["fontWeight"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "x") {
@@ -182,16 +182,16 @@ export class ByteMonitorHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "horizontal") {
-                    const horizontalDirection = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    const horizontalDirection = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                     tdl["text"]["direction"] = horizontalDirection === true ? "horizontal" : "vertical";
                 } else if (propertyName === "labels") {
                     tdl["bitNames"] =  BobPropertyConverter.convertBobStrings(propertyValue, "text");
                 } else if (propertyName === "numBits") {
-                    tdl["text"]["bitLength"] =  BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["text"]["bitLength"] =  BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["bitLength"]);
                 } else if (propertyName === "startBit") {
                     tdl["text"]["bitStart"] =  BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "off_color") {
@@ -199,19 +199,85 @@ export class ByteMonitorHelper extends BaseWidgetHelper {
                 } else if (propertyName === "on_color") {
                     tdl["itemColors"][1] =  BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "square") {
-                    const isSquare = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    const isSquare = BobPropertyConverter.convertBobBoolean(propertyValue, false);
                     tdl["text"]["shape"] = isSquare === true? "square" : "round";
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
+        if (tdl["channelNames"].length === 0) {
+            // without a PV all bits are off, not invalid
+            tdl["text"]["fallbackColor"] = tdl["itemColors"][0];
+        }
+        const { length, breadth } = this.getBitSize(tdl);
+        if (tdl["text"]["shape"] === "round" && breadth - length < labelGap) {
+            // Phoebus shows no labels if there is no space beside the lights
+            tdl["bitNames"] = [];
+        }
         return tdl;
+    };
+
+    /** The size of one bit in Phoebus: its part of the widget in the direction of the bits, and across. */
+    private static getBitSize = ({ style, text }: type_ByteMonitor_tdl) => {
+        const { width, height } = style;
+        const [totalLength, breadth] = text["direction"] === "horizontal" ? [width, height] : [height, width];
+        return { length: totalLength / text["bitLength"], breadth };
+    };
+
+    /**
+     * Phoebus draws square bits as rectangles that fill the widget, with their labels inside. TDM draws squares that are as
+     * long as a bit and has the labels beside them, over other widgets if there is no space. So each bit becomes an LED if
+     * it has a label, or if a square would be too large.
+     *
+     * @returns undefined if a Byte Monitor can show it
+     */
+    static convertBobToLeds = (bobWidgetJson: Record<string, any>): type_LED_tdl[] | undefined => {
+        const monitorTdl = this.convertBobToTdl(bobWidgetJson);
+        const { style, text, itemColors, bitNames, channelNames } = monitorTdl;
+        const { left, top, fontSize } = style;
+        const numBits = text["bitLength"];
+        const isHorizontal = text["direction"] === "horizontal";
+        const { length, breadth } = this.getBitSize(monitorTdl);
+        const needsLeds = length > 1.25 * breadth || bitNames.some((bitName) => bitName !== "");
+        // only a rule for the visibility can be given to all LEDs
+        const rules: Record<string, any>[] = bobWidgetJson["rules"]?.[0]?.["rule"] ?? [];
+        const hasOtherRules = rules.some((rule) => rule["$"]?.["prop_id"] !== "visible");
+        if (text["shape"] !== "square" || !needsLeds || numBits < 1 || hasOtherRules) {
+            return undefined;
+        }
+
+        // so that they are selected together
+        const groupName = uuidv4();
+        return Array.from({ length: numBits }, (_, index) => {
+            const bit = text["sequence"] === "reverse" ? index : numBits - 1 - index;
+            const tdl = LEDHelper.generateDefaultTdl();
+            Object.assign(tdl["style"], {
+                color: style["color"], fontFamily: style["fontFamily"], fontSize, fontStyle: style["fontStyle"], fontWeight: style["fontWeight"],
+                left: isHorizontal ? left + index * length : left,
+                top: isHorizontal ? top : top + index * length,
+                width: isHorizontal ? length : breadth,
+                height: isHorizontal ? breadth : length,
+                // the labels of horizontal bits are read from below
+                transform: isHorizontal ? "rotate(270deg)" : "rotate(0deg)",
+            });
+            BobPropertyConverter.swapSizeForRotation(tdl["style"]);
+            tdl["text"]["bit"] = text["bitStart"] + bit;
+            tdl["text"]["shape"] = "square";
+            tdl["text"]["lineColor"] = text["lineColor"];
+            tdl["text"]["alarmBorder"] = text["alarmBorder"];
+            tdl["text"]["invisibleInOperation"] = text["invisibleInOperation"];
+            tdl["text"]["useChannelItems"] = false;
+            tdl["itemNames"] = [bitNames[bit] ?? "", bitNames[bit] ?? ""];
+            tdl["itemColors"] = [...itemColors];
+            tdl["channelNames"] = [...channelNames];
+            tdl["groupNames"] = [groupName];
+            LEDHelper.addStateRules(tdl);
+            return tdl;
+        });
     };
 }

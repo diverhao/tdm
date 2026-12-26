@@ -1,14 +1,16 @@
 import * as React from "react";
 import { ColorPicker } from "./ColorPicker";
+import { TransparencyPattern } from "./TransparencyPattern";
 import { colorSumChange } from "../../../common/GlobalVariables";
+import { rgbaStrToRgbaArray } from "../../../common/GlobalMethods";
 
+/**
+ * A color with its title and, after a click, the color picker below it.
+ *
+ * A color that is not in the rgba() format, for example a color name in a hand-written display or a rule
+ * without a value, is shown in black. It changes only when the user picks a color.
+ */
 export const Collapsible = ({ rgbColorStr, updateFromSidebar, title, eventName }: any) => {
-    const rgbaStrToRgbaArray = (rgbaString: string) => {
-        let tmp = JSON.parse(rgbaString.replace("rgba", "").replace("(", "[").replace(")", "]"));
-        tmp[3] = tmp[3] * 100;
-        return tmp;
-    };
-
     const rgbColor = rgbaStrToRgbaArray(rgbColorStr);
     const handleColorUpdateCollapsible = (newColor: [number, number, number, number]) => {
         updateFromSidebar(null, eventName, newColor);
@@ -20,56 +22,20 @@ export const Collapsible = ({ rgbColorStr, updateFromSidebar, title, eventName }
         <div
             style={{
                 display: "inline-flex",
-                // backgroundColor: "white",
                 flexDirection: "column",
                 overflow: "visible",
-                // position: "relative",
                 width: "100%",
             }}
         >
-            <ColorTitle rgb={rgbColor} setColorPickerVisible={setColorPickerVisible} colorPickerVisible={colorPickerVisible} title={title} />
+            <ColorTitle rgb={rgbColor} setColorPickerVisible={setColorPickerVisible} title={title} />
             {colorPickerVisible ? <ColorPicker rgbColor={rgbColor} handleColorUpdate={handleColorUpdateCollapsible}></ColorPicker> : null}
-        </div>
-    );
-};
-
-export const CollapsibleWithoutTitle = ({ rgbColorStr, updateFromSidebar, title, eventName }: any) => {
-    const rgbaStrToRgbaArray = (rgbaString: string) => {
-        let tmp = JSON.parse(rgbaString.replace("rgba", "").replace("(", "[").replace(")", "]"));
-        tmp[3] = tmp[3] * 100;
-        return tmp;
-    };
-
-    const rgbColor = rgbaStrToRgbaArray(rgbColorStr);
-    const handleColorUpdateCollapsible = (newColor: [number, number, number, number]) => {
-        updateFromSidebar(null, eventName, newColor);
-    };
-
-    const [colorPickerVisible, setColorPickerVisible] = React.useState(false);
-
-    return (
-        <div
-            style={{
-                display: "inline-flex",
-                backgroundColor: "white",
-                flexDirection: "column",
-                overflow: "visible",
-                // position: "relative",
-                width: "100%",
-                overflowX: "hidden",
-                overflowY: "hidden",
-                border: "1px black solid"
-            }}
-        >
-            {/* <ColorTitle rgb={rgbColor} setColorPickerVisible={setColorPickerVisible} colorPickerVisible={colorPickerVisible} title={title} /> */}
-            <ColorPicker rgbColor={rgbColor} handleColorUpdate={handleColorUpdateCollapsible}></ColorPicker>
         </div>
     );
 };
 
 // ---------------------- title line ------------------------
 
-const ColorTitle = ({ rgb, setColorPickerVisible, colorPickerVisible, title }: any) => {
+const ColorTitle = ({ rgb, setColorPickerVisible, title }: any) => {
     return (
         <div
             style={{
@@ -109,37 +75,27 @@ const ColorTitle = ({ rgb, setColorPickerVisible, colorPickerVisible, title }: a
     );
 };
 
-
 // ----------------- color indicator on title line --------------------
 
 const ColorIndicator = ({ rgb, handleClick }: any) => {
-    const opacityStyleBG2 = `.opacity-style-bg2 { background: repeating-conic-gradient(#c0c0c0 0% 25%, transparent 0% 50%) 50% / 20px 20px}`;
     return (
         <ElementColorIndicatorContainer onClick={handleClick}>
-            {/* {rgb} */}
-            <div
+            <TransparencyPattern
                 style={{
-                    // top: 0,
-                    // left:0,
                     position: "relative",
-                    // height: "50%",
                     height: "15px",
                     aspectRatio: "1/1",
                     borderStyle: "none",
                     borderRadius: 2,
                     display: "inline-block",
                 }}
-                className={"opacity-style-bg2"}
-            >
-                <style>{opacityStyleBG2}</style>
-            </div>
+            />
             <ElementColorBlock presetColor={rgb}></ElementColorBlock>
         </ElementColorIndicatorContainer>
     );
 };
 
-
-const ElementColorBlock = ({presetColor}: any) => {
+const ElementColorBlock = ({ presetColor }: any) => {
     return (
         <div
             style={{
@@ -150,14 +106,11 @@ const ElementColorBlock = ({presetColor}: any) => {
                 boxSizing: "border-box",
                 width: 15,
                 aspectRatio: "1/1",
-                // opacity: ${(props) => props.presetColor[3] / 100};
                 opacity: presetColor[3] / 100,
                 borderRadius: 2,
                 borderWidth: 1,
-                // borderStyle: ${(props) => (props.presetColor[0] + props.presetColor[1] + props.presetColor[2] > colorSumChange ? "solid" : "none")};
                 borderStyle: presetColor[0] + presetColor[1] + presetColor[2] > colorSumChange ? "solid" : "none",
                 borderColor: "rgb(230, 230, 230)",
-                // background: ${(props) => `rgb(${props.presetColor[0]}, ${props.presetColor[1]}, ${props.presetColor[2]})`};
                 background: `rgb(${presetColor[0]}, ${presetColor[1]}, ${presetColor[2]})`,
             }}
         >
@@ -179,4 +132,3 @@ const ElementColorIndicatorContainer = ({ children, onClick }: any) => {
         </div>
     )
 }
-

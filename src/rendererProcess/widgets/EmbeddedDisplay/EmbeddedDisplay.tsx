@@ -2,21 +2,29 @@ import * as GlobalMethods from "../../../common/GlobalMethods";
 import { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { GroupSelection2 } from "../../helperWidgets/GroupSelection/GroupSelection2";
 import { EmbeddedDisplaySidebar } from "./EmbeddedDisplaySidebar";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
-import { Canvas } from "../../helperWidgets/Canvas/Canvas";
-import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
+import { getCurrentTdlFolder } from "../BaseWidget/currentTdlFolder";
 import { EmbeddedDisplayRule } from "./EmbeddedDisplayRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import * as path from "path";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { Log } from "../../../common/Log";
-import { v4 as uuidv4 } from "uuid";
-import { defaultEmbeddedDisplayTdl, type_EmbeddedDisplay_display_tdl, type_EmbeddedDisplay_tdl } from "../../../common/types/type_widget_tdl";
+import { defaultEmbeddedDisplayTdl, type_base_widget_tdl, type_EmbeddedDisplay_display_tdl, type_EmbeddedDisplay_tdl } from "../../../common/types/type_widget_tdl";
 import { Macros } from "../../../common/Macros";
+import { Group } from "../Group/Group";
+import { Repeater } from "../Repeater/Repeater";
+import { renewWidgetKeys } from "../renewWidgetKeys";
+import { setWidgetsHidden } from "../setWidgetsHidden";
+import { normalizeWidgetTdl } from "../WidgetTdl";
 
+/** Far more than any real display needs, but it ends a chain of files that embed each other. */
+const maxEmbeddedDepth = 20;
+
+/** Where the widgets of a file are put: at the place of the EmbeddedDisplay, and scaled if the file is fitted into it. */
+type type_contentPlace = { left: number; top: number; scalingFactor: number };
+
+const scaledProperties = ["width", "height", "fontSize"];
 
 export class EmbeddedDisplay extends BaseWidget {
 
@@ -24,10 +32,29 @@ export class EmbeddedDisplay extends BaseWidget {
 
     private _displays: type_EmbeddedDisplay_display_tdl[];
     private _fullTdlFileName: string = "";
+    // the macros that the present file was loaded with
+    private _loadedMacros: Macros = new Macros([]);
+
+    // the widgets of the present file; their original styles are only read when a rule moves this widget
+    private _content: {
+        place: type_contentPlace;
+        canvasStyle: Record<string, any>;
+        originalStyles: Map<BaseWidget, Record<string, number>> | undefined;
+    } | undefined = undefined;
+
     private _childWidgetKeys: string[] = [];
     private _selectedTab = 0;
     private _loadingText = "";
     private _loadingTextTimer: number | undefined = undefined;
+    // shown in operating mode instead of the configured color, which is the one to save
+    private _runtimeBackgroundColor: string | undefined = undefined;
+    // unique in the window, so a reply for an earlier widget with the same key does not fit either
+    private static _lastRequestNumber = 0;
+    // the reply that this widget waits for, any other reply is outdated
+    private _requestNumber = 0;
+    private _isWaitingForFile = false;
+    // the first tab and the tab of a rule are loaded without a click of the user
+    private _requestIsAutomatic = false;
 
     constructor(widgetTdl: type_EmbeddedDisplay_tdl) {
         super(widgetTdl);
@@ -38,6 +65,7 @@ export class EmbeddedDisplay extends BaseWidget {
         this._displays = structuredClone(widgetTdl.displays);
 
         this._rules = new BaseWidgetRules(this, widgetTdl, EmbeddedDisplayRule);
+        this.addCleanup(this.clearLoadingTextTimer);
     }
 
     // ------------------------------ elements ---------------------------------
@@ -48,13 +76,20 @@ export class EmbeddedDisplay extends BaseWidget {
         React.useEffect(() => {
             this.widgetBeingRendered = false;
         });
+        // before the browser shows the frame at its new place
+        React.useLayoutEffect(this.moveContent);
         g_widgets1.removeFromForceUpdateWidgets(this.getWidgetKey());
 
         this.updateAllStyleAndText();
 
+        const bodyStyle = this.getElementBodyRawStyle();
+        if (this._runtimeBackgroundColor !== undefined) {
+            bodyStyle["backgroundColor"] = this._runtimeBackgroundColor;
+        }
+
         return (
             <ErrorBoundary style={this.getStyle()} widgetKey={this.getWidgetKey()}>
-                <div style={this.getElementBodyRawStyle()}>
+                <div style={bodyStyle}>
                     <this._ElementArea></this._ElementArea>
                     {this.showResizers() ? <this._ElementResizer /> : null}
                 </div>
@@ -96,13 +131,7 @@ export class EmbeddedDisplay extends BaseWidget {
         );
     };
 
-    _useMemoedElement(): boolean {
-        if (this.isSelected()) {
-            return false;
-        } else {
-            return g_widgets1.getForceUpdateWidgets().has(this.getWidgetKey()) ? false : true;
-        }
-    }
+    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
 
     _ElementWebpage = () => {
         const selectedDisplay = this.getDisplay(this.getSelectedTab());
@@ -118,7 +147,7 @@ export class EmbeddedDisplay extends BaseWidget {
             return null;
         }
 
-        const link = selectedDisplay.tdlFileName;
+        const link = BaseWidget.expandChannelName(selectedDisplay.tdlFileName, this.getAllMacros());
         return (
             <iframe
                 src={link}
@@ -195,7 +224,9 @@ export class EmbeddedDisplay extends BaseWidget {
                             }}
                             onMouseDown={(event) => {
                                 event.preventDefault();
-                                this.selectTab(index);
+                                if (event.button === 0) {
+                                    this.selectTab(index, false, true);
+                                }
                             }}
                         >
                             {display.name}
@@ -206,9 +237,15 @@ export class EmbeddedDisplay extends BaseWidget {
         );
     };
 
-    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
+    _useMemoedElement(): boolean {
+        if (this.isSelected()) {
+            return false;
+        } else {
+            return g_widgets1.getForceUpdateWidgets().has(this.getWidgetKey()) ? false : true;
+        }
+    }
 
-    // ---------------------- helper functions ---------------------
+    // -------------------- tabs ----------------
 
     calcTabsLeft = () => {
         switch (this.getText()["tabPosition"]) {
@@ -219,11 +256,12 @@ export class EmbeddedDisplay extends BaseWidget {
             case "bottom":
                 return 0;
             case "right":
-                return this.getStyle()["width"] + 8 + this.getStyle()["borderWidth"];
+                return this.getShownPlace()["width"] + 8 + this.getStyle()["borderWidth"];
             default:
                 Log.error("Error in tab calculation");
         }
     };
+
     calcTabsTop = () => {
         switch (this.getText()["tabPosition"]) {
             case "top":
@@ -231,7 +269,7 @@ export class EmbeddedDisplay extends BaseWidget {
             case "left":
                 return 0;
             case "bottom":
-                return this.getStyle()["height"] + 8 + this.getStyle()["borderWidth"];
+                return this.getShownPlace()["height"] + 8 + this.getStyle()["borderWidth"];
             case "right":
                 return 0;
             default:
@@ -240,44 +278,12 @@ export class EmbeddedDisplay extends BaseWidget {
     };
 
     /**
-     * (1) read tdl file for new tab
-     * 
-     * (2) extract background and macros information, skip script
-     * 
-     * (3) change this widget's background
-     * 
-     * (4) remove old Tab's widgets
-     *       disconnect their tca Channels
-     * 
-     * (4.1) modify widgets tdls with new widget keys
-     *       modify their left and top
-     * 
-     * (5) create widgets objects (BaseWidget) for each widget, except Canvas
-     *     each widget's insideEmbeddedDisplay is true
-     * 
-     * (5.1) set the widget's macros (BaseWidget._macros) to the combination of EmbeddedDisplay-defined
-     *       and the tdl file's Canvas defined
-     * 
-     * (6) change the children widgets to be inside EmbeddedDisplay
-     *     register these widgets in this EmbeddedDisplay
-     * 
-     * 
-     * (7.1) run widget.jobsAsOperatingModeBegins() for all children widgets
-     * 
-     * (7.2) re-process channel names with macros provided by EmbeddedDisplay, 
-     *       the previous jobsAsOperatingModeBegins() already did that, but without external macros
+     * Show another tab in operating mode.
      *
-     * (7.3) apply macros, this has been done in jobsAsOperatingModeBegins(), but we need to
-     *       do it again to apply macros from parent EmbeddedDisplay
-     * 
-     * (8) connect channels
-     * 
-     * (8.1) remove all children widgets in this EmbeddedDisplay
-     * 
-     * (9) force update these widgets
-     * 
+     * A web page is shown at once. A display file is read by the main process, the reply arrives in
+     * loadDisplayFromTdl(). The widgets of the old tab stay until then, to avoid a flash.
      */
-    selectTab = (index: number, forceSelect: boolean = false) => {
+    selectTab = (index: number, forceSelect: boolean = false, clicked: boolean = false) => {
         if (g_widgets1.isEditing()) {
             return;
         }
@@ -292,234 +298,405 @@ export class EmbeddedDisplay extends BaseWidget {
             return;
         }
 
-
-
-        const oldDisplay = this.getDisplay(this.getSelectedTab());
-        const oldTabIsWeb = oldDisplay?.isWebpage === true;
         const newDisplay = this.getDisplay(index);
         if (newDisplay === undefined) {
             return;
         }
-        const newTabIsWeb = newDisplay.isWebpage === true;
 
-        this.scheduleLoadingText(`Loading ${newDisplay.tdlFileName}`);
         this.setSelectedTab(index);
+        // also for a web page: a reply for the old tab may still be on its way
+        this._requestNumber = ++EmbeddedDisplay._lastRequestNumber;
+        this._requestIsAutomatic = !clicked;
+        this._isWaitingForFile = newDisplay.isWebpage !== true;
 
-        if (newTabIsWeb === false) {
-
-            // process macros
-            // macros from: (1) user input (2) Canvas where this widget resides
-            // this is all the macros that the EmbeddedDisplay widget have
-            const allMacros = this.getAllMacros();
-            // macros defined in EmbeddedDisplay widget for this TDL
-            const itemMacros = newDisplay.macros;
-            // EmbeddedDisplay always inherits parent's macros
-            // const macros = [...allMacros, ...itemMacros];
-            const macros = Macros.fromMacros(new Macros(itemMacros), allMacros);
-            // const macros = GlobalMethods.refineMacros([...itemMacros, ...allMacros]);
-
-            // process tdl file name
-            // the tdl file name is expanded based on the macros for this EmbeddedDisplay widget
-            // the itemMacros is for the child tdl 
-            const tdlFileName = BaseWidget.expandChannelName(newDisplay.tdlFileName, allMacros);
-
-
-            const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
-            let currentTdlFolder = path.dirname(g_widgets1.getRoot().getDisplayWindowClient().getTdlFileName());
-
-            // if this EmbeddedDisplay is inside another EmbeddedDisplay
-            // use the parent EmbeddedDisplay's path
-            if (this.getEmbeddedDisplayWidgetKey() !== "") {
-                const parentWidget = g_widgets1.getWidget(this.getEmbeddedDisplayWidgetKey());
-                if (parentWidget instanceof EmbeddedDisplay) {
-                    const parentFullTdlFileName = parentWidget.getFullTdlFileName();
-                    if (parentFullTdlFileName !== "") {
-                        currentTdlFolder = path.dirname(parentFullTdlFileName);
-                    }
-                }
-            }
-
-            ipcManager.sendFromRendererProcess("read-embedded-display-tdl", {
-                displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
-                widgetKey: this.getWidgetKey(),
-                tdlFileName: tdlFileName,
-                // these macros are passed down to the widgets in TDL file, 
-                // these macros are assigned to _macros for these widgets
-                // In this way, we can pass all the parent display's macros and the item macros down
-                // to each widget inside the EmbeddedDisplay's TDL file
-                macros: macros.getArr(),
-                currentTdlFolder: currentTdlFolder,
-                widgetWidth: this.getStyle()["width"],
-                widgetHeight: this.getStyle()["height"],
-                resize: this.getText()["resize"],
-            })
-
-        } else if (oldTabIsWeb === false && newTabIsWeb === true) {
+        if (newDisplay.isWebpage === true) {
             this.setLoadingText("");
-
-            // clear the child widgets
             this.removeChildWidgets();
-            // change the background color
-            this.getStyle()["backgroundColor"] = "rgba(255,255,255,1)";
-        } else if (oldTabIsWeb === true && newTabIsWeb === true) {
-            this.setLoadingText("");
-            // do nothing
+            this.setFullTdlFileName("");
+            this._runtimeBackgroundColor = "rgba(255,255,255,1)";
+        } else {
+            this.scheduleLoadingText(`Loading ${newDisplay.tdlFileName}`);
+            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+            displayWindowClient.getIpcManager().sendFromRendererProcess("read-embedded-display-tdl", {
+                displayWindowId: displayWindowClient.getWindowId(),
+                widgetKey: this.getWidgetKey(),
+                requestNumber: this._requestNumber,
+                // the macros come back in the reply and are given to every widget of the file
+                ...this.resolveDisplayFile(newDisplay),
+            });
         }
         g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
         g_flushWidgets();
-
     };
+
+    /**
+     * The request for the file or its reply was lost together with the connection to the main process. Without the file
+     * the widgets of the old tab would stay under the name of the new one.
+     */
+    handleIpcReconnected = () => {
+        if (this._isWaitingForFile) {
+            this.selectTab(this.getSelectedTab(), true, !this._requestIsAutomatic);
+        }
+    };
+
+    /** Open the file of a tab in its own window. */
+    openChildTdlFile = (index: number) => {
+        const display = this.getDisplay(index);
+        if (display === undefined) {
+            return;
+        }
+
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        const { tdlFileName, macros, currentTdlFolder } = this.resolveDisplayFile(display);
+        displayWindowClient.getIpcManager().sendFromRendererProcess("open-tdl-file", {
+            tdlFileNames: [tdlFileName],
+            mode: "operating",
+            editable: true,
+            macros: macros,
+            currentTdlFolder: currentTdlFolder,
+            windowId: displayWindowClient.getWindowId(),
+        });
+    }
+
+    /**
+     * What is needed to open the file of a tab.
+     *
+     * The file name is expanded with the macros of this widget. The macros for the file are, by priority:
+     * the macros of the tab, then all macros of this widget (user input, Canvas, parent EmbeddedDisplay).
+     */
+    private resolveDisplayFile = (display: type_EmbeddedDisplay_display_tdl) => {
+        const allMacros = this.getAllMacros();
+
+        return {
+            tdlFileName: BaseWidget.expandChannelName(display.tdlFileName, allMacros),
+            macros: Macros.fromMacros(new Macros(display.macros), allMacros).getArr(),
+            currentTdlFolder: getCurrentTdlFolder(this),
+        };
+    }
+
+    // -------------------- load a display file ----------------
+
+    /**
+     * Put the widgets of a file into this widget. It is invoked with the reply of the main process.
+     */
+    loadDisplayFromTdl = (data: IpcMainProcToDispWin["read-embedded-display-tdl-reply"]) => {
+        const { tdl, fullTdlFileName, macros, tdlFileName, requestNumber } = data;
+
+        // another tab was selected, or the editing mode began, after this file was asked for
+        if (requestNumber !== this._requestNumber || g_widgets1.isEditing()) {
+            return;
+        }
+        this._isWaitingForFile = false;
+
+        try {
+            if (tdl === undefined || fullTdlFileName === undefined) {
+                throw new Error("The file cannot be read.");
+            }
+            if (typeof tdl["Canvas"]?.style !== "object" || tdl["Canvas"].style === null) {
+                throw new Error("The file has no Canvas.");
+            }
+            if (this.isEndlessLoad(fullTdlFileName, new Macros(macros))) {
+                throw new Error("The display embeds itself.");
+            }
+            this.removeChildWidgets();
+            this.setFullTdlFileName(fullTdlFileName);
+            this._loadedMacros = new Macros(macros);
+            // a file without this color was always shown without a background
+            this._runtimeBackgroundColor = tdl["Canvas"].style.backgroundColor ?? "rgba(0,0,0,0)";
+            this.createChildWidgets(data, tdl);
+            this.setLoadingText("");
+        } catch (e) {
+            Log.error(`Failed to load ${tdlFileName}`, e);
+            // the widgets of another tab must not stay operable under this one
+            this.removeChildWidgets();
+            this.setFullTdlFileName("");
+            this._runtimeBackgroundColor = undefined;
+            this.setLoadingText(`Failed to load ${tdlFileName}`);
+        }
+
+        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
+        g_flushWidgets();
+    }
+
+    /**
+     * If loading this file never ends, because the same file with the same macros is already open around this widget.
+     *
+     * A file may be embedded in itself with other macros, or on a tab that only opens after a click.
+     */
+    private isEndlessLoad = (fullTdlFileName: string, macros: Macros): boolean => {
+        // the first macro with a name wins
+        const effectiveMacros = (macros: Macros) => JSON.stringify([...new Map([...macros.getArr()].reverse())].sort());
+        const isSameFile = (otherFileName: string, otherMacros: Macros) =>
+            this._requestIsAutomatic && otherFileName === fullTdlFileName && effectiveMacros(otherMacros) === effectiveMacros(macros);
+
+        let depth = 1;
+        let parent = g_widgets1.getWidget(this.getEmbeddedDisplayWidgetKey());
+        while (parent instanceof EmbeddedDisplay) {
+            depth++;
+            if (depth > maxEmbeddedDepth || isSameFile(parent.getFullTdlFileName(), parent._loadedMacros)) {
+                return true;
+            }
+            parent = g_widgets1.getWidget(parent.getEmbeddedDisplayWidgetKey());
+        }
+
+        const windowFileName = g_widgets1.getRoot().getDisplayWindowClient().getTdlFileName();
+        return isSameFile(windowFileName, g_widgets1.getCanvasWidget().getAllMacros());
+    }
+
+    /**
+     * (1) give the widgets of the file new keys, and move and scale them
+     *
+     * (2) create all of them, without the Canvas, with the macros of this widget and the Canvas macros of the file
+     *
+     * (3) run their jobsAsOperatingModeBegins(). A Group or Repeater needs its members for that.
+     *
+     * (4) put them right after this widget in z direction
+     *
+     * (5) connect their channels
+     */
+    private createChildWidgets = (data: IpcMainProcToDispWin["read-embedded-display-tdl-reply"], tdl: NonNullable<typeof data.tdl>) => {
+        const canvasTdl = tdl["Canvas"];
+        const allMacros = Macros.fromMacros(new Macros(data.macros), new Macros(canvasTdl.macros ?? []));
+
+        // (1)
+        const place = this.calcContentPlace(canvasTdl.style);
+        this._content = { place, canvasStyle: canvasTdl.style, originalStyles: undefined };
+        const widgetTdls: Record<string, any>[] = [];
+        for (const [key, widgetTdl] of Object.entries<Record<string, any>>(tdl)) {
+            // the Canvas of a hand-written file can lack its type
+            if (key === "Canvas" || widgetTdl?.type === "Canvas") {
+                continue;
+            }
+            if (typeof widgetTdl?.type === "string") {
+                widgetTdls.push(this.placeWidgetTdl(widgetTdl, place));
+            } else {
+                Log.error("Skip invalid widget", key, "in", data.fullTdlFileName);
+            }
+        }
+        renewWidgetKeys(widgetTdls);
+
+        // (2)
+        for (const widgetTdl of widgetTdls) {
+            const widget = g_widgets1.createBaseWidget(widgetTdl as type_base_widget_tdl, false);
+            // a PvTable or SeqGraph has macros of its own
+            widget.setMacros(Macros.fromMacros(allMacros, widget.getMacros()));
+            widget.setEmbeddedDisplayWidgetKey(this.getWidgetKey());
+            // not the key in the TDL, an ErrorBox may have its own
+            this.appendChildWidgetKey(widget.getWidgetKey());
+        }
+
+        // (3)
+        for (const widgetKey of this.getChildWidgetKeys()) {
+            try {
+                // a Repeater before it may have taken this widget out as its template
+                g_widgets1.getBaseWidget(widgetKey)?.jobsAsOperatingModeBegins();
+            } catch (e) {
+                Log.error(e);
+            }
+        }
+        if (this.isHidden()) {
+            setWidgetsHidden(this.getChildWidgetKeys(), true);
+        }
+
+        // (4) the rows of a Repeater are in front, as in a display that is opened directly
+        const widgetKeys = this.getContentKeys();
+        const widgets = g_widgets1.getBaseWidgets();
+        const children = widgetKeys.map((key): [string, BaseWidget | undefined] => [key, widgets.get(key)]);
+        for (const widgetKey of widgetKeys) {
+            widgets.delete(widgetKey);
+        }
+        const reordered = GlobalMethods.insertToMapAfterKey(widgets, this.getWidgetKey(), children);
+        widgets.clear();
+        for (const [key, widget] of reordered) {
+            widgets.set(key, widget);
+        }
+
+        // (5)
+        g_widgets1.getChannelsManager().connectAllChannels(widgetKeys);
+    }
+
+    /** Move a widget of the file to the place of this widget. The defaults of a missing place or size are moved and scaled, too. */
+    private placeWidgetTdl = (originalTdl: Record<string, any>, place: type_contentPlace): Record<string, any> => {
+        const { scalingFactor } = place;
+        let widgetTdl = originalTdl;
+        if (scalingFactor !== 1 || typeof originalTdl.style?.left !== "number" || typeof originalTdl.style?.top !== "number") {
+            try {
+                widgetTdl = normalizeWidgetTdl(originalTdl as type_base_widget_tdl);
+            } catch (e) {
+                // an unknown type, it becomes an ErrorBox
+                Log.error(e);
+            }
+        }
+
+        const { top = 0, left = 0, ...style } = widgetTdl.style ?? {};
+        for (const name of scaledProperties) {
+            if (typeof style[name] === "number") {
+                style[name] = style[name] * scalingFactor;
+            }
+        }
+        const result: Record<string, any> = {
+            ...widgetTdl,
+            style: {
+                ...style,
+                top: top * scalingFactor + place.top,
+                left: left * scalingFactor + place.left,
+            },
+        };
+        if (typeof result["text"]?.gap === "number") {
+            // the distance of the rows of a Repeater
+            result["text"] = { ...result["text"], gap: result["text"].gap * scalingFactor };
+        }
+        // the size of a Polyline comes from its points
+        for (const name of ["pointsX", "pointsY"]) {
+            if (Array.isArray(result[name])) {
+                result[name] = result[name].map((value: number) => value * scalingFactor);
+            }
+        }
+        return result;
+    }
 
     /**
      * Remove all child widgets and disconnect TCA channels in them
      */
     removeChildWidgets = () => {
         for (const childWidgetKey of this.getChildWidgetKeys()) {
-            const childWidget = g_widgets1.getWidget(childWidgetKey);
-            if (childWidget instanceof EmbeddedDisplay) {
-                childWidget.removeChildWidgets();
-            }
             g_widgets1.removeBaseWidget(childWidgetKey, false);
-
         }
         this.clearChildWidgetKeys();
+        this._content = undefined;
     }
 
-    loadDisplayFromTdl = (data: IpcMainProcToDispWin["read-embedded-display-tdl-reply"]) => {
-        const { tdl, fullTdlFileName, macros, widgetWidth, widgetHeight, resize, tdlFileName } = data;
-        const widgetKey = this.getWidgetKey();
+    // -------------------- place of the content ----------------
 
-        if (tdl === undefined || fullTdlFileName === undefined) {
-            this.setLoadingText(`Failed to load ${tdlFileName}`);
-            g_widgets1.addToForceUpdateWidgets(widgetKey);
-            g_flushWidgets();
+    /** The place and size that the rules of this widget give it, otherwise the configured ones. */
+    private getShownPlace = (): Record<string, any> => {
+        return { ...this.getStyle(), ...this.getRulesStyle() };
+    }
+
+    private calcContentPlace = (canvasStyle: Record<string, any>): type_contentPlace => {
+        const { left, top, width, height } = this.getShownPlace();
+        const { width: fileWidth, height: fileHeight } = canvasStyle;
+        // if the display around this widget is scaled, everything in it is
+        const outerDisplay = g_widgets1.getWidget(this.getEmbeddedDisplayWidgetKey());
+        let scalingFactor = outerDisplay instanceof EmbeddedDisplay ? outerDisplay._content?.place.scalingFactor ?? 1 : 1;
+        if (this.getText()["resize"] === "fit" && typeof fileWidth === "number" && typeof fileHeight === "number" && fileWidth > 0 && fileHeight > 0) {
+            // never 0, the sizes in the file are calculated back from the scaled ones
+            scalingFactor = Math.max(Math.min(width / fileWidth, height / fileHeight), 1e-6);
+        }
+        return { left, top, scalingFactor };
+    }
+
+    /**
+     * Rules can move and resize this widget while the display runs, its content follows. This is called after the
+     * widget was drawn, that is when its rules were evaluated.
+     *
+     * An embedded display in the content does the same for its own content.
+     */
+    private moveContent = () => {
+        if (this._content === undefined) {
             return;
         }
-
-        const canvasWidgetTdl = tdl["Canvas"];
-        let scalingFactor = 1;
-        if (resize === "fit") {
-            const canvasWidth = canvasWidgetTdl.style["width"];
-            const canvasHeight = canvasWidgetTdl.style["height"];
-            if (typeof canvasHeight === "number" && typeof canvasWidth === "number") {
-                scalingFactor = Math.min(widgetWidth / canvasWidth, widgetHeight / canvasHeight);
-            }
+        const oldPlace = this._content.place;
+        const place = this.calcContentPlace(this._content.canvasStyle);
+        if (place.left === oldPlace.left && place.top === oldPlace.top && place.scalingFactor === oldPlace.scalingFactor) {
+            return;
         }
-
-        const canvasBackgroundColor = canvasWidgetTdl["style"]["backgroundColor"];
-        const canvasMacros = canvasWidgetTdl["macros"];
-        const allMacros = Macros.fromMacros(new Macros(macros), new Macros(canvasMacros));
-
-        this.setFullTdlFileName(fullTdlFileName);
-
-        const embeddedDisplayWidgetTop = this.getStyle()["top"];
-        const embeddedDisplayWidgetLeft = this.getStyle()["left"];
-        this.getStyle()["backgroundColor"] = canvasBackgroundColor;
-
-        const widgetMapPairs: [string, BaseWidget][] = [];
-
-        this.removeChildWidgets();
-        for (const widgetTdl of Object.values(tdl)) {
-            if (widgetTdl.type !== "Canvas") {
-                const oldWidgetKey = widgetTdl["widgetKey"];
-                const newWidgetKey = oldWidgetKey.split("_")[0] + "_" + uuidv4();
-                widgetTdl["widgetKey"] = newWidgetKey;
-                widgetTdl["key"] = newWidgetKey;
-                const widgetStyle = widgetTdl["style"] as Record<string, any>;
-                widgetStyle["top"] = widgetStyle["top"] * scalingFactor + embeddedDisplayWidgetTop;
-                widgetStyle["left"] = widgetStyle["left"] * scalingFactor + embeddedDisplayWidgetLeft;
-                widgetStyle["width"] = widgetStyle["width"] * scalingFactor;
-                widgetStyle["height"] = widgetStyle["height"] * scalingFactor;
-                widgetStyle["fontSize"] = widgetStyle["fontSize"] * scalingFactor;
-                const widget = g_widgets1.createBaseWidget(widgetTdl, false);
-                if (widget instanceof BaseWidget) {
-                    widget.setMacros(allMacros);
-                    widget.setEmbeddedDisplayWidgetKey(widgetKey);
-                    this.appendChildWidgetKey(newWidgetKey);
-                    widget.jobsAsOperatingModeBegins();
-                    widget.setMacros(allMacros);
-                    widget.processChannelNames();
-                    widgetMapPairs.push([newWidgetKey, widget]);
-                    if (this.isHidden()) {
-                        widget.hide(false);
-                    }
+        this._content.place = place;
+        this._content.originalStyles ??= this.readOriginalStyles(oldPlace);
+        for (const [widget, original] of this._content.originalStyles) {
+            const style = widget.getStyle();
+            style["left"] = original["left"] * place.scalingFactor + place.left;
+            style["top"] = original["top"] * place.scalingFactor + place.top;
+            for (const name of scaledProperties) {
+                if (typeof style[name] === "number") {
+                    style[name] = original[name] * place.scalingFactor;
                 }
             }
+            g_widgets1.addToForceUpdateWidgets(widget.getWidgetKey());
         }
-
-        this.setLoadingText("");
-
-        const widgetsMap = g_widgets1.getBaseWidgets();
-        for (const widgetMapPair of widgetMapPairs) {
-            widgetsMap.delete(widgetMapPair[0]);
-        }
-        const reordered = GlobalMethods.insertToMapAfterKey(widgetsMap, widgetKey, widgetMapPairs);
-        widgetsMap.clear();
-        for (const [key, widget] of reordered) {
-            widgetsMap.set(key, widget);
-        }
-
-        g_widgets1.getChannelsManager().connectAllChannels(this.getChildWidgetKeys());
-        g_widgets1.addToForceUpdateWidgets(widgetKey);
         g_flushWidgets();
     }
 
-    openChildTdlFile = (index: number) => {
-
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        const displayWindowId = displayWindowClient.getWindowId();
-        const display = this.getDisplay(index);
-        if (display === undefined) {
-            return;
+    /** A rule of a widget in the file has the position and the size in the file. Move and scale them like the widget. */
+    placeRulesStyle = (rulesStyle: Record<string, any>): Record<string, any> => {
+        if (this._content === undefined) {
+            return rulesStyle;
         }
-
-        const allMacros = this.getAllMacros();
-        const itemMacros = display.macros;
-        const macros = Macros.fromMacros(new Macros(itemMacros), allMacros);
-
-        let tdlFileName = display.tdlFileName;
-        // the tdl file name is expanded based on the macros for this EmbeddedDisplay widget
-        // the itemMacros is for the child tdl 
-        tdlFileName = BaseWidget.expandChannelName(tdlFileName, allMacros);
-
-        let currentTdlFolder = path.dirname(g_widgets1.getRoot().getDisplayWindowClient().getTdlFileName());
-
-        // if this EmbeddedDisplay is inside another EmbeddedDisplay
-        // use the parent EmbeddedDisplay's path
-        if (this.getEmbeddedDisplayWidgetKey() !== "") {
-            const parentWidget = g_widgets1.getWidget(this.getEmbeddedDisplayWidgetKey());
-            if (parentWidget instanceof EmbeddedDisplay) {
-                const parentFullTdlFileName = parentWidget.getFullTdlFileName();
-                if (parentFullTdlFileName !== "") {
-                    currentTdlFolder = path.dirname(parentFullTdlFileName);
-                }
+        const { left, top, scalingFactor } = this._content.place;
+        const offsets: Record<string, number> = { left, top };
+        const result = { ...rulesStyle };
+        for (const name of ["left", "top", ...scaledProperties]) {
+            if (typeof result[name] === "number") {
+                result[name] = result[name] * scalingFactor + (offsets[name] ?? 0);
             }
         }
-
-        displayWindowClient.getIpcManager().sendFromRendererProcess("open-tdl-file", {
-            tdlFileNames: [tdlFileName],
-            mode: "operating",
-            editable: true,
-            macros: macros.getArr(),
-            replaceMacros: true,
-            currentTdlFolder: currentTdlFolder,
-            windowId: displayWindowId,
-        });
+        return result;
     }
+
+    /** The places and sizes of the present content without the place and the scaling of this widget. */
+    private readOriginalStyles = (place: type_contentPlace): Map<BaseWidget, Record<string, number>> => {
+        const result = new Map<BaseWidget, Record<string, number>>();
+        for (const widgetKey of this.getContentKeys()) {
+            const widget = g_widgets1.getBaseWidget(widgetKey);
+            if (widget === undefined) {
+                continue;
+            }
+            const style = widget.getStyle();
+            const original: Record<string, number> = {
+                left: (style["left"] - place.left) / place.scalingFactor,
+                top: (style["top"] - place.top) / place.scalingFactor,
+            };
+            for (const name of scaledProperties) {
+                original[name] = style[name] / place.scalingFactor;
+            }
+            result.set(widget, original);
+        }
+        return result;
+    }
+
+    /** The widgets of the file and the rows of its Repeaters. */
+    private getContentKeys = (): string[] => {
+        const rowKeys = this.getChildWidgetKeys().flatMap(widgetKey => {
+            const widget = g_widgets1.getBaseWidget(widgetKey);
+            return widget instanceof Repeater ? widget.getGeneratedWidgetKeys() : [];
+        });
+        return [...this.getChildWidgetKeys(), ...rowKeys];
+    }
+
+    // -------------------- loading text ----------------
+
+    setLoadingText = (newValue: string) => {
+        this.clearLoadingTextTimer();
+        this._loadingText = newValue;
+    };
+
+    scheduleLoadingText = (newValue: string) => {
+        this.clearLoadingTextTimer();
+        this._loadingText = "";
+        this._loadingTextTimer = window.setTimeout(() => {
+            this._loadingTextTimer = undefined;
+            this._loadingText = newValue;
+            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
+            g_flushWidgets();
+        }, 1000);
+    };
+
+    clearLoadingTextTimer = () => {
+        if (this._loadingTextTimer !== undefined) {
+            window.clearTimeout(this._loadingTextTimer);
+            this._loadingTextTimer = undefined;
+        }
+    };
+
+    getLoadingText = () => {
+        return this._loadingText;
+    };
+
+    // -------------------- hide, show and remove ----------------
 
     hide(flush: boolean) {
         super.hide(false);
-        // hide all children widgets
-        for (const widgetKey of this.getChildWidgetKeys()) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey);
-                if (widget instanceof BaseWidget) {
-                    widget.hide(false);
-                }
-            } catch (e) {
-
-            }
-        }
+        setWidgetsHidden(this.getChildWidgetKeys(), true);
         if (flush === true) {
             g_flushWidgets();
         }
@@ -527,21 +704,90 @@ export class EmbeddedDisplay extends BaseWidget {
 
     unhide(flush: boolean) {
         super.unhide(false);
-        // hide all children widgets
-        for (const widgetKey of this.getChildWidgetKeys()) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey);
-                if (widget instanceof BaseWidget) {
-                    widget.unhide(false);
-                }
-            } catch (e) {
-
-            }
-        }
+        setWidgetsHidden(this.getChildWidgetKeys(), false);
+        Group.hideUnselectedItems(this.getChildWidgetKeys());
         if (flush === true) {
             g_flushWidgets();
         }
     }
+
+    /** callback function when this widget is removed */
+    removeThisWidget = () => {
+        this.removeChildWidgets();
+    }
+
+    // -------------------------- tdl -------------------------------
+
+    static generateDefaultTdl = (): type_EmbeddedDisplay_tdl => {
+        const widgetKey = GlobalMethods.generateWidgetKey(defaultEmbeddedDisplayTdl.type);
+        return structuredClone({
+            ...defaultEmbeddedDisplayTdl,
+            widgetKey: widgetKey,
+        });
+    };
+
+    generateDefaultTdl: () => type_EmbeddedDisplay_tdl = EmbeddedDisplay.generateDefaultTdl;
+
+    // override
+    getTdlCopy(newKey: boolean = true) {
+        const result = super.getTdlCopy(newKey);
+        result["displays"] = structuredClone(this.getDisplays());
+        return result;
+    }
+
+    // --------------------- getters and setters -------------------------
+
+    getDisplays = () => {
+        return this._displays;
+    };
+
+    getDisplay = (index: number) => {
+        return this.getDisplays()[index];
+    };
+
+    getItemNames = () => {
+        return this.getDisplays().map((display) => display.name);
+    };
+
+    setFullTdlFileName = (newName: string) => {
+        this._fullTdlFileName = newName;
+    }
+
+    getFullTdlFileName = () => {
+        return this._fullTdlFileName;
+    }
+
+    getChildWidgetKeys = () => {
+        return this._childWidgetKeys;
+    }
+
+    clearChildWidgetKeys = () => {
+        this._childWidgetKeys = [];
+    }
+
+    appendChildWidgetKey = (newWidgetKey: string) => {
+        this.getChildWidgetKeys().push(newWidgetKey);
+    }
+
+    getSelectedTab = () => {
+        return this._selectedTab;
+    };
+
+    setSelectedTab = (tabIndex: number) => {
+        if (this.getDisplays().length < 1) {
+            this._selectedTab = 0;
+            return;
+        }
+        this._selectedTab = Math.min(Math.max(tabIndex, 0), this.getDisplays().length - 1);
+    };
+
+    // -------------------------- sidebar ---------------------------
+
+    createSidebar = () => {
+        if (this._sidebar === undefined) {
+            this._sidebar = new EmbeddedDisplaySidebar(this);
+        }
+    };
 
     /**
      * Select the TDL file from GUI prompt
@@ -574,141 +820,23 @@ export class EmbeddedDisplay extends BaseWidget {
         g_flushWidgets();
     }
 
-
-
-    // -------------------------- tdl -------------------------------
-
-    static generateDefaultTdl = (): type_EmbeddedDisplay_tdl => {
-        const widgetKey = GlobalMethods.generateWidgetKey(defaultEmbeddedDisplayTdl.type);
-        return structuredClone({
-            ...defaultEmbeddedDisplayTdl,
-            widgetKey: widgetKey,
-        });
-    };
-
-    generateDefaultTdl: () => type_EmbeddedDisplay_tdl = EmbeddedDisplay.generateDefaultTdl;
-
-    // defined in super class
-    getTdlCopy(newKey: boolean = true) {
-        const result = super.getTdlCopy(newKey);
-        result["displays"] = structuredClone(this.getDisplays());
-        return result;
-    }
-
-    // --------------------- getters and setters -------------------------
-
-    getDisplays = () => {
-        return this._displays;
-    };
-
-    getDisplay = (index: number) => {
-        return this.getDisplays()[index];
-    };
-
-    getTdlFileNames = () => {
-        return this.getDisplays().map((display) => display.tdlFileName);
-    };
-
-    getItemNames = () => {
-        return this.getDisplays().map((display) => display.name);
-    };
-
-    getItemMacros = () => {
-        return this.getDisplays().map((display) => display.macros);
-    };
-
-    getItemIsWebpage = () => {
-        return this.getDisplays().map((display) => display.isWebpage);
-    };
-
-    setLoadingText = (newValue: string) => {
-        this.clearLoadingTextTimer();
-        this._loadingText = newValue;
-    };
-
-    scheduleLoadingText = (newValue: string, delayMs: number = 1000) => {
-        this.clearLoadingTextTimer();
-        this._loadingText = "";
-        this._loadingTextTimer = window.setTimeout(() => {
-            this._loadingTextTimer = undefined;
-            this._loadingText = newValue;
-            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-            g_flushWidgets();
-        }, delayMs);
-    };
-
-    getLoadingText = () => {
-        return this._loadingText;
-    };
-
-    clearLoadingTextTimer = () => {
-        if (this._loadingTextTimer !== undefined) {
-            window.clearTimeout(this._loadingTextTimer);
-            this._loadingTextTimer = undefined;
-        }
-    };
-
-    setFullTdlFileName = (newName: string) => {
-        this._fullTdlFileName = newName;
-    }
-
-    getFullTdlFileName = () => {
-        return this._fullTdlFileName;
-    }
-
-    getChildWidgetKeys = () => {
-        return this._childWidgetKeys;
-    }
-
-    setChildWidgetKeys = (newChildWidgetKeys: string[]) => {
-        this._childWidgetKeys = newChildWidgetKeys;
-    }
-
-    clearChildWidgetKeys = () => {
-        this.setChildWidgetKeys([]);
-    }
-
-    appendChildWidgetKey = (newWidgetKey: string) => {
-        this.getChildWidgetKeys().push(newWidgetKey);
-    }
-
-    getSelectedTab = () => {
-        return this._selectedTab;
-    };
-
-    setSelectedTab = (tabIndex: number) => {
-        if (this.getDisplays().length < 1) {
-            this._selectedTab = 0;
-            return;
-        }
-        this._selectedTab = Math.min(Math.max(tabIndex, 0), this.getDisplays().length - 1);
-    };
-
-    // -------------------------- sidebar ---------------------------
-
-    createSidebar = () => {
-        if (this._sidebar === undefined) {
-            this._sidebar = new EmbeddedDisplaySidebar(this);
-        }
-    };
+    // -------------------- editing and operating mode ----------------
 
     /**
-     * (1) remove the widgets from g_widgets1._widgets
-     * 
-     * (2) clear this._childWidgetKeys
+     * Remove what operating mode added: the widgets of the file, its color, and the wish for a reply.
      */
     jobsAsEditingModeBegins() {
+        this._requestNumber = ++EmbeddedDisplay._lastRequestNumber;
         this.setLoadingText("Embedded Display");
         this.removeChildWidgets();
+        this.setFullTdlFileName("");
+        this._runtimeBackgroundColor = undefined;
         super.jobsAsEditingModeBegins();
     }
 
-
     jobsAsOperatingModeBegins(): void {
-        if (this.getDisplays().length > 0) {
-            this.selectTab(0, true);
-        }
-        super.jobsAsOperatingModeBegins()
+        // without a display it only clears the text of the editing mode
+        this.selectTab(0, true);
+        super.jobsAsOperatingModeBegins();
     }
-
 }

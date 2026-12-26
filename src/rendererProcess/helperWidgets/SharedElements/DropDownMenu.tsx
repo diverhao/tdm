@@ -1,6 +1,4 @@
 import * as React from "react";
-// https://styled-components.com/docs/advanced#referring-to-other-components
-// https://stackoverflow.com/questions/45841265/react-styled-components-refer-to-other-components
 
 /**
  * Dropdown menu element <br>
@@ -15,17 +13,8 @@ export const ElementDropDownMenu = ({ callbacks, fontSize }: any) => {
             justifyContent: "center",
             cursor: "pointer",
             userSelect: "none",
-            // fontSize: fontSize === undefined ? 13 : fontSize,
             backgroundColor: "rgba(0,0,0,0)",
-        }}
-            onChange={(event) => {
-                const selectedTabName = (event.target as HTMLSelectElement).value;
-                const callback = callbacks[selectedTabName];
-                if (callback !== undefined) {
-                    callback();
-                }
-            }}
-        >
+        }}>
             <select
                 ref={elementSelectRef}
                 style={{
@@ -43,6 +32,12 @@ export const ElementDropDownMenu = ({ callbacks, fontSize }: any) => {
                 }}
                 // never change the value
                 value="&#8942;"
+                onChange={(event) => {
+                    const callback = callbacks[event.target.value];
+                    if (callback !== undefined) {
+                        callback();
+                    }
+                }}
                 onMouseEnter={() => {
                     if (elementSelectRef.current !== null) {
                         elementSelectRef.current.style["color"] = "rgba(0,0,0,1)";
@@ -57,7 +52,7 @@ export const ElementDropDownMenu = ({ callbacks, fontSize }: any) => {
                 <option value="&#8942;">&#8942;</option>
                 {Object.keys(callbacks).map((name: string) => {
                     return (
-                        <option value={name}>{name}</option>
+                        <option key={name} value={name}>{name}</option>
                     )
                 })}
             </select>

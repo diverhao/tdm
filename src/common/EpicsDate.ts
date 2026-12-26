@@ -9,8 +9,8 @@ export const epicsUnixDt: number = (Date.UTC(90, 0, 1, 0, 0, 0, 0) - Date.UTC(70
 /**
  * A point in time that can be created from, and read back in, either of the two epochs used in TDM:
  *
- * - **EPICS epoch**: 1990-01-01 00:00:00 UTC, used by Channel Access and PV Access timestamps.
- * - **Unix epoch**: 1970-01-01 00:00:00 UTC, used by JavaScript `Date`, file times, logs, etc.
+ * - **EPICS epoch**: 1990-01-01 00:00:00 UTC, used by Channel Access timestamps, loc:// and glb://.
+ * - **Unix epoch**: 1970-01-01 00:00:00 UTC, used by PV Access timestamps, JavaScript `Date`, file times, logs, etc.
  *
  * The two differ by {@link epicsUnixDt} milliseconds. The time is stored internally as a
  * JavaScript `Date` in {@link EpicsDate.date}.
@@ -19,7 +19,7 @@ export const epicsUnixDt: number = (Date.UTC(90, 0, 1, 0, 0, 0, 0) - Date.UTC(70
  * {@link EpicsDate.fromEpicsTimeMs}, {@link EpicsDate.fromUnixTimeMs} or {@link EpicsDate.fromNow}.
  *
  * @example
- * // from a CA/PVA timestamp (seconds + nanoseconds past the EPICS epoch)
+ * // from a CA timestamp (seconds + nanoseconds past the EPICS epoch)
  * const t = EpicsDate.fromEpicsTimeMs(secondsPastEpoch * 1000 + nanoSeconds / 1e6);
  * t.toString();           // "2025-04-03 00:44:53.704" (local time)
  * t.toStringAsFileName(); // "2025-04-03_00-44-53_704"
@@ -49,7 +49,7 @@ export class EpicsDate {
 
     /**
      * Create an `EpicsDate` from milliseconds since the EPICS epoch (1990-01-01 00:00:00 UTC),
-     * e.g. a CA/PVA timestamp converted to ms.
+     * e.g. a CA timestamp converted to ms.
      */
     static fromEpicsTimeMs = (epicsTimeMs: number): EpicsDate => {
         return new EpicsDate(epicsTimeMs);

@@ -1,7 +1,7 @@
 const assert = require("node:assert/strict");
 const { setImmediate: nextTurn } = require("node:timers/promises");
 const { Macros } = require("../../dist/common/Macros");
-const { stringifyChannelData } = require("../../dist/common/Epics");
+const { parseChannelData, stringifyChannelData } = require("../../dist/common/Epics");
 const {
     isIpcDispWinToMainProcEventName, verifyIpcDispWinToMainProcEvent,
     isIpcMainProcToDispWinEventName, verifyIpcMainProcToDispWinEvent,
@@ -21,9 +21,11 @@ function createServer({ main }, id, send) {
         getWindowAgentsManager: () => ({ getMainProcess: () => main }),
         getId: () => id,
         getDisplayWindowChannelsManager: () => server,
+        getDisplayWindowIpc: () => ({ isReadyForChannelData: () => agent.isConnected }),
+        isConnected: true,
         sendFromMainProcess(event, data) {
             assert.ok(isIpcMainProcToDispWinEventName(event), event);
-            const payload = JSON.parse(stringifyChannelData(data));
+            const payload = parseChannelData(stringifyChannelData(data));
             verifyIpcMainProcToDispWinEvent(event, payload);
             send(event, payload);
         },
@@ -44,11 +46,11 @@ function createServer({ main }, id, send) {
 }
 
 function createDisplay(t, shared, id = "1-1", definitions = {}, macroPairs = []) {
-    const requests = [], replies = [], redraws = [], mapped = [], failures = [];
+    const requests = [], replies = [], redraws = [], replaced = [], mapped = [], failures = [];
     const handlers = new Map();
     const macros = new Macros(macroPairs);
     const widgets = new Map(Object.entries(definitions).map(([key, names]) => [
-        key, { getChannelNamesLevel3: () => names, getChannelNames: () => names },
+        key, { getChannelNamesLevel3: () => names, getChannelNames: () => names, isHidden: () => false, isChangedByNewData: () => true, handleChannelDisconnected() {} },
     ]));
     const display = {
         allowPut: () => shared.profile.disablePut.toLowerCase() !== "yes",
@@ -81,7 +83,8 @@ function createDisplay(t, shared, id = "1-1", definitions = {}, macroPairs = [])
         assert.ok(isIpcMainProcToDispWinEventName(name), name);
         assert.ok(!handlers.has(name), "duplicate reply " + name);
         handlers.set(name, callback);
-    }, () => renderer, (key, batch) => mapped.push({ key, batch }), callback => frames.push(callback));
+    }, () => renderer, (key, name) => replaced.push({ key, name, value: renderer.getWidgetValue(name) }),
+        (key, batch) => mapped.push({ key, batch }), callback => frames.push(callback));
     const { server, dispatch, commands, agent } = createServer(shared, id, (event, data) => {
         replies.push({ event, ...data });
         assert.ok(handlers.has(event), "unhandled reply " + event);
@@ -99,7 +102,7 @@ function createDisplay(t, shared, id = "1-1", definitions = {}, macroPairs = [])
         await nextTurn();
         if (failures.length) throw failures[0];
     });
-    return { renderer, state, commands, dispatch, server, agent, handlers, requests, replies, redraws, mapped, flush };
+    return { renderer, state, commands, dispatch, server, agent, handlers, requests, replies, redraws, replaced, mapped, flush };
 }
 
-module.exports = { createMain, createDisplay };
+module.exports = { createMain, createServer, createDisplay };

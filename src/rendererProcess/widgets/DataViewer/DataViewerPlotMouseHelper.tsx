@@ -1,17 +1,18 @@
 import * as React from "react";
-import * as GlobalMethods from "../../../common/GlobalMethods";
 import type { DataViewerPlot } from "./DataViewerPlot";
-import { titleHeight, yAxisLabelWidth, yAxisTickWidth } from "./DataViewerPlot";
-import { mapPointToXy } from "../../global/PlotHelpers";
+import type { type_DataViewer_yAxis } from "../../../common/types/type_widget_tdl";
+import { calcMousePosition, mapPointToXy, undoRotationOfMovement } from "../../global/PlotHelpers";
 
-/**
- * Helper class for mouse event handlers in DataViewerPlot.
- *
- * Handles: handleWheelOnPlotX, handleWheelOnPlotY,
- * handleMouseMoveOnPlotX, handleMouseMoveOnPlotY, handleMouseUpOnPlot
- */
+/** Zooms a DataViewerPlot with the mouse wheel, and pans it while it is dragged. */
 export class DataViewerPlotMouseHelper {
     _plot: DataViewerPlot;
+
+    // Where the mouse was at the last event while the trace is dragged. The distance is not taken from
+    // event.movementX, in a zoomed window that is in screen pixels and not in the pixels of the plot.
+    private _lastDragX: number = 0;
+    private _lastDragY: number = 0;
+    private _pansX: boolean = false;
+    private _pansY: boolean = false;
 
     constructor(plot: DataViewerPlot) {
         this._plot = plot;
@@ -21,52 +22,63 @@ export class DataViewerPlotMouseHelper {
         return this._plot;
     };
 
-    // ------------------ mouse event handlers  ----------------------
+    // ------------------ wheel ----------------------
+
+    /**
+     * The wheel zooms the time axis, together with the Ctrl key the selected Y axis.
+     */
+    handleWheelOnPlot = (event: WheelEvent) => {
+        // a sideways scroll on a trackpad is not a zoom
+        if (event.deltaY === 0 || this.getPlot().getSelectedYAxis() === undefined) {
+            return;
+        }
+        // a display that is larger than its window would scroll, too
+        event.preventDefault();
+        if (event.ctrlKey) {
+            this.handleWheelOnPlotY(event);
+        } else {
+            this.handleWheelOnPlotX(event);
+        }
+    };
+
+    /**
+     * Factor by which one step of the mouse wheel changes the range of an axis. It is less than 1 when zooming in.
+     */
+    private calcZoomRatio = (event: WheelEvent) => {
+        const zoomFactor = this.getPlot().getText()["axisZoomFactor"];
+        return event.deltaY < 0 ? 1 / zoomFactor : zoomFactor;
+    };
+
+    /**
+     * The time and the value under the mouse. The event must come from the plot region element.
+     */
+    private calcValuesAtMouse = (event: WheelEvent, yAxis: type_DataViewer_yAxis): [number, number] => {
+        const plot = this.getPlot();
+        const [width, height] = [plot.getPlotWidth(), plot.getPlotHeight()];
+        const [pointX, pointY] = calcMousePosition(event, event.currentTarget as Element, width, height, plot.getStyle().transform);
+        const { scale, xValMin, xValMax, yValMin, yValMax } = yAxis["ticksInfo"];
+        return mapPointToXy(pointX, pointY, xValMin, xValMax, yValMin, yValMax, width, height, scale);
+    };
 
     /**
      * rotate mouse wheel to zoom x-direction
      */
-    handleWheelOnPlotX = (event: React.WheelEvent) => {
+    handleWheelOnPlotX = (event: WheelEvent) => {
         const plot = this.getPlot();
         const yAxis = plot.getSelectedYAxis();
         if (yAxis === undefined) {
             return;
         }
-        const direction = event.deltaY < 0 ? "zoom-in" : "zoom-out";
 
-        const pointX0 = event.clientX;
-        const pointY0 = 0;
-        const pointX = pointX0 - yAxisLabelWidth - yAxisTickWidth - plot.getStyle().left;
-        const pointY = pointY0 - titleHeight - plot.getStyle().top;
-
-        const ticksInfo = yAxis["ticksInfo"];
-        const xValMin = ticksInfo["xValMin"];
-        const xValMax = ticksInfo["xValMax"];
-        const yValMin = ticksInfo["yValMin"];
-        const yValMax = ticksInfo["yValMax"];
-
-        const [valXMid, valYMid] = mapPointToXy(pointX, pointY, xValMin, xValMax, yValMin, yValMax, plot.getPlotWidth(), plot.getPlotHeight());
-
+        const ratio = this.calcZoomRatio(event);
         const xAxis = plot.xAxis;
-
-        const zoomFactor = plot.getText()["axisZoomFactor"];
-
         if (plot.traceIsMoving) {
-            if (direction === "zoom-in") {
-                xAxis.valMax = Date.now();
-                xAxis.valMin = xAxis.valMax - (xAxis.valMax - xAxis.valMin) / zoomFactor;
-            } else {
-                xAxis.valMax = Date.now();
-                xAxis.valMin = xAxis.valMax - (xAxis.valMax - xAxis.valMin) * zoomFactor;
-            }
+            xAxis.valMin = xAxis.valMax - (xAxis.valMax - xAxis.valMin) * ratio;
+            plot.moveXAxisToNow();
         } else {
-            if (direction === "zoom-in") {
-                xAxis.valMin = valXMid - (valXMid - xAxis.valMin) / zoomFactor;
-                xAxis.valMax = valXMid + (xAxis.valMax - valXMid) / zoomFactor;
-            } else {
-                xAxis.valMin = valXMid - (valXMid - xAxis.valMin) * zoomFactor;
-                xAxis.valMax = valXMid + (xAxis.valMax - valXMid) * zoomFactor;
-            }
+            const [valXMid] = this.calcValuesAtMouse(event, yAxis);
+            xAxis.valMin = valXMid - (valXMid - xAxis.valMin) * ratio;
+            xAxis.valMax = valXMid + (xAxis.valMax - valXMid) * ratio;
         }
 
         plot.updatePlot();
@@ -75,132 +87,97 @@ export class DataViewerPlotMouseHelper {
     /**
      * rotate mouse wheel to zoom y-direction, ctrl key must be pressed
      */
-    handleWheelOnPlotY = (event: React.WheelEvent) => {
+    handleWheelOnPlotY = (event: WheelEvent) => {
         const plot = this.getPlot();
         const yAxis = plot.getSelectedYAxis();
         if (yAxis === undefined) {
             return;
         }
 
-        const pointX0 = 0;
-        const pointY0 = event.clientY;
-        const pointX = pointX0 - yAxisLabelWidth - yAxisTickWidth - plot.getStyle().left;
-        const pointY = pointY0 - titleHeight - plot.getStyle().top;
+        const ratio = this.calcZoomRatio(event);
+        const [, valYMid] = this.calcValuesAtMouse(event, yAxis);
+        const mid = yAxis.displayScale === "Log10" ? Math.log10(valYMid) : valYMid;
+        plot.changeYRange(yAxis, (min, max) => [mid - (mid - min) * ratio, mid + (max - mid) * ratio]);
 
-        const ticksInfo = yAxis["ticksInfo"];
-        const xValMin = ticksInfo["xValMin"];
-        const xValMax = ticksInfo["xValMax"];
-        const yValMin = ticksInfo["yValMin"];
-        const yValMax = ticksInfo["yValMax"];
-
-        const [valXMid, valYMid] = mapPointToXy(pointX, pointY, xValMin, xValMax, yValMin, yValMax, plot.getPlotWidth(), plot.getPlotHeight());
-
-        const direction = event.deltaY < 0 ? "zoom-in" : "zoom-out";
-
-        if (yAxis === undefined) {
-            return;
-        }
-        const yMin = yAxis.valMin;
-        const yMax = yAxis.valMax;
-        const yMid = valYMid;
-
-        const dyUpper = yMax - yMid;
-        const dyLower = yMid - yMin;
-        if (direction === "zoom-in") {
-            const yMinNew = yMid - dyLower / plot.getText()["axisZoomFactor"];
-            const yMaxNew = yMid + dyUpper / plot.getText()["axisZoomFactor"];
-            yAxis.valMin = yMinNew;
-            yAxis.valMax = yMaxNew;
-        } else {
-            const yMinNew = yMid - dyLower * plot.getText()["axisZoomFactor"];
-            const yMaxNew = yMid + dyUpper * plot.getText()["axisZoomFactor"];
-            yAxis.valMin = yMinNew;
-            yAxis.valMax = yMaxNew;
-        }
-
-        const xAxis = plot.xAxis;
         if (plot.traceIsMoving) {
-            xAxis.valMax = Date.now();
+            plot.moveXAxisToNow();
         }
 
         plot.updatePlot();
     };
 
-    handleMouseMoveOnPlotX = (event: MouseEvent) => {
+    // ------------------ drag ----------------------
+
+    /**
+     * drag with the left button to pan the x-direction, with the right button to pan the y-direction
+     */
+    handleMouseDownOnPlot = (event: React.MouseEvent) => {
+        this._lastDragX = event.clientX;
+        this._lastDragY = event.clientY;
+        this._pansX ||= event.button === 0;
+        this._pansY ||= event.button === 2;
+        window.addEventListener("mousemove", this.handleMouseMoveOnPlot);
+        window.addEventListener("mouseup", this.handleMouseUpOnPlot);
+    };
+
+    private handleMouseMoveOnPlot = (event: MouseEvent) => {
+        if (event.buttons === 0) {
+            // the window did not notice that the button was released
+            this.stopDragging();
+            return;
+        }
         const plot = this.getPlot();
+        const [dx, dy] = undoRotationOfMovement(event.clientX - this._lastDragX, event.clientY - this._lastDragY, plot.getStyle().transform);
+        this._lastDragX = event.clientX;
+        this._lastDragY = event.clientY;
 
-        plot.traceIsMoving = false;
-
-        const dPointX = event.movementX;
-
+        if (this._pansX) {
+            plot.traceIsMoving = false;
+        }
         const yAxis = plot.getSelectedYAxis();
-        if (yAxis === undefined) {
+        if (yAxis === undefined || !(this._pansX || this._pansY)) {
             return;
         }
+        if (this._pansX) {
+            this.panX(dx);
+        }
+        if (this._pansY) {
+            event.preventDefault();
+            this.panY(yAxis, dy);
+        }
+        plot.updatePlot();
+    };
 
-        const ticksInfo = yAxis["ticksInfo"];
-        const xValMin = ticksInfo["xValMin"];
-        const xValMax = ticksInfo["xValMax"];
-        const yValMin = ticksInfo["yValMin"];
-        const yValMax = ticksInfo["yValMax"];
-
-        const valXY0 = mapPointToXy(0, 0, xValMin, xValMax, yValMin, yValMax, plot.getPlotWidth(), plot.getPlotHeight());
-        const valXY1 = mapPointToXy(dPointX, 0, xValMin, xValMax, yValMin, yValMax, plot.getPlotWidth(), plot.getPlotHeight());
-
-        const dt = valXY1[0] - valXY0[0];
-
+    private panX = (pointDx: number) => {
+        const plot = this.getPlot();
         const xAxis = plot.xAxis;
-        if (xAxis === undefined) {
-            return;
-        }
-
+        const dt = pointDx / plot.getPlotWidth() * (xAxis.valMax - xAxis.valMin);
         xAxis.valMin = xAxis.valMin - dt;
         xAxis.valMax = xAxis.valMax - dt;
-        plot.updatePlot();
     };
 
-    handleMouseMoveOnPlotY = (event: MouseEvent) => {
+    private panY = (yAxis: type_DataViewer_yAxis, pointDy: number) => {
         const plot = this.getPlot();
-        event.preventDefault();
-        const pointDy = event.movementY;
+        // the range on the screen, on a Log10 scale it can differ from that of the axis
+        const { yValMin, yValMax } = yAxis["ticksInfo"];
+        const range = yAxis.displayScale === "Log10" ? Math.log10(yValMax / yValMin) : yValMax - yValMin;
+        const dy = pointDy / plot.getPlotHeight() * range;
+        plot.changeYRange(yAxis, (min, max) => [min + dy, max + dy]);
 
-        const yAxis = plot.getSelectedYAxis();
-        if (yAxis === undefined) {
-            return;
-        }
-        const yMin = yAxis.valMin;
-        const yMax = yAxis.valMax;
-
-        const ticksInfo = yAxis["ticksInfo"];
-        const xValMin = ticksInfo["xValMin"];
-        const xValMax = ticksInfo["xValMax"];
-        const yValMin = ticksInfo["yValMin"];
-        const yValMax = ticksInfo["yValMax"];
-
-        const dxy0 = mapPointToXy(0, pointDy, xValMin, xValMax, yValMin, yValMax, plot.getPlotWidth(), plot.getPlotHeight());
-        const dxy1 = mapPointToXy(0, 0, xValMin, xValMax, yValMin, yValMax, plot.getPlotWidth(), plot.getPlotHeight());
-
-        const dy = dxy1[1] - dxy0[1];
-        const yMinNew = yMin + dy;
-        const yMaxNew = yMax + dy;
-        yAxis.valMin = yMinNew;
-        yAxis.valMax = yMaxNew;
-
-        const xAxis = plot.xAxis;
-        const dx = xAxis.valMax - xAxis.valMin;
         if (plot.traceIsMoving) {
-            xAxis.valMax = Date.now();
-            xAxis.valMin = Date.now() - dx;
+            plot.moveXAxisToNow();
         }
-
-        plot.updatePlot();
     };
 
     handleMouseUpOnPlot = (event: MouseEvent) => {
         event.preventDefault();
+        this.stopDragging();
+    };
 
-        window.removeEventListener("mousemove", this.handleMouseMoveOnPlotX);
-        window.removeEventListener("mousemove", this.handleMouseMoveOnPlotY);
+    stopDragging = () => {
+        this._pansX = false;
+        this._pansY = false;
+        window.removeEventListener("mousemove", this.handleMouseMoveOnPlot);
         window.removeEventListener("mouseup", this.handleMouseUpOnPlot);
     };
 }

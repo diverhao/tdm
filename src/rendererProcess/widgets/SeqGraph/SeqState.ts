@@ -1,18 +1,31 @@
-import { g_widgets1 } from "../../global/GlobalVariables";
 import type { Condition } from "./Condition";
 import { SeqProgram } from "./SeqProgram";
+import type { SeqRun, type_seqCode } from "./SeqRun";
 import type { SeqStateSet } from "./SeqStateSet";
+
+/**
+ * Whether the result of a condition counts as true: as in SNL also a number other than 0. A text never does,
+ * because value_of() returns the text of an enum PV, and "OFF" must not start anything. NaN does not count
+ * either, it is what a calculation gives when a PV has no value.
+ */
+const isTrue = (result: unknown): boolean => {
+    return result === true || (typeof result === "number" && result !== 0 && !Number.isNaN(result));
+};
 
 export class SeqState {
     _id: number = SeqProgram.nextId();
-    _stateSet: SeqStateSet
+    _stateSet: SeqStateSet;
     _name: string;
     _conditions: Condition[] = [];
-    _entryFunc: () => void;
-    _exitFunc: () => void;
+    _entryFunc: type_seqCode;
+    _exitFunc: type_seqCode;
     _entryFuncStr: string = "";
     _exitFuncStr: string = "";
-    constructor(stateSet: SeqStateSet, name: string, entryFunc: () => void, exitFunc: () => void, entryFuncStr: string, exitFuncStr: string) {
+    /** Whether this is not a state of the program but its end, where the transitions with "exit" lead to */
+    readonly isEnd: boolean;
+
+    constructor(stateSet: SeqStateSet, name: string, entryFunc: type_seqCode, exitFunc: type_seqCode, entryFuncStr: string, exitFuncStr: string, isEnd: boolean = false) {
+        this.isEnd = isEnd;
         this._stateSet = stateSet;
         this._name = name;
         this._entryFunc = entryFunc;
@@ -20,6 +33,83 @@ export class SeqState {
         this._entryFuncStr = entryFuncStr;
         this._exitFuncStr = exitFuncStr;
     }
+
+    // ---------------------- run ------------------------
+
+    /**
+     * Take the first transition whose condition is true. In a state that was just entered from another one, the entry
+     * code runs first, and then the time of delay() in the conditions begins. <br>
+     *
+     * The user can stop the program while any part of the user's code waits, so every part is followed by run.check().
+     *
+     * @param mayHaveOldValues After a transition to the same state there was no PV update, see mustWaitForNewValues()
+     * @returns the condition of the transition, or undefined if no condition is true
+     */
+    checkConditions = async (run: SeqRun, newEntrance: boolean, mayHaveOldValues: boolean): Promise<Condition | undefined> => {
+        if (newEntrance) {
+            await this.getEntryFunc()(run);
+            run.check();
+            this.getStateSet().restartDelays();
+        }
+
+        for (const condition of this.getConditions()) {
+            const isMet = await this.evaluate(condition, run);
+            if (isMet === undefined) {
+                return undefined;
+            }
+            if (!isMet) {
+                continue;
+            }
+            if (mayHaveOldValues && this.getStateSet().mustWaitForNewValues(condition)) {
+                return undefined;
+            }
+
+            await condition.getExecFunc()(run);
+            run.check();
+
+            this.getStateSet().takeTransition(condition);
+            run.check(); // too many state switches stop the program
+
+            if (condition.getNextState() !== this) {
+                await this.getExitFunc()(run);
+                run.check();
+            }
+            return condition;
+        }
+        return undefined;
+    }
+
+    /**
+     * After a transition to the same state: run the conditions that contain a delay(), so that the state set learns their times.
+     *
+     * @returns whether the condition of the transition has waited for a delay(), so that it is not true any more
+     */
+    findDelays = async (lastCondition: Condition, run: SeqRun): Promise<boolean> => {
+        let hasWaited = false;
+        for (const condition of this.getConditions()) {
+            if (condition.usesDelay()) {
+                const isMet = await this.evaluate(condition, run);
+                hasWaited ||= condition === lastCondition && isMet === false;
+            }
+        }
+        return hasWaited;
+    }
+
+    /** @returns whether the condition is true, or undefined if its code has an error */
+    private evaluate = async (condition: Condition, run: SeqRun): Promise<boolean | undefined> => {
+        let result: unknown;
+        try {
+            result = await condition.getBooleanFunc()(run);
+        } catch (error) {
+            run.check();
+            this.getStateSet().reportConditionError(error);
+            return undefined;
+        }
+        run.check();
+        return isTrue(result);
+    }
+
+    // ---------------- code for the graph ----------------
 
     getContentStr = () => {
         let result = "";
@@ -50,12 +140,10 @@ export class SeqState {
             });
             result = result + "}\n\n";
         }
-        // result = result + "}\n";
         return result;
     }
 
     getConditionsContentLeadingToThisState = () => {
-
         let resultStr: string = "";
         for (const state of this.getStateSet().getStates()) {
             let tmpStr = "";
@@ -70,9 +158,10 @@ export class SeqState {
             }
         }
 
-        return resultStr
+        return resultStr;
     }
 
+    // -------------------- getters ----------------------
 
     getEntryFuncStr = () => {
         return this._entryFuncStr;
@@ -106,82 +195,7 @@ export class SeqState {
         this.getConditions().push(newCondition);
     }
 
-    clear = () => {
-        for (const condition of this.getConditions()) {
-            condition.clear();
-        }
-        this.getConditions().length = 0;
-    }
-
-    /**
-     * if the user stops the program, this function throws an exception
-     */
-    checkConditions = async (newEntrance: boolean) => {
-        this.getStateSet().setBusyCheckingConditions(true);
-
-        let nextState: undefined | SeqState = undefined;
-
-        if (newEntrance) {
-            // execute entry function if this is a new state
-            const entryFunc = this.getEntryFunc();
-            await entryFunc();
-        }
-
-        for (const condition of this.getConditions()) {
-            const booleanFunc = condition.getBooleanFunc();
-            const booleanResult = await booleanFunc();
-            // transition to next state
-            if (booleanResult === true) {
-                // execute exec/action function of this condition
-                const execFunc = condition.getExecFunc();
-                await execFunc();
-
-                // go to next state
-                nextState = condition.getNextState();
-                this.getStateSet().setCurrentState(nextState);
-                this.getStateSet().setPreviousCondition(condition);
-
-                // check if there are too many state switches, 300 switches within 10 seconds
-                this.getStateSet().getProgram().increaseStateSwitchCount();
-                if (this.getStateSet().getProgram().getStateSwitchCount() > 300) {
-                    // pause the program
-                    this.getStateSet().getProgram().getMainWidget().stopSeqProgram();
-                    const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                    displayWindowClient.getIpcManager().handleDialogShowMessageBox({
-                        info: {
-                            messageType: "error",
-                            humanReadableMessages: ["There are more than 300 state switches in last 10 seconds. The program is stopped. Please check your program."],
-                            rawMessages: [],
-                        }
-                    })
-                    // return immediately
-                    return;
-                }
-
-
-                // stops at the first true condition
-                break;
-            }
-        }
-
-        // execute exit function if there is a next state, and the next state is different from current state
-        if (nextState !== undefined && nextState !== this) {
-            const exitFunc = this.getExitFunc();
-            await exitFunc();
-        }
-
-        this.getStateSet().setBusyCheckingConditions(false);
-
-        // check condition if there is a next state, and the next state is different from current state
-        if (nextState !== undefined && nextState !== this) {
-            await nextState.checkConditions(true);
-        }
-
-    }
-
-
     getId = () => {
         return this._id;
     }
-
 }

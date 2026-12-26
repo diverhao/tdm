@@ -2,6 +2,7 @@ import websocket
 import rel
 import json
 import uuid
+import os
 import sys
 import io
 import base64
@@ -9,30 +10,40 @@ import base64
 
 class WsPvClient:
 
+    # seconds
+    RECONNECT_DELAY = 5
+
     def __init__(self):
         try:
             self.port = int(sys.argv[1])
             self.displayWindowId = sys.argv[2]
-            self.dataTmp = []
-            self.getChannels = {}
-            self.monitorChannels = {}
-            self.dataTmpMax = 10000
-            self.connected = False
-            websocket.enableTrace(False)
-            self.ws = websocket.WebSocketApp(
-                "ws://127.0.0.1:" + str(self.port),
-                on_message=lambda ws, msg: self.on_message(ws, msg),
-                on_error=lambda ws, msg: self.on_error(ws, msg),
-                on_close=lambda ws: self.on_close(ws),
-                on_open=lambda ws: self.on_open(ws))
-        except:
-            self.log("error", "Error in input")
+        except (IndexError, ValueError):
+            print("The arguments must be the port of the TDM PV server and the ID of the display window",
+                  file=sys.stderr)
+            raise
+        # TDM, which has started this script
+        self.parentPid = os.getppid()
+        # messages that wait for the connection
+        self.dataTmp = []
+        self.dataTmpMax = 10000
+        self.getChannels = {}
+        self.monitorChannels = {}
+        self.connected = False
+        self.hasBeenConnected = False
+        websocket.enableTrace(False)
+        self.ws = self.createWebSocket()
+
+    def createWebSocket(self):
+        # the arguments of on_close depend on the version of the library
+        return websocket.WebSocketApp(
+            "ws://127.0.0.1:" + str(self.port),
+            on_message=lambda ws, msg: self.on_message(ws, msg),
+            on_error=lambda ws, msg: self.on_error(ws, msg),
+            on_close=lambda ws, *args: self.on_close(ws, *args),
+            on_open=lambda ws: self.on_open(ws))
 
     def on_message(self, ws, messageRaw):
         message = json.loads(messageRaw)
-        # print("--------------- message --------------")
-        # print(json.dumps(message, indent=4))
-        # print("--------------------------------------")
 
         if "command" in message.keys():
             command = message["command"]
@@ -64,47 +75,57 @@ class WsPvClient:
                             data["channelName"] = channelName
                             callback(data)
 
+    # also called for an error in a callback function of the script, then the connection is still there
     def on_error(self, ws, error):
         self.log("error", str(error))
 
-    def on_close(self, ws, close_status_code, close_msg):
+    # also called when a connection cannot be established
+    def on_close(self, ws, close_status_code=None, close_msg=None):
         self.connected = False
         self.log("info", "### closed ###")
+        rel.timeout(self.RECONNECT_DELAY, self.reconnect)
 
     def on_open(self, ws):
-        self.log("info", "Opened connection")
         self.connected = True
-        ii = 0
-        for data in self.dataTmp:
-            # self.ws.recv()
-            if self.connected:
-                self.sendData(data)
-            else:
-                del self.dataTmp[0:ii]
-                break
-            ii = ii + 1
+        self.log("info", "Opened connection")
+        pending = self.dataTmp
+        self.dataTmp = []
+        if self.hasBeenConnected:
+            # TDM has forgotten the requests of the previous connection. All of them are in the two dictionaries.
+            logs = [data for data in pending if data["command"] == "LOG"]
+            gets = [request["data"] for requests in self.getChannels.values() for request in requests.values()]
+            monitors = [self.monitorRequest(channelName) for channelName in self.monitorChannels]
+            pending = logs + gets + monitors
+        self.hasBeenConnected = True
+        for data in pending:
+            self.sendData(data)
 
     def monitor(self, channelName, callback=""):
         if channelName in self.monitorChannels.keys():
-            self.log("error", "There is already montior for", channelName)
+            self.log("error", "There is already a monitor for " + channelName)
             return
         # get a value and invoke callback first
         self.get(channelName, 1, callback)
         # register callback function for this channel
         self.monitorChannels[channelName] = {"callback": callback}
-        data = {
+        self.sendData(self.monitorRequest(channelName))
+
+    def monitorRequest(self, channelName):
+        return {
             "channelName": self.parseChannelName(channelName),
             "command": "MONITOR",
             "displayWindowId": self.displayWindowId,
         }
-        self.sendData(data)
 
     # type = "fatal" | "error" | "warn" | "info" | "debug" | "trace"
     # args = string
     def log(self, type, args):
+        # the first message after the connection is a log message, it tells TDM the display window of this script
         data = {
+            "command": "LOG",
             "type": type,
-            "args": args
+            "args": args,
+            "displayWindowId": self.displayWindowId,
         }
         self.sendData(data)
 
@@ -112,7 +133,6 @@ class WsPvClient:
         id = str(uuid.uuid4())
         if channelName not in self.getChannels.keys():
             self.getChannels[channelName] = {}
-        self.getChannels[channelName][id] = {"callback": callback}
         data = {
             "channelName": self.parseChannelName(channelName),
             "command": "GET",
@@ -120,37 +140,46 @@ class WsPvClient:
             "id": id,
             "timeout": timeout,
         }
+        self.getChannels[channelName][id] = {"callback": callback, "data": data}
         self.sendData(data)
 
     def put(self, channelName, value):
-        # having a force update is dangerous in programming, it may cause
-        # infinite loop. The .PROC is only for GUI
-        # forceProc = False
-        # if ".PROC" in channelName:
-        #     channelName = channelName.replace(".PROC", "")
-        #     forceProc = True
-        
         data = {
             "channelName": self.parseChannelName(channelName),
             "command": "PUT",
             "displayWindowId": self.displayWindowId,
             "value": value,
         }
-        # if forceProc == True:
-        #     data["PROC"] = True
-        
         self.sendData(data)
 
     def sendData(self, data):
+        message = json.dumps(data)
         if self.connected:
-            self.ws.send(json.dumps(data))
-        else:
-            self.dataTmp.append(data)
-            if len(self.dataTmp) > self.dataTmpMax:
-                self.dataTmp.pop(0)
+            try:
+                self.ws.send(message)
+                return
+            except (websocket.WebSocketException, OSError):
+                # on_close is called later
+                self.connected = False
+        if data["command"] == "PUT" and self.hasBeenConnected:
+            # An old value must not overwrite what the operator writes in the meantime.
+            self.log("error", "Not connected to TDM, nothing is written to " + data["channelName"])
+            return
+        self.dataTmp.append(data)
+        if len(self.dataTmp) > self.dataTmpMax:
+            self.dataTmp.pop(0)
+
+    # Not done by the library: depending on its version, it gives up when the connection is closed properly.
+    def reconnect(self):
+        if os.getppid() != self.parentPid:
+            # TDM has crashed or was killed. In a new TDM the ID of our display window belongs to another display.
+            rel.abort()
+            return
+        self.ws = self.createWebSocket()
+        self.ws.run_forever(dispatcher=rel, reconnect=0)
 
     def run(self):
-        self.ws.run_forever(dispatcher=rel, reconnect=5)
+        self.ws.run_forever(dispatcher=rel, reconnect=0)
         rel.signal(2, rel.abort)  # Keyboard Interrupt
         rel.dispatch()
 

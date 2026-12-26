@@ -1,0 +1,244 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const { serve } = require("./support/http.cjs");
+const { built } = require("./support/main.cjs");
+const { ArchiverAppliance } = built("mainProcess/archive/ArchiverAppliance");
+const { ArchiverAppliances } = built("mainProcess/archive/ArchiverAppliances");
+const { Sql } = built("mainProcess/archive/Sql");
+
+const sample = (secs, val) => ({ secs, nanos: 500000000, val, severity: 0, status: 0 });
+const reply = data => JSON.stringify([{ meta: { name: "PV" }, data }]);
+
+test("archiver addresses keep their scheme, blank and repeated ones are left out", () => {
+    const urls = new ArchiverAppliances([" a:17668/retrieval/ ", "http://a:17668/retrieval", "HTTPS://b/retrieval", "", " ", "https://c"])
+        .getAppliances().map(appliance => appliance.getRetrievalUrl());
+    assert.deepEqual(urls, ["http://a:17668/retrieval", "HTTPS://b/retrieval", "https://c"]);
+});
+
+test("archiver samples that are not numbers are skipped, single and binned samples are kept", () => {
+    const { convertArchiveData } = new ArchiverAppliance("a");
+    assert.deepEqual(
+        convertArchiveData({ data: [sample(1, 5), sample(2, "NaN"), sample(3, null), sample(4, [3, 0.1, 2, 4, 10]), sample(5, [null, 0, 1, 2, 3])] }),
+        [[1500, 4500, 4500, 4500], [5, 2, 4, 3]],
+    );
+    assert.deepEqual(convertArchiveData({ data: [] }), [[], []]);
+    assert.throws(() => convertArchiveData({ data: [sample(1, "text"), sample(2, "other")] }), /no sample is a number/);
+});
+
+test("an archiver request reads the reply and refuses what is not archive data", async t => {
+    let body = "", status = 200, query;
+    const url = await serve(t, (request, response) => {
+        query = new URL(request.url, "http://a").searchParams;
+        response.writeHead(status).end(body);
+    });
+    const appliance = new ArchiverAppliance(url + "/retrieval");
+    const request = () => appliance.requestArchiveData("A:B", 0, 1000, true);
+
+    body = reply([sample(1, 5)]);
+    assert.deepEqual(await request(), [[1500], [5]]);
+    assert.equal(query.get("pv"), "optimized_3000(A:B)");
+    assert.equal(query.get("to"), "1970-01-01T00:00:01.000Z");
+
+    // NaN is not JSON
+    body = `[{"meta":{"name":"PV"},"data":[{"secs":1,"nanos":0,"val":NaN},{"secs":2,"nanos":0,"val":7}]}]`;
+    assert.deepEqual(await request(), [[2000], [7]]);
+
+    for (const wrong of ["[]", "{}", `[{"error":"x"}]`, "<html>"]) {
+        body = wrong;
+        assert.equal(await request(), undefined, wrong);
+    }
+    status = 500;
+    body = reply([sample(1, 5)]);
+    assert.equal(await request(), undefined);
+    assert.equal(await appliance.requestArchiveData("A:B", NaN, 1000, true), undefined);
+});
+
+test("the archiver time limit covers the body of the reply", { timeout: 5000 }, async t => {
+    const url = await serve(t, (_, response) => {
+        response.writeHead(200);
+        response.write("[");
+    });
+    const appliance = new ArchiverAppliance(url);
+    appliance.fetchTimeOutMs = 50;
+    assert.equal(await appliance.requestArchiveData("A:B", 0, 1000, true), undefined);
+});
+
+// ------------------------- Oracle -------------------------
+
+/** A stand-in for the oracledb driver, which would need a database server. */
+function oracle(t) {
+    const db = { up: true, attempts: 0, connections: [], openCursors: 0, rows: [], columns: 6, queries: [], loginError: undefined };
+    const connect = async () => {
+        db.attempts++;
+        if (db.loginError) throw db.loginError;
+        if (!db.up) throw new Error("ORA-12541: no listener");
+        const connection = {
+            alive: true, closed: false,
+            isHealthy: () => connection.alive,
+            async ping() { if (!connection.alive) throw new Error("NJS-500: broken"); },
+            async close() { connection.closed = true; if (!connection.alive) throw new Error("NJS-003: invalid connection"); },
+            async execute(sql, binds) {
+                db.queries.push({ sql, binds });
+                if (!connection.alive) throw new Error("NJS-500: broken");
+                if (db.hang) return new Promise(() => { });
+                if (!sql.includes("BEGIN")) return { rows: binds.name === "PV" ? [[42]] : [] };
+                db.openCursors++;
+                let sent = false;
+                return {
+                    outBinds: {
+                        out_param: {
+                            metaData: Array(db.columns),
+                            async getRows() {
+                                if (db.fetchError) throw db.fetchError;
+                                if (sent) return [];
+                                sent = true;
+                                return db.rows;
+                            },
+                            async close() { db.openCursors--; },
+                        },
+                    },
+                };
+            },
+        };
+        db.connections.push(connection);
+        return connection;
+    };
+    const id = require.resolve("oracledb");
+    const original = require.cache[id];
+    require.cache[id] = { id, filename: id, loaded: true, exports: { BIND_OUT: 1, CURSOR: 2, getConnection: options => (db.connectOptions = options, db.connectGate ?? Promise.resolve()).then(() => connect(options)) } };
+    db.sql = new Sql({ userName: "user", password: "secret", connectionString: "a\\nb" });
+    t.after(() => {
+        db.sql.quit();
+        if (original) require.cache[id] = original;
+        else delete require.cache[id];
+    });
+    db.request = (name = "PV") => db.sql.requestArchiveData(name, 0, 5000);
+    return db;
+}
+const time = new Date(1000);
+const until = async isReady => {
+    while (!isReady()) await new Promise(resolve => setTimeout(resolve, 2));
+};
+
+test("Oracle samples come from the float or the integer column, others are skipped", async t => {
+    const db = oracle(t);
+    db.rows = [[time, 1, 1, null, 5.5, null], [time, 1, 1, 7, null, null], [time, 1, 1, null, null, "text"], [time, 1, 1, null, NaN, null]];
+    assert.deepEqual(await db.request(), [[1000, 1000], [5.5, 7]]);
+    db.columns = 9;
+    db.rows = [[2, time, null, null, 1, 3, 2, null, 5], [-1, time, null, null, null, null, null, null, 0]];
+    assert.deepEqual(await db.request(), [[1000, 1000, 1000], [1, 3, 2]]);
+    assert.equal(db.openCursors, 0);
+});
+
+test("the channel name is not part of the Oracle query text, an unknown channel has no data", async t => {
+    const db = oracle(t);
+    const name = "X' OR '1'='1";
+    assert.equal(await db.request(name), undefined);
+    assert.equal(db.queries.length, 1);
+    assert.equal(db.queries[0].binds.name, name);
+    assert.ok(!db.queries[0].sql.includes(name));
+});
+
+test("a lost Oracle connection is replaced and the request is repeated", async t => {
+    const db = oracle(t);
+    db.rows = [[time, 1, 1, null, 1, null]];
+    assert.deepEqual(await db.request(), [[1000], [1]]);
+    db.connections[0].alive = false;
+    assert.deepEqual(await Promise.all([db.request(), db.request()]), [[[1000], [1]], [[1000], [1]]]);
+    assert.equal(db.connections.length, 2);
+    assert.ok(db.connections[0].closed);
+});
+
+test("an Oracle query error keeps the connection and closes the cursor", async t => {
+    const db = oracle(t);
+    db.fetchError = new Error("ORA-01555: snapshot too old");
+    assert.equal(await db.request(), undefined);
+    assert.equal(await db.request(), undefined);
+    assert.equal(db.connections.length, 1);
+    assert.ok(!db.connections[0].closed);
+    assert.equal(db.openCursors, 0);
+});
+
+test("Oracle is connected later when it was down at the start, but not at each request", async t => {
+    const db = oracle(t);
+    db.up = false;
+    db.rows = [[time, 1, 1, null, 1, null]];
+    assert.equal(await db.request(), undefined);
+    db.up = true;
+    assert.equal(await db.request(), undefined);
+    assert.equal(db.attempts, 1);
+    db.sql._nextConnectTime = 0;
+    assert.deepEqual(await db.request(), [[1000], [1]]);
+    assert.equal(db.attempts, 2);
+});
+
+test("a refused Oracle login is not repeated, it could lock the account", async t => {
+    const db = oracle(t);
+    db.loginError = Object.assign(new Error("ORA-01017: invalid credential"), { code: "ORA-01017" });
+    assert.equal(await db.request(), undefined);
+    db.sql._nextConnectTime = 0;
+    assert.equal(await db.request(), undefined);
+    assert.equal(db.attempts, 1);
+});
+
+test("an Oracle server that does not answer blocks neither the request nor the next one", { timeout: 5000 }, async t => {
+    const db = oracle(t);
+    db.sql.noAnswerTimeoutMs = 50;
+    db.rows = [[time, 1, 1, null, 1, null]];
+    db.hang = true;
+    assert.equal(await db.request(), undefined);
+    assert.ok(db.connections[0].closed);
+    db.hang = false;
+    assert.deepEqual(await db.request(), [[1000], [1]]);
+});
+
+test("an Oracle connection that arrives after quit is closed", async t => {
+    const db = oracle(t);
+    let open;
+    db.connectGate = new Promise(resolve => open = resolve);
+    // the driver is loaded asynchronously
+    await new Promise(setImmediate);
+    db.sql.quit();
+    open();
+    assert.equal(await db.request(), undefined);
+    assert.deepEqual(db.connections.map(connection => connection.closed), [true]);
+});
+
+test("an Oracle login without an answer is given up, a connection that comes later is closed", { timeout: 5000 }, async t => {
+    const db = oracle(t);
+    db.rows = [[time, 1, 1, null, 1, null]];
+    // the first attempt has started already
+    await db.request();
+    db.connections[0].alive = false;
+    db.sql.connectTimeLimitMs = 20;
+    let answer;
+    db.connectGate = new Promise(resolve => { answer = resolve; });
+    assert.equal(await db.request(), undefined);
+    assert.ok(db.connectOptions.connectTimeout > 0);
+
+    db.connectGate = undefined;
+    db.sql._nextConnectTime = 0;
+    assert.deepEqual(await db.request(), [[1000], [1]]);
+    const used = db.connections.at(-1);
+    answer();
+    await until(() => db.connections.length === 3);
+    await until(() => db.connections[2].closed);
+    assert.ok(!used.closed);
+    assert.deepEqual(await db.request(), [[1000], [1]]);
+});
+
+test("a login that Oracle refuses after the time limit is not tried again", { timeout: 5000 }, async t => {
+    const db = oracle(t);
+    await db.request();
+    db.connections[0].alive = false;
+    db.sql.connectTimeLimitMs = 20;
+    let answer;
+    db.connectGate = new Promise(resolve => { answer = resolve; });
+    db.loginError = Object.assign(new Error("ORA-01017: invalid username/password"), { code: "ORA-01017" });
+    assert.equal(await db.request(), undefined);
+    answer();
+    await until(() => db.attempts === 2);
+    db.sql._nextConnectTime = 0;
+    assert.equal(await db.request(), undefined);
+    assert.equal(db.attempts, 2);
+});

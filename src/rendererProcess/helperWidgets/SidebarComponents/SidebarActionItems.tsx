@@ -1,19 +1,12 @@
 import { SidebarComponent } from "./SidebarComponent";
 import * as React from "react";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../Root/Root";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { ElementButton } from "../SharedElements/MacrosTable";
 import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
-import {
-    ActionButton,
-} from "../../widgets/ActionButton/ActionButton";
-import {
-    type_action_openwebpage_tdl,
-    type_action_opendisplay_tdl,
-    type_action_writepv_tdl,
-    type_action_executecommand_tdl,
-    type_action_closedisplaywindow,
-} from "../../../common/types/type_widget_tdl";
+import { ActionButton } from "../../widgets/ActionButton/ActionButton";
+import { type_action_tdl } from "../../../common/types/type_widget_tdl";
+import { moveEntry } from "./moveEntry";
 import { SidebarActionOpenDisplayItem } from "./SidebarActionOpenDisplayItem";
 import { SidebarActionWritePvItem } from "./SidebarActionWritePvItem";
 import { SidebarActionOpenWebpageItem } from "./SidebarActionOpenWebpageItem";
@@ -21,38 +14,88 @@ import { SidebarActionExecuteCommandItem } from "./SidebarActionExecuteCommandIt
 import { ActionButtonSidebar } from "../../widgets/ActionButton/ActionButtonSidebar";
 import { SidebarActionCloseDisplayWindowItem } from "./SidebarActionCloseDisplayWindowItem";
 
+type type_member = SidebarActionOpenDisplayItem | SidebarActionWritePvItem | SidebarActionOpenWebpageItem | SidebarActionExecuteCommandItem | SidebarActionCloseDisplayWindowItem;
+
+/** The names in the list of actions that can be added. They differ from the types in the TDL. */
+type type_newAction = "OpenDisplay" | "ExecuteCommand" | "OpenWebpage" | "WritePV" | "CloseDisplayWindow";
+
+const createActionTdl = (type: type_newAction): type_action_tdl => {
+    switch (type) {
+        case "OpenDisplay":
+            return {
+                type: "OpenDisplay",
+                label: "Open Display",
+                fileName: "",
+                externalMacros: [],
+                useParentMacros: false,
+                openInSameWindow: false,
+            };
+        case "WritePV":
+            return {
+                type: "WritePV",
+                label: "Write PV",
+                channelName: "val5",
+                channelValue: "37",
+                confirmOnWrite: false,
+                confirmOnWriteUsePassword: false,
+                confirmOnWritePassword: "",
+            };
+        case "OpenWebpage":
+            return {
+                type: "OpenWebPage",
+                label: "Open Webpage",
+                url: "https://www.google.com",
+            };
+        case "ExecuteCommand":
+            return {
+                type: "ExecuteCommand",
+                label: "Execute Command",
+                command: "pwd",
+                confirmOnWrite: false,
+                confirmOnWriteUsePassword: false,
+                confirmOnWritePassword: "",
+            };
+        case "CloseDisplayWindow":
+            return {
+                type: "CloseDisplayWindow",
+                label: "Close Window",
+                quitTDM: false,
+            };
+    }
+};
+
 export class SidebarActionItems extends SidebarComponent {
-    //todo: more types
-    _members: (SidebarActionOpenDisplayItem | SidebarActionWritePvItem | SidebarActionOpenWebpageItem | SidebarActionExecuteCommandItem | SidebarActionCloseDisplayWindowItem)[] = [];
+    /** One entry for each action of the widget, `undefined` for an action that has no editor, such as ExecuteScript. */
+    _members: (type_member | undefined)[];
     _forceUpdate: any;
 
     constructor(sidebar: BaseWidgetSidebar) {
         super(sidebar);
         const mainWidget = this.getMainWidget() as ActionButton;
-        for (let ii = 0; ii < mainWidget.getActions().length; ii++) {
-            // todo: more types
-            const actionTdl = mainWidget.getActions()[ii];
-            const type = actionTdl["type"];
-            if (type === "OpenDisplay") {
-                this._members.push(new SidebarActionOpenDisplayItem(this, ii));
-            } else if (type === "WritePV") {
-                this._members.push(new SidebarActionWritePvItem(this, ii));
-            } else if (type === "OpenWebPage") {
-                this._members.push(new SidebarActionOpenWebpageItem(this, ii));
-            } else if (type === "ExecuteCommand") {
-                this._members.push(new SidebarActionExecuteCommandItem(this, ii));
-            } else if (type === "CloseDisplayWindow") {
-                this._members.push(new SidebarActionCloseDisplayWindowItem(this, ii));
-            } else {
-                //todo
-            }
-        }
+        this._members = mainWidget.getActions().map((actionTdl, index) => this.createMember(actionTdl.type, index));
     }
+
+    private createMember = (type: string, index: number): type_member | undefined => {
+        switch (type) {
+            case "OpenDisplay":
+                return new SidebarActionOpenDisplayItem(this, index);
+            case "WritePV":
+                return new SidebarActionWritePvItem(this, index);
+            case "OpenWebPage":
+                return new SidebarActionOpenWebpageItem(this, index);
+            case "ExecuteCommand":
+                return new SidebarActionExecuteCommandItem(this, index);
+            case "CloseDisplayWindow":
+                return new SidebarActionCloseDisplayWindowItem(this, index);
+            default:
+                return undefined;
+        }
+    };
 
     _Element = () => {
         const [, forceUpdate] = React.useState({});
 
-        const [createAction, setCreateAction] = React.useState<"OpenDisplay" | "ExecuteCommand" | "OpenWebpage" | "WritePV" | "CloseDisplayWindow">("OpenDisplay");
+        const [createAction, setCreateAction] = React.useState<type_newAction>("OpenDisplay");
 
         this._forceUpdate = () => {
             forceUpdate({});
@@ -62,7 +105,7 @@ export class SidebarActionItems extends SidebarComponent {
             const sidebar = this.getSidebar() as ActionButtonSidebar;
             const beingUpdatedItemIndex = sidebar.beingUpdatedItemIndex;
             const member = this.getMembers()[beingUpdatedItemIndex];
-            if (member !== undefined && member instanceof SidebarActionOpenDisplayItem) {
+            if (member instanceof SidebarActionOpenDisplayItem) {
                 member._updateFromWidget(propertyValue);
             }
         }
@@ -111,7 +154,7 @@ export class SidebarActionItems extends SidebarComponent {
                             defaultValue={"OpenDisplay"}
                             onChange={(event) => {
                                 event?.preventDefault();
-                                setCreateAction(event.target.value as "OpenDisplay" | "WritePV" | "ExecuteCommand" | "CloseDisplayWindow" | "OpenWebpage");
+                                setCreateAction(event.target.value as type_newAction);
                             }}
                         >
                             <option value="OpenDisplay"> Open Display</option>
@@ -129,19 +172,9 @@ export class SidebarActionItems extends SidebarComponent {
                             position: "relative",
                         }}
                     >
-                        {this.getMembers().map(
-                            (
-                                member:
-                                    | SidebarActionOpenDisplayItem
-                                    | SidebarActionWritePvItem
-                                    | SidebarActionOpenWebpageItem
-                                    | SidebarActionExecuteCommandItem
-                                    | SidebarActionCloseDisplayWindowItem,
-                                index: number
-                            ) => {
-                                return member.getElement();
-                            }
-                        )}
+                        {this.getMembers().map((member) => {
+                            return member?.getElement();
+                        })}
                     </div>
                 </this._BlockBody>
             </>
@@ -149,85 +182,19 @@ export class SidebarActionItems extends SidebarComponent {
     };
 
     _BlockTitle = this.getSidebar()._BlockTitle;
-    _BlockBody = this.getSidebar()._BlockBody;
 
-    updateWidgetAppendItem = (event: React.SyntheticEvent | null | undefined, type: "OpenDisplay" | "WritePV" | "OpenWebpage" | "ExecuteCommand" | "CloseDisplayWindow") => {
+    updateWidgetAppendItem = (event: React.SyntheticEvent | null | undefined, type: type_newAction) => {
         if (event) {
             event.preventDefault();
         }
         const mainWidget = this.getMainWidget() as ActionButton;
-        if (type === "OpenDisplay") {
-            //todo: more generic
-            const newActionTdl: type_action_opendisplay_tdl = {
-                type: "OpenDisplay",
-                label: "Open Display",
-                fileName: "",
-                externalMacros: [],
-                useParentMacros: false,
-                openInSameWindow: false,
-            };
-
-            mainWidget.getActions().push(newActionTdl);
-            const newIndex = mainWidget.getActions().length - 1;
-            this.getMembers().push(new SidebarActionOpenDisplayItem(this, newIndex));
-        } else if (type === "WritePV") {
-            const newActionTdl: type_action_writepv_tdl = {
-                type: "WritePV",
-                label: "Write PV",
-                channelName: "val5",
-                channelValue: "37",
-                confirmOnWrite: false,
-                confirmOnWriteUsePassword: false,
-                confirmOnWritePassword: "",
-            };
-
-            mainWidget.getActions().push(newActionTdl);
-            const newIndex = mainWidget.getActions().length - 1;
-            this.getMembers().push(new SidebarActionWritePvItem(this, newIndex));
-        } else if (type === "OpenWebpage") {
-            const newActionTdl: type_action_openwebpage_tdl = {
-                type: "OpenWebPage",
-                label: "Open Webpage",
-                url: "https://www.google.com",
-            };
-
-            mainWidget.getActions().push(newActionTdl);
-            const newIndex = mainWidget.getActions().length - 1;
-            this.getMembers().push(new SidebarActionOpenWebpageItem(this, newIndex));
-        } else if (type === "ExecuteCommand") {
-            const newActionTdl: type_action_executecommand_tdl = {
-                type: "ExecuteCommand",
-                label: "Execute Command",
-                command: "pwd",
-                confirmOnWrite: false,
-                confirmOnWriteUsePassword: false,
-                confirmOnWritePassword: "",
-            };
-
-            mainWidget.getActions().push(newActionTdl);
-            const newIndex = mainWidget.getActions().length - 1;
-            this.getMembers().push(new SidebarActionExecuteCommandItem(this, newIndex));
-        } else if (type === "CloseDisplayWindow") {
-            const newActionTdl: type_action_closedisplaywindow = {
-                type: "CloseDisplayWindow",
-                label: "Close Window",
-                quitTDM: false,
-            };
-
-            mainWidget.getActions().push(newActionTdl);
-            const newIndex = mainWidget.getActions().length - 1;
-            this.getMembers().push(new SidebarActionCloseDisplayWindowItem(this, newIndex));
-        }
+        const actionTdl = createActionTdl(type);
+        mainWidget.getActions().push(actionTdl);
+        this.getMembers().push(this.createMember(actionTdl.type, mainWidget.getActions().length - 1));
 
         this._forceUpdate();
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(mainWidget.getWidgetKey());
     };
 
     updateWidgetRemoveAction = (event: React.SyntheticEvent | null | undefined, thisIndex: number) => {
@@ -242,91 +209,54 @@ export class SidebarActionItems extends SidebarComponent {
         this.getMembers().splice(thisIndex, 1);
 
         for (let indexTmp = thisIndex; indexTmp < mainWidget.getActions().length; indexTmp++) {
-            const member = this.getMembers()[indexTmp];
-            member.setIndex(indexTmp);
+            this.getMembers()[indexTmp]?.setIndex(indexTmp);
         }
 
         g_widgets1.updateSidebar(true);
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(mainWidget.getWidgetKey());
     };
 
     updateWidgetMoveUpAction = (event: React.SyntheticEvent | null | undefined, thisIndex: number) => {
-        if (event) {
-            event.preventDefault();
+        event?.preventDefault();
+        if (thisIndex > 0) {
+            this.moveAction(thisIndex, thisIndex - 1);
         }
-        const mainWidget = this.getMainWidget() as ActionButton;
-
-        if (thisIndex === 0) {
-            return;
-        }
-
-        const tmp = mainWidget.getActions()[thisIndex];
-        mainWidget.getActions()[thisIndex] = mainWidget.getActions()[thisIndex - 1];
-        mainWidget.getActions()[thisIndex - 1] = tmp;
-
-        const member = this.getMembers()[thisIndex];
-        const member2 = this.getMembers()[thisIndex - 1];
-
-        member.setIndex(thisIndex - 1);
-        member2.setIndex(thisIndex);
-
-        this.getMembers().splice(thisIndex, 1);
-        this.getMembers().splice(thisIndex - 1, 0, member);
-
-        this._forceUpdate();
-
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
     };
 
     updateWidgetMoveDownAction = (event: React.SyntheticEvent | null | undefined, thisIndex: number) => {
-        if (event) {
-            event.preventDefault();
+        event?.preventDefault();
+        if (thisIndex < this.getMembers().length - 1) {
+            this.moveAction(thisIndex, thisIndex + 1);
         }
+    };
+
+    /** Change places with the action above or below. */
+    private moveAction = (thisIndex: number, newIndex: number) => {
         const mainWidget = this.getMainWidget() as ActionButton;
+        moveEntry(mainWidget.getActions(), thisIndex, newIndex);
 
-        if (thisIndex >= this.getMembers().length - 1) {
-            return;
-        }
-
-        const tmp = mainWidget.getActions()[thisIndex];
-        mainWidget.getActions()[thisIndex] = mainWidget.getActions()[thisIndex + 1];
-        mainWidget.getActions()[thisIndex + 1] = tmp;
-
-        const member = this.getMembers()[thisIndex];
-        const member2 = this.getMembers()[thisIndex + 1];
-
-        member.setIndex(thisIndex + 1);
-        member2.setIndex(thisIndex);
-
-        this.getMembers().splice(thisIndex, 1);
-        this.getMembers().splice(thisIndex + 1, 0, member);
+        this.getMembers()[thisIndex]?.setIndex(newIndex);
+        this.getMembers()[newIndex]?.setIndex(thisIndex);
+        moveEntry(this.getMembers(), thisIndex, newIndex);
 
         this._forceUpdate();
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
+        commitSidebarEdit(mainWidget.getWidgetKey());
+    };
 
-        g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+    /** Store a text of an action, for example its label. */
+    updateActionText = <K extends string>(event: React.SyntheticEvent | null | undefined, actionTdl: Record<K, string>, propertyName: K, newText: string) => {
+        event?.preventDefault();
+        if (actionTdl[propertyName] === newText) {
+            return;
+        }
+        actionTdl[propertyName] = newText;
+        commitSidebarEdit(this.getWidgetKey());
     };
 
     // no need to update widget from this sidebar component
-    updateWidget = (event: React.SyntheticEvent | null | undefined, propertyValue: string | number | boolean | number[] | string[] | undefined) => { };
+    updateWidget = () => { };
 
     getMembers = () => {
         return this._members;

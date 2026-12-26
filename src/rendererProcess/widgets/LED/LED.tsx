@@ -1,13 +1,13 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { colorSumChange } from "../../../common/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
-import { BaseWidgetRules, type_rules_tdl } from "../BaseWidget/BaseWidgetRules";
+import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { LEDSidebar } from "./LEDSidebar";
-import { deepMerge, rgbaStrToRgbaArray } from "../../../common/GlobalMethods";
+import { deepMerge } from "../../../common/GlobalMethods";
 import { LEDRule } from "./LEDRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { calcSelectionOutlineColor } from "../calcSelectionOutlineColor";
 import { defaultLEDTdl, type_LED_tdl } from "../../../common/types/type_widget_tdl";
 
 export class LED extends BaseWidget {
@@ -23,11 +23,10 @@ export class LED extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("read");
 
-        const defaultTdl = this.generateDefaultTdl();
-        this._itemNames = deepMerge(defaultTdl.itemNames, widgetTdl.itemNames);
-        this._itemColors = deepMerge(defaultTdl.itemColors, widgetTdl.itemColors);
-        this._itemValues = deepMerge(defaultTdl.itemValues, widgetTdl.itemValues);
-        // ensure the same number of states
+        this._itemNames = deepMerge(defaultLEDTdl.itemNames, widgetTdl.itemNames);
+        this._itemColors = deepMerge(defaultLEDTdl.itemColors, widgetTdl.itemColors);
+        this._itemValues = deepMerge(defaultLEDTdl.itemValues, widgetTdl.itemValues);
+        // must contain exactly 2 states
         const numStates = 2;
         this._itemNames.splice(numStates);
         this._itemColors.splice(numStates);
@@ -59,7 +58,7 @@ export class LED extends BaseWidget {
         );
     };
 
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
+    _ElementAreaRaw = (): React.JSX.Element => {
         const allText = this.getAllText();
         const whiteSpace = allText.wrapWord ? "normal" : "pre";
         const justifyContent = "center";
@@ -145,7 +144,7 @@ export class LED extends BaseWidget {
         const fillColor1 = itemColors[1];
 
         // outline
-        const outlineColor = this.calcOutlineColor();
+        const outlineColor = calcSelectionOutlineColor(lineColor);
         const outlineWidth = this.isSelected() ? 1 : 0;
 
         return (
@@ -162,17 +161,20 @@ export class LED extends BaseWidget {
                 {/* half a square (a triange) for state 0 */}
                 <path
                     d={d0}
-                    strokeWidth={`${lineWidth}`}
-                    stroke={lineColor}
                     fill={fillColor0}
                 ></path>
                 {/* half a square (a triange) for state 1 */}
                 <path
                     d={d1}
-                    strokeWidth={`${lineWidth}`}
-                    stroke={lineColor}
                     fill={fillColor1}
                 ></path>
+                <rect
+                    width={`${width}`}
+                    height={`${height}`}
+                    strokeWidth={`${lineWidth}`}
+                    stroke={lineColor}
+                    fill="none"
+                ></rect>
                 <rect
                     width={`${width}`}
                     height={`${height}`}
@@ -234,7 +236,6 @@ export class LED extends BaseWidget {
         const height = allStyle["height"];
         const lineWidth = allText["lineWidth"];
         const lineColor = allText["lineColor"];
-
 
         // for half circles
         const rX = width / 2;
@@ -333,26 +334,12 @@ export class LED extends BaseWidget {
                     height: "100%",
                     justifyContent: "center",
                     alignItems: "center",
+                    textAlign: "center",
                 }}
             >
                 {text}
             </div>
         );
-    };
-
-    // -------------------- helper functions ----------------
-
-    /**
-     * When the square LED is selected, we want to let the outline standout
-     */
-    calcOutlineColor = () => {
-        const lineColor = rgbaStrToRgbaArray(this.getAllText()["lineColor"]);
-        // same as color collapsible title
-        if (lineColor[0] + lineColor[1] + lineColor[2] > colorSumChange) {
-            return "rgba(30, 30, 30, 1)";
-        } else {
-            return "rgba(230,230,230,1)";
-        }
     };
 
     // -------------------------- tdl -------------------------------
@@ -389,6 +376,7 @@ export class LED extends BaseWidget {
     };
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new LEDSidebar(this);

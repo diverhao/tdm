@@ -1,25 +1,52 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
-import { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE, ChannelProtocol } from "../../../common/Epics";
+import { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE, channelPrefixes, ChannelProtocol } from "../../../common/Epics";
 import { g_widgets1 } from "../../global/GlobalVariables";
+import { copyText } from "../../global/copyText";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ProbeSidebar } from "./ProbeSidebar";
+import { useChannelNameHint } from "../../helperWidgets/ChannelNameHint/useChannelNameHint";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor, ElementRectangleButtonDefaultTextColor } from "../../helperWidgets/SharedElements/RectangleButton";
 import { Log } from "../../../common/Log";
 import { ElementJsonViewer } from "../../helperWidgets/SharedElements/JsonViewer";
 import { mergePvaTypeAndData } from "./PvaHelper";
+import { createRecordDefinition, getMenuText, type type_recordFieldValue } from "./recordDefinition";
 import { type_Probe_tdl, defaultProbeTdl } from "../../../common/types/type_widget_tdl";
 import { type_dbd_menus, type_dbd_records } from "../../../common/types/type_dbd";
 import { Table } from "../../helperWidgets/Table/Table";
 import { Dbd } from "../../../common/Dbd";
+import { decodeText } from "../../channel/characterText";
+
+/** How long to wait for the record type of a connected PV, in seconds. A PV that is not a record has none. */
+const RECORD_TYPE_TIMEOUT = 10;
+
+/** Seconds until a PV that did not connect is asked again. */
+const CONNECTION_RETRY_DELAY = 5;
+
+/** A field of the probed record that can be read. */
+type type_recordField = {
+    name: string;
+    channelName: string;
+    /** position among all fields of the record type */
+    index: number;
+    /** the choices, empty if it is not a menu */
+    menu: string[];
+    defaultValue: string | number;
+    isLink: boolean;
+    /** The channel has the text as an array of characters, so that also a long one is complete. */
+    isFullText: boolean;
+};
 
 export class Probe extends BaseWidget {
-
     private _dbd: Dbd = new Dbd({}, {});
-    private readonly _channelNamesLevel5: string[] = [];
+    private _recordFields: type_recordField[] = [];
+    // the IOC of the present record sends texts also as arrays of characters
+    private _hasFullTextFields: boolean = false;
     private readonly _basicInfoData: Record<string, string> = {};
+    /** goes up with each call of newProbe(), an older call must not go on */
+    private probeGeneration = 0;
 
     _Table: Table;
     _Line: ({ children, additionalStyle, lineIndex, selectable }: any) => React.JSX.Element;
@@ -36,19 +63,14 @@ export class Probe extends BaseWidget {
         this._Line = this._Table.getElementTableLine();
         this._Cell = this._Table.getElementTableCell();
 
-        this._sidebar = new ProbeSidebar(this);
-
-
-        // single-window DataViewer does not use "100%" for width or height
-        // it needs explicit dimension for proper plotting of traces
-        // when the window is resized
-        this.registerUtilityWindowResizeCallback((event: UIEvent) => {
+        // a Probe window has an explicit size instead of "100%", so it follows the window
+        this.registerUtilityWindowResizeCallback(() => {
             g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
             g_flushWidgets();
         })
     }
 
-    // ------------------------------ elements ---------------------------------
+    // ------------------------------- elements -------------------------------
 
     _ElementRaw = () => {
         // guard the widget from double rendering
@@ -141,20 +163,22 @@ export class Probe extends BaseWidget {
     }
 
     _ElementTitle = () => {
-        const [channelName, setChannelName] = React.useState(this.getChannelNames()[0]);
-
-        // channel name hint
-        const inputElementRef = React.useRef<HTMLInputElement>(null);
+        const [channelName, setChannelName] = React.useState(this.getChannelNames()[0] ?? "");
         const formElementRef = React.useRef<HTMLFormElement>(null);
-        const [showChannelNameHint, setShowChannelNameHint] = React.useState(false);
-        const ChannelNameHintElement = g_widgets1.getRoot().getDisplayWindowClient().getChannelNameHint()._Element;
-        const [channelNameHintElementDimension, setChannelNameHintElementDimension] = React.useState({ width: 0, maxHeight: 0, left: 0, top: 0 });
-        const [channelNameHintData, setChannelNameHintData] = React.useState<string[]>([]);
-        const selectHint = (channelName: string) => {
-            this.newProbe(channelName);
-            setChannelName(channelName);
-            setShowChannelNameHint(false)
-        }
+
+        const channelNameHint = useChannelNameHint(() => {
+            const rectForm = formElementRef.current?.getBoundingClientRect();
+            return rectForm && {
+                left: 0,
+                top: rectForm.height + 5,
+                width: rectForm.width - 5,
+                maxHeight: 400,
+            };
+        }, (selectedName: string) => {
+            channelNameHint.hide();
+            setChannelName(selectedName);
+            void this.newProbe(selectedName);
+        });
 
         return (
             <div
@@ -180,9 +204,12 @@ export class Probe extends BaseWidget {
                         ref={formElementRef}
                         onSubmit={(event) => {
                             event.preventDefault();
-                            this.newProbe(channelName);
+                            if (channelName === this.getChannelNames()[0]) {
+                                this.probePresentChannel();
+                            } else {
+                                void this.newProbe(channelName);
+                            }
                             (event.currentTarget.elements[0] as HTMLInputElement).blur();
-                            setShowChannelNameHint(false);
                         }}
                         style={{
                             fontSize: 25,
@@ -192,66 +219,17 @@ export class Probe extends BaseWidget {
                         }}
                     >
                         <this._ElementPvInput
-                            ref={inputElementRef}
-                            type="text"
-                            name="channelName"
-                            placeholder="PV Name"
                             value={channelName}
                             onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                                const newVal = event.target.value;
-                                setChannelName(newVal);
-
-                                // send query for channel name if there are more than 1 character input
-                                if (newVal.trim().length >= 2) {
-                                    const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                                    const queryStr = displayWindowClient.generateChannelLookupQuery(newVal);
-                                    if (queryStr !== "") {
-                                        fetch(queryStr)
-                                            .then(res => res.json())
-                                            .then((data: any) => {
-                                                if (Object.keys(data).length > 0 && formElementRef.current !== null) {
-                                                    const recForm = formElementRef.current.getBoundingClientRect();
-                                                    setChannelNameHintElementDimension({
-                                                        left: 0,
-                                                        top: recForm.height + 5,
-                                                        width: recForm.width - 5,
-                                                        maxHeight: 400,
-                                                    })
-                                                    setChannelNameHintData(Object.keys(data));
-                                                    setShowChannelNameHint(true);
-                                                } else {
-                                                    setChannelNameHintData(data);
-                                                    setShowChannelNameHint(false);
-                                                }
-                                            })
-                                    }
-                                }
-
+                                setChannelName(event.target.value);
+                                channelNameHint.search(event.target.value);
                             }}
                             onBlur={() => {
-                                setShowChannelNameHint(false);
-                                setChannelNameHintData([]);
-
-                                const orig = this.getChannelNames()[0];
-                                if (orig !== channelName) {
-                                    if (orig === undefined) {
-                                        setChannelName(orig);
-                                    } else {
-                                        setChannelName(orig);
-                                    }
-                                }
-                            }}
-                            onFocus={() => {
-                                inputElementRef.current?.select();
+                                channelNameHint.hide();
+                                setChannelName(this.getChannelNames()[0] ?? "");
                             }}
                         />
-                        <ChannelNameHintElement
-                            show={showChannelNameHint}
-                            additionalStyle={channelNameHintElementDimension}
-                            channelNames={channelNameHintData}
-                            selectHint={selectHint}
-                        ></ChannelNameHintElement>
-
+                        {channelNameHint.element}
                     </form>
                 </div>
             </div>
@@ -261,11 +239,18 @@ export class Probe extends BaseWidget {
     /**
      * React component for channel name input in title, it is part of _ElementTitle
      */
-    _ElementPvInput = ({ additionalStyle, onChange, value, onBlur }: any) => {
+    _ElementPvInput = ({ onChange, value, onBlur }: {
+        onChange: (event: React.ChangeEvent<HTMLInputElement>) => void,
+        value: string,
+        onBlur: () => void,
+    }) => {
         const refElement = React.useRef<HTMLInputElement>(null);
         return (
             <input
                 ref={refElement}
+                type="text"
+                name="channelName"
+                placeholder="PV Name"
                 spellCheck={false}
                 style={{
                     fontSize: 25,
@@ -277,17 +262,15 @@ export class Probe extends BaseWidget {
                     textOverflow: "ellipsis",
                     overflow: "hidden",
                     whiteSpace: "nowrap",
-                    ...additionalStyle
                 }}
                 value={value}
-                onFocus={(event) => {
-                    event.preventDefault();
+                onFocus={() => {
                     if (refElement.current !== null) {
                         refElement.current.style["color"] = "red";
+                        refElement.current.select();
                     }
                 }}
-                onBlur={(event) => {
-                    event.preventDefault();
+                onBlur={() => {
                     if (refElement.current !== null) {
                         refElement.current.style["color"] = "rgba(0,0,0,1)";
                     }
@@ -354,7 +337,7 @@ export class Probe extends BaseWidget {
                             </this._Cell>
                             <this._Cell columnIndex={1}>
                                 {key === "Value" ?
-                                    <this._ElementValueInputForm />
+                                    <this._ElementValueInputForm currentText={value} />
                                     : value
                                 }
                             </this._Cell>
@@ -369,8 +352,7 @@ export class Probe extends BaseWidget {
                                     highlightBackgroundColor={ElementRectangleButtonDefaultBackgroundColor}
                                     highlightTextColor={ElementRectangleButtonDefaultTextColor}
                                     handleClick={() => {
-                                        const val = Object.values(basicInfoData)[index];
-                                        navigator.clipboard.writeText(`${val}`);
+                                        void copyText(Object.values(basicInfoData)[index]);
                                     }}
                                 >
                                     Copy
@@ -385,6 +367,89 @@ export class Probe extends BaseWidget {
         )
     }
 
+    _ElementValueInputForm = ({ currentText }: { currentText: string }) => {
+
+        // the text in the input while the user works on it
+        const [typedText, setTypedText] = React.useState<string | undefined>(undefined);
+        const keyRef = React.useRef<HTMLInputElement>(null);
+
+        // a typed value does not depend on the present one, so the PV need not be readable
+        const canWrite = this._getChannelAccessRight() >= Channel_ACCESS_RIGHTS.WRITE_ONLY;
+
+        const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+            event.preventDefault();
+            keyRef.current?.blur();
+            if (canWrite) {
+                this.putChannelValue(this.getChannelNames()[0], typedText ?? currentText);
+            }
+        };
+
+        // press escape key to blur input box
+        React.useEffect(() => {
+            const blurOnEscapeKey = (event: KeyboardEvent) => {
+                if (event.key === "Escape") {
+                    keyRef.current?.blur();
+                }
+            };
+            document.addEventListener("keydown", blurOnEscapeKey);
+            return () => {
+                document.removeEventListener("keydown", blurOnEscapeKey);
+            };
+        }, []);
+
+        const cursor = canWrite ? "text" : "not-allowed";
+        const fontSize = this.getAllStyle()["fontSize"];
+        const backgroundColor = this.getAllText()["highlightBackgroundColor"];
+
+        return (
+            <form
+                onSubmit={handleSubmit}
+                style={{
+                    width: "100%",
+                }}
+            >
+                <input
+                    ref={keyRef}
+                    style={{
+                        outline: "none",
+                        border: "none",
+                        padding: 0,
+                        margin: 0,
+                        backgroundColor: "rgba(0,0,0,0)",
+                        fontSize: fontSize,
+                        width: "90%",
+                        textOverflow: "ellipsis",
+                        overflow: "hidden",
+                        whiteSpace: "nowrap",
+                        cursor: cursor,
+                    }}
+                    type="text"
+                    name="value"
+                    value={typedText ?? currentText}
+                    readOnly={!canWrite}
+                    onFocus={() => {
+                        if (canWrite) {
+                            setTypedText(currentText);
+                        }
+                        keyRef.current?.select();
+                        if (keyRef.current !== null) {
+                            keyRef.current.style["backgroundColor"] = backgroundColor;
+                        }
+                    }}
+                    onChange={(event) => {
+                        setTypedText(event.target.value);
+                    }}
+                    onBlur={() => {
+                        setTypedText(undefined);
+                        if (keyRef.current !== null) {
+                            keyRef.current.style["backgroundColor"] = "rgba(0,0,0,0)";
+                        }
+                    }}
+                />
+            </form>
+        );
+    };
+
     /**
      * Table row that lets the user force-process the current record.
      *
@@ -395,7 +460,6 @@ export class Probe extends BaseWidget {
      * Used inside {@link _ElementBasics}.
      */
     _ElementLineProcess = () => {
-        const elementProcessRef = React.useRef<HTMLSpanElement>(null);
         return (
             <this._Line lineIndex={-1} selectable={false}>
                 <this._Cell columnIndex={0}>
@@ -407,31 +471,7 @@ export class Probe extends BaseWidget {
                             display: "inline-flex",
                         }}
                     >
-                        Click<span ref={elementProcessRef}
-                            style={{
-                                cursor: "pointer",
-                            }}
-                            onClick={() => {
-                                try {
-                                    const channelName = this.getChannelNames()[0].split(".")[0];
-                                    void g_widgets1.getChannelsManager().put(channelName + ".PROC", 1);
-                                } catch (e) {
-                                    const errMsg = `Channel ${this.getChannelNames()} cannot be found`;
-                                    Log.error(errMsg);
-                                    Log.error(e);
-                                }
-                            }}
-                            onMouseEnter={() => {
-                                if (elementProcessRef.current !== null) {
-                                    elementProcessRef.current.style["outline"] = "solid 3px rgba(180, 180, 180, 1)";
-                                }
-                            }}
-                            onMouseLeave={() => {
-                                if (elementProcessRef.current !== null) {
-                                    elementProcessRef.current.style["outline"] = "none";
-                                }
-                            }}
-                        >&nbsp;here&nbsp;</span>to process this channel
+                        Click<this._ElementHereLink onClick={() => { void this.processRecord(); }} />to process this channel
                     </div>
                 </this._Cell>
                 <this._Cell columnIndex={2}>
@@ -445,19 +485,14 @@ export class Probe extends BaseWidget {
      * definition from the live field values.
      *
      * Provides two clickable links:
-     * - **"here"** (full) — calls {@link generateRecord} with all fields,
-     *   unchanged fields are commented out.
-     * - **"here"** (short) — calls {@link generateRecord} with
-     *   `shortVersion = true`, omitting fields at their default values.
+     * - **"here"** (full) — shows all fields, unchanged fields are commented out.
+     * - **"here"** (short) — omits the fields at their default values.
      *
-     * The resulting text is opened in a new text-editor window. If the
-     * record type cannot be determined, an error dialog is shown instead.
+     * See {@link showRecordDefinition}.
      *
      * Used inside {@link _ElementBasics}.
      */
     _ElementLineRecordGeneration = () => {
-        const elementGenerateRecord = React.useRef<HTMLSpanElement>(null);
-        const elementGenerateRecordShort = React.useRef<HTMLSpanElement>(null);
         return (
             <this._Line lineIndex={-1} selectable={false}>
                 <this._Cell columnIndex={0}>
@@ -469,88 +504,37 @@ export class Probe extends BaseWidget {
                             display: "inline-flex",
                         }}
                     >
-                        Click<span ref={elementGenerateRecord}
-                            style={{
-                                cursor: "pointer",
-                            }}
-                            onClick={() => {
-                                const record = this.generateRecord();
-                                if (record.startsWith("# failed to")) {
-                                    const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
-                                    ipcManager.handleDialogShowMessageBox({
-                                        info: {
-                                            messageType: "error",
-                                            humanReadableMessages: [`Failed to generate record for channel ${this.getChannelNames()[0]}`],
-                                            rawMessages: ["Did not find the record type"],
-                                        }
-                                    })
-                                    return;
-                                }
-                                const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                                g_widgets1.getUtilityWindows().openTextEditorWindow({
-                                    displayWindowId: displayWindowId,
-                                    widgetKey: this.getWidgetKey(),
-                                    fileName: "",
-                                    manualOpen: false,
-                                    openNewWindow: true,
-                                    fileContent: record,
-                                })
-                            }}
-                            onMouseEnter={() => {
-                                if (elementGenerateRecord.current !== null) {
-                                    elementGenerateRecord.current.style["outline"] = "solid 3px rgba(180, 180, 180, 1)";
-                                }
-                            }}
-                            onMouseLeave={() => {
-                                if (elementGenerateRecord.current !== null) {
-                                    elementGenerateRecord.current.style["outline"] = "none";
-                                }
-                            }}
-                        >&nbsp;here&nbsp;</span>to show the full record,
-                        <span ref={elementGenerateRecordShort}
-                            style={{
-                                cursor: "pointer",
-                            }}
-                            onClick={() => {
-                                const record = this.generateRecord(true);
-                                if (record.startsWith("# failed to")) {
-                                    const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
-                                    ipcManager.handleDialogShowMessageBox({
-                                        info: {
-                                            messageType: "error",
-                                            humanReadableMessages: [`Failed to generate record for channel ${this.getChannelNames()[0]}`],
-                                            rawMessages: ["Did not find the record type"],
-                                        }
-                                    })
-                                    return;
-                                }
-                                const displayWindowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
-                                g_widgets1.getUtilityWindows().openTextEditorWindow({
-                                    displayWindowId: displayWindowId,
-                                    widgetKey: this.getWidgetKey(),
-                                    fileName: "",
-                                    manualOpen: false,
-                                    openNewWindow: true,
-                                    fileContent: record,
-                                })
-                            }}
-                            onMouseEnter={() => {
-                                if (elementGenerateRecordShort.current !== null) {
-                                    elementGenerateRecordShort.current.style["outline"] = "solid 3px rgba(180, 180, 180, 1)";
-                                }
-                            }}
-                            onMouseLeave={() => {
-                                if (elementGenerateRecordShort.current !== null) {
-                                    elementGenerateRecordShort.current.style["outline"] = "none";
-                                }
-                            }}
-                        >&nbsp;here&nbsp;</span>
+                        Click<this._ElementHereLink onClick={() => { this.showRecordDefinition(false); }} />to show the full record,
+                        <this._ElementHereLink onClick={() => { this.showRecordDefinition(true); }} />
                         for short version.
                     </div>
                 </this._Cell>
                 <this._Cell columnIndex={2}>
                 </this._Cell>
             </this._Line>
+        );
+    };
+
+    private _ElementHereLink = ({ onClick }: { onClick: () => void }) => {
+        const elementRef = React.useRef<HTMLSpanElement>(null);
+        return (
+            <span
+                ref={elementRef}
+                style={{
+                    cursor: "pointer",
+                }}
+                onClick={onClick}
+                onMouseEnter={() => {
+                    if (elementRef.current !== null) {
+                        elementRef.current.style["outline"] = "solid 3px rgba(180, 180, 180, 1)";
+                    }
+                }}
+                onMouseLeave={() => {
+                    if (elementRef.current !== null) {
+                        elementRef.current.style["outline"] = "none";
+                    }
+                }}
+            >&nbsp;here&nbsp;</span>
         );
     };
 
@@ -570,14 +554,15 @@ export class Probe extends BaseWidget {
         const name = this.getChannelNames()[0];
         const pvaType = channels.getPvaType(name);
         if (!pvaType) return null;
-        const pvaData = channels.getPvaData(name);
+        // the channel keeps its last data after the PV is gone
+        const pvaData = channels.findChannel(name)?.isConnected() ? channels.getPvaData(name) : undefined;
         let jsonDataAndType: any = {};
         let jsonTypeName = "";
-        if (pvaData !== undefined && pvaType !== undefined) {
+        if (pvaData !== undefined) {
             try {
                 const dataAndTypeFull = mergePvaTypeAndData(pvaType, "", pvaData);
-                jsonTypeName = dataAndTypeFull["key"];
-                jsonDataAndType = dataAndTypeFull["data"];
+                jsonTypeName = dataAndTypeFull.key ?? "";
+                jsonDataAndType = dataAndTypeFull.data;
             } catch (e) {
                 Log.error(e);
             }
@@ -671,10 +656,9 @@ export class Probe extends BaseWidget {
     /**
      * List of all record fields for the current channel.
      *
-     * Iterates over every field name returned by the DBD definition,
-     * applies the space-separated filter from {@link _ElementFilter},
-     * skips `DBF_NOACCESS` fields, and renders each remaining field as
-     * an {@link _ElementTableLineField} row.
+     * Applies the space-separated filter from {@link _ElementFilter} to the
+     * fields of the record type, and renders each field that has a value
+     * as an {@link _ElementTableLineField} row.
      *
      * Menu-type fields are rendered with a drop-down selector; link-type
      * fields are clickable and open a new Probe window for the linked PV.
@@ -683,103 +667,50 @@ export class Probe extends BaseWidget {
      *   names (space-separated tokens, matched case-insensitively).
      */
     _ElementFields = ({ filterValue }: { filterValue: string }) => {
-        const dbd = this.getDbd();
+        const filterWords = filterValue.trim().toUpperCase().split(/\s+/);
         return (
             <div>
-                {
-                    this.getFieldNames().map((fieldName: string, index: number) => {
-
-
-                        const filterValueArray = filterValue.trim().split(" ");
-                        let filterMatch = false;
-                        for (let filterValueElement of filterValueArray) {
-                            filterMatch = filterMatch || fieldName.includes(filterValueElement.trim().toUpperCase());
-                        }
-
-                        if (!filterMatch) {
-                            return null;
-                        }
-
-
-                        // do not show DBF_NOACCESS channel
-                        const rtyp = this.getRtyp();
-                        const fieldType = dbd.getFieldType(rtyp, fieldName);
-                        if (fieldType === "DBF_NOACCESS" || fieldType === undefined) {
-                            return null;
-                        }
-                        const channelName = `${this.getChannelNamesLevel4()[0]}.${fieldName}`;
-                        const value = g_widgets1.getChannelsManager().getWidgetValue(channelName);
-                        if (value === undefined) {
-                            return null;
-                        }
-
-                        const fieldMenu = dbd.getFieldMenu(rtyp, fieldName);
-                        const fieldDefaultValue = dbd.getFieldDefaultValue(rtyp, fieldName);
-                        const fieldIsLink = dbd.fieldIsLink(rtyp, fieldName);
-
-                        const isMenuField = fieldMenu.length > 0;
-                        return (
-                            <this._ElementTableLineField
-                                index={index}
-                                property={fieldName}
-                                value={value}
-                                defaultValue={fieldDefaultValue}
-                                isLink={fieldIsLink}
-                                isMenu={isMenuField}
-                                channelName={channelName}
-                                fieldMenu={fieldMenu}
-                            ></this._ElementTableLineField>
-
-                        )
-                    })}
+                {this._recordFields.map((field: type_recordField) => {
+                    if (!filterWords.some(word => field.name.includes(word))) {
+                        return null;
+                    }
+                    const value = this.getFieldValue(field);
+                    if (value === undefined) {
+                        return null;
+                    }
+                    return (
+                        <this._ElementTableLineFieldMemo
+                            key={field.name}
+                            field={field}
+                            value={value}
+                            isDefault={this.isDefaultValue(field, value)}
+                            accessRight={this.getFieldAccessRight(field)}
+                        ></this._ElementTableLineFieldMemo>
+                    )
+                })}
             </div>
         );
     };
-
-    _ElementCopyAllButton = () => {
-        return (
-            <div
-                style={{
-                    paddingBottom: 20,
-                    marginTop: 10,
-                }}
-            >
-                <ElementRectangleButton
-                    handleClick={(event) => {
-                        const result: Record<string, string | number | string[] | number[] | undefined> = structuredClone(this.getBasicInfoData());
-                        for (let fieldName of this.getFieldNames()) {
-                            const channelName = `${this.getChannelNamesLevel4()[0]}.${fieldName}`;
-                            // value may be undefined for NOACCESS type data, that's fine
-                            const value = g_widgets1.getChannelsManager().getWidgetValue(channelName);
-                            result[fieldName] = value;
-                        }
-                        navigator.clipboard.writeText(JSON.stringify(result, null, 4));
-                    }}
-                >
-                    Copy All
-                </ElementRectangleButton>
-            </div>
-        );
-    };
-
 
     /**
-     * React component for 
+     * One field of the record with its value. The value can be edited if the field is writable.
      */
-    _ElementTableLineField = ({ index, property, value, defaultValue, isLink, isMenu, channelName, fieldMenu }: any) => {
+    _ElementTableLineField = ({ field, value, isDefault, accessRight }: {
+        field: type_recordField,
+        value: string | number | string[] | number[],
+        isDefault: boolean,
+        accessRight: Channel_ACCESS_RIGHTS,
+    }) => {
+        const { name, channelName, index, menu, isLink, isFullText } = field;
         const valueElementRef = React.useRef<HTMLInputElement>(null);
-        const nameElementRef = React.useRef<HTMLDivElement>(null);
-        // always a string
-        const [inputValue, setInputValue] = React.useState(`${value}`);
+        // the text in the input while the user works on it
+        const [typedText, setTypedText] = React.useState<string | undefined>(undefined);
+        const valueText = `${value}`;
 
-        React.useEffect(() => {
-            setInputValue(`${value}`);
-        }, [value]);
-
-        const accessRight = this._getChannelAccessRight();
-        const canWrite = accessRight > Channel_ACCESS_RIGHTS.READ_ONLY;
+        const isMenu = menu.length > 0;
+        const canWrite = accessRight === Channel_ACCESS_RIGHTS.READ_WRITE;
         const fieldNameColor = isMenu ? "rgba(46, 180, 64, 1.0)" : isLink ? "rgba(0,0,255,1)" : "rgba(0,0,0,1)";
-        const valueColor = value === defaultValue ? canWrite ? "rgba(0,0,0,1)" : "rgba(150, 150, 150, 1)" : "rgba(255,0,0,1)";
+        const valueColor = isDefault ? accessRight > Channel_ACCESS_RIGHTS.READ_ONLY ? "rgba(0,0,0,1)" : "rgba(150, 150, 150, 1)" : "rgba(255,0,0,1)";
 
         return (
             <this._Line lineIndex={index} selectable={false}>
@@ -788,32 +719,13 @@ export class Probe extends BaseWidget {
                     color: fieldNameColor,
                 }}>
                     <div
-                        ref={nameElementRef}
                         onClick={() => {
                             if (isLink && typeof value === "string" && value !== "") {
-                                const channelName = value.split(" ")[0];
-                                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                                const displayWindowId = displayWindowClient.getWindowId();
-                                const mainProcessMode = displayWindowClient.getMainProcessMode();
-                                if (mainProcessMode === "web") {
-                                    g_widgets1.getUtilityWindows().openProbeWindow([], channelName);
-                                } else {
-                                    g_widgets1
-                                        .getRoot()
-                                        .getDisplayWindowClient()
-                                        .getIpcManager()
-                                        .sendFromRendererProcess("create-utility-display-window",
-                                            {
-                                                utilityType: "Probe",
-                                                utilityOptions: { channelNames: [channelName] },
-                                                windowId: displayWindowId,
-                                            }
-                                        );
-                                }
+                                g_widgets1.getUtilityWindows().openProbeWindow([], value.split(" ")[0]);
                             }
                         }}
                     >
-                        {property}
+                        {name}
                     </div>
                 </this._Cell>
                 <this._Cell columnIndex={1}>
@@ -822,18 +734,19 @@ export class Probe extends BaseWidget {
                         <form
                             onSubmit={(event) => {
                                 event.preventDefault();
-                                try {
-                                    void g_widgets1.getChannelsManager().put(channelName, inputValue);
-                                } catch (e) {
-                                    Log.error(e);
+                                if (canWrite && isFullText) {
+                                    void this.putText(channelName, typedText ?? valueText);
+                                } else if (canWrite) {
+                                    void g_widgets1.getChannelsManager().put(channelName, typedText ?? valueText);
                                 }
-                                setInputValue(`${value}`);
+                                // show the value of the record again, it changes when the IOC has accepted the text
+                                setTypedText(undefined);
                             }}
                         >
                             <input
                                 ref={valueElementRef}
                                 onMouseEnter={() => {
-                                    if (valueElementRef.current !== null && accessRight !== Channel_ACCESS_RIGHTS.READ_WRITE) {
+                                    if (valueElementRef.current !== null && !canWrite) {
                                         valueElementRef.current.style["cursor"] = "not-allowed";
                                     }
                                 }}
@@ -851,15 +764,23 @@ export class Probe extends BaseWidget {
                                     fontSize: this.getAllStyle()["fontSize"],
                                     width: "90%",
                                     color: valueColor,
-                                    cursor: accessRight === Channel_ACCESS_RIGHTS.READ_WRITE ? "default" : "not-allowed",
+                                    cursor: canWrite ? "default" : "not-allowed",
                                 }}
                                 type="text"
-                                onChange={(event) => {
-                                    event.preventDefault();
-                                    setInputValue(event.target.value);
+                                onFocus={() => {
+                                    if (canWrite) {
+                                        setTypedText(valueText);
+                                    }
                                 }}
-                                readOnly={accessRight === Channel_ACCESS_RIGHTS.READ_WRITE ? false : true}
-                                value={inputValue}
+                                onChange={(event) => {
+                                    setTypedText(event.target.value);
+                                }}
+                                onBlur={() => {
+                                    // text that was not sent is dropped
+                                    setTypedText(undefined);
+                                }}
+                                readOnly={!canWrite}
+                                value={typedText ?? valueText}
                             ></input>
                         </form>
                     ) : (
@@ -877,25 +798,22 @@ export class Probe extends BaseWidget {
                                 WebkitAppearance: "none",
                                 MozAppearance: "none",
                                 appearance: "none",
-                                cursor: accessRight === Channel_ACCESS_RIGHTS.READ_WRITE ? "default" : "not-allowed",
+                                cursor: canWrite ? "default" : "not-allowed",
                             }}
-                            disabled={accessRight === Channel_ACCESS_RIGHTS.READ_WRITE ? false : true}
+                            disabled={!canWrite}
                             onChange={(event) => {
                                 // do not change the selection until the new data arrives
                                 event.preventDefault();
-                                try {
-                                    const newValue = event.target.value;
-                                    void g_widgets1.getChannelsManager().put(channelName, newValue);
-                                } catch (e) {
-                                    Log.error(e);
-                                }
+                                void g_widgets1.getChannelsManager().put(channelName, event.target.value);
                             }}
                             // use "value={...}", do not use "select=true/false" in <option/>
-                            value={`${value}`}
+                            value={valueText}
                         >
-                            {fieldMenu.map((item: string, menuIndex: number) => {
-                                return <option>{item}</option>;
+                            {menu.map((item: string, menuIndex: number) => {
+                                return <option key={`${menuIndex}-${item}`}>{item}</option>;
                             })}
+                            {/* without an option for the value the first choice would be shown, e.g. for an SSCN of 65535 */}
+                            {menu.includes(valueText) ? null : <option key="value" hidden={true}>{valueText}</option>}
                         </select>
                     )}
                 </this._Cell>
@@ -909,9 +827,8 @@ export class Probe extends BaseWidget {
                         paddingBottom={1}
                         highlightBackgroundColor={ElementRectangleButtonDefaultBackgroundColor}
                         highlightTextColor={ElementRectangleButtonDefaultTextColor}
-                        handleClick={(event) => {
-                            const value = g_widgets1.getChannelsManager().getWidgetValue(channelName);
-                            navigator.clipboard.writeText(JSON.stringify(value, null, 4));
+                        handleClick={() => {
+                            void copyText(JSON.stringify(value, null, 4));
                         }}
                     >
                         Copy
@@ -921,255 +838,33 @@ export class Probe extends BaseWidget {
         );
     };
 
-    _ElementValueInputForm = () => {
+    /** A record has 100 to 200 fields and only a few of them change at a time. */
+    private _ElementTableLineFieldMemo = React.memo(this._ElementTableLineField);
 
-        const valueRaw = this.getChannelValueForMonitorWidget();
-
-        const [value, setValue] = React.useState(`${valueRaw}`);
-        const isFocused = React.useRef<boolean>(false);
-        const keyRef = React.useRef<HTMLInputElement>(null);
-
-        React.useEffect(() => {
-            setValue((oldValue: string) => {
-                if (isFocused.current) {
-                    return oldValue;
-                } else {
-                    return `${valueRaw}`;
-                }
-            });
-        }, [valueRaw]);
-
-        const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
-            event.preventDefault();
-
-            (event.currentTarget.elements[0] as HTMLInputElement).blur();
-            if (this._getChannelAccessRight() < 1.5) {
-                return;
-            }
-
-            this.putChannelValue(this.getChannelNames()[0], value);
-        };
-
-        // press escape key to blur input box
-        React.useEffect(() => {
-            const blurOnEscapeKey = (event: KeyboardEvent) => {
-                if (event.key === "Escape") {
-                    keyRef.current?.blur();
-                }
-            };
-            document.addEventListener("keydown", blurOnEscapeKey);
-            return () => {
-                document.removeEventListener("keydown", blurOnEscapeKey);
-            };
-        }, []);
-
-        const accessRight = this._getChannelAccessRight();
-        const cursor = accessRight === Channel_ACCESS_RIGHTS.READ_WRITE ? "text" : "not-allowed";
-        const fontSize = this.getAllStyle()["fontSize"];
-        const backgroundColor = this.getAllText()["highlightBackgroundColor"];
-
+    _ElementCopyAllButton = () => {
         return (
-            <form
-                onSubmit={handleSubmit}
+            <div
                 style={{
-                    width: "100%",
+                    paddingBottom: 20,
+                    marginTop: 10,
                 }}
             >
-                <input
-                    ref={keyRef}
-                    style={{
-                        outline: "none",
-                        border: "none",
-                        padding: 0,
-                        margin: 0,
-                        backgroundColor: "rgba(0,0,0,0)",
-                        fontSize: fontSize,
-                        width: "90%",
-                        textOverflow: "ellipsis",
-                        overflow: "hidden",
-                        whiteSpace: "nowrap",
-                        cursor: cursor,
-                    }}
-                    type="text"
-                    name="value"
-                    value={value}
-                    readOnly={accessRight !== Channel_ACCESS_RIGHTS.READ_WRITE}
-                    onFocus={(event) => {
-                        isFocused.current = true;
-                        keyRef.current?.select();
-                        if (keyRef.current !== null) {
-                            keyRef.current.style["backgroundColor"] = backgroundColor;
+                <ElementRectangleButton
+                    handleClick={() => {
+                        const result: Record<string, unknown> = { ...this.getBasicInfoData() };
+                        for (const field of this._recordFields) {
+                            result[field.name] = this.getFieldValue(field);
                         }
+                        void copyText(JSON.stringify(result, null, 4));
                     }}
-                    onChange={(event) => {
-                        event.preventDefault();
-                        if (accessRight !== Channel_ACCESS_RIGHTS.READ_WRITE) {
-                            return;
-                        }
-                        setValue(event.target.value);
-                    }}
-                    onBlur={(event) => {
-                        isFocused.current = false;
-                        setValue(`${this.getChannelValueForMonitorWidget()}`);
-                        if (keyRef.current !== null) {
-                            keyRef.current.style["backgroundColor"] = "rgba(0,0,0,0)";
-                        }
-                    }}
-                />
-            </form>
+                >
+                    Copy All
+                </ElementRectangleButton>
+            </div>
         );
     };
 
-    // ---------------------------- helpers -------------------------
-
-    /**
-     * Generate an EPICS record database definition for the current channel
-     * using live field values from the running IOC.
-     *
-     * The output is a multi-line string in `.db` format, e.g.
-     * ```
-     * record(ai, "CHANNEL:NAME") {
-     *     field(DESC, "some description")    # default ""
-     *     # field(SCAN, "Passive")
-     * }
-     * ```
-     *
-     * Fields whose value equals the default are commented out (full version)
-     * or omitted entirely (short version). A comment is appended to each
-     * non-default field showing its default value.
-     *
-     * Returns an error comment string if the channel has no record type.
-     *
-     * @param shortVersion - When `true`, only fields whose values differ from
-     *   their defaults are included. When `false` (default), all fields are
-     *   listed with unchanged ones commented out.
-     * @returns The record definition string in EPICS `.db` format.
-     */
-    generateRecord = (shortVersion: boolean = false) => {
-        const rtyp = this.getBasicInfoData()["Type"];
-        if (rtyp === "" || (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i).test(rtyp)) {
-            const channelName = `${this.getChannelNamesLevel4()[0]}`;
-
-            return (
-                `# failed to generate record for ${channelName}. Reason: it does not have a record type.`
-            );
-        } else {
-            const baseChannelName = this.getChannelNamesLevel4()[0];
-            const result: string[] = [
-                `# Generated by TDM Probe using live data at ${new Date(Date.now()).toLocaleString()}`,
-                `# It includes ${shortVersion === true ? "changed" : "all"} fields of channel type "${rtyp}"`,
-                `# The field line is ${shortVersion === true ? "not shown" : "commented"} if this field's value equals to its default`,
-                `record(${rtyp}, "${baseChannelName}") {`];
-
-
-            const dbd = this.getDbd();
-            this.getFieldNames().map((fieldName: string, index: number) => {
-                if (fieldName === "NAME") {
-                    return;
-                }
-
-                const channelName = `${this.getChannelNamesLevel4()[0]}.${fieldName}`;
-                const rtyp = this.getRtyp();
-                const fieldDefaultValue = dbd.getFieldDefaultValue(rtyp, fieldName);
-                const value = g_widgets1.getChannelsManager().getWidgetValue(channelName);
-                if (value !== undefined) {
-
-                    if (value === fieldDefaultValue) {
-                        if (shortVersion === false) {
-                            let line = `    # field(${fieldName}, "${value}")`;
-                            result.push(line);
-                        }
-
-                    } else {
-                        let line = `    field(${fieldName}, "${value}")`;
-                        const numSpaces = Math.max(line.length, 40) - line.length + 1;
-                        for (let ii = 0; ii < numSpaces; ii++) {
-                            line = line + " ";
-                        }
-                        line = line + `# default ` + `"${fieldDefaultValue}"`
-
-                        result.push(line);
-
-                    }
-
-                }
-            })
-            result.push("}");
-            return result.join("\n");
-        }
-    }
-
-    /**
-     * Process channel names for the Probe widget.
-     *
-     * Extends the base class implementation by building the Level 5
-     * channel name list (`_channelNamesLevel5`), which includes the base
-     * channel name plus one entry per record field (e.g.
-     * `"CHANNEL:NAME.DESC"`, `"CHANNEL:NAME.SCAN"`, …).
-     *
-     * Fields of type `DBF_NOACCESS` are skipped because attempting to
-     * connect to them causes a Channel Access server error.
-     *
-     * @override
-     */
-    processChannelNames = (): void => {
-        super.processChannelNames();
-
-        const rtyp = this.getRtyp();
-        const dbd = this.getDbd();
-        this.getChannelNamesLevel5().length = 0;
-        const baseChannelName = this.getChannelNamesLevel4()[0];
-        if (baseChannelName !== undefined) {
-            this.getChannelNamesLevel5().push(this.getChannelNamesLevel3()[0]);
-            if (!rtyp) return;
-            for (let fieldName of this.getFieldNames()) {
-                // do not try to connect DBF_NOACCESS, it causes CA server error
-                const fieldType = dbd.getFieldType(rtyp, fieldName);
-                if (fieldType === "DBF_NOACCESS" || fieldType === "") {
-                    continue;
-                }
-                this.getChannelNamesLevel5().push(`${baseChannelName}.${fieldName}`);
-            }
-        }
-    }
-
-    /**
-     * update the basic information
-     */
-    extractBasicInfo = (): void => {
-
-        const channelNameLevel4 = this.getChannelNamesLevel4()[0];
-        if (channelNameLevel4 === undefined) {
-            return;
-        }
-        try {
-            const channels = g_widgets1.getChannelsManager();
-            const channel = channels.findChannel(channelNameLevel4);
-            if (!channel) return;
-            const value = channel.getValue();
-            const type = channels.getValueType(channelNameLevel4);
-
-            this.getBasicInfoData()["Value"] = `${channel.getValueForDisplay()}`;
-            this.getBasicInfoData()["Value count"] = `${channels.getValueCount(channelNameLevel4) ?? (Array.isArray(value) ? value.length : 1)}`;
-            this.getBasicInfoData()["Severity"] = `${channel.getSeverityStr()}`;
-            this.getBasicInfoData()["Alarm status"] = `${channel.getStatusStr()}`;
-            this.getBasicInfoData()["Access right"] = `${channel.getAccessRightStr()}`;
-            this.getBasicInfoData()["Unit"] = `${channel.getUnit()}`;
-            this.getBasicInfoData()["DBR type"] = `${type === undefined ? "" : Channel_DBR_TYPE[type]}`;
-            this.getBasicInfoData()["Precision"] = `${channel.getPrecision()}`;
-            this.getBasicInfoData()["Alarm upper limit"] = `${channel.getUpperAlarmLimit()}`;
-            this.getBasicInfoData()["Alarm lower limit"] = `${channel.getLowerAlarmLimit()}`;
-            this.getBasicInfoData()["Display lower limit"] = `${channel.getLowerDisplayLimit()}`;
-            this.getBasicInfoData()["Display upper limit"] = `${channel.getUpperDisplayLimit()}`;
-            this.getBasicInfoData()["Control upper limit"] = `${channel.getUpperCtrlLimit()}`;
-            this.getBasicInfoData()["Control lower limit"] = `${channel.getLowerCtrlLimit()}`;
-            this.getBasicInfoData()["Time"] = `${channel.getTimeStamp()}`;
-            this.getBasicInfoData()["Server address"] = `${channel.getServerAddr()}`;
-        } catch (e) {
-            Log.error(e);
-            return;
-        }
-    };
+    // ------------------------------ connection ------------------------------
 
     /**
      * Handle the `"request-epics-dbd-reply"` IPC message.
@@ -1192,87 +887,277 @@ export class Probe extends BaseWidget {
     }) => {
         this._dbd = new Dbd(result["recordTypes"], result["menus"]);
 
-        if (g_widgets1.isEditing()) {
-            return;
-        } else {
-            const channelName = this.getChannelNames()[0];
-            if (typeof channelName === "string" && channelName.trim() !== "") {
-                this.newProbe(channelName);
-            }
+        if (!g_widgets1.isEditing()) {
+            this.probePresentChannel();
         }
     }
 
-    private probeGeneration = 0;
+    /** Probe the channel that is in the TDL. Its name keeps the macros, because it is saved again. */
+    private probePresentChannel = () => {
+        const channelName = this.getChannelNamesLevel0()[0];
+        if (channelName !== undefined && channelName.trim() !== "") {
+            void this.newProbe(channelName);
+        }
+    }
 
-    /** Connect the base channel even when it has no CA record fields. */
+    /**
+     * Show another PV.
+     *
+     * The base channel is connected even when it has no CA record fields. The fields follow when the
+     * record type is known, which may be much later if the IOC is not running yet.
+     */
     newProbe = async (newChannelName: string) => {
         const generation = ++this.probeGeneration;
         const channels = g_widgets1.getChannelsManager();
         const widgetKey = this.getWidgetKey();
-        channels.destroyWidgetChannels(widgetKey);
-        for (const key of Object.keys(this.getBasicInfoData())) delete this.getBasicInfoData()[key];
 
-        this.getChannelNamesLevel0().splice(0, this.getChannelNamesLevel0().length, newChannelName);
-        this.processChannelNames();
-        const name = this.getChannelNamesLevel3()[0];
-        if (!name || !channels.connectChannel(name, widgetKey)) return;
+        try {
+            for (const key of Object.keys(this.getBasicInfoData())) delete this.getBasicInfoData()[key];
+            this.getChannelNamesLevel0().splice(0, Infinity, newChannelName);
+            this.processChannelNames();
+            const name = this.getChannelNamesLevel3()[0];
 
-        if (channels.getProtocol(name) === ChannelProtocol.CA) {
-            const type = await channels.readChannel(name.split(".")[0] + ".RTYP", widgetKey);
-            if (generation !== this.probeGeneration || channels !== g_widgets1.getChannelsManager() || g_widgets1.isEditing()) return;
-            if (typeof type === "string" && type !== "") {
-                this.getBasicInfoData()["Type"] = type;
-                this.processChannelNames();
-                for (const field of this.getChannelNamesLevel5().slice(1)) channels.connectChannel(field, widgetKey);
+            // keep the PV if it stays the same, otherwise it would be searched again
+            const baseKey = channels.keyFor(name);
+            for (const [key, channel] of channels.getChannels()) {
+                if (key !== baseKey) channel.destroy(widgetKey);
             }
+            const channel = name ? channels.connectChannel(name, widgetKey) : undefined;
+            this.redraw();
+            const recordName = this.getRecordName();
+            if (!channel || !recordName) return;
+
+            // the channel is released when this widget is removed, for example with the tab of an Embedded Display
+            const isOutdated = () => generation !== this.probeGeneration || channels !== g_widgets1.getChannelsManager()
+                || g_widgets1.isEditing() || !channel.getWidgetKeys().has(widgetKey);
+            while (!channel.isConnected()) {
+                // the request has no time limit, but it fails when the window loses its connection to the main process
+                if (!await channel.getMeta() && !isOutdated()) {
+                    await new Promise(resolve => setTimeout(resolve, CONNECTION_RETRY_DELAY * 1000));
+                }
+                if (isOutdated()) return;
+            }
+            const caRecordName = `${channelPrefixes[ChannelProtocol.CA]}${recordName}`;
+            const type = await channels.readChannel(`${caRecordName}.RTYP`, widgetKey, RECORD_TYPE_TIMEOUT);
+            if (isOutdated() || typeof type !== "string" || type === "") return;
+            const hasFullTextFields = await channels.hasFullTextFields(caRecordName, widgetKey);
+            if (isOutdated()) return;
+            this._hasFullTextFields = hasFullTextFields;
+            this.getBasicInfoData()["Type"] = type;
+            this.processChannelNames();
+            for (const field of this._recordFields) channels.connectChannel(field.channelName, widgetKey);
+            this.redraw();
+        } catch (error) {
+            Log.error(`Failed to probe ${newChannelName}:`, error);
         }
-        g_widgets1.addToForceUpdateWidgets(widgetKey);
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-        g_flushWidgets();
     };
 
-    // ------------------ getters -----------------------------
+    /**
+     * Process channel names for the Probe widget.
+     *
+     * Extends the base class implementation by the fields of the record, whose
+     * channels are connected by {@link newProbe}.
+     *
+     * Fields of type `DBF_NOACCESS` are skipped because attempting to
+     * connect to them causes a Channel Access server error.
+     *
+     * @override
+     */
+    processChannelNames = (): void => {
+        super.processChannelNames();
 
+        this._recordFields = [];
+        const recordName = this.getRecordName();
+        const rtyp = this.getRtyp();
+        if (!recordName || !rtyp) {
+            return;
+        }
+        const dbd = this.getDbd();
+        dbd.getFieldNames(rtyp).forEach((name: string, index: number) => {
+            const fieldType = dbd.getFieldType(rtyp, name);
+            if (fieldType === "DBF_NOACCESS" || fieldType === "") {
+                return;
+            }
+            const isLink = dbd.fieldIsLink(rtyp, name);
+            const isFullText = this._hasFullTextFields && (isLink || fieldType === "DBF_STRING");
+            this._recordFields.push({
+                name: name,
+                channelName: `${channelPrefixes[ChannelProtocol.CA]}${recordName}.${name}${isFullText ? "$" : ""}`,
+                index: index,
+                menu: dbd.getFieldMenu(rtyp, name),
+                defaultValue: dbd.getFieldDefaultValue(rtyp, name),
+                isLink: isLink,
+                isFullText: isFullText,
+            });
+        });
+    }
 
-    getChannelNamesLevel5 = () => {
-        return this._channelNamesLevel5;
+    private redraw = () => {
+        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
+        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
+        g_flushWidgets();
+    }
+
+    // -------------------------- basic information --------------------------
+
+    /**
+     * update the basic information
+     */
+    extractBasicInfo = (): void => {
+        const channelNameLevel4 = this.getChannelNamesLevel4()[0];
+        if (channelNameLevel4 === undefined) {
+            return;
+        }
+        try {
+            const channels = g_widgets1.getChannelsManager();
+            const channel = channels.findChannel(channelNameLevel4);
+            if (!channel) return;
+            const value = channel.getValue();
+            const type = channels.getValueType(channelNameLevel4);
+
+            this.getBasicInfoData()["Value"] = `${this.getChannelValueForMonitorWidget()}`;
+            this.getBasicInfoData()["Value count"] = `${channels.getValueCount(channelNameLevel4) ?? (Array.isArray(value) ? value.length : 1)}`;
+            this.getBasicInfoData()["Severity"] = `${channel.getSeverityStr()}`;
+            this.getBasicInfoData()["Alarm status"] = `${channel.getStatusStr()}`;
+            this.getBasicInfoData()["Access right"] = `${channel.getAccessRightStr()}`;
+            this.getBasicInfoData()["Unit"] = `${channel.getUnit()}`;
+            this.getBasicInfoData()["DBR type"] = `${type === undefined ? "" : Channel_DBR_TYPE[type]}`;
+            this.getBasicInfoData()["Precision"] = `${channel.getPrecision() ?? 0}`;
+            this.getBasicInfoData()["Alarm upper limit"] = `${channel.getUpperAlarmLimit()}`;
+            this.getBasicInfoData()["Alarm lower limit"] = `${channel.getLowerAlarmLimit()}`;
+            this.getBasicInfoData()["Display lower limit"] = `${channel.getLowerDisplayLimit()}`;
+            this.getBasicInfoData()["Display upper limit"] = `${channel.getUpperDisplayLimit()}`;
+            this.getBasicInfoData()["Control upper limit"] = `${channel.getUpperCtrlLimit()}`;
+            this.getBasicInfoData()["Control lower limit"] = `${channel.getLowerCtrlLimit()}`;
+            this.getBasicInfoData()["Time"] = `${channel.getTimeStamp()}`;
+            this.getBasicInfoData()["Server address"] = `${channel.getServerAddr()}`;
+        } catch (e) {
+            Log.error(e);
+        }
+    };
+
+    getBasicInfoData = () => {
+        return this._basicInfoData;
+    }
+
+    // ------------------------ record and its fields ------------------------
+
+    /** Ask the record to process. */
+    private processRecord = async () => {
+        const baseChannelName = this.getChannelNames()[0]?.split(".")[0];
+        if (!baseChannelName) {
+            return;
+        }
+        const channelName = baseChannelName + ".PROC";
+        const problem = await g_widgets1.getChannelsManager().writeOnce(channelName, 1, this.getWidgetKey());
+        if (problem !== undefined) {
+            Log.error(`Cannot process ${channelName}:`, problem);
+        }
     }
 
     getDbd = () => {
         return this._dbd;
     };
 
-    createSidebar = () => {
-        if (this._sidebar === undefined) {
-            this._sidebar = new ProbeSidebar(this);
+    /** The record type, undefined if it is not known or the PV is not a record. */
+    getRtyp = (): string | undefined => {
+        return this.getBasicInfoData()["Type"];
+    }
+
+    /**
+     * The name of the record, without protocol and field: "abc" for "ca://abc.VAL".
+     *
+     * @returns `undefined` if there is no channel, or it is not a CA channel
+     */
+    private getRecordName = (): string | undefined => {
+        const channelName = this.getChannelNamesLevel4()[0];
+        if (!channelName || g_widgets1.getChannelsManager().getProtocol(channelName) !== ChannelProtocol.CA) {
+            return undefined;
         }
+        return channelName.trim().replace(channelPrefixes[ChannelProtocol.CA], "").split(".")[0];
     }
 
-    getBasicInfoData = () => {
-        return this._basicInfoData;
+    private getFieldValue = (field: type_recordField) => {
+        const value = g_widgets1.getChannelsManager().getWidgetValue(field.channelName);
+        if (field.isFullText && Array.isArray(value)) {
+            return decodeText(value as number[]);
+        }
+        return getMenuText(field.menu, value);
     }
 
-    getFieldNames = () => {
+    private isDefaultValue = (field: type_recordField, value: string | number | string[] | number[]): boolean => {
+        if (typeof field.defaultValue === "number" && typeof value === "string") {
+            // an enum field, such as VAL of a bo record, has the text of its present state
+            return g_widgets1.getChannelsManager().getWidgetValue(field.channelName, true) === field.defaultValue;
+        }
+        return value === field.defaultValue;
+    }
+
+    /** The IOC decides for each field if it can be written. */
+    private getFieldAccessRight = (field: type_recordField): Channel_ACCESS_RIGHTS => {
+        // the severity is read together with the PV itself, whose access right does not count here
+        if (field.name === "SEVR") {
+            return Channel_ACCESS_RIGHTS.READ_ONLY;
+        }
+        return g_widgets1.getChannelsManager().getAccessRight(field.channelName) ?? Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
+    }
+
+    /**
+     * Open the record definition in a new text editor window, or show an error
+     * message if the PV has no record type.
+     */
+    private showRecordDefinition = (shortVersion: boolean) => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        const record = this.generateRecord(shortVersion);
+        if (record === undefined) {
+            displayWindowClient.getIpcManager().handleDialogShowMessageBox({
+                info: {
+                    messageType: "error",
+                    humanReadableMessages: [`Failed to generate record for channel ${this.getChannelNames()[0]}`],
+                    rawMessages: ["Did not find the record type"],
+                }
+            })
+            return;
+        }
+        g_widgets1.getUtilityWindows().openTextEditorWindow({
+            displayWindowId: displayWindowClient.getWindowId(),
+            widgetKey: this.getWidgetKey(),
+            fileName: "",
+            manualOpen: false,
+            openNewWindow: true,
+            fileContent: record,
+        })
+    }
+
+    /**
+     * Generate an EPICS record database definition for the current channel
+     * using live field values from the running IOC, see {@link createRecordDefinition}.
+     *
+     * @param shortVersion - When `true`, only fields whose values differ from
+     *   their defaults are included. When `false` (default), all fields are
+     *   listed with unchanged ones commented out.
+     * @returns The record definition, or `undefined` if the channel has no record type.
+     */
+    generateRecord = (shortVersion: boolean = false): string | undefined => {
         const rtyp = this.getRtyp();
-        if (typeof rtyp === "string") {
-            const fieldNames = this.getDbd().getFieldNames(rtyp);
-            return fieldNames;
-        } else {
-            return [];
+        const recordName = this.getRecordName();
+        if (!rtyp || !recordName || (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i).test(rtyp)) {
+            return undefined;
         }
+        const fields: type_recordFieldValue[] = [];
+        for (const field of this._recordFields) {
+            const value = this.getFieldValue(field);
+            if (field.name !== "NAME" && value !== undefined) {
+                fields.push({ name: field.name, value, defaultValue: field.defaultValue, isDefault: this.isDefaultValue(field, value) });
+            }
+        }
+        return createRecordDefinition(rtyp, recordName, fields, shortVersion);
     }
 
-    getRtyp = () => {
-        const rtyp = this.getBasicInfoData()["Type"];
-        return rtyp;
-    }
-
-    // -------------------------- tdl -------------------------------
+    // --------------------------------- tdl ---------------------------------
 
     static generateDefaultTdl = () => {
-
         const defaultTdl: type_Probe_tdl = structuredClone(defaultProbeTdl);
-
         defaultTdl["widgetKey"] = GlobalMethods.generateWidgetKey(defaultTdl["type"]);
         return defaultTdl;
     };
@@ -1286,28 +1171,23 @@ export class Probe extends BaseWidget {
         return result;
     };
 
-    // defined in super class
-    getTdlCopy(newKey: boolean = true) {
-        const result = super.getTdlCopy(newKey);
-        return result;
+    // ------------------------------- sidebar -------------------------------
+
+    createSidebar = () => {
+        if (this._sidebar === undefined) {
+            this._sidebar = new ProbeSidebar(this);
+        }
     }
 
-    // ------------------- jobs -------------------
-
-    jobsAsEditingModeBegins(): void {
-        super.jobsAsEditingModeBegins();
-    }
-
+    // ------------------------------ life cycle ------------------------------
 
     jobsAsOperatingModeBegins() {
-        super.jobsAsEditingModeBegins();
+        super.jobsAsOperatingModeBegins();
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
         const dbdAssigned = Object.keys(this.getDbd().getRecords()).length > 0;
 
         if (dbdAssigned) {
-            if (this.getChannelNames().length > 0 && this.getChannelNames()[0].trim() !== "") {
-                this.newProbe(this.getChannelNames()[0]);
-            }
+            this.probePresentChannel();
         } else {
             const ipcManager = displayWindowClient.getIpcManager();
             ipcManager.sendFromRendererProcess("request-epics-dbd", {

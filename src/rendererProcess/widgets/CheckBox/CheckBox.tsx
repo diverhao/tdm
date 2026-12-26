@@ -9,6 +9,7 @@ import { CheckBoxRule } from "./CheckBoxRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { deepMerge } from "../../../common/GlobalMethods";
 import { type_CheckBox_tdl, defaultCheckBoxTdl } from "../../../common/types/type_widget_tdl";
+import { calcToggledItem, writeItem } from "../BaseWidget/twoStateWrite";
 
 export class CheckBox extends BaseWidget {
 
@@ -23,10 +24,9 @@ export class CheckBox extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
-        const defaultTdl = this.generateDefaultTdl();
-        this._itemNames = deepMerge(defaultTdl.itemNames, widgetTdl.itemNames);
-        this._itemColors = deepMerge(defaultTdl.itemColors, widgetTdl.itemColors);
-        this._itemValues = deepMerge(defaultTdl.itemValues, widgetTdl.itemValues);
+        this._itemNames = deepMerge(defaultCheckBoxTdl.itemNames, widgetTdl.itemNames);
+        this._itemColors = deepMerge(defaultCheckBoxTdl.itemColors, widgetTdl.itemColors);
+        this._itemValues = deepMerge(defaultCheckBoxTdl.itemValues, widgetTdl.itemValues);
         // ensure the same number of states
         const numStates = 2;
         this._itemNames.splice(numStates);
@@ -59,7 +59,7 @@ export class CheckBox extends BaseWidget {
         );
     };
 
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
+    _ElementAreaRaw = (): React.JSX.Element => {
         const allText = this.getAllText();
 
         const whiteSpace = allText.wrapWord ? "normal" : "pre";
@@ -91,19 +91,19 @@ export class CheckBox extends BaseWidget {
     };
 
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
-    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
     _ElementCheckBox = () => {
-        const elementRef = React.useRef<HTMLFormElement>(null);
+        const elementRef = React.useRef<HTMLDivElement>(null);
         const allText = this.getAllText();
         const size = allText["size"];
         const widgetKey = this.getWidgetKey();
         const showLabels = allText["showLabels"];
-        const text = showLabels === true ? this.calcItemText() : "";
+        // the text of the rule "Label" comes before the texts of the items
+        const text = showLabels === true ? this.getRulesText()["text"] ?? this.calcItemText() : "";
         const backgroundColor = this.calcItemColor();
 
         return (
-            <form
+            <div
                 ref={elementRef}
                 style={{
                     display: "inline-flex",
@@ -136,34 +136,29 @@ export class CheckBox extends BaseWidget {
                             height: size,
                             accentColor: "rgba(240,240,240,1)",
                             margin: 0,
+                            cursor: "inherit",
                         }}
                         checked={this.calcCheckState()}
                         readOnly
                     ></input>
                 </div>
-                <label htmlFor={widgetKey}>{text}</label>
-            </form >
+                <label htmlFor={widgetKey} style={{ cursor: "inherit" }}>{text}</label>
+            </div>
         );
     };
 
     // -------------------- helper functions ----------------
 
     /**
-     * check the box only when the index is not 0
+     * The box is checked for each value that is not item 0. In operating mode a PV without a value, for example a
+     * disconnected one, leaves it unchecked.
      */
     calcCheckState = () => {
-        const index = this.calcItemIndex();
-        if (index === 0) {
-            return false;
-        } else if (index === 1) {
-            return true;
-        } else {
-            return true;
-        }
+        return this.calcItemIndex() !== 0 && (g_widgets1.isEditing() || this._hasFirstChannelValue());
     }
 
     /**
-     * when the mouse is down or up on the button, do something
+     * write the other one of the two items
      */
     handleMouseClick = (event: React.MouseEvent<HTMLElement>) => {
         event.preventDefault();
@@ -180,29 +175,12 @@ export class CheckBox extends BaseWidget {
             return;
         }
 
-        const itemValues = this.calcItemValues();
-        const onValue = itemValues[1];
-        const offValue = itemValues[0];
-        let targetValue = onValue;
-
-        let currentValue = this._getChannelValue(true);
-        if (typeof currentValue !== "number") {
+        if (typeof this._getChannelValue(true) !== "number") {
             return;
         }
-        if (currentValue !== offValue) {
-            currentValue = onValue;
-        }
 
-        if (currentValue === offValue) {
-            targetValue = onValue;
-        } else {
-            targetValue = offValue;
-        }
-
-        const channelName = this.getChannelNames()[0];
-        this.putChannelValue(channelName, targetValue);
+        writeItem(this, calcToggledItem(this));
     };
-
 
     // --------------------- getters -------------------------
 
@@ -229,7 +207,7 @@ export class CheckBox extends BaseWidget {
 
     generateDefaultTdl: () => any = CheckBox.generateDefaultTdl;
 
-    // overload
+    // override
     getTdlCopy(newKey: boolean = true): Record<string, any> {
         const result = super.getTdlCopy(newKey);
         result["itemColors"] = structuredClone(this.getItemColors());
@@ -239,6 +217,7 @@ export class CheckBox extends BaseWidget {
     }
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new CheckBoxSidebar(this);

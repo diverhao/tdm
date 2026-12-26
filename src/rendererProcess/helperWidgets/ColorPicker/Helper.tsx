@@ -1,4 +1,3 @@
-
 // Take input from [0, n] and return it as [0, 1]
 export function bound01(n: number, max: number) {
 
@@ -37,7 +36,6 @@ export function rgb2hsv(rgb: [number, number, number, number]): [number, number,
     return ([h * 360, s * 100, v * 100, rgb[3]]);
 }
 
-
 export function hsv2rgb(hsv: [number, number, number, number]): [number, number, number, number] {
 
     let h1: number = bound01(hsv[0], 360) * 6;
@@ -54,15 +52,12 @@ export function hsv2rgb(hsv: [number, number, number, number]): [number, number,
     let g: number = [t, v1, v1, q, p, p][mod];
     let b: number = [p, p, t, v1, v1, q][mod];
 
-    // return ([r * 255, g * 255, b * 255]);
     return ([Math.round(r * 255), Math.round(g * 255), Math.round(b * 255), hsv[3]]);
 }
-
 
 export function pad2(c: string) {
     return c.length == 1 ? '0' + c : '' + c;
 }
-
 
 export function rgb2hex(rgb: [number, number, number, number]) {
 
@@ -74,7 +69,6 @@ export function rgb2hex(rgb: [number, number, number, number]) {
     return ("#" + hex.join(""));
 }
 
-// 
 export function hex2rgb(hex: string, a: number) {
     let r = parseInt(`${hex.charAt(1)}${hex.charAt(2)}`, 16);
     let g = parseInt(`${hex.charAt(3)}${hex.charAt(4)}`, 16);

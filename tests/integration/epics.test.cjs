@@ -6,23 +6,25 @@ const { spawn, execFile } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { createSocket } = require("node:dgram");
 const { once } = require("node:events");
-const { existsSync, mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { homedir, tmpdir } = require("node:os");
 const { resolve, join, delimiter } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { promisify } = require("node:util");
+const { Context } = require("../../dist/mainProcess/epics-tca");
 const { Profile } = require("../../dist/mainProcess/profile/Profile");
 const { createDisplay, createMain } = require("../support/display.cjs");
+const { decodeText } = require("../../dist/rendererProcess/channel/characterText");
 
 const host = "127.0.0.1";
+const arch = process.env.EPICS_HOST_ARCH || (process.platform === "darwin"
+    ? (process.arch === "arm64" ? "darwin-aarch64" : "darwin-x86")
+    : (process.arch === "arm64" ? "linux-aarch64" : "linux-x86_64"));
+const pathFolders = (process.env.PATH ?? "").split(delimiter);
+
 function pvxsBinaries() {
     const names = ["softIocPVX", "pvxget", "pvxput"];
-    const arch = process.env.EPICS_HOST_ARCH || (process.platform === "darwin"
-        ? (process.arch === "arm64" ? "darwin-aarch64" : "darwin-x86")
-        : (process.arch === "arm64" ? "linux-aarch64" : "linux-x86_64"));
-    const dirs = process.env.PVXS_BIN ? [process.env.PVXS_BIN] : [
-        join(homedir(), "Tools", "pvxs", "bin", arch), ...(process.env.PATH ?? "").split(delimiter),
-    ];
+    const dirs = process.env.PVXS_BIN ? [process.env.PVXS_BIN] : [join(homedir(), "Tools", "pvxs", "bin", arch), ...pathFolders];
     const dir = dirs.find(dir => names.every(name => existsSync(resolve(dir, name))));
     assert.ok(dir, "Set PVXS_BIN to the directory containing softIocPVX, pvxget and pvxput.");
     return names.map(name => resolve(dir, name));
@@ -52,6 +54,8 @@ test("CA and PVXS over loopback through the renderer and main process", { timeou
     for (const key of Object.keys(process.env)) {
         if (key.startsWith("EPICS_") || key.startsWith("PVXS_")) delete process.env[key];
     }
+    // TDM and the IOC would start the caRepeater of an EPICS installation, which goes on after the test
+    delete process.env.PATH;
     const root = mkdtempSync(join(tmpdir(), "tdm-pvxs-"));
     const name = "TDM:TEST:" + randomUUID().slice(0, 12);
     const caSettings = {
@@ -87,8 +91,15 @@ test("CA and PVXS over loopback through the renderer and main process", { timeou
     const db = [
         'record(ao, "' + name + '") { field(VAL, "1.25") field(PREC, "2") field(EGU, "V") field(PINI, "YES") }',
         'record(bo, "' + name + ':STATE") { field(ZNAM, "Closed") field(ONAM, "Open") field(PINI, "YES") }',
+        'record(calcout, "' + name + ':BUSY") { field(CALC, "1") field(OOPT, "Every Time") field(ODLY, "2") }',
         'record(waveform, "' + waveform + '") { field(FTVL, "DOUBLE") field(NELM, "4") }',
         'record(int64out, "' + name + ':INT64") { field(VAL, "17") field(PINI, "YES") }',
+        'record(ao, "' + name + ':TEMP") { field(VAL, "21.5") field(EGU, "\u00b0C") field(PINI, "YES") }',
+        'record(lso, "' + name + ':TEXT") { field(SIZV, "80") }',
+        'record(waveform, "' + name + ':CHARS") { field(FTVL, "CHAR") field(NELM, "16") }',
+        'record(calc, "' + name + ':CALC") { field(INPA, "' + name + ':a:link:longer:than:39:characters.VAL CP") }',
+        ...["X", "Y"].map(member => 'record(ao, "' + name + ":" + member + '") { field(VAL, "1") field(PINI, "YES") '
+            + 'info(Q:group, {"' + name + ':GROUP": {"' + member + '": {+type:"plain", +channel:"VAL", +putorder:0}}}) }'),
     ];
     writeFileSync(join(root, "test.db"), db.join("\n") + "\n");
     let ioc;
@@ -129,18 +140,8 @@ test("CA and PVXS over loopback through the renderer and main process", { timeou
     };
     await startIoc();
     assert.match(await tool(pvxget, name), /1\.25/);
-    const initializing = shared.agents.createAndInitContext();
+    await shared.agents.createAndInitContext();
     const context = shared.agents.getContext();
-    // epics-tca 1.1.33's watchdog probes the machine-wide port 5065 even
-    // when a private repeater port is configured, and spawns a second worker.
-    // Only suppress that probe. Run and verify the real private repeater.
-    const intervals = context.getIntervals();
-    const start = intervals.startInterval;
-    const guard = t.mock.method(intervals, "startInterval", name => {
-        if (name !== "CHECK_CA_REPEATER") start.call(intervals, name);
-    });
-    await initializing;
-    guard.mock.restore();
     const udp = context.getUdpTransport();
     assert.deepEqual(udp.getCaBroadcastAddresses(), [[ca, host]]);
     assert.deepEqual(udp.getPvaBroadcastAddresses(), [[search, host]]);
@@ -166,6 +167,23 @@ test("CA and PVXS over loopback through the renderer and main process", { timeou
     assert.match(await tool(pvxget, name), /7\.75/);
     assert.ok(await channels.put(pv + ":STATE", "Open"));
     await until("enum write", () => channels.getWidgetValue(name + ":STATE") === "Open");
+    // two writes to a record that is busy for two seconds do not hold back other requests to the IOC
+    channels.connectChannel(name + ":BUSY.PROC", "test");
+    await until("busy record", () => channels.getWidgetValue(name + ":BUSY.PROC") !== undefined);
+    const start = Date.now();
+    for (let i = 0; i < 2; i++) assert.ok(await channels.put(name + ":BUSY.PROC", 1));
+    assert.equal(await channels.readChannel(name + ":STATE", "probe"), 1);
+    assert.ok(Date.now() - start < 1000);
+    const [temperature, text, groupX, groupY] = [":TEMP", ":TEXT", ":GROUP/X", ":GROUP/Y"].map(suffix => pv + suffix);
+    for (const key of [temperature, text, groupX, groupY]) channels.connectChannel(key, "test");
+    await until("PVA text that is not ASCII", () => channels.getWidgetValue(temperature) === 21.5);
+    assert.equal(channels.getUnit(temperature), "\u00b0C");
+    assert.ok(await channels.put(text, "5 \u00b5m wide"));
+    await until("PVA write of text that is not ASCII", () => channels.getWidgetValue(text) === "5 \u00b5m wide");
+    await until("members of a PVA group", () => channels.getWidgetValue(groupX) === 1 && channels.getWidgetValue(groupY) === 1);
+    assert.ok(await channels.put(groupY, 99));
+    await until("PVA write of a later member", () => channels.getWidgetValue(groupY) === 99);
+    assert.match(await tool(pvxget, name + ":X"), /value double = 1\b/);
     await tool(pvxput, name, "4.5");
     await until("external PVXS write", () => [name, pv, pv + "/value"].every(key => channels.getWidgetValue(key) === 4.5));
     for (const key of [name, pv]) {
@@ -183,6 +201,34 @@ test("CA and PVXS over loopback through the renderer and main process", { timeou
     await until("single-element waveform", () => channels.getWidgetValue(waveform)?.[0] === 42);
     assert.deepEqual(channels.getWidgetValue(waveform), [42]);
     assert.deepEqual(await channels.readChannel(waveform, "graph"), [42]);
+    // text in arrays of characters: a waveform, and the link and text fields of a record
+    const chars = name + ":CHARS", record = "ca://" + name + ":CALC";
+    const finish = async (description, promise) => {
+        let result;
+        promise.then(value => { result = { value }; });
+        await until(description, () => result !== undefined);
+        return result.value;
+    };
+    for (const key of [chars, "pva://" + chars]) {
+        channels.connectChannel(key, "test");
+        await until(key + " connected", () => channels.findChannel(key)?.isConnected());
+        const text = () => decodeText(channels.getWidgetValue(key) ?? []);
+        assert.equal(await finish("write of a text", channels.putText(key, "/data/run2")), undefined);
+        await until("text in " + key, () => text() === "/data/run2");
+        assert.equal(await finish("write of a text that is not ASCII", channels.putText(key, "5 \u00b5m 21 \u00b0C")), undefined);
+        await until("text that is not ASCII in " + key, () => text() === "5 \u00b5m 21 \u00b0C");
+        assert.deepEqual(channels.getWidgetValue(key).slice(2, 4), [-62, -75]);
+        assert.match(await finish("write of a long text", channels.putText(key, "x".repeat(16))), /space for 15/);
+        assert.equal(await finish("write of a full text", channels.putText(key, "x".repeat(15))), undefined);
+        await until("full text in " + key, () => text() === "x".repeat(15));
+    }
+    // the server uses one type for signed and unsigned bytes, 200 and -56 are the same
+    assert.ok(await channels.put(chars, [200, -5, 100]));
+    await until("signed bytes", () => [chars, "pva://" + chars].every(key => String(channels.getWidgetValue(key)) === "-56,-5,100"));
+    assert.equal(await finish("fields in full", channels.hasFullTextFields(record, "probe")), true);
+    assert.equal(await finish("no such record", channels.hasFullTextFields(record + ":NONE", "probe")), false);
+    const link = await finish("long link", channels.readChannel(record + ".INPA$", "probe"));
+    assert.match(decodeText(link), /:a:link:longer:than:39:characters\.VAL .*CP/);
     assert.equal(channels.getWidgetValue(longPV), 17);
     const exact = "9007199254740993";
     assert.ok(await channels.put(longPV, 1234));
@@ -207,12 +253,61 @@ test("CA and PVXS over loopback through the renderer and main process", { timeou
     await until("private CA repeater registration", () => !udp.getPromises().getAllPromiseNames().includes("CA_REPEATER_CONFIRM"));
     await stopIoc();
     await until("CA and PVA disconnect", () => [name, pv + "/value"].every(key => channels.getWidgetValue(key) === undefined));
+    // a display that is opened during the outage, with PVs that the first one still waits for
+    const late = createDisplay(t, shared, "1-2");
+    for (const key of [name, pv + "/value"]) late.renderer.connectChannel(key, "test");
     await startIoc();
     assert.match(await tool(pvxget, name), /1\.25/);
     await until("CA and PVA monitors after IOC restart", () =>
         [name, pv + "/value"].every(key => channels.getWidgetValue(key) === 1.25), 15000);
+    await until("the display that was opened during the outage", () => {
+        void late.flush();
+        return [name, pv + "/value"].every(key => late.renderer.getWidgetValue(key) === 1.25);
+    });
+    late.server.handleWindowClosed();
     await tool(pvxput, name, "6.5");
     await until("updates after IOC restart", () => [name, pv + "/value"].every(key => channels.getWidgetValue(key) === 6.5));
     channels.destroyAllChannels();
     assert.equal(shared.agents.getChannelAgents().size, 0);
+});
+
+test("the caRepeater of EPICS base gives us the beacons, and goes on after TDM", { timeout: 15000 }, async t => {
+    const program = [join(homedir(), "Tools", "epics-base", "bin", arch), ...pathFolders]
+        .map(folder => resolve(folder, "caRepeater")).find(file => existsSync(file));
+    if (!program) return t.skip("there is no caRepeater on this computer");
+    const [ca, repeater, , search, beacon] = await ports();
+    const root = mkdtempSync(join(tmpdir(), "tdm-repeater-"));
+    // it becomes the real program with the same process ID, which is needed to stop it
+    writeFileSync(join(root, "caRepeater"), `#!/bin/sh\necho $$ > '${root}/pid'\nexec '${program}'\n`, { mode: 0o755 });
+    const pid = () => existsSync(join(root, "pid")) ? Number(readFileSync(join(root, "pid"), "utf8")) : 0;
+    const isRunning = () => { try { return process.kill(pid(), 0); } catch { return false; } };
+    const until = async (description, ready) => {
+        for (const start = Date.now(); !ready(); await delay(20)) assert.ok(Date.now() - start < 5000, description);
+    };
+    process.env.PATH = root;
+    const context = new Context({
+        EPICS_CA_AUTO_ADDR_LIST: "NO", EPICS_CA_ADDR_LIST: host, EPICS_CA_SERVER_PORT: String(ca), EPICS_CA_REPEATER_PORT: String(repeater),
+        EPICS_PVA_AUTO_ADDR_LIST: "NO", EPICS_PVA_ADDR_LIST: host + ":" + search, EPICS_PVA_BROADCAST_PORT: String(beacon),
+    });
+    const ioc = createSocket("udp4");
+    t.after(() => {
+        context.destroyHard();
+        ioc.close();
+        if (pid() > 0 && isRunning()) process.kill(pid());
+        rmSync(root, { recursive: true, force: true });
+        delete process.env.PATH;
+    });
+    await context.initialize();
+    const udp = context.getUdpTransport();
+    await until("no confirmation", () => !udp.getPromises().getAllPromiseNames().includes("CA_REPEATER_CONFIRM"));
+    const message = Buffer.alloc(16);
+    [13, 0, 13, 5064].forEach((value, index) => message.writeUInt16BE(value, index * 2));
+    ioc.send(message, repeater, host);
+    await until("no beacon", () => udp.getCaBeacon(host + ":5064") !== undefined);
+    assert.equal(context.caRepeaterLauncher.thread, undefined);
+    context.destroyHard();
+    await delay(100);
+    assert.equal(isRunning(), true);
+    process.kill(pid());
+    await until("the process is still in the list of the system", () => !isRunning());
 });

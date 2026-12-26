@@ -3,7 +3,7 @@ import { GroupSelection2 } from "../helperWidgets/GroupSelection/GroupSelection2
 import { MouseSelectionRegion } from "../helperWidgets/MouseSelectionRegion/MouseSelectionRegion";
 import { Root } from "../helperWidgets/Root/Root";
 import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
-import { type_base_widget_tdl, type_base_widget_type_name, type_Canvas_tdl, type_GroupSelection2_tdl, type_MouseSelectionRegion_tdl } from "../../common/types/type_widget_tdl";
+import { type_base_widget_tdl, type_Canvas_tdl, type_GroupSelection2_tdl, type_MouseSelectionRegion_tdl } from "../../common/types/type_widget_tdl";
 import { type_widget, WidgetCreator } from "./WidgetCreator";
 import { WidgetEditor } from "./WidgetEditor";
 import { WidgetsSidebar } from "./WidgetsSidebar";
@@ -23,7 +23,6 @@ import { Repeater } from "./Repeater/Repeater";
  * {@link UtilityWindows}.
  */
 export class WidgetsManager {
-
     private readonly _root: Root;
     private readonly _widgetCreator: WidgetCreator;
     private readonly _widgetEditor: WidgetEditor;
@@ -36,8 +35,7 @@ export class WidgetsManager {
     private _mouseSelectionRegionWidget: MouseSelectionRegion | undefined = undefined;
     private _groupSelection2Widget: GroupSelection2;
 
-    // regular visible widgets, they are derived widgets from BaseWidget
-    // Keep a slot for each selected widget and suspended repeater template.
+    // Regular widgets, derived from BaseWidget. A selected widget and a suspended repeater template keep an empty slot.
     private readonly _baseWidgets = new Map<string, BaseWidget | undefined>();
 
     // keys of the widgets waiting to be redrawn on the next flush; see "redraw marks" below
@@ -60,6 +58,8 @@ export class WidgetsManager {
         this._canvasWidget = this.createCanvasWidget(canvasTdl, false);
         this._groupSelection2Widget = this.createGroupSelection2Widget(this.createGroupSelection2WidgetDefaultTdl(), false);
     }
+
+    // ---------------------------- helpers ----------------------------
 
     /**
      * Return the display root associated with this manager.
@@ -106,25 +106,7 @@ export class WidgetsManager {
         return this._utilityWindows;
     };
 
-    // --------------------- widget creation and removal --------------------
-
-    /**
-     * Generate a base widget's default TDL at the requested position and size.
-     *
-     * @see WidgetCreator.createBaseWidgetDefaultTdl
-     */
-    createBaseWidgetDefaultTdl = (widgetTypeName: type_base_widget_type_name, x: number, y: number, width: number, height: number): type_base_widget_tdl => {
-        return this.getWidgetCreator().createBaseWidgetDefaultTdl(widgetTypeName, x, y, width, height);
-    };
-
-    /**
-     * Generate the Canvas's default TDL.
-     *
-     * @see WidgetCreator.createCanvasWidgetDefaultTdl
-     */
-    createCanvasWidgetDefaultTdl = (): type_Canvas_tdl => {
-        return this.getWidgetCreator().createCanvasWidgetDefaultTdl();
-    };
+    // ---------------- creation and removal of widgets ----------------
 
     /**
      * Generate the mouse selection region's default TDL at the requested point.
@@ -190,7 +172,7 @@ export class WidgetsManager {
     };
 
     /**
-     * Remove the drag-selection region and flush its removal.
+     * Remove the drag-selection region with its mouse listeners and flush its removal.
      *
      * @see WidgetCreator.removeMouseSelectionRegion
      */
@@ -198,30 +180,7 @@ export class WidgetsManager {
         this.getWidgetCreator().removeMouseSelectionRegion();
     };
 
-    // --------------------- widget editing --------------------
-
-    /**
-     * Deselect all widgets, update the sidebar, and optionally flush.
-     *
-     * @see WidgetEditor.deselectAllWidgets
-     */
-    deselectAllWidgets = (flush: boolean): void => {
-        this.getWidgetEditor().deselectAllWidgets(flush);
-    };
-
-    /**
-     * Check whether this display has a widget with the given key.
-     *
-     * Looks in all four places widgets are kept: Canvas, GroupSelection2,
-     * MouseSelectionRegion (only exists while a drag is in progress) and the
-     * base widgets, including selected base widgets held by GroupSelection2.
-     *
-     * @param widgetKey the widget's key, e.g. `"Canvas"` or `"TextUpdate_…"`
-     * @returns `true` if a widget with this key exists
-     */
-    hasWidget = (widgetKey: string): boolean => {
-        return this.getWidget(widgetKey, true) !== undefined;
-    };
+    // ------------------------ look up widgets ------------------------
 
     /**
      * Find a widget by its key.
@@ -250,6 +209,19 @@ export class WidgetsManager {
             ?? (includeSelectedWidgets ? this.getGroupSelection2Widget().getWidget(widgetKey) : undefined);
     };
 
+    /** Look up a required widget, including a selected widget. */
+    getWidget2 = (key: string): type_widget => {
+        const widget = this.getWidget(key, true);
+        if (!widget) {
+            throw new Error(`Cannot find widget ${key}`);
+        }
+        return widget;
+    };
+
+    getBaseWidget = (key: string): BaseWidget | undefined => {
+        return this.getBaseWidgets().get(key) ?? this.getGroupSelection2Widget().getWidget(key);
+    };
+
     /**
      * Get the base widgets that are not currently selected, keyed by widget key.
      *
@@ -263,19 +235,6 @@ export class WidgetsManager {
      */
     getBaseWidgets = (): Map<string, BaseWidget | undefined> => {
         return this._baseWidgets;
-    };
-
-    getBaseWidget = (key: string): BaseWidget | undefined => {
-        return this.getBaseWidgets().get(key) ?? this.getGroupSelection2Widget().getWidget(key);
-    };
-
-    /** Look up a required widget, including a selected widget. */
-    getWidget2 = (key: string): type_widget => {
-        const widget = this.getWidget(key, true);
-        if (!widget) {
-            throw new Error(`Cannot find widget ${key}`);
-        }
-        return widget;
     };
 
     /** Rendering snapshot. Selected widgets render through GroupSelection2. */
@@ -303,12 +262,32 @@ export class WidgetsManager {
         return widgets;
     };
 
+    // --------------------------- repeaters ---------------------------
+
+    /**
+     * Let the Repeaters find their template widgets again, before the display starts to operate and before its
+     * definition is written.
+     *
+     * Only in editing mode: a display that opens in operating mode uses the lists in its file.
+     */
+    refreshRepeaters = () => {
+        if (!this.isEditing()) {
+            return;
+        }
+        for (const key of this._baseWidgets.keys()) {
+            const widget = this.getBaseWidget(key);
+            if (widget instanceof Repeater) widget.refreshTemplateWidgetKeys();
+        }
+    };
+
     /** Serialize a repeater's source widgets in their original slots, even during operation. */
     getWidgetsForSave = () => {
         const widgets = new Map<string, BaseWidget | Canvas>([["Canvas", this.getCanvasWidget()]]);
         const templates = new Map<string, BaseWidget>();
         const generated = new Set<string>();
-        for (const widget of this._baseWidgets.values()) {
+        for (const key of this._baseWidgets.keys()) {
+            // the slot of a selected widget is empty
+            const widget = this.getBaseWidget(key);
             if (!(widget instanceof Repeater)) continue;
             for (const template of widget.getTemplateWidgets()) templates.set(template.getWidgetKey(), template);
             for (const key of widget.getDynamicWidgetKeys()) generated.add(key);
@@ -321,7 +300,7 @@ export class WidgetsManager {
         return widgets;
     };
 
-    // ----------------- structural widgets ---------------------
+    // ----------------------- structural widgets -----------------------
 
     /**
      * Return the Canvas stored for this display.
@@ -385,12 +364,13 @@ export class WidgetsManager {
         this._groupSelection2Widget = widget;
     };
 
-    // ------------------------- redraw marks ------------------------------
+    // -------------------------- redraw marks --------------------------
+
     //
     // A widget is redrawn on the next flush (g_flushWidgets()) only if it is
     // marked. Lifecycle:
     //   (1) something changes the widget      -> markForRedraw(key)
-    //   (2) flush; each widget checks itself  -> isMarkedForRedraw(key)
+    //   (2) flush; each widget checks itself  -> getWidgetsToRedraw().has(key)
     //   (3) the widget has been redrawn       -> unmarkForRedraw(key)
 
     /**
@@ -403,17 +383,6 @@ export class WidgetsManager {
      */
     markForRedraw = (widgetKey: string): void => {
         this.getWidgetsToRedraw().add(widgetKey);
-    };
-
-    /**
-     * Check whether a widget is waiting to be redrawn. Used by widgets during a
-     * flush to decide whether they can skip redrawing.
-     *
-     * @param widgetKey the widget's key
-     * @returns `true` if the widget is marked for redraw
-     */
-    isMarkedForRedraw = (widgetKey: string): boolean => {
-        return this.getWidgetsToRedraw().has(widgetKey);
     };
 
     /**
@@ -437,20 +406,23 @@ export class WidgetsManager {
         return this._widgetsToRedraw;
     };
 
-    /**
-     * Clear all pending widget redraw marks.
-     *
-     * This only empties the set; it does not redraw widgets or invoke a flush.
-     */
-    clearRedrawMarks = (): void => {
-        this.getWidgetsToRedraw().clear();
-    };
+    // ----------------- shortcuts used by the widgets -----------------
 
-    // Shortcuts used by widget views. The helpers own all state.
+    // The helpers own all state.
     addToForceUpdateWidgets = this.markForRedraw;
     removeFromForceUpdateWidgets = this.unmarkForRedraw;
     getForceUpdateWidgets = this.getWidgetsToRedraw;
     getGroupSelection2 = this.getGroupSelection2Widget;
+
+    /**
+     * Deselect all widgets, update the sidebar, and optionally flush.
+     *
+     * @see WidgetEditor.deselectAllWidgets
+     */
+    deselectAllWidgets = (flush: boolean): void => {
+        this.getWidgetEditor().deselectAllWidgets(flush);
+    };
+
     getSelectedWidgetKeys = () => this.getWidgetEditor().getSelectedWidgetKeys();
     updateSidebar = (flush: boolean) => this.getWidgetsSidebar().updateSidebar(flush);
     getRendererWindowStatus = () => this.getRoot().getWindowState().getState();

@@ -15,14 +15,10 @@ export class TerminalIos {
     getIo(id: number) { return this.pending.registry[id]; }
     getAllIos() { return this.pending.registry; }
     getIoPromise(id: number) { return this.pending.getPromise(id); }
-    getIoResolveFunc(id: number) { return this.getIo(id)?.resolveFunc; }
-    getIoRejectFunc(id: number) { return this.getIo(id)?.rejectFunc; }
-    getCallback(id: number) { return this.getIo(id)?.callback; }
 
     resolveIo(id: number, result: CommandResult) {
         this.pending.resolve(id, result)?.callback?.();
     }
 
     rejectAllIos() { this.pending.rejectAll(); }
-    rejectIo(id: number, reason = "") { this.pending.reject(id, reason); }
 }

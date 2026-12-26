@@ -2,42 +2,25 @@ import { v4 as uuidv4 } from "uuid";
 
 // -------------------- color -----------------------
 
+const isRgbaArray = (value: unknown, maxAlpha: number): value is number[] => {
+    return Array.isArray(value) && value.length === 4
+        && value.every((item, index) => typeof item === "number" && item >= 0 && item <= (index === 3 ? maxAlpha : 255));
+};
+
 /**
  * Convert an array of 4 numbers to "rgba()" string representing a color
  * 
  * First 3 numbers in array must be between 0 and 255, last one must be between 0 and 100.
+ * Fractional numbers are fine.
  * 
  * fallback to black color if there is anything wrong
  */
 export const rgbaArrayToRgbaStr = (rgbaArray: number[]): string => {
-    let fallbackColor = "rgba(0,0,0,1)";
-
-    // if there are more than 4 elements
-    if (rgbaArray.length !== 4) {
-        return fallbackColor;
+    if (!isRgbaArray(rgbaArray, 100)) {
+        return "rgba(0,0,0,1)";
     }
-
-    // if there are less than 4 elements
-    // NaN is false when comparing with any number
-    if (typeof rgbaArray[0] !== "number" || rgbaArray[0] > 255 || rgbaArray[0] < 0) {
-        return fallbackColor;
-    }
-    if (typeof rgbaArray[1] !== "number" || rgbaArray[1] > 255 || rgbaArray[1] < 0) {
-        return fallbackColor;
-    }
-    if (typeof rgbaArray[2] !== "number" || rgbaArray[2] > 255 || rgbaArray[2] < 0) {
-        return fallbackColor;
-    }
-    if (typeof rgbaArray[3] !== "number" || rgbaArray[3] > 100 || rgbaArray[3] < 0) {
-        return fallbackColor;
-    }
-
-    // fractional numbers are fine for rgba color
-    const rStr = rgbaArray[0].toString();
-    const gStr = rgbaArray[1].toString();
-    const bStr = rgbaArray[2].toString();
-    const aStr = (rgbaArray[3] / 100).toString();
-    return "rgba(" + rStr + "," + gStr + "," + bStr + "," + aStr + ")";
+    const [r, g, b, a] = rgbaArray;
+    return `rgba(${r},${g},${b},${a / 100})`;
 };
 
 /**
@@ -45,57 +28,30 @@ export const rgbaArrayToRgbaStr = (rgbaArray: number[]): string => {
  * 
  * fallback to black color if there is anything wrong
  */
-export const rgbaStrToRgbaArray = (rgbaString: string) => {
-    let fallbackColor = [0, 0, 0, 100];
+export const rgbaStrToRgbaArray = (rgbaString: string): number[] => {
     try {
-        let rgbaArray = JSON.parse(rgbaString.replace("rgba", "").replace("(", "[").replace(")", "]"));
-        // type check the result
-        if (!Array.isArray(rgbaArray)) {
-            return [0, 0, 0, 100];
+        // JSON does not know the CSS form ".5"
+        const numbers = rgbaString.replace("rgba", "").replace("(", "[").replace(")", "]").replace(/(?<!\d)\./g, "0.");
+        const rgbaArray: unknown = JSON.parse(numbers);
+        if (isRgbaArray(rgbaArray, 1)) {
+            const [r, g, b, a] = rgbaArray;
+            // a plain a * 100 gives 56.99999999999999 for 0.57
+            return [r, g, b, Math.round(a * 1e6) / 1e4];
         }
-
-        // if there are more than 4 elements
-        if (rgbaArray.length !== 4) {
-            return fallbackColor;
-        }
-
-        // if there are less than 4 elements
-        // NaN is false when comparing with any number
-        if (typeof rgbaArray[0] !== "number" || rgbaArray[0] > 255 || rgbaArray[0] < 0) {
-            return fallbackColor;
-        }
-        if (typeof rgbaArray[1] !== "number" || rgbaArray[1] > 255 || rgbaArray[1] < 0) {
-            return fallbackColor;
-        }
-        if (typeof rgbaArray[2] !== "number" || rgbaArray[2] > 255 || rgbaArray[2] < 0) {
-            return fallbackColor;
-        }
-        if (typeof rgbaArray[3] !== "number" || rgbaArray[3] > 1 || rgbaArray[3] < 0) {
-            return fallbackColor;
-        }
-
-        rgbaArray[3] = rgbaArray[3] * 100;
-        return rgbaArray;
     } catch (e) {
-        return fallbackColor;
+        // not a color
     }
+    return [0, 0, 0, 100];
 };
 
 /**
  * Verify if a string represents a valid rgba color, i.e. "rgba(255, 255, 255 ,1)"
+ * 
+ * An alpha above 1 is accepted, because CSS treats it as 1.
  */
 export const isValidRgbaColor = (color: string): boolean => {
-    const rgbaRegex = /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(0?\.?\d+|1)\s*\)$/;
-
-    if (!rgbaRegex.test(color)) return false;
-
-    const match = color.match(rgbaRegex)!;
-    const r = parseInt(match[1]);
-    const g = parseInt(match[2]);
-    const b = parseInt(match[3]);
-
-    // Check if RGB values are in valid range (0-255)
-    return r >= 0 && r <= 255 && g >= 0 && g <= 255 && b >= 0 && b <= 255;
+    const match = /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*\d*\.?\d+\s*\)$/.exec(color);
+    return match !== null && match.slice(1).every((channel) => parseInt(channel) <= 255);
 }
 
 /**
@@ -183,7 +139,7 @@ export const parseCSSAngle = (str: string): number => {
     const angles = str.trim().match(/\(([\s]*)([+-]?)([0-9]+)(\.[0-9]+)?([\s]*)deg([\s]*)\)/g);
     if (angles !== null && angles.length === 1) {
         const angleStr = angles[0].replace("(", "").replace(")", "").replace("deg", "");
-        const angle = parseInt(angleStr);
+        const angle = parseFloat(angleStr);
         if (!isNaN(angle)) {
             return Math.round(angle);
         }
@@ -194,59 +150,15 @@ export const parseCSSAngle = (str: string): number => {
 /**
  * Replace the angle in "...rotate(-38.6 deg)..."
  * 
- * Return the updated angle string
+ * Return the updated angle string. A string without a rotation is replaced as a whole.
  */
 export const replaceCSSAngle = (angle: number, str: string): string => {
-    const index1 = str.indexOf("rotate") + 6;
-    const index2 = str.indexOf("deg");
-
-    const str1 = str.slice(0, index1);
-    const str2 = str.slice(index2);
-    const angleInt = Math.round(angle);
-    const result = `${str1}(${angleInt}${str2}`;
-    return result;
+    const rotation = `rotate(${Math.round(angle)}deg)`;
+    const oldRotation = /rotate\([^)]*\)/;
+    return oldRotation.test(str) ? str.replace(oldRotation, rotation) : rotation;
 };
 
 // ----------------- map, object operations -------------------
-
-/**
- * Insert a new entry to an index in map
- */
-export const insertToMapAtIndex = (map: Map<string, any>, index: number, newKey: string, newValue: any): void => {
-    const keys = [...map.keys()];
-    const values = [...map.values()];
-    map.clear();
-    // insert
-    keys.splice(index, 0, newKey);
-    values.splice(index, 0, newValue);
-    for (let ii = 0; ii < keys.length; ii++) {
-        const key = keys[ii];
-        const value = values[ii];
-        map.set(key, value);
-    }
-};
-
-/**
- * Delete a map entry at the index
- * 
- * Return the deleted [key, value]
- */
-export const deleteFromMapAtIndex = (map: Map<string, any>, index: number): [string, any] => {
-    const keys = [...map.keys()];
-    const values = [...map.values()];
-    const key = keys[index];
-    const value = values[index];
-    map.clear();
-    // insert
-    keys.splice(index, 1);
-    values.splice(index, 1);
-    for (let ii = 0; ii < keys.length; ii++) {
-        const key = keys[ii];
-        const value = values[ii];
-        map.set(key, value);
-    }
-    return [key, value];
-};
 
 /**
  * Insert one or more new entries to the map, after a particular key.
@@ -262,6 +174,21 @@ export const insertToMapAfterKey = <K, V>(map: Map<K, V>, afterKey: K, entriesTo
         }
     }
     return newMap;
+};
+
+/**
+ * Move an existing entry of the map in front of another one. Nothing happens if one of the keys is missing.
+ */
+export const moveMapKeyBefore = <K, V>(map: Map<K, V>, keyToMove: K, beforeKey: K) => {
+    if (!map.has(keyToMove) || !map.has(beforeKey) || keyToMove === beforeKey) {
+        return;
+    }
+    const entries = [...map].filter(([key]) => key !== keyToMove);
+    entries.splice(entries.findIndex(([key]) => key === beforeKey), 0, [keyToMove, map.get(keyToMove)!]);
+    map.clear();
+    for (const [key, value] of entries) {
+        map.set(key, value);
+    }
 };
 
 /**
@@ -286,6 +213,36 @@ export const insertToObjectAtIndex = (obj: Record<string, any>, index: number, p
     }
 };
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+    if (typeof value !== "object" || value === null) {
+        return false;
+    }
+    const prototype = Object.getPrototypeOf(value);
+    return prototype === Object.prototype || prototype === null;
+};
+
+const merge = (target: unknown, source: unknown): unknown[] | Record<string, unknown> => {
+    if (Array.isArray(target) && Array.isArray(source)) {
+        const result = [...target];
+        source.forEach((value, index) => result[index] = value);
+        return result;
+    }
+
+    if (isPlainObject(target) && isPlainObject(source)) {
+        const result = { ...target };
+        for (const key of Object.keys(source)) {
+            const targetChild = target[key];
+            const sourceChild = source[key];
+            result[key] = isPlainObject(targetChild) && isPlainObject(sourceChild)
+                ? merge(targetChild, sourceChild)
+                : sourceChild;
+        }
+        return result;
+    }
+
+    throw new TypeError("deepMerge expects two arrays or two plain objects");
+};
+
 /**
  * Merge two arrays or two plain objects into a new top-level value.
  *
@@ -297,40 +254,9 @@ export const insertToObjectAtIndex = (obj: Record<string, any>, index: number, p
  * high-frequency DBR updates containing waveform arrays.
  */
 export const deepMerge = (target: any, source: any, clone: boolean = true): any => {
-    const isPlainObject = (value: any): value is Record<string, any> => {
-        if (typeof value !== "object" || value === null) {
-            return false;
-        }
-        const prototype = Object.getPrototypeOf(value);
-        return prototype === Object.prototype || prototype === null;
-    };
-
-    const merge = (targetValue: any, sourceValue: any): any => {
-        if (Array.isArray(targetValue) && Array.isArray(sourceValue)) {
-            const result = [...targetValue];
-            sourceValue.forEach((value, index) => result[index] = value);
-            return result;
-        }
-
-        if (isPlainObject(targetValue) && isPlainObject(sourceValue)) {
-            const result = { ...targetValue };
-            for (const key of Object.keys(sourceValue)) {
-                const targetChild = targetValue[key];
-                const sourceChild = sourceValue[key];
-                result[key] = isPlainObject(targetChild) && isPlainObject(sourceChild)
-                    ? merge(targetChild, sourceChild)
-                    : sourceChild;
-            }
-            return result;
-        }
-
-        throw new TypeError("deepMerge expects two arrays or two plain objects");
-    };
-
     const result = merge(target, source);
     return clone ? structuredClone(result) : result;
 };
-
 
 // -------------------- widget key, URI, and others -------------------------
 
@@ -347,21 +273,17 @@ export const isDataUri = (str: string): boolean => {
 };
 
 
-export const isRemotePath = (path: string) => {
-    if (path.startsWith("http://") || path.startsWith("https://")) {
-        return true;
-    } else {
-        return false;
-    }
+export const isRemotePath = (path: string): boolean => {
+    return path.startsWith("http://") || path.startsWith("https://");
 };
 
 export function arrayBufferToBase64(buffer: ArrayBuffer) {
-    let binary = "";
-    var bytes = new Uint8Array(buffer);
-    let len = bytes.byteLength;
-    for (let i = 0; i < len; i++) {
-        binary += String.fromCharCode(bytes[i]);
+    const bytes = new Uint8Array(buffer);
+    // a function call takes only a limited number of arguments
+    const chunkSize = 32768;
+    const chunks: string[] = [];
+    for (let start = 0; start < bytes.length; start += chunkSize) {
+        chunks.push(String.fromCharCode(...bytes.subarray(start, start + chunkSize)));
     }
-    return btoa(binary);
+    return btoa(chunks.join(""));
 }
-

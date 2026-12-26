@@ -6,8 +6,8 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { TextUpdateRule } from "./TextUpdateRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { calcTextAlign } from "../calcTextAlign";
 import { type_TextUpdate_tdl, defaultTextUpdateTdl } from "../../../common/types/type_widget_tdl";
-
 
 export class TextUpdate extends BaseWidget {
     _rules: BaseWidgetRules;
@@ -23,7 +23,7 @@ export class TextUpdate extends BaseWidget {
     // ------------------------------ elements ---------------------------------
 
     _ElementRaw = () => {
-
+        // guard the widget from double rendering
         this.widgetBeingRendered = true;
         React.useEffect(() => {
             this.widgetBeingRendered = false;
@@ -43,7 +43,7 @@ export class TextUpdate extends BaseWidget {
                         :
                         // in operating mode, skip the body layer
                         // the CPU usage is reduced by 10% 
-                        // this trick is only used in TextUpdate and TextEntry
+                        // this trick is only used in TextUpdate, TextEntry and Table
                         <this._ElementArea></this._ElementArea>
                 }
                 {this.showSidebar() ? this._sidebar?.getElement() : null}
@@ -55,8 +55,14 @@ export class TextUpdate extends BaseWidget {
         const allText = this.getAllText();
 
         const whiteSpace = allText.wrapWord ? "normal" : "pre";
-        const justifyContent = allText.horizontalAlign;
-        const alignItems = allText.verticalAlign;
+        const horizontalAlign = allText.horizontalAlign;
+        const verticalAlign = allText.verticalAlign;
+        const { height, fontSize } = this.getAllStyle();
+        // A value that does not fit loses its end, never the first digits of a number or the first lines. The name of a
+        // PV without a value is cut off where the alignment says: most names of a display have the same beginning.
+        const overflow = this._hasFirstChannelValue() ? "safe " : "";
+        // a single line that is higher than the widget stays in the middle
+        const hasRoomForALine = height >= 1.5 * fontSize;
         const outline = this._getElementAreaRawOutlineStyle();
         const backgroundColor = this._getElementAreaRawBackgroundStyle();
         const color = this._getElementAreaRawTextStyle();
@@ -79,8 +85,9 @@ export class TextUpdate extends BaseWidget {
                     userSelect: "none",
                     overflow: "hidden",
                     whiteSpace: whiteSpace,
-                    justifyContent: justifyContent,
-                    alignItems: alignItems,
+                    justifyContent: `${overflow}${horizontalAlign}`,
+                    alignItems: hasRoomForALine ? `${overflow}${verticalAlign}` : verticalAlign,
+                    textAlign: calcTextAlign(horizontalAlign),
                     outline: outline,
                     backgroundColor: backgroundColor,
                     color: color,
@@ -92,7 +99,6 @@ export class TextUpdate extends BaseWidget {
             </div>
         );
     };
-
 
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());

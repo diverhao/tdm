@@ -1,10 +1,13 @@
 import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
-import { type_rules_tdl, BaseWidgetHelper, } from "../BaseWidget/BaseWidgetHelper";
+import { convertBobPvName } from "../../convertBobPvName";
+import { estimateTextWidth } from "../../estimateTextWidth";
+import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import { EdlConverter } from "../../EdlConverter";
 import { v4 as uuidv4 } from "uuid";
-import { defaultRadioButtonTdl, type_RadioButton_tdl } from "../../../../common/types/type_widget_tdl";
+import { defaultActionButtonTdl, defaultRadioButtonTdl, type_ActionButton_tdl, type_RadioButton_tdl } from "../../../../common/types/type_widget_tdl";
 import { generateWidgetKey } from "../../../../common/GlobalMethods";
+import { ActionButtonHelper } from "../ActionButton/ActionButtonHelper";
 
 
 export class RadioButtonHelper extends BaseWidgetHelper {
@@ -115,8 +118,8 @@ export class RadioButtonHelper extends BaseWidgetHelper {
     };
 
 
-    static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_RadioButton_tdl => {
-        Log.info("\n------------", `Parsing "radio"`, "------------------\n");
+    static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_RadioButton_tdl | type_ActionButton_tdl => {
+        Log.debug("\n------------", `Parsing "radio"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -139,28 +142,25 @@ export class RadioButtonHelper extends BaseWidgetHelper {
             "items",
             "items_from_pv",
             "horizontal",
-            "enabled", // not in tdm
-            "confirm_dialog", // not in tdm
+            "enabled",
+            "show_confirm_dialog",
             "confirm_message", // not in tdm
-            "password", // not in tdm
+            "password",
         ];
 
         tdl["style"]["left"] = 0;
         tdl["style"]["top"] = 0;
         tdl["style"]["width"] = 100;
         tdl["style"]["height"] = 60;
-        tdl["text"]["useChannelItems"] = false;
+        tdl["text"]["useChannelItems"] = true;
+        tdl["itemNames"] = ["Item 1", "Item 2"];
         tdl["text"]["direction"] = "horizontal";
-        // tdl["text"]["direction"] = "vertical";
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -168,43 +168,62 @@ export class RadioButtonHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "border_alarm_sensitive") {
-                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "font") {
-                    const data = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = data["fontSize"];
-                    tdl["style"]["fontFamily"] = data["fontFamily"];
-                    tdl["style"]["fontStyle"] = data["fontStyle"];
-                    tdl["style"]["fontWeight"] = data["fontWeight"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "items") {
                     tdl["itemNames"] = BobPropertyConverter.convertBobStrings(propertyValue, "item");
                 } else if (propertyName === "items_from_pv") {
-                    tdl["text"]["useChannelItems"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["useChannelItems"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "horizontal") {
-                    const isHorizontal = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    const isHorizontal = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                     tdl["text"]["direction"] = isHorizontal === true ? "horizontal" : "vertical";
+                } else if (propertyName === "show_confirm_dialog") {
+                    tdl["text"]["confirmOnWrite"] = BobPropertyConverter.convertBobConfirmDialog(propertyValue);
+                } else if (propertyName === "password") {
+                    Object.assign(tdl["text"], BobPropertyConverter.convertBobPassword(propertyValue));
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
 
-        tdl["itemValues"] = [];
-        for (let ii = 0; ii < tdl["itemNames"].length; ii++) {
-            tdl["itemValues"].push(ii);
+        // like Phoebus, write the index of the item
+        tdl["itemValues"] = tdl["itemNames"].map((_, index) => index);
+        // the widget shows only the items that have a color
+        tdl["itemColors"] = tdl["itemNames"].map((_, index) => tdl["itemColors"][index] ?? tdl["itemColors"][0]);
+        // the circles in Phoebus grow with the font
+        tdl["text"]["boxWidth"] = Math.round(tdl["style"]["fontSize"] * 4 / 3);
+        if (tdl["text"]["direction"] === "horizontal" && !this.fitsSideBySide(tdl)) {
+            tdl["text"]["direction"] = "vertical";
         }
 
+        if (BobPropertyConverter.isLocalTextPv(tdl["channelNames"][0])) {
+            return ActionButtonHelper.generateTextMenuTdl(tdl, defaultActionButtonTdl.style.backgroundColor, BobPropertyConverter.isBobDisabled(bobWidgetJson));
+        }
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
+
         return tdl;
+    };
+
+    /**
+     * Phoebus puts the items below each other if not even two of them fit in one row. All items are as wide as the
+     * longest one. The names that come from the PV are not known here, those in the file are about as long.
+     */
+    private static fitsSideBySide = (tdl: type_RadioButton_tdl) => {
+        const { fontSize, width } = tdl["style"];
+        const itemWidth = tdl["text"]["boxWidth"] + 6 + Math.max(...tdl["itemNames"].map((name) => estimateTextWidth(name, fontSize)));
+        const gap = 5;
+        return tdl["itemNames"].length < 2 || 2 * itemWidth + gap <= width;
     };
 }

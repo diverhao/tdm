@@ -1,34 +1,48 @@
-import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
 import { colorbarWidth, Image, toolbarHeight, xAxisLabelHeight, xAxisTickHeight, yAxisLabelWidth, yAxisTickWidth } from "./Image";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { Scale } from "../../helperWidgets/SharedElements/Scale";
-import { DataTexture, Mesh, MeshBasicMaterial, NearestFilter, OrthographicCamera, PlaneGeometry, RGBAFormat, Scene, SRGBColorSpace, UnsignedByteType, Vector3, WebGLRenderer } from "three";
+import { fixedLabelSpace, Scale } from "../../helperWidgets/SharedElements/Scale";
+import type { DataTexture, Mesh, MeshBasicMaterial, OrthographicCamera, PlaneGeometry, Scene, WebGLRenderer } from "three";
+import { lazyThree } from "../../lazy/lazyLibraries";
 import { NDArray_ColorMode } from "../../../common/Epics";
 import { Log } from "../../../common/Log";
-import { colorMapFunctions, grayColorMap } from "./ImageColorMapData";
+import { colorMapGradient, colorMapTable } from "./ImageColorMapData";
 import { ImageConfigPage } from "./ImageConfigPage";
 import { ImageRoi } from "./ImageRoi";
-import { calcTickPositions, calcTicks } from "../../global/PlotHelpers";
+import { calcMousePosition, minMax, undoRotationOfMovement } from "../../global/PlotHelpers";
+
+/** Size and format of one frame, read from the NTNDArray. */
+type type_Image_dimensions = {
+    /** Full image width in data pixels. */
+    imageWidth: number,
+    /** Full image height in data pixels. */
+    imageHeight: number,
+    /** NDArray color mode (mono, RGB1, RGB2, RGB3). */
+    colorMode: NDArray_ColorMode,
+    /** Detector pixels per data pixel along X (1 = no binning). */
+    xBinning: number,
+    /** Detector pixels per data pixel along Y (1 = no binning). */
+    yBinning: number,
+};
 
 /**
  * Runtime image display state.
  *
  * This is the **runtime source of truth** for the image plot — it
  * describes what portion of the image is currently shown, the plot
- * region dimensions, tick layout, and color-mapping parameters.
+ * region dimensions, and color-mapping parameters.
  *
  * Coordinates use two separate systems:
  * - **Image pixels** – the detector/source pixel grid (e.g. 1024×768).
- *   `imageShownX/Ymin/max`, `imageWidth/Height`, tick *values*.
+ *   `imageShownX/Ymin/max`, `imageWidth/Height`.
  * - **Screen pixels** – CSS pixels on the rendered canvas.
- *   `plotRegionWidth/Height`, tick *positions*.
+ *   `plotRegionWidth/Height`.
  *
  * The camera frustum maps the image-pixel range onto the screen-pixel
  * region; pan/zoom change the `imageShown*` bounds while the
  * screen-pixel sizes stay fixed (until the widget is resized).
  */
-export type type_Image_info = {
+type type_Image_info = type_Image_dimensions & {
     /** Left edge of the visible image region, in image pixels.
      *  Can be < 0 or > imageWidth when panned beyond the image. */
     imageShownXmin: number,
@@ -42,26 +56,6 @@ export type type_Image_info = {
     plotRegionWidth: number,
     /** Height of the plot/axis box in screen (CSS) pixels. */
     plotRegionHeight: number,
-    /** X-axis tick values expressed in image-pixel coordinates. */
-    xTickValues: number[],
-    /** X-axis tick positions in screen pixels, corresponding 1-to-1 with `xTickValues`. */
-    xTickPositions: number[],
-    /** Y-axis tick values expressed in image-pixel coordinates. */
-    yTickValues: number[],
-    /** Y-axis tick positions in screen pixels, corresponding 1-to-1 with `yTickValues`. */
-    yTickPositions: number[],
-    /** Full image width in image pixels (from the NTNDArray dimension). */
-    imageWidth: number,
-    /** Full image height in image pixels (from the NTNDArray dimension). */
-    imageHeight: number,
-    /** NDArray color mode (mono, RGB1, RGB2, RGB3). */
-    colorMode: NDArray_ColorMode,
-    /** Bits per pixel channel (e.g. 8, 16, 32). */
-    pixelDepth: number,
-    /** X-axis binning factor from the NTNDArray dimension (1 = no binning). */
-    xBinning: number,
-    /** Y-axis binning factor from the NTNDArray dimension (1 = no binning). */
-    yBinning: number,
     /** Lower bound of the Z (intensity) range used for color mapping. */
     zMin: number,
     /** Upper bound of the Z (intensity) range used for color mapping. */
@@ -73,28 +67,57 @@ export type type_Image_info = {
     colorMap: string,
 };
 
-export const defaultImageInfo: type_Image_info = {
+const defaultImageInfo: type_Image_info = {
     imageShownXmin: 0,
     imageShownXmax: 100,
     imageShownYmin: 0,
     imageShownYmax: 100,
     plotRegionWidth: 100,
     plotRegionHeight: 100,
-    xTickValues: [],
-    xTickPositions: [],
-    yTickValues: [],
-    yTickPositions: [],
-    imageWidth: 0,
-    imageHeight: 0,
+    // assumed by "See full image" until the first image arrives
+    imageWidth: 255,
+    imageHeight: 255,
     colorMode: NDArray_ColorMode.mono,
-    pixelDepth: 0,
     xBinning: 1,
     yBinning: 1,
     zMin: 0,
     zMax: 255,
     autoZ: true,
     colorMap: "gray",
-}
+};
+
+/**
+ * Size of the image area: what the labels, the ticks, the color bar and the toolbar leave of the widget.
+ * If one side has no space left, nothing is drawn.
+ */
+const calcPlotRegionSize = (widgetWidth: number, widgetHeight: number) => {
+    const plotRegionWidth = widgetWidth - yAxisLabelWidth - yAxisTickWidth - colorbarWidth;
+    const plotRegionHeight = widgetHeight - xAxisLabelHeight - xAxisTickHeight - toolbarHeight;
+    if (plotRegionWidth <= 0 || plotRegionHeight <= 0) {
+        return { plotRegionWidth: 0, plotRegionHeight: 0 };
+    }
+    return { plotRegionWidth, plotRegionHeight };
+};
+
+/**
+ * Where the pixels of an RGB image are in the data array: the distance between two rows,
+ * between two columns, and between the red, green and blue sample of one pixel.
+ */
+const rgbLayout = (colorMode: NDArray_ColorMode, imageWidth: number, imageHeight: number) => {
+    if (colorMode === NDArray_ColorMode.rgb1) {
+        return { rowStep: 3 * imageWidth, columnStep: 3, colorStep: 1 };
+    } else if (colorMode === NDArray_ColorMode.rgb2) {
+        return { rowStep: 3 * imageWidth, columnStep: 1, colorStep: imageWidth };
+    } else {
+        return { rowStep: imageWidth, columnStep: 1, colorStep: imageWidth * imageHeight };
+    }
+};
+
+/** Position of a value in the Z range as a level from 0 to 255. Values outside of the range get the nearest end, NaN gets 0. */
+const toLevel = (value: number, minValue: number, range: number): number => {
+    const level = Math.round((value - minValue) / range * 255);
+    return level > 0 ? Math.min(level, 255) : 0;
+};
 
 /**
  * -----------------------------------------------------------------------------------
@@ -134,26 +157,31 @@ export const defaultImageInfo: type_Image_info = {
 export class ImagePlot {
     private readonly _mainWidget: Image;
 
-    /** Runtime source of truth for the image display state (view bounds, ticks, color map, etc.). */
+    /** Runtime source of truth for the image display state (view bounds, color map, etc.). */
     private _imageInfo: type_Image_info;
 
     /**
      * Data flow per frame:
      *
-     * (1) mapDbrDataWitNewData() writes normalized pixel values into textureData
-     * (2) texture.needsUpdate = true tells three.js to re-upload the buffer to the GPU
-     * (3) renderer.render(scene, camera) draws the textured plane through the camera frustum (field of view) onto the canvas
-     * 
-     * View changes (pan/zoom) only touch camera (shift/scale the frustum) and call renderer.render()
-     * no texture re-upload needed.
-     * 
-     * Scene teardown (resetScene()): disposes renderer, nulls everything. 
-     *                                The next React effect (fun1) recreates the whole chain from textureData upward.
+     * (1) mapDbrDataWitNewData() writes normalized pixel values into textureData, and marks the texture for upload
+     * (2) the React render that follows calls drawImage(), it draws the textured plane through the camera
+     *     frustum (field of view) onto the canvas. three.js uploads the texture to the GPU if it is marked.
+     *
+     * View changes (pan/zoom) only touch the frustum, there is no texture upload.
+     *
+     * A frame with another size gets a new textureData. drawImage() then replaces the texture and the
+     * plane, the renderer with its WebGL context stays.
+     *
+     * Scene teardown (resetScene()): disposes and clears everything. The next frame builds it again.
      */
-    /** three.js DataTexture holding the RGBA pixel data uploaded to the GPU. */
-    texture: DataTexture | undefined = undefined;
     /** Raw 8-bit RGBA pixel buffer (4 bytes per pixel) backing the DataTexture. */
     textureData: Uint8Array | undefined = undefined;
+    /** Size and binning that `textureData` was made for. */
+    private textureDimensions: type_Image_dimensions | undefined = undefined;
+    /** three.js DataTexture holding the RGBA pixel data uploaded to the GPU. */
+    texture: DataTexture | undefined = undefined;
+    /** The rectangle that shows the texture. */
+    private plane: Mesh<PlaneGeometry, MeshBasicMaterial> | undefined = undefined;
     /** three.js Scene containing the image plane mesh. */
     scene: Scene | undefined = undefined;
     /** Orthographic camera whose frustum maps image-pixel bounds to the screen-pixel canvas. */
@@ -163,10 +191,20 @@ export class ImagePlot {
     /** React ref to the container div where the three.js canvas is imperatively appended. */
     mountRef: React.RefObject<HTMLDivElement | null> | undefined = undefined;
 
+    /** Why the last frame could not be shown, so that a stream of such frames writes one log message. */
+    private _imageProblem: string = "";
+
     /** Toolbar and configuration page overlay (zoom-to-full, cursor readout, color-map UI, settings). */
     private _configPage: ImageConfigPage;
     /** Region-of-interest overlay system (drag, resize, PV read/write). */
     private _roi: ImageRoi;
+
+    /** Where the mouse was at the last event while the image is panned. event.movementX is not used, in a
+     *  zoomed window it is in screen pixels and not in the pixels of the plot. */
+    private panCursor = { x: 0, y: 0 };
+
+    /** Where the mouse is in the window, `undefined` outside of the image area. */
+    private cursorPoint: [number, number] | undefined = undefined;
 
     /** Whether the image is live-updating (`true`) or frozen/paused (`false`). */
     playing: boolean = true;
@@ -174,56 +212,31 @@ export class ImagePlot {
     /** Snapshot of the raw 1-D pixel array captured when playback is paused.
      *  While `playing` is `false`, `getImageValue()` returns this array
      *  instead of the live channel data so the frozen frame stays on screen. */
-    imageValueBackup: number[] = [];
+    imageValueBackup: number[] | undefined = undefined;
 
     /** Snapshot of the image dimensions captured alongside `imageValueBackup`
      *  when playback is paused.  `extractImageInfo()` returns this object
      *  while `playing` is `false` so the geometry, color mode, and binning
      *  stay consistent with the frozen pixel data. */
-    imageDimensionsBackup: {
-        imageWidth: number,
-        imageHeight: number,
-        colorMode: NDArray_ColorMode,
-        pixelDepth: number,
-        xBinning: number,
-        yBinning: number
-    } = {
-            imageWidth: -1,
-            imageHeight: -1,
-            colorMode: NDArray_ColorMode.mono,
-            pixelDepth: 0,
-            xBinning: 1,
-            yBinning: 1
-        };
+    imageDimensionsBackup: type_Image_dimensions | undefined = undefined;
 
     constructor(mainWidget: Image) {
         this._mainWidget = mainWidget;
         const style = this.getMainWidget().getStyle();
-        const text = mainWidget.getText();
+        this._imageInfo = { ...defaultImageInfo, ...calcPlotRegionSize(style.width, style.height) };
+        this.applySettings();
 
-        const info = structuredClone(defaultImageInfo);
-        info.plotRegionWidth = style.width - yAxisLabelWidth - yAxisTickWidth - colorbarWidth;
-        info.plotRegionHeight = style.height - xAxisLabelHeight - xAxisTickHeight - toolbarHeight;
-        info.imageShownXmin = text["xMin"];
-        info.imageShownXmax = text["xMax"];
-        info.imageShownYmin = text["yMin"];
-        info.imageShownYmax = text["yMax"];
-        info.zMin = text["zMin"];
-        info.zMax = text["zMax"];
-        info.autoZ = text["autoZ"];
-        info.colorMap = text["colorMap"] ?? "gray";
-        this._imageInfo = info;
-
-        // create components
         this._configPage = new ImageConfigPage(this);
         this._roi = new ImageRoi(this);
     }
 
     _Element = () => {
 
-        // update the axis/lables/colomaps according to the sidebar settings
+        // while operating, the rules of an Embedded Display can change the size of its content
+        this.updatePlotRegionSize();
+        // the axes and the color bar follow the sidebar
         if (g_widgets1.isEditing()) {
-            this.updateImageInfo();
+            this.applySettings();
         }
 
         return (
@@ -298,163 +311,28 @@ export class ImagePlot {
     }
 
     _ElementImage = () => {
-
-        const {
-            imageWidth,
-            imageHeight,
-            xBinning,
-            yBinning,
-            imageShownXmin,
-            imageShownXmax,
-            imageShownYmin,
-            imageShownYmax,
-            plotRegionWidth,
-            plotRegionHeight } = this.getImageInfo();
-
-        // Full detector dimensions (each data pixel covers binning×binning detector pixels)
-        const fullWidth = imageWidth * xBinning;
-        const fullHeight = imageHeight * yBinning;
-
         const mountRef = React.useRef<HTMLDivElement>(null);
         this.mountRef = mountRef;
 
-        /**
-         * One-time setup of the three.js rendering pipeline.
-         *
-         * Runs once after the first image data arrives (when `this.scene`
-         * is still `undefined`) and builds the full chain below.  All
-         * objects persist until `resetScene()` tears them down; subsequent
-         * frames only overwrite `textureData` bytes and call `fun2`.
-         *
-         * ```
-         * textureData (Uint8Array)        ← rewritten each frame
-         *     │
-         *     ▼
-         * texture (DataTexture)           ← wraps textureData; re-uploaded via needsUpdate
-         *     │
-         *     ▼
-         * MeshBasicMaterial ─┐
-         *   (map = texture)  ├─► Mesh ──► Scene ──┐
-         * PlaneGeometry ─────┘                    ├──► renderer.render(scene, camera) ──► canvas
-         *                                 Camera ─┘
-         * ```
-         */
-        const fun1 = () => {
+        // a layout effect, so that the picture and the axes change in the same screen update
+        React.useLayoutEffect(this.drawImage);
 
-            // the image data has not arrived yet
-            if (imageWidth === 0 || imageHeight === 0) {
-                return;
-            }
-
-            // guard for 
-            if (this.scene !== undefined) {
-                return;
-            }
-
-            if (this.textureData === undefined) {
-                return;
-            }
-
-            // Create texture from data
-            const texture = new DataTexture(
-                this.textureData,
-                imageWidth,
-                imageHeight,
-                RGBAFormat, // always RGBA
-                UnsignedByteType
-            );
-            texture.colorSpace = SRGBColorSpace; // Replaces encoding in newer versions
-
-            // the first data point in this.textureData is plotted on top-left corner
-            texture.flipY = true;
-            texture.needsUpdate = true;
-            texture.generateMipmaps = false;
-            texture.minFilter = NearestFilter;
-            texture.magFilter = NearestFilter;
-
-            const scene = new Scene();
-
-            // xy view range
-            let xMax = imageShownXmax;
-            let xMin = imageShownXmin;
-            if (xMax < xMin) {
-                const tmp = xMax;
-                xMax = xMin;
-                xMin = tmp;
-            }
-
-
-            const camLeft = -fullWidth / 2 + xMin;
-            const camRight = -fullWidth / 2 + xMax;
-
-            let yMax = imageShownYmax;
-            let yMin = imageShownYmin;
-            if (yMax < yMin) {
-                const tmp = yMax;
-                yMax = yMin;
-                yMin = tmp;
-            }
-
-            const camBottom = -fullHeight / 2 + yMin;
-            const camTop = -fullHeight / 2 + yMax;
-
-            const camera = new OrthographicCamera(
-                camLeft,
-                camRight,
-                camTop,
-                camBottom,
-                0.1,
-                10
-            );
-
-            camera.position.z = 5;
-            camera.lookAt(0, 0, 0);
-
-            const renderer = new WebGLRenderer({ alpha: true });
-
-            // the image area, outside of this area is blank
-            // this.calcImageSize();
-            renderer.setSize(plotRegionWidth, plotRegionHeight);
-            // Remove any leftover canvas elements to prevent ghost images.
-            // Only remove <canvas> nodes — leave React-managed children alone.
-            const mount = mountRef.current!;
-            mount.querySelectorAll("canvas").forEach((c) => c.remove());
-            mount.appendChild(renderer.domElement);
-
-            const geometry = new PlaneGeometry(fullWidth, fullHeight);
-            const material = new MeshBasicMaterial({ map: texture, color: 0xffffff });
-            const plane = new Mesh(geometry, material);
-            scene.add(plane);
-
-            material.transparent = true;
-            material.premultipliedAlpha = true;  // if your data has alpha
-
-
-            // Ensure the canvas sits below the ROI overlay (z-index: 0 < 1)
-            renderer.domElement.style.position = "relative";
-            renderer.domElement.style.zIndex = "0";
-
-            renderer.render(scene, camera);
-            this.texture = texture;
-            this.renderer = renderer;
-            this.camera = camera;
-            this.scene = scene;
-        };
-
-        const fun2 = () => {
-            if (!this.texture || !this.renderer || !this.scene || !this.camera) {
-                return;
-            }
-            this.texture.needsUpdate = true; // upload changes to GPU
-            this.texture.generateMipmaps = false;
-            this.texture.minFilter = NearestFilter;
-            this.texture.magFilter = NearestFilter;
-
-            this.renderer.render(this.scene, this.camera);
-        };
-
-        React.useEffect(fun1);
-        React.useEffect(fun2);
+        React.useEffect(() => {
+            const mount = mountRef.current;
+            // React listens to the wheel passively, then the page would scroll while the image is zoomed
+            mount?.addEventListener("wheel", this.handleWheel, { passive: false });
+            // a zoomed window needs another resolution
+            window.addEventListener("resize", this.drawImage);
+            return () => {
+                window.removeEventListener("resize", this.drawImage);
+                mount?.removeEventListener("wheel", this.handleWheel);
+                this.cancelPanImageEventListener();
+                // do not touch the canvas if the plot has been mounted at another place in the meantime
+                if (this.mountRef === mountRef) {
+                    this.disposeGl();
+                }
+            };
+        }, []);
 
         return (
             <div
@@ -474,6 +352,7 @@ export class ImagePlot {
                         this._configPage.showConfigPage = false;
                         this.getMainWidget().forceUpdate({});
                     }
+                    this.panCursor = { x: event.clientX, y: event.clientY };
                     window.addEventListener("mousemove", this.panImageEventListener);
                     window.addEventListener("mouseup", this.cancelPanImageEventListener);
                 }}
@@ -485,27 +364,6 @@ export class ImagePlot {
                 onMouseLeave={() => {
                     this.handleMouseLeaveImage();
                 }}
-
-                onWheel={(event) => {
-                    event.preventDefault();
-
-                    const zoomFactor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
-
-                    if (!this.camera || !mountRef.current) return;
-
-                    const rect = mountRef.current.getBoundingClientRect();
-
-                    // Mouse position in NDC (-1 to +1)
-                    const ndcX = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-                    const ndcY = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-
-                    // Convert NDC → world coordinates
-                    const mouseWorld = new Vector3(ndcX, ndcY, 0);
-                    mouseWorld.unproject(this.camera);
-
-                    this.zoomImage(zoomFactor, mouseWorld.x, mouseWorld.y);
-                }}
-
             >
                 <this._roi.ElementRois />
             </div>
@@ -513,7 +371,7 @@ export class ImagePlot {
     };
 
     _ElementColorMap = () => {
-        const { zMin, zMax } = this.getImageInfo();
+        const { zMin, zMax, colorMap } = this.getImageInfo();
         const gradientBarWidth = 15;
         const tickAreaWidth = colorbarWidth - gradientBarWidth;
 
@@ -532,7 +390,7 @@ export class ImagePlot {
                     style={{
                         width: gradientBarWidth,
                         height: "100%",
-                        background: this.getConfigPage().generateGradientStops(),
+                        background: colorMapGradient(colorMap),
                     }}
                 />
                 {/* Z-axis ticks */}
@@ -552,6 +410,8 @@ export class ImagePlot {
                         length={this.getPlotHeight()}
                         scale={"Linear"}
                         color={"rgba(0,0,0,1)"}
+                        fontSize={this.getMainWidget().getAllStyle().fontSize}
+                        labelSpace={fixedLabelSpace}
                         compact={false}
                         showTicks={true}
                         showLabels={true}
@@ -581,16 +441,7 @@ export class ImagePlot {
 
     _ElementXTicks = () => {
 
-        const {
-            imageShownXmin,
-            imageShownXmax,
-            imageShownYmin,
-            imageShownYmax,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions,
-        } = this.getImageInfo();
+        const { xMin, xMax } = this.getShownRange();
 
         return (
             <div
@@ -604,14 +455,16 @@ export class ImagePlot {
                 }}
             >
                 <Scale
-                    min={imageShownXmin}
-                    max={imageShownXmax}
+                    min={xMin}
+                    max={xMax}
                     numIntervals={5}
                     position={"bottom"}
                     show={true}
                     length={this.getPlotWidth()}
                     scale={"Linear"}
                     color={"rgba(0,0,0,1)"}
+                    fontSize={this.getMainWidget().getAllStyle().fontSize}
+                    labelSpace={fixedLabelSpace}
                     compact={false}
                     showTicks={true}
                     showLabels={true}
@@ -651,16 +504,7 @@ export class ImagePlot {
 
     _ElementYTicks = () => {
 
-        const {
-            imageShownXmin,
-            imageShownXmax,
-            imageShownYmin,
-            imageShownYmax,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions,
-        } = this.getImageInfo();
+        const { yMin, yMax } = this.getShownRange();
 
         return (
             <div
@@ -674,14 +518,16 @@ export class ImagePlot {
                 }}
             >
                 <Scale
-                    min={imageShownYmin}
-                    max={imageShownYmax}
+                    min={yMin}
+                    max={yMax}
                     numIntervals={5}
                     position={"left"}
                     show={true}
                     length={this.getPlotHeight()}
                     scale={"Linear"}
                     color={"rgba(0,0,0,1)"}
+                    fontSize={this.getMainWidget().getAllStyle().fontSize}
+                    labelSpace={fixedLabelSpace}
                     compact={false}
                     showTicks={true}
                     showLabels={true}
@@ -692,165 +538,298 @@ export class ImagePlot {
         )
     };
 
+    // ------------------ draw --------------------
+
+    /**
+     * Draw the image in its present state. Runs after each render of the plot, and does nothing before the first image.
+     *
+     * ```
+     * textureData (Uint8Array)        ← rewritten each frame
+     *     │
+     *     ▼
+     * texture (DataTexture)           ← wraps textureData; re-uploaded via needsUpdate
+     *     │
+     *     ▼
+     * MeshBasicMaterial ─┐
+     *   (map = texture)  ├─► Mesh ──► Scene ──┐
+     * PlaneGeometry ─────┘                    ├──► renderer.render(scene, camera) ──► canvas
+     *                                 Camera ─┘
+     * ```
+     */
+    drawImage = () => {
+        const mount = this.mountRef?.current;
+        if (!mount || this.textureData === undefined) {
+            return;
+        }
+        if (this.renderer === undefined) {
+            this.createRenderer();
+        }
+        // the canvas moves along if the plot is mounted at another place
+        if (this.renderer && this.renderer.domElement.parentNode !== mount) {
+            mount.appendChild(this.renderer.domElement);
+        }
+        // the size of the image has changed, or this is the first image
+        if (this.texture?.image.data !== this.textureData) {
+            this.createImagePlane();
+        }
+        this.updateCameraFrustum();
+        if (this.renderer && this.scene && this.camera) {
+            this.updateCanvasSize(this.renderer);
+            this.renderer.render(this.scene, this.camera);
+        }
+        // the pixel below the mouse can have another value now
+        if (this.cursorPoint !== undefined) {
+            this.handleMouseMoveOnImage(...this.cursorPoint);
+        }
+    };
+
+    /** The canvas has the size of the image area and as many pixels as the screen. Both can change. */
+    private updateCanvasSize = (renderer: WebGLRenderer) => {
+        const { width, height } = renderer.getSize(new (lazyThree().Vector2)());
+        if (renderer.getPixelRatio() !== window.devicePixelRatio) {
+            renderer.setPixelRatio(window.devicePixelRatio);
+        }
+        if (width !== this.getPlotWidth() || height !== this.getPlotHeight()) {
+            renderer.setSize(this.getPlotWidth(), this.getPlotHeight());
+        }
+    };
+
+    /** Create the canvas with its WebGL context, and an empty scene. */
+    private createRenderer = () => {
+        const three = lazyThree();
+
+        this.scene = new three.Scene();
+
+        // updateCameraFrustum() sets the visible region
+        this.camera = new three.OrthographicCamera(-1, 1, 1, -1, 0.1, 10);
+        this.camera.position.z = 5;
+        this.camera.lookAt(0, 0, 0);
+
+        this.renderer = new three.WebGLRenderer({ alpha: true });
+        const canvas = this.renderer.domElement;
+        // Ensure the canvas sits below the ROI overlay (z-index: 0 < 1)
+        canvas.style.position = "relative";
+        canvas.style.zIndex = "0";
+        // the graphics driver was restarted: the canvas comes back empty, and the camera may not send another image
+        canvas.addEventListener("webglcontextrestored", () => this.drawImage());
+    };
+
+    /** Create the texture on top of `textureData` and the plane that shows it, in place of the previous ones. */
+    private createImagePlane = () => {
+        this.disposeImagePlane();
+        if (this.scene === undefined || this.textureData === undefined || this.textureDimensions === undefined) {
+            return;
+        }
+        const three = lazyThree();
+        const { imageWidth, imageHeight, xBinning, yBinning } = this.textureDimensions;
+
+        const texture = new three.DataTexture(
+            this.textureData,
+            imageWidth,
+            imageHeight,
+            three.RGBAFormat, // always RGBA
+            three.UnsignedByteType
+        );
+        texture.colorSpace = three.SRGBColorSpace;
+        // the first data point in this.textureData is plotted on top-left corner
+        texture.flipY = true;
+        texture.generateMipmaps = false;
+        texture.minFilter = three.NearestFilter;
+        texture.magFilter = three.NearestFilter;
+        texture.needsUpdate = true;
+
+        const geometry = new three.PlaneGeometry(imageWidth * xBinning, imageHeight * yBinning);
+        const material = new three.MeshBasicMaterial({ map: texture, color: 0xffffff });
+        material.transparent = true;
+        material.premultipliedAlpha = true;  // if your data has alpha
+
+        this.texture = texture;
+        this.plane = new three.Mesh(geometry, material);
+        this.scene.add(this.plane);
+    };
+
+    /**
+     * Fit the frustum (field of view) of the camera to the visible range.
+     * The center of the image is at the origin of the scene.
+     */
+    private updateCameraFrustum = () => {
+        if (this.camera === undefined || this.textureDimensions === undefined) {
+            return;
+        }
+        const { imageWidth, imageHeight, xBinning, yBinning } = this.textureDimensions;
+        const fullWidth = imageWidth * xBinning;
+        const fullHeight = imageHeight * yBinning;
+        const { xMin, xMax, yMin, yMax } = this.getShownRange();
+
+        this.camera.left = -fullWidth / 2 + xMin;
+        this.camera.right = -fullWidth / 2 + xMax;
+        this.camera.bottom = -fullHeight / 2 + yMin;
+        this.camera.top = -fullHeight / 2 + yMax;
+        this.camera.updateProjectionMatrix();
+    };
+
+    private disposeImagePlane = () => {
+        if (this.plane !== undefined) {
+            this.scene?.remove(this.plane);
+            this.plane.geometry.dispose();
+            this.plane.material.dispose();
+        }
+        this.texture?.dispose();
+        this.plane = undefined;
+        this.texture = undefined;
+    };
+
+    /** Release everything on the GPU. The pixels are kept, so the image can be drawn again. */
+    private disposeGl = () => {
+        this.disposeImagePlane();
+        if (this.renderer !== undefined) {
+            this.renderer.domElement.remove();
+            this.renderer.dispose();
+            // the browser allows only a few WebGL contexts per page, do not wait for the garbage collection
+            this.renderer.forceContextLoss();
+        }
+        this.renderer = undefined;
+        this.scene = undefined;
+        this.camera = undefined;
+    };
+
+    /**
+     * Forget the image. Call this when the display switches between editing and operating mode.
+     */
+    resetScene = () => {
+        this.disposeGl();
+        this.textureData = undefined;
+        this.textureDimensions = undefined;
+        this.mountRef = undefined;
+        this.handleMouseLeaveImage();
+    };
+
+    // ------------------ coordinates --------------------
+
+    /** Visible range in detector pixels, also when the user has typed the limits in the wrong order. */
+    getShownRange = () => {
+        const { imageShownXmin, imageShownXmax, imageShownYmin, imageShownYmax } = this.getImageInfo();
+        return {
+            xMin: Math.min(imageShownXmin, imageShownXmax),
+            xMax: Math.max(imageShownXmin, imageShownXmax),
+            yMin: Math.min(imageShownYmin, imageShownYmax),
+            yMax: Math.max(imageShownYmin, imageShownYmax),
+        };
+    };
+
+    private showRange = (xMin: number, xMax: number, yMin: number, yMax: number) => {
+        this.setImageInfo({
+            ...this.getImageInfo(),
+            imageShownXmin: xMin,
+            imageShownXmax: xMax,
+            imageShownYmin: yMin,
+            imageShownYmax: yMax,
+        });
+        this.getMainWidget().forceUpdate({});
+    };
+
+    /** Detector pixel at a point of the window, `undefined` as long as there is no image. */
+    private clientToImage = (clientX: number, clientY: number): [number, number] | undefined => {
+        const mount = this.mountRef?.current;
+        if (!mount || this.renderer === undefined) {
+            return undefined;
+        }
+        const [width, height] = [this.getPlotWidth(), this.getPlotHeight()];
+        const [x, y] = calcMousePosition({ clientX, clientY }, mount, width, height, this.getMainWidget().getStyle().transform);
+        const { xMin, xMax, yMin, yMax } = this.getShownRange();
+        return [
+            xMin + x / width * (xMax - xMin),
+            // the screen Y grows downwards, the image Y upwards
+            yMax - y / height * (yMax - yMin),
+        ];
+    };
 
     // ------------------ cursor readout --------------------
 
     /**
-     * Convert screen (client) coordinates to image-pixel coordinates and
-     * look up the raw pixel value (z).  Updates the cursor readout in the
-     * config bar.  If the image-pixel position falls outside the actual
-     * image data, the readout is cleared.
+     * Show the image coordinates and the raw value (z) of the pixel below the mouse in the
+     * config bar. The readout is cleared outside of the image.
      */
     handleMouseMoveOnImage = (clientX: number, clientY: number) => {
-        const configPage = this.getConfigPage();
-        if (!this.mountRef?.current || !this.camera) {
+        this.cursorPoint = [clientX, clientY];
+        const point = this.clientToImage(clientX, clientY);
+        if (point === undefined) {
             return;
         }
-        const rect = this.mountRef.current.getBoundingClientRect();
-        const info = this.getImageInfo();
-        const { imageShownXmin, imageShownXmax, imageShownYmin, imageShownYmax,
-            imageWidth, imageHeight, xBinning, yBinning, colorMode } = info;
-
-        // Full detector dimensions
-        const fullWidth = imageWidth * xBinning;
-        const fullHeight = imageHeight * yBinning;
-
-        // Fraction across the plot area (0 = left, 1 = right)
-        const fracX = (clientX - rect.left) / rect.width;
-        const fracY = (clientY - rect.top) / rect.height;
-
-        // Map to full-detector pixel coordinates
-        // X: left edge = imageShownXmin, right edge = imageShownXmax
-        const imgX = imageShownXmin + fracX * (imageShownXmax - imageShownXmin);
-        // Y: top edge = imageShownYmax, bottom edge = imageShownYmin (screen Y is flipped)
-        const imgY = imageShownYmax - fracY * (imageShownYmax - imageShownYmin);
+        const { imageWidth, imageHeight, xBinning, yBinning } = this.getImageInfo();
 
         // Integer pixel indices (full-detector coordinates)
-        const px = Math.floor(imgX);
-        const py = Math.floor(imgY);
+        const px = Math.floor(point[0]);
+        const py = Math.floor(point[1]);
 
         // Outside full detector range → clear readout
-        if (px < 0 || px >= fullWidth || py < 0 || py >= fullHeight) {
-            configPage.lastMousePositions = [-10000, -10000];
-            configPage.setXyzCursorValues([-10000, -10000, -10000]);
+        if (px < 0 || px >= imageWidth * xBinning || py < 0 || py >= imageHeight * yBinning) {
+            this.clearReadout();
             return;
         }
 
-        // Convert full-detector pixel to data-buffer index
-        const dataPx = Math.floor(px / xBinning);
-        const dataPy = Math.floor(py / yBinning);
-
-        // Look up the raw pixel value from the data array
-        const dataRaw = this.getImageValue();
-        let z: number | string = "–";
-        if (Array.isArray(dataRaw)) {
-            const size = imageWidth * imageHeight;
-            // Row 0 is the top row in the data array (same as texture flipY)
-            const dataIndex = dataPy * imageWidth + dataPx;
-            if (colorMode === NDArray_ColorMode.mono) {
-                if (dataIndex < dataRaw.length) {
-                    z = dataRaw[dataIndex];
-                }
-            } else if (colorMode === NDArray_ColorMode.rgb1) {
-                if (3 * dataIndex + 2 < dataRaw.length) {
-                    const r = dataRaw[3 * dataIndex];
-                    const g = dataRaw[3 * dataIndex + 1];
-                    const b = dataRaw[3 * dataIndex + 2];
-                    z = `${r},${g},${b}`;
-                }
-            } else if (colorMode === NDArray_ColorMode.rgb2) {
-                const rIdx = 3 * dataPy * imageWidth + dataPx;
-                const gIdx = rIdx + imageWidth;
-                const bIdx = rIdx + 2 * imageWidth;
-                if (bIdx < dataRaw.length) {
-                    z = `${dataRaw[rIdx]},${dataRaw[gIdx]},${dataRaw[bIdx]}`;
-                }
-            } else if (colorMode === NDArray_ColorMode.rgb3) {
-                if (dataIndex + 2 * size < dataRaw.length) {
-                    z = `${dataRaw[dataIndex]},${dataRaw[size + dataIndex]},${dataRaw[2 * size + dataIndex]}`;
-                }
-            }
-        }
-
-        configPage.lastMousePositions = [clientX, clientY];
-        configPage.setXyzCursorValues([px, py, z]);
+        // The first data row is drawn at the top, where Y is largest
+        const column = Math.floor(px / xBinning);
+        const row = imageHeight - 1 - Math.floor(py / yBinning);
+        this.getConfigPage().setXyzCursorValues([px, py, this.readPixel(column, row)]);
     };
 
-    /**
-     * Clear the cursor readout when the mouse leaves the image area.
-     */
+    /** Raw value of a pixel: a number, or "r,g,b" for a color image. */
+    readPixel = (column: number, row: number): number | string => {
+        const noValue = "–";
+        const dataRaw = this.getImageValue();
+        if (!Array.isArray(dataRaw)) {
+            return noValue;
+        }
+        const { colorMode, imageWidth, imageHeight } = this.getImageInfo();
+        if (colorMode === NDArray_ColorMode.mono) {
+            return dataRaw[row * imageWidth + column] ?? noValue;
+        }
+        const { rowStep, columnStep, colorStep } = rgbLayout(colorMode, imageWidth, imageHeight);
+        const red = row * rowStep + column * columnStep;
+        if (red + 2 * colorStep >= dataRaw.length) {
+            return noValue;
+        }
+        return `${dataRaw[red]},${dataRaw[red + colorStep]},${dataRaw[red + 2 * colorStep]}`;
+    };
+
     handleMouseLeaveImage = () => {
-        const configPage = this.getConfigPage();
-        configPage.lastMousePositions = [-10000, -10000];
-        configPage.setXyzCursorValues([-10000, -10000, -10000]);
+        this.cursorPoint = undefined;
+        this.clearReadout();
+    };
+
+    private clearReadout = () => {
+        this.getConfigPage().setXyzCursorValues([-10000, -10000, -10000]);
     };
 
     // ------------------ pan and zoom image --------------------
 
     /**
      * Pan the image by (dx, dy) screen pixels.
-     *
-     * Converts screen-pixel movement to image-pixel (world) units, shifts the
-     * OrthographicCamera frustum, updates the stored axis range, recomputes
-     * ticks, and re-renders.
      */
     panImage = (dx: number, dy: number) => {
-        if (!this.camera || !this.renderer || !this.scene) {
+        const plotWidth = this.getPlotWidth();
+        const plotHeight = this.getPlotHeight();
+        if (this.renderer === undefined || plotWidth === 0 || plotHeight === 0) {
             return;
         }
+        const { xMin, xMax, yMin, yMax } = this.getShownRange();
+        const panX = dx / plotWidth * (xMax - xMin);
+        const panY = dy / plotHeight * (yMax - yMin);
 
-        const camera = this.camera;
-        const canvasWidth = this.renderer.domElement.clientWidth;
-        const canvasHeight = this.renderer.domElement.clientHeight;
-        if (canvasWidth === 0 || canvasHeight === 0) {
-            return;
-        }
-
-        // screen pixels per image pixel (world unit)
-        const screenPerWorldX = canvasWidth / (camera.right - camera.left);
-        const screenPerWorldY = canvasHeight / (camera.top - camera.bottom);
-
-        // convert screen-pixel delta → image-pixel (world) delta
-        const panX = dx / screenPerWorldX;
-        const panY = dy / screenPerWorldY;
-
-        // shift camera (drag-right → view moves left → subtract)
-        camera.left -= panX;
-        camera.right -= panX;
-        camera.top += panY;
-        camera.bottom += panY;
-        camera.updateProjectionMatrix();
-
-        // update stored axis range so ticks follow
-        const info = this.getImageInfo();
-        const newXmin = info.imageShownXmin - panX;
-        const newXmax = info.imageShownXmax - panX;
-        const newYmin = info.imageShownYmin + panY;
-        const newYmax = info.imageShownYmax + panY;
-
-        const { plotRegionWidth, plotRegionHeight, xTickValues, xTickPositions, yTickValues, yTickPositions } =
-            this._extractTicksInfo(newXmin, newXmax, newYmin, newYmax);
-
-        this.setImageInfo({
-            ...info,
-            imageShownXmin: newXmin,
-            imageShownXmax: newXmax,
-            imageShownYmin: newYmin,
-            imageShownYmax: newYmax,
-            plotRegionWidth,
-            plotRegionHeight,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions,
-        });
-
-        this.renderer.render(this.scene, camera);
-        this.getMainWidget().forceUpdate({});
+        // drag-right → view moves left → subtract
+        this.showRange(xMin - panX, xMax - panX, yMin + panY, yMax + panY);
     };
 
     panImageEventListener = (e: MouseEvent) => {
-        this.panImage(e.movementX, e.movementY);
+        if (e.buttons === 0) {
+            // the window did not notice that the button was released
+            this.cancelPanImageEventListener();
+            return;
+        }
+        const { x, y } = this.panCursor;
+        this.panCursor = { x: e.clientX, y: e.clientY };
+        this.panImage(...undoRotationOfMovement(e.clientX - x, e.clientY - y, this.getMainWidget().getStyle().transform));
     };
 
     cancelPanImageEventListener = () => {
@@ -858,529 +837,257 @@ export class ImagePlot {
         window.removeEventListener("mouseup", this.cancelPanImageEventListener);
     };
 
-    /**
-     * Zoom the image around a point in world (image-pixel) coordinates.
-     *
-     * @param zoomFactor >1 zooms in, <1 zooms out
-     * @param centerX    world X coordinate that stays fixed on screen
-     * @param centerY    world Y coordinate that stays fixed on screen
-     */
-    zoomImage = (zoomFactor: number, centerX: number, centerY: number) => {
-        if (!this.camera || !this.renderer || !this.scene) {
+    handleWheel = (event: WheelEvent) => {
+        const center = this.clientToImage(event.clientX, event.clientY);
+        if (center === undefined) {
             return;
         }
-
-        const cam = this.camera;
-
-        // Scale the frustum around the world-space center point
-        cam.left = centerX - (centerX - cam.left) / zoomFactor;
-        cam.right = centerX - (centerX - cam.right) / zoomFactor;
-        cam.bottom = centerY - (centerY - cam.bottom) / zoomFactor;
-        cam.top = centerY - (centerY - cam.top) / zoomFactor;
-        cam.updateProjectionMatrix();
-
-        // Derive the new axis range in full-detector pixel units.
-        // The camera frustum is in world coords where the image center is at origin,
-        // so camLeft = -fullWidth/2 + imageShownXmin  =>  imageShownXmin = camLeft + fullWidth/2
-        const info = this.getImageInfo();
-        const fullWidth = info.imageWidth * info.xBinning;
-        const fullHeight = info.imageHeight * info.yBinning;
-        const newXmin = cam.left + fullWidth / 2;
-        const newXmax = cam.right + fullWidth / 2;
-        const newYmin = cam.bottom + fullHeight / 2;
-        const newYmax = cam.top + fullHeight / 2;
-
-        const { plotRegionWidth, plotRegionHeight, xTickValues, xTickPositions, yTickValues, yTickPositions } =
-            this._extractTicksInfo(newXmin, newXmax, newYmin, newYmax);
-
-        this.setImageInfo({
-            ...info,
-            imageShownXmin: newXmin,
-            imageShownXmax: newXmax,
-            imageShownYmin: newYmin,
-            imageShownYmax: newYmax,
-            plotRegionWidth,
-            plotRegionHeight,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions,
-        });
-
-        this.renderer.render(this.scene, cam);
-        this.getMainWidget().forceUpdate({});
+        event.preventDefault();
+        this.zoomImage(event.deltaY < 0 ? 1.1 : 1 / 1.1, center[0], center[1]);
     };
 
-    // --------------- helpers -------------------
+    /**
+     * Zoom the image around a point that stays fixed on the screen.
+     *
+     * @param zoomFactor >1 zooms in, <1 zooms out
+     * @param centerX    X of the fixed point, in detector pixels
+     * @param centerY    Y of the fixed point, in detector pixels
+     */
+    zoomImage = (zoomFactor: number, centerX: number, centerY: number) => {
+        const { xMin, xMax, yMin, yMax } = this.getShownRange();
+        this.showRange(
+            centerX - (centerX - xMin) / zoomFactor,
+            centerX - (centerX - xMax) / zoomFactor,
+            centerY - (centerY - yMin) / zoomFactor,
+            centerY - (centerY - yMax) / zoomFactor,
+        );
+    };
+
+    // --------------- image data -------------------
 
     /**
      * Get 1-D waveform data
      */
-    getImageValue = () => {
-        const mainWidget = this.getMainWidget();
+    getImageValue = (): number[] | undefined => {
         if (this.playing === false) {
             return this.imageValueBackup;
         }
-        // {index: number, value: number[]}
-        const choiceValue = g_widgets1.getChannelsManager().getPvaFieldData(mainWidget.getChannelNames()[0], "value");
-
-        if (typeof choiceValue === "object") {
-            return choiceValue["value"];
-        }
-        return undefined;
+        // a union: {index: number, value: number[]}
+        return g_widgets1.getChannelsManager().getPvaFieldData(this.getMainWidget().getChannelNames()[0], "value")?.["value"];
     }
 
     /**
      * Process incoming PVA image data and populate `this.textureData` for three.js rendering.
      *
      * This method is called each time new image data arrives from the channel. It:
-     * 1. Calls `updateImageInfo()` to refresh image dimensions, axis range, ticks, etc.
-     * 2. Reads the raw pixel array from the channel value.
-     * 3. Validates data size against the image dimensions and color mode.
-     * 4. Normalizes pixel values to 0–255 using the Z-range (`zMin`/`zMax`, or auto-computed
-     *    from data when `autoZ` is true).
-     * 5. Applies the selected color map (for mono mode) or direct RGB mapping (for RGB modes).
-     * 6. Writes the result into `this.textureData` as an 8-bit RGBA `Uint8Array`
-     *    (4 bytes per pixel), which the `DataTexture` in `_ElementImage` uploads to the GPU.
+     * 1. Reads the image dimensions and the raw pixel array from the channel.
+     * 2. Validates the data size against the image dimensions and color mode. A frame that
+     *    cannot be shown is ignored, the previous one stays on the screen.
+     * 3. Normalizes pixel values to 0–255 using the Z-range (`zMin`/`zMax`, or auto-computed
+     *    from data when `autoZ` is true, for RGB images it is then 0 to 255).
+     * 4. Applies the selected color map (for mono mode) or direct RGB mapping (for RGB modes),
+     *    and writes the result into `this.textureData` as 8-bit RGBA (4 bytes per pixel).
      *
      * Supported color modes (from NTNDArray `ColorMode` attribute):
-     * - **mono**: single-channel data, color-mapped via the selected color map function
+     * - **mono**: single-channel data, color-mapped via the selected color map
      * - **rgb1**: interleaved `[R,G,B, R,G,B, ...]` — dimension order `[3, width, height]`
      * - **rgb2**: planar per row `[RRR...GGG...BBB...]` per row — dimension order `[width, 3, height]`
      * - **rgb3**: fully planar `[all R, all G, all B]` — dimension order `[width, height, 3]`
      */
     mapDbrDataWitNewData = () => {
-        // (1)
-        this.updateImageInfo();
-
-        const { colorMode, imageWidth, imageHeight, zMin, zMax, autoZ, colorMap } = this.getImageInfo();
-
-
-        if (colorMode !== NDArray_ColorMode.mono && colorMode !== NDArray_ColorMode.rgb1 && colorMode !== NDArray_ColorMode.rgb2 && colorMode !== NDArray_ColorMode.rgb3) {
-            Log.error("We only support MONO, RGB1, RGB2, and RGB3 format data in Image widget");
-            return;
-        }
-
-        const size = imageWidth * imageHeight;
-
-        if (size === 0) {
-            Log.error("Image size is 0");
-            return;
-        }
-
-        if (this.textureData === undefined) {
-            // we always plot 8-bit RGBA
-            this.textureData = new Uint8Array(size * 4);
-        }
-
-        // (2)
+        const dimensions = this.extractImageInfo();
         const dataRaw = this.getImageValue();
-        if (Array.isArray(dataRaw) === false) {
-            Log.error("Image data should be an array");
+        const problem = this.findImageProblem(dimensions, dataRaw);
+        if (problem !== this._imageProblem) {
+            this._imageProblem = problem;
+            if (problem !== "") {
+                Log.error(problem);
+            }
+        }
+        if (problem !== "" || dimensions === undefined || dataRaw === undefined) {
             return;
         }
 
-        // (3)
-        if (colorMode === NDArray_ColorMode.mono) {
-            if (dataRaw.length < size) {
-                Log.error("Image size smaller than dimension");
-                return;
-            }
-        } else if (colorMode === NDArray_ColorMode.rgb1 || colorMode === NDArray_ColorMode.rgb2 || colorMode === NDArray_ColorMode.rgb3) {
-            if (dataRaw.length < 3 * size) {
-                Log.error("Image size smaller than dimension, ...");
-                return;
-            }
+        const { zMin, zMax, autoZ } = this.getImageInfo();
+        const size = dimensions.imageWidth * dimensions.imageHeight;
+        let zRange: [number, number] = [zMin, zMax];
+        if (autoZ === true) {
+            // the colors of an RGB image are shown as they are
+            zRange = dimensions.colorMode === NDArray_ColorMode.mono ? minMax(dataRaw, size) ?? zRange : [0, 255];
         }
+        this.setImageInfo({ ...this.getImageInfo(), ...dimensions, zMin: zRange[0], zMax: zRange[1] });
 
+        this.prepareTextureData(dimensions);
+        this.generateTextureData(dataRaw);
+    };
 
-        // (4)
-        let minValue = zMin;
-        let maxValue = zMax;
-        if (autoZ === true && colorMode === NDArray_ColorMode.mono) {
-            minValue = Math.min(...dataRaw);
-            maxValue = Math.max(...dataRaw);
-            // store the auto-computed Z range in imageInfo
-            this.setImageInfo({ ...this.getImageInfo(), zMin: minValue, zMax: maxValue });
+    /** Why this frame cannot be shown, an empty text if it can. */
+    private findImageProblem = (dimensions: type_Image_dimensions | undefined, dataRaw: number[] | undefined): string => {
+        if (dimensions === undefined) {
+            return "Image data should have at least two dimensions, three for a color image";
         }
-
-        // (5)
-        const currentColorMap = colorMap;
-        let colorMapFunc = colorMapFunctions[currentColorMap];
-        if (colorMapFunc === undefined) {
-            colorMapFunc = grayColorMap;
+        const { colorMode, imageWidth, imageHeight } = dimensions;
+        if (colorMode !== NDArray_ColorMode.mono && colorMode !== NDArray_ColorMode.rgb1 && colorMode !== NDArray_ColorMode.rgb2 && colorMode !== NDArray_ColorMode.rgb3) {
+            return "We only support MONO, RGB1, RGB2, and RGB3 format data in Image widget";
         }
+        const size = imageWidth * imageHeight;
+        if (size === 0) {
+            return "Image size is 0";
+        }
+        if (!Array.isArray(dataRaw)) {
+            return "Image data should be an array";
+        }
+        if (dataRaw.length < (colorMode === NDArray_ColorMode.mono ? size : 3 * size)) {
+            return "Image size smaller than dimension";
+        }
+        return "";
+    };
 
-        // (6)
-        this.generateTextureData(colorMode, size, imageWidth, dataRaw, minValue, maxValue, colorMapFunc);
-
-        // (7) Sync ROI overlays with their PV values.
-        this.getRoi().updateRoisFromPvs();
+    /** Allocate a new pixel buffer if the size or the binning of the image has changed. */
+    private prepareTextureData = (dimensions: type_Image_dimensions) => {
+        const { imageWidth, imageHeight, xBinning, yBinning } = dimensions;
+        const current = this.textureDimensions;
+        if (
+            this.textureData === undefined
+            || current?.imageWidth !== imageWidth
+            || current.imageHeight !== imageHeight
+            || current.xBinning !== xBinning
+            || current.yBinning !== yBinning
+        ) {
+            // we always plot 8-bit RGBA
+            this.textureData = new Uint8Array(imageWidth * imageHeight * 4);
+            this.textureDimensions = dimensions;
+        }
     };
 
     /**
      * Full refresh of the displayed image.
-     * 
+     *
      * Invoked when the view is changed, not when the EPICS data is updated
      *
      * 1. `mapDbrDataWitNewData()` — read the latest channel data, update
-     *    `imageInfo` (dimensions, ticks, Z-range), and rewrite `textureData`.
-     * 2. `updateCameraFrustum()` — sync the OrthographicCamera frustum with
-     *    the current view bounds and re-render the scene.
-     * 3. `forceUpdate()` — trigger a React re-render so axes, ticks, and
-     *    toolbar readouts reflect the new state.
+     *    `imageInfo` (dimensions, Z-range), and rewrite `textureData`.
+     * 2. `forceUpdate()` — trigger a React re-render. It draws the image, the axes, and the
+     *    toolbar readouts in the new state.
      */
     updateImageView = () => {
         this.mapDbrDataWitNewData();
-        this.updateCameraFrustum();
         this.getMainWidget().forceUpdate({});
     };
 
-
-    /**
-     * Write normalized RGBA pixel data into `this.textureData`.
-     *
-     * For mono images the raw value is normalized to 0–255 and passed through
-     * `colorMapFunc`.  For RGB modes the three channels are normalized directly.
-     * The output is always 8-bit RGBA (4 bytes per pixel).
-     */
-    private generateTextureData = (
-        colorMode: NDArray_ColorMode,
-        size: number,
-        imageWidth: number,
-        dataRaw: number[],
-        minValue: number,
-        maxValue: number,
-        colorMapFunc: (v: number) => [number, number, number],
-    ) => {
-        if (this.textureData === undefined) {
-            return;
-        }
-
-        if (colorMode === NDArray_ColorMode.mono) {
-            for (let ii = 0; ii < size; ii++) {
-                const normalized = Math.max(Math.min(Math.round((dataRaw[ii] - minValue) / (maxValue - minValue) * 255)));
-                const [r, g, b] = colorMapFunc(normalized);
-                const idx = ii * 4;
-                this.textureData[idx] = r;
-                this.textureData[idx + 1] = g;
-                this.textureData[idx + 2] = b;
-                this.textureData[idx + 3] = 255; // opaque
-            }
-        } else if (colorMode === NDArray_ColorMode.rgb1) {
-            for (let ii = 0; ii < size; ii++) {
-                const rRaw = dataRaw[3 * ii];
-                const gRaw = dataRaw[3 * ii + 1];
-                const bRaw = dataRaw[3 * ii + 2];
-
-                const rNormalized = Math.max(Math.min(Math.round((rRaw - minValue) / (maxValue - minValue) * 255), 255), 0);
-                const gNormalized = Math.max(Math.min(Math.round((gRaw - minValue) / (maxValue - minValue) * 255), 255), 0);
-                const bNormalized = Math.max(Math.min(Math.round((bRaw - minValue) / (maxValue - minValue) * 255), 255), 0);
-
-                const idx = ii * 4;
-                this.textureData[idx] = rNormalized;
-                this.textureData[idx + 1] = gNormalized;
-                this.textureData[idx + 2] = bNormalized;
-                this.textureData[idx + 3] = 255; // opaque
-            }
-        } else if (colorMode === NDArray_ColorMode.rgb2) {
-            for (let ii = 0; ii < size; ii++) {
-                // i, j coordiate of pixel
-                const j = ii % imageWidth;
-                const i = (ii - j) / imageWidth;
-
-                const rRaw = dataRaw[3 * i * imageWidth + j];
-                const gRaw = dataRaw[3 * i * imageWidth + j + imageWidth];
-                const bRaw = dataRaw[3 * i * imageWidth + j + 2 * imageWidth];
-
-                const rNormalized = Math.max(Math.min(Math.round((rRaw - minValue) / (maxValue - minValue) * 255)));
-                const gNormalized = Math.max(Math.min(Math.round((gRaw - minValue) / (maxValue - minValue) * 255)));
-                const bNormalized = Math.max(Math.min(Math.round((bRaw - minValue) / (maxValue - minValue) * 255)));
-
-                const idx = ii * 4;
-                this.textureData[idx] = rNormalized;
-                this.textureData[idx + 1] = gNormalized;
-                this.textureData[idx + 2] = bNormalized;
-                this.textureData[idx + 3] = 255; // opaque
-            }
-        } else if (colorMode === NDArray_ColorMode.rgb3) {
-            for (let ii = 0; ii < size; ii++) {
-                const rRaw = dataRaw[ii];
-                const gRaw = dataRaw[size + ii];
-                const bRaw = dataRaw[size * 2 + ii];
-
-                const rNormalized = Math.max(Math.min(Math.round((rRaw - minValue) / (maxValue - minValue) * 255)));
-                const gNormalized = Math.max(Math.min(Math.round((gRaw - minValue) / (maxValue - minValue) * 255)));
-                const bNormalized = Math.max(Math.min(Math.round((bRaw - minValue) / (maxValue - minValue) * 255)));
-
-                const idx = ii * 4;
-                this.textureData[idx] = rNormalized;
-                this.textureData[idx + 1] = gNormalized;
-                this.textureData[idx + 2] = bNormalized;
-                this.textureData[idx + 3] = 255; // opaque
-            }
-        }
+    /** Whether there is a picture to show. */
+    hasImage = () => {
+        return this.textureData !== undefined;
     };
 
     /**
-     * Updates the OrthographicCamera frustum (field of view) from the current 
-     * `imageInfo` and re-renders without tearing down
-     * or recreating the Scene, WebGLRenderer, Mesh, Geometry, or DataTexture.
+     * Write normalized RGBA pixel data into `this.textureData`, and mark the texture for upload to the GPU.
      *
-     * Use for view changes (XY-range edits, zoom-to-full, Z-range / autoZ
-     * changes) that do NOT alter image dimensions.  Reserve `resetImage()`
-     * for cases where the underlying image size actually changes.
+     * For mono images the raw value is normalized to 0–255 and looked up in the color map.
+     * For RGB modes the three channels are normalized directly.
+     * The output is always 8-bit RGBA (4 bytes per pixel).
      */
-    updateCameraFrustum = () => {
-        if (!this.camera || !this.renderer || !this.scene) {
+    private generateTextureData = (dataRaw: number[]) => {
+        if (this.textureData === undefined) {
             return;
         }
-        const { imageShownXmin, imageShownXmax, imageShownYmin, imageShownYmax,
-            imageWidth, imageHeight, xBinning, yBinning } = this.getImageInfo();
+        const { colorMode, imageWidth, imageHeight, zMin, zMax, colorMap } = this.getImageInfo();
+        // all pixels of a uniform image are at the lower end of the color map
+        const zRange = zMax === zMin ? 1 : zMax - zMin;
 
-        // Full detector dimensions
-        const fullWidth = imageWidth * xBinning;
-        const fullHeight = imageHeight * yBinning;
-
-        let xMin = imageShownXmin;
-        let xMax = imageShownXmax;
-        if (xMax < xMin) { const tmp = xMax; xMax = xMin; xMin = tmp; }
-
-        let yMin = imageShownYmin;
-        let yMax = imageShownYmax;
-        if (yMax < yMin) { const tmp = yMax; yMax = yMin; yMin = tmp; }
-
-        this.camera.left = -fullWidth / 2 + xMin;
-        this.camera.right = -fullWidth / 2 + xMax;
-        this.camera.bottom = -fullHeight / 2 + yMin;
-        this.camera.top = -fullHeight / 2 + yMax;
-        this.camera.updateProjectionMatrix();
-
-        if (this.texture) {
-            this.texture.needsUpdate = true;
+        if (colorMode === NDArray_ColorMode.mono) {
+            const colors = colorMapTable(colorMap);
+            const pixels = new Uint32Array(this.textureData.buffer);
+            for (let ii = 0; ii < pixels.length; ii++) {
+                pixels[ii] = colors[toLevel(dataRaw[ii], zMin, zRange)];
+            }
+        } else {
+            const bytes = this.textureData;
+            const { rowStep, columnStep, colorStep } = rgbLayout(colorMode, imageWidth, imageHeight);
+            let idx = 0;
+            for (let row = 0; row < imageHeight; row++) {
+                let red = row * rowStep;
+                for (let column = 0; column < imageWidth; column++) {
+                    bytes[idx] = toLevel(dataRaw[red], zMin, zRange);
+                    bytes[idx + 1] = toLevel(dataRaw[red + colorStep], zMin, zRange);
+                    bytes[idx + 2] = toLevel(dataRaw[red + 2 * colorStep], zMin, zRange);
+                    bytes[idx + 3] = 255; // opaque
+                    idx += 4;
+                    red += columnStep;
+                }
+            }
         }
 
-        this.renderer.render(this.scene, this.camera);
+        if (this.texture !== undefined) {
+            this.texture.needsUpdate = true;
+        }
     };
 
     // ---------------------- image info ---------------------
 
     /**
-     * read image pva data, obtain the width, height, color mode, and pixel depth (in unit of bit) for this image
+     * Read the size, the color mode and the binning of the present image from the PVA data.
+     *
+     * @returns `undefined` if the channel has no value, or a value without the dimensions of an image
      */
-    extractImageInfo = (): { imageWidth: number, imageHeight: number, colorMode: NDArray_ColorMode, pixelDepth: number, xBinning: number, yBinning: number } => {
-        const mainWidget = this.getMainWidget();
+    extractImageInfo = (): type_Image_dimensions | undefined => {
         if (this.playing === false) {
             return this.imageDimensionsBackup;
         }
+        const pvaData = g_widgets1.getChannelsManager().getPvaFieldData(this.getMainWidget().getChannelNames()[0]);
+        const dimension = pvaData?.["dimension"];
+        if (!Array.isArray(dimension)) {
+            return undefined;
+        }
 
-        try {
-            const dbrData = g_widgets1.getChannelsManager().getPvaFieldData(mainWidget.getChannelNames()[0]);
-            if (dbrData !== undefined) {
-                const dimension = dbrData["dimension"];
-                const attribute = dbrData["attribute"];
-                const valueObj = dbrData["value"] as any as { value: any, index: number };
+        // the dimension of the 3 colors comes first, second or last
+        const colorMode = this.extractColorMode(pvaData["attribute"]);
+        const isRgb = colorMode === NDArray_ColorMode.rgb1 || colorMode === NDArray_ColorMode.rgb2 || colorMode === NDArray_ColorMode.rgb3;
+        const xDimension = dimension[colorMode === NDArray_ColorMode.rgb1 ? 1 : 0];
+        const yDimension = dimension[colorMode === NDArray_ColorMode.rgb1 || colorMode === NDArray_ColorMode.rgb2 ? 2 : 1];
+        if (dimension.length < (isRgb ? 3 : 2) || typeof xDimension?.["size"] !== "number" || typeof yDimension?.["size"] !== "number") {
+            return undefined;
+        }
+        // some servers leave the binning at 0
+        const xBinning = xDimension["binning"] > 0 ? xDimension["binning"] : 1;
+        const yBinning = yDimension["binning"] > 0 ? yDimension["binning"] : 1;
+        return { imageWidth: xDimension["size"], imageHeight: yDimension["size"], colorMode, xBinning, yBinning };
+    };
 
-                const valueIndex = valueObj["index"];
-                let pixelDepth = 0; // 8-bit
-
-                if (valueIndex === 0) {
-                    // boolean[] for value
-                    pixelDepth = 1;
-                } else if (valueIndex === 1 || valueIndex === 5) {
-                    // byte[] or ubyte[], 8-bit
-                    pixelDepth = 8;
-                } else if (valueIndex === 2 || valueIndex === 6) {
-                    // short[] or ushort[], 16-bit
-                    pixelDepth = 16;
-                } else if (valueIndex === 3 || valueIndex === 7) {
-                    // int[] or uint[], 32-bit
-                    pixelDepth = 32;
-                } else if (valueIndex === 4 || valueIndex === 8) {
-                    // long[] or ulong, 64-bit
-                    pixelDepth = 64;
-                } else if (valueIndex === 9 || valueIndex === 10) {
-                    // float[] or double[]
-                    pixelDepth = 8;
-                }
-
-
-                if (dimension !== undefined && dimension.length >= 2) {
-                    const dimension0 = dimension[0];
-                    const dimension1 = dimension[1];
-                    const dimension2 = dimension[2];
-
-                    // Extract binning info from dimension descriptors (default 1 = no binning)
-                    const xBinning = typeof dimension0["binning"] === "number" ? dimension0["binning"] : 1;
-                    const yBinning = typeof dimension1["binning"] === "number" ? dimension1["binning"] : 1;
-
-                    // get color mode, default mono
-                    let colorMode = NDArray_ColorMode.mono;
-                    if (Array.isArray(attribute) && attribute.length >= 1) {
-                        const valueObj = attribute[0]["value"];
-                        if (valueObj !== undefined) {
-                            const colorModeValue = valueObj["value"];
-                            if (colorModeValue !== undefined && NDArray_ColorMode[colorModeValue] !== undefined) {
-                                colorMode = colorModeValue;
-                            }
-                        }
+    /** The NTNDArray attributes are a list of names and values in any order. Without a color mode the image is mono. */
+    private extractColorMode = (attributes: unknown): NDArray_ColorMode => {
+        if (Array.isArray(attributes)) {
+            for (const attribute of attributes) {
+                if (`${attribute?.["name"]}`.toLowerCase() === "colormode") {
+                    const colorMode = attribute["value"]?.["value"];
+                    if (typeof colorMode === "number" && NDArray_ColorMode[colorMode] !== undefined) {
+                        return colorMode;
                     }
-
-
-                    if (colorMode === NDArray_ColorMode.mono) {
-                        // mono color
-                        if (typeof dimension0["size"] === "number" && typeof dimension1["size"] === "number") {
-                            return {
-                                imageWidth: dimension0["size"],
-                                imageHeight: dimension1["size"],
-                                colorMode: colorMode,
-                                pixelDepth: pixelDepth,
-                                xBinning,
-                                yBinning,
-                            };
-                        }
-                    } else if (colorMode === NDArray_ColorMode.rgb1) {
-                        if (typeof dimension2["size"] === "number" && typeof dimension1["size"] === "number") {
-                            return {
-                                imageWidth: dimension[1]["size"],
-                                imageHeight: dimension[2]["size"],
-                                colorMode: colorMode,
-                                pixelDepth: pixelDepth,
-                                xBinning,
-                                yBinning,
-                            };
-                        }
-
-                    } else if (colorMode === NDArray_ColorMode.rgb2) {
-                        if (typeof dimension0["size"] === "number" && typeof dimension2["size"] === "number") {
-                            return {
-                                imageWidth: dimension[0]["size"],
-                                imageHeight: dimension[2]["size"],
-                                colorMode: colorMode,
-                                pixelDepth: pixelDepth,
-                                xBinning,
-                                yBinning,
-                            };
-                        }
-
-                    } else if (colorMode === NDArray_ColorMode.rgb3) {
-                        if (typeof dimension0["size"] === "number" && typeof dimension1["size"] === "number") {
-                            return {
-                                imageWidth: dimension[0]["size"],
-                                imageHeight: dimension[1]["size"],
-                                colorMode: colorMode,
-                                pixelDepth: pixelDepth,
-                                xBinning,
-                                yBinning,
-                            };
-                        }
-                    }
-
                 }
             }
-        } catch (e) {
-            Log.error("Image getImageDimensions error: ", e);
         }
-        return { imageWidth: 255, imageHeight: 255, colorMode: NDArray_ColorMode.mono, pixelDepth: 16, xBinning: 1, yBinning: 1 };
-    }
+        return NDArray_ColorMode.mono;
+    };
 
-
-    private _extractTicksInfo = (xValMin: number, xValMax: number, yValMin: number, yValMax: number) => {
-        const scale = "Linear";
-
-
-        const plotRegionWidth = this.getPlotWidth();
-        const plotRegionHeight = this.getPlotHeight();
-        // fixed numbers
-        const numXgrid = 5;
-        const numYgrid = 5;
-
-
-        const xTickValues = calcTicks(xValMin, xValMax, numXgrid + 1, { scale: scale });
-        const xTickPositions = calcTickPositions(xTickValues, xValMin, xValMax, plotRegionWidth, { scale: scale }, "horizontal");
-        const yTickValues = calcTicks(yValMin, yValMax, numYgrid + 1, { scale: scale });
-        const yTickPositions = calcTickPositions(yTickValues, yValMin, yValMax, plotRegionHeight, { scale: scale }, "vertical");
-        return {
-            plotRegionWidth,
-            plotRegionHeight,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions,
-        };
-    }
-
-    updateImageInfo = () => {
-
-        const allStyle = this.getMainWidget().getAllStyle();
-
-        const width = allStyle["width"];
-        const height = allStyle["height"];
-        this._imageInfo.plotRegionWidth = width - yAxisLabelWidth - yAxisTickWidth - colorbarWidth;
-        this._imageInfo.plotRegionHeight = height - xAxisLabelHeight - xAxisTickHeight - toolbarHeight;
-
-        const { imageWidth, imageHeight, colorMode, pixelDepth, xBinning, yBinning } = this.extractImageInfo();
-
-        const currentInfo = this.getImageInfo();
-        const imageShownXmin = currentInfo.imageShownXmin;
-        const imageShownXmax = currentInfo.imageShownXmax;
-        const imageShownYmin = currentInfo.imageShownYmin;
-        const imageShownYmax = currentInfo.imageShownYmax;
-
-        const { xTickValues, xTickPositions, yTickValues, yTickPositions, } = this._extractTicksInfo(imageShownXmin, imageShownXmax, imageShownYmin, imageShownYmax);
-        // Clamp: if either dimension is non-positive, zero both out.
-        let plotRegionWidth = this.getPlotWidth();
-        let plotRegionHeight = this.getPlotHeight();
-        if (plotRegionWidth <= 0 || plotRegionHeight <= 0) {
-            plotRegionWidth = 0;
-            plotRegionHeight = 0;
-        }
+    /** Show the range and use the colors that are configured for the widget. The user can change them on the running plot. */
+    applySettings = () => {
+        const text = this.getMainWidget().getText();
         this.setImageInfo({
-            imageShownXmin,
-            imageShownXmax,
-            imageShownYmin,
-            imageShownYmax,
-            plotRegionWidth,
-            plotRegionHeight,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions,
-            imageWidth,
-            imageHeight,
-            colorMode,
-            pixelDepth,
-            xBinning,
-            yBinning,
-            zMin: this.getImageInfo().zMin,
-            zMax: this.getImageInfo().zMax,
-            autoZ: this.getImageInfo().autoZ,
-            colorMap: this.getImageInfo().colorMap,
+            ...this.getImageInfo(),
+            imageShownXmin: text["xMin"],
+            imageShownXmax: text["xMax"],
+            imageShownYmin: text["yMin"],
+            imageShownYmax: text["yMax"],
+            zMin: text["zMin"],
+            zMax: text["zMax"],
+            autoZ: text["autoZ"],
+            colorMap: text["colorMap"] ?? "gray",
         });
-    }
+    };
 
-
-    /**
-     * Tear down three.js objects so the next render cycle (fun1) will
-     * recreate them in the current DOM.  Call this when the React tree
-     * is remounted (e.g. editing ↔ operating mode switch).
-     */
-    resetScene = () => {
-        if (this.renderer) {
-            // Remove the canvas element from the DOM before disposing
-            // to prevent ghost canvases on mode switches.
-            const canvas = this.renderer.domElement;
-            if (canvas.parentNode) {
-                canvas.parentNode.removeChild(canvas);
-            }
-            this.renderer.dispose();
-        }
-        this.texture = undefined;
-        this.renderer = undefined;
-        this.scene = undefined;
-        this.camera = undefined;
-        this.textureData = undefined;
-        this.mountRef = undefined;
+    private updatePlotRegionSize = () => {
+        const { width, height } = this.getMainWidget().getStyle();
+        this.setImageInfo({ ...this.getImageInfo(), ...calcPlotRegionSize(width, height) });
     };
 
     // ------------------ getters --------------------
@@ -1398,7 +1105,6 @@ export class ImagePlot {
     getPlotHeight = () => {
         return this._imageInfo.plotRegionHeight;
     }
-
 
     getImageInfo = () => {
         return this._imageInfo;

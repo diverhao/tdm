@@ -15,7 +15,9 @@ for (const name of ["MainWindow", "DisplayWindow", "HelpWindow"]) {
 }
 copy("common/resources");
 copy("common/resources", "webpack/resources");
+// The KaTeX style asks for fonts/... next to the page: one folder for desktop mode, one for web mode.
 copy("common/resources/css/fonts", "mainProcess/windows/DisplayWindow/fonts");
+copy("common/resources/css/fonts", "webpack/fonts");
 copy("test/tdmDemo");
 for (const name of readdirSync(resolve(__dirname, "../src/mainProcess/mainProcess"))) {
     if (name.endsWith(".py")) copy("mainProcess/mainProcess/" + name);

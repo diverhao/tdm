@@ -1,10 +1,7 @@
 import { getBasePath } from "./GlobalVariables";
 
 export class FontsData {
-    constructor() { }
-
-    // static basePath = (window as any).basePath === undefined ? "../../.." : (window as any).basePath;
-    static basePath = getBasePath();
+    private static basePath = getBasePath();
 
     // both web mode and desktop mode are loading the fonts from here, so we use `webpack` path to ensure both are working
     static g_fonts: Record<string, Record<string, FontFace>> = {
@@ -45,11 +42,6 @@ export class FontsData {
     };
 
     static g_fontSizes = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72];
-    static g_fontStyles: string[] = ["normal", "italic"];
-    static g_fontWeights: string[] = ["normal", "bold"];
+    /** Fonts installed on this computer, filled when the main process has found them */
     static g_localFonts: string[] = [];
-
-    static getAllFontFamilies = () => {
-        return [...Object.keys(this.g_fonts), ... this.g_localFonts];
-    }
 }

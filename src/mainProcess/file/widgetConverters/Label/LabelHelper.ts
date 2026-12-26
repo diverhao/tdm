@@ -6,7 +6,6 @@ import { rgbaArrayToRgbaStr, rgbaStrToRgbaArray } from "../../../../common/Globa
 import { EdlConverter } from "../../EdlConverter";
 import { v4 as uuidv4 } from "uuid";
 import { defaultLabelTdl, type_Label_tdl } from "../../../../common/types/type_widget_tdl";
-import { TdlPropertyConverter } from "../../TdlPropertyConverter";
 
 export class LabelHelper extends BaseWidgetHelper {
 
@@ -247,12 +246,12 @@ export class LabelHelper extends BaseWidgetHelper {
     };
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_Label_tdl => {
-        Log.info("\n------------", `Parsing "label"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "label"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
             "actions", // not in tdm
-            "auto_size", // not in tdm
+            "auto_size", // TDM keeps the size, the text starts at the same place
             "background_color",
             "border_color",
             "border_width",
@@ -264,14 +263,14 @@ export class LabelHelper extends BaseWidgetHelper {
             "macros", // not in tdm
             "name", // not in tdm
             "rotation_step",
-            "rules", //not in tdm
+            "rules",
             "scripts", // not in tdm
             "text",
             "tooltip", // not in tdm
             "transparent",
             "type", // not in tdm
             "vertical_alignment",
-            "visible", // not in tdm
+            "visible",
             "width",
             "wrap_words",
             "x",
@@ -285,16 +284,13 @@ export class LabelHelper extends BaseWidgetHelper {
         tdl["style"]["left"] = 0;
         tdl["style"]["width"] = 100;
         tdl["style"]["height"] = 20;
-        tdl["style"]["backgroundColor"] = "rgba(255,255,255,0)";
+        tdl["style"]["backgroundColor"] = "rgba(255,255,255,1)";
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -302,11 +298,11 @@ export class LabelHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "background_color") {
                     const rgbaColor = BobPropertyConverter.convertBobColor(propertyValue);
                     tdl["style"]["backgroundColor"] = rgbaColor;
@@ -325,72 +321,44 @@ export class LabelHelper extends BaseWidgetHelper {
                 } else if (propertyName === "text") {
                     tdl["text"]["text"] = BobPropertyConverter.convertBobString(propertyValue);
                 } else if (propertyName === "transparent") {
-                    transparent = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    transparent = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "auto_size") {
-                    autoSize = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    autoSize = BobPropertyConverter.convertBobBoolean(propertyValue, false);
                 } else if (propertyName === "font") {
-                    const font = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = font["fontSize"];
-                    tdl["style"]["fontWeight"] = font["fontWeight"];
-                    tdl["style"]["fontStyle"] = font["fontStyle"];
-                    tdl["style"]["fontFamily"] = font["fontFamily"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "border_width") {
                     tdl["style"]["borderWidth"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "wrap_words") {
-                    tdl["text"]["wrapWord"] = BobPropertyConverter.convertBobBoolean(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["text"]["wrapWord"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
 
         if (autoSize === true) {
+            // the widget is as large as the text, so there is nothing to wrap or to align
             tdl["text"]["wrapWord"] = false;
-        }
-
-        // the TDM default font is slightly wider
-        if (tdl["style"]["fontFamily"] === "TDM Default") {
-            tdl["style"]["fontSize"] = tdl["style"]["fontSize"] - 1;
+            tdl["text"]["horizontalAlign"] = "flex-start";
+            tdl["text"]["verticalAlign"] = "flex-start";
         }
 
         if (transparent === true) {
-            const originalRgbaColor = tdl["style"]["backgroundColor"];
-            const rgbaColorArray = originalRgbaColor.split(",");
-            rgbaColorArray[3] = "0)";
-            tdl["style"]["backgroundColor"] = rgbaColorArray.join(",");
+            tdl["style"]["backgroundColor"] = BobPropertyConverter.makeTransparent(tdl["style"]["backgroundColor"]);
         }
 
-        if (tdl["style"]["transform"].includes("rotate(270deg)") || tdl["style"]["transform"].includes("rotate(90deg)")) {
-            // modify the x, y, width and height
-            const x = tdl["style"]["left"];
-            const y = tdl["style"]["top"];
-            const w = tdl["style"]["width"];
-            const h = tdl["style"]["height"];
+        if (autoSize === false && Math.min(tdl["style"]["width"], tdl["style"]["height"]) <= 1) {
+            // Phoebus has no space for the text, TDM would show it outside of the widget
+            tdl["text"]["text"] = "";
+        }
 
-            tdl["style"]["width"] = h
-            tdl["style"]["height"] = w;
-            tdl["style"]["left"] = x + (w - h) / 2;
-            tdl["style"]["top"] = y - (w - h) / 2;
+        BobPropertyConverter.swapSizeForRotation(tdl["style"]);
+        BobPropertyConverter.unwrapSingleLine(tdl);
+        if (tdl["text"]["wrapWord"]) {
+            // TDM joins the spaces in a text with several lines, but not those that keep words together
+            tdl["text"]["text"] = tdl["text"]["text"].replace(/(?<=^|\s) /g, "\u00a0");
         }
 
         return tdl;
-    };
-
-    static convertTdlToBob = (tdl: type_Label_tdl): string => {
-        const style = tdl["style"];
-        const styleRegistry = TdlPropertyConverter.conversionRegistryStyle;
-        const textRegistry = TdlPropertyConverter.conversionRegistryText;
-        let result = "";
-
-        for (const [name, value] of Object.entries(style)) {
-            const conversionFunc = (styleRegistry as any)[name];
-            if (conversionFunc !== undefined) {
-                result = result + "\n" + conversionFunc(value);
-            }
-        }
-
-        return result;
     };
 }

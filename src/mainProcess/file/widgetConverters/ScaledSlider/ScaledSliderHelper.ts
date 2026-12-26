@@ -1,5 +1,6 @@
 import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { convertBobPvName } from "../../convertBobPvName";
 import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import { EdlConverter } from "../../EdlConverter";
 import { v4 as uuidv4 } from "uuid";
@@ -218,7 +219,7 @@ export class ScaledSliderHelper extends BaseWidgetHelper {
 
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>, type: "scaledslider" | "scrollbar"): type_ScaledSlider_tdl => {
-        Log.info("\n------------", `Parsing "${type}"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "${type}"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -245,11 +246,11 @@ export class ScaledSliderHelper extends BaseWidgetHelper {
             "minimum",
             "maximum",
             "limits_from_pv",
-            "enabled", // not in tdm
+            "enabled",
             "show_scale",
             "show_minor_ticks", // not in tdm
-            "major_tick_step_hint", // not in tdm
-            "scale_format",
+            "major_tick_step_hint",
+            "scale_format", // not in tdm
             "level_hihi", // not in tdm
             "level_high", // not in tdm
             "level_low", // not in tdm
@@ -259,12 +260,13 @@ export class ScaledSliderHelper extends BaseWidgetHelper {
             "show_low", // not in tdm
             "show_lolo", // not in tdm
             "configure", // not in tdm
-            "show_value_tip", // not in tdm            
-            "bar_length", // not in tdm
+            "show_value_tip", // not in tdm
+            "bar_length", // not in tdm: a click beside the bar moves it by one increment
         ];
 
-        let isHorizontal = true;
         let isTransparent = true;
+        let isHorizontal = true;
+        let tickDistance = 40; // pixels between two labels of the scale
         tdl["style"]["left"] = 0;
         tdl["style"]["top"] = 0;
         tdl["text"]["usePvLimits"] = true;
@@ -279,17 +281,13 @@ export class ScaledSliderHelper extends BaseWidgetHelper {
             tdl["style"]["width"] = 100;
             tdl["style"]["height"] = 20;
             tdl["text"]["showLabels"] = false;
-            tdl["text"]["showPvValue"] = false;
         }
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -297,71 +295,63 @@ export class ScaledSliderHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "border_alarm_sensitive") {
-                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "horizontal") {
-                    isHorizontal = BobPropertyConverter.convertBobBoolean(propertyValue);
-                    tdl["style"]["transform"] = isHorizontal === true ? "rotate(0deg)" : "rotate(270deg)";
+                    isHorizontal = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "increment") {
-                    tdl["text"]["stepSize"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["text"]["stepSize"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["stepSize"]);
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "background_color") {
                     tdl["style"]["backgroundColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "font") {
-                    const data = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = data["fontSize"];
-                    tdl["style"]["fontFamily"] = data["fontFamily"];
-                    tdl["style"]["fontStyle"] = data["fontStyle"];
-                    tdl["style"]["fontWeight"] = data["fontWeight"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "minimum") {
                     tdl["text"]["minPvValue"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "maximum") {
-                    tdl["text"]["maxPvValue"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["text"]["maxPvValue"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["maxPvValue"]);
                 } else if (propertyName === "limits_from_pv") {
-                    tdl["text"]["usePvLimits"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["usePvLimits"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "show_scale") {
-                    tdl["text"]["showLabels"] = BobPropertyConverter.convertBobBoolean(propertyValue);
-                } else if (propertyName === "scale_format") {
-                    tdl["text"]["format"] = BobPropertyConverter.convertBobDigitFormat(propertyValue);
+                    tdl["text"]["showLabels"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
+                } else if (propertyName === "major_tick_step_hint") {
+                    tickDistance = BobPropertyConverter.convertBobNum(propertyValue, tickDistance);
                 } else if (propertyName === "transparent") {
-                    isTransparent = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    isTransparent = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
 
-
         if (isTransparent) {
-            const originalRgbaColor = tdl["style"]["backgroundColor"];
-            const rgbaColorArray = originalRgbaColor.split(",");
-            rgbaColorArray[3] = "0)";
-            tdl["style"]["backgroundColor"] = rgbaColorArray.join(",");
+            tdl["style"]["backgroundColor"] = BobPropertyConverter.makeTransparent(tdl["style"]["backgroundColor"]);
+        }
+        if (!isHorizontal) {
+            // a slider has its minimum at the bottom, a scroll bar at the top
+            tdl["style"]["transform"] = type === "scaledslider" ? "rotate(270deg)" : "rotate(90deg)";
         }
 
-        if (tdl["style"]["transform"].includes("rotate(270deg)") || tdl["style"]["transform"].includes("rotate(90deg)")) {
-            // modify the x, y, width and height
-            const x = tdl["style"]["left"];
-            const y = tdl["style"]["top"];
-            const w = tdl["style"]["width"];
-            const h = tdl["style"]["height"];
-
-            tdl["style"]["width"] = h
-            tdl["style"]["height"] = w;
-            tdl["style"]["left"] = x + (w - h) / 2;
-            tdl["style"]["top"] = y - (w - h) / 2;
+        BobPropertyConverter.swapSizeForRotation(tdl["style"]);
+        tdl["text"]["numTickIntervals"] = Math.max(1, Math.round(tdl["style"]["width"] / Math.max(tickDistance, 1)));
+        if (tdl["text"]["minPvValue"] >= tdl["text"]["maxPvValue"]) {
+            // Phoebus does not turn the scale around
+            tdl["text"]["minPvValue"] = 0;
+            tdl["text"]["maxPvValue"] = 100;
         }
-
+        if (tdl["text"]["stepSize"] <= 0) {
+            // then a slider moves in steps of 1, but a scroll bar not at all
+            tdl["text"]["stepSize"] = type === "scaledslider" ? 1 : 0;
+        }
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
 
         return tdl;
     };

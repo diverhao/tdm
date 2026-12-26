@@ -1,0 +1,62 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { existsSync, readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { startTdm, until } = require("./support/tdm.cjs");
+
+test("a failing request is logged with its name and window, and the next one is still handled", async t => {
+    const tdm = await startTdm(t);
+    const { page } = (await tdm.open("/a.tdl")).getBrowserWindow();
+    const lines = [];
+    t.mock.method(console, "log", (...args) => lines.push(args.join(" ")));
+    const listeners = tdm.main.getIpcManager().getEventListeners();
+    listeners["bring-up-main-window"] = async () => { throw new Error("later"); };
+    listeners["focus-window"] = () => { throw new Error("at once"); };
+    page.send("bring-up-main-window", {});
+    page.send("focus-window", { displayWindowId: page.id });
+    page.send("ping", { displayWindowId: page.id, id: "0", time: 7 });
+    await until("the pong", () => page.events("pong").length === 1);
+    for (const [event, reason] of [["bring-up-main-window", "later"], ["focus-window", "at once"]]) {
+        assert.ok(lines.some(line => line.includes(event) && line.includes(page.id) && line.includes(reason)), event);
+    }
+});
+
+test("null in a message is read as undefined, wrong messages are ignored", async t => {
+    const tdm = await startTdm(t);
+    const { page } = (await tdm.open("/a.tdl")).getBrowserWindow();
+    const titles = [];
+    const listeners = tdm.main.getIpcManager().getEventListeners();
+    listeners["set-window-title"] = (_, data) => titles.push(data);
+    const message = data => JSON.stringify({ processId: "0", windowId: page.id, eventName: "set-window-title", data: [data] });
+    page.socket.send(message({ windowId: page.id, newTitle: "a", modified: null }));
+    page.socket.send(message({ windowId: page.id, newTitle: "null" }));
+    for (const text of ["", "null", "{}", "not JSON", message({ windowId: 1 }), message({}).replace("set-window-title", "no-such-event")]) page.socket.send(text);
+    page.socket.send(message({ windowId: page.id, newTitle: "b" }));
+    await until("the last title", () => titles.at(-1)?.newTitle === "b");
+    assert.deepEqual(titles, [{ windowId: page.id, newTitle: "a" }, { windowId: page.id, newTitle: "null" }, { windowId: page.id, newTitle: "b" }]);
+});
+
+test("a long video arrives in parts and is written in order, a failure is reported once", async t => {
+    const tdm = await startTdm(t);
+    const { page } = (await tdm.open("/a.tdl")).getBrowserWindow();
+    const send = (fileName, parts) => parts.forEach((part, index) => page.send("save-video-file", {
+        displayWindowId: page.id, fileName, fileContents: Buffer.from(part).toString("base64"),
+        isFirstPart: index === 0, isLastPart: index === parts.length - 1,
+    }));
+    const messages = () => page.events("dialog-show-message-box").map(({ info }) => info.messageType);
+    const fileName = join(tdm.folder, "video.webm");
+    send(fileName, ["one ", "two ", "three"]);
+    await until("the message", () => messages().length === 1);
+    assert.equal(readFileSync(fileName, "utf8"), "one two three");
+    // a new recording replaces an old file with the same name
+    send(fileName, ["new"]);
+    await until("the second message", () => messages().length === 2);
+    assert.equal(readFileSync(fileName, "utf8"), "new");
+
+    const wrongName = join(tdm.folder, "missing", "video.webm");
+    send(wrongName, ["one", "two", "three"]);
+    send(fileName, ["last"]);
+    await until("the last message", () => messages().length === 4);
+    assert.deepEqual(messages(), ["info", "info", "error", "info"]);
+    assert.equal(existsSync(wrongName), false);
+});

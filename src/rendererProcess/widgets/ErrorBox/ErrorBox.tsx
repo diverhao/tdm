@@ -43,12 +43,11 @@ export class ErrorBox extends BaseWidget {
         );
     };
 
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
+    _ElementAreaRaw = (): React.JSX.Element => {
 
         const whiteSpace = "normal";
         const justifyContent = "center";
         const alignItems = "center";
-        // const outline = "solid 1px rgba(0,0,0,1)";
         const border = "solid 1px rgba(0,0,0,1)";
         const color = "rgba(255,255,255,1)";
         const backgroundColor = "rgba(255,0,0,1)";
@@ -100,7 +99,6 @@ export class ErrorBox extends BaseWidget {
     }
 
     getMessage = () => {
-        const type = this.getOriginalType();
         const widgetKey = this.getOriginalWidgetKey();
         return `Error in widget ${widgetKey}.`
     }
@@ -108,7 +106,7 @@ export class ErrorBox extends BaseWidget {
     updateGeometry = () => {
         const style = this.getStyle();
         const originalStyle = this.getOriginalStyle();
-        if (originalStyle === undefined) {
+        if (typeof originalStyle !== "object" || originalStyle === null) {
             return;
         }
         const originalLeft = originalStyle["left"];
@@ -142,7 +140,6 @@ export class ErrorBox extends BaseWidget {
             ...defaultErrorBoxTdl,
             widgetKey: widgetKey,
         });
-
     };
 
     generateDefaultTdl: () => any = ErrorBox.generateDefaultTdl;
@@ -151,12 +148,18 @@ export class ErrorBox extends BaseWidget {
         const result = structuredClone(this.getOriginalTdl());
         const style = this.getStyle();
         result["style"] = {
-            ...result.style,
+            // a text would be spread into its characters
+            ...(typeof result.style === "object" ? result.style : undefined),
             left: style["left"],
             top: style["top"],
             width: style["width"],
             height: style["height"],
             transform: style["transform"],
+        }
+        if (newKey) {
+            const widgetKey = GlobalMethods.generateWidgetKey(this.getOriginalType() ?? this.getType());
+            result["widgetKey"] = widgetKey;
+            result["key"] = widgetKey;
         }
         return result;
     }

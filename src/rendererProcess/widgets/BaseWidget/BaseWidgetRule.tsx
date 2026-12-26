@@ -3,23 +3,17 @@ import * as React from "react";
 import { ElementButton } from "../../helperWidgets/SharedElements/MacrosTable";
 import { RuleComponent } from "../../helperWidgets/RuleComponents/RuleComponent";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
-import { Canvas } from "../../helperWidgets/Canvas/Canvas";
-import { evaluate } from "mathjs";
 import { defaultFontSize, defaultFontFamily } from "../../../common/GlobalVariables";
-import { RuleAngle } from "../../helperWidgets/RuleComponents/RuleAngle";
-import { RuleEmbeddedDisplaySelectTabIndex } from "../../helperWidgets/RuleComponents/RuleEmbeddedDisplaySelectTabIndex";
 import { BaseWidget } from "./BaseWidget";
+import { SidebarBlockBody } from "../../helperWidgets/SharedElements/SidebarBlocks";
 import { Log } from "../../../common/Log";
-import { RuleInputComponent } from "../../helperWidgets/RuleComponents/RuleInputComponent";
-import { RuleColorComponent } from "../../helperWidgets/RuleComponents/RuleColorComponent";
-import { RuleChoicesComponent } from "../../helperWidgets/RuleComponents/RuleChoicesComponent";
-import { RuleCheckBoxComponent } from "../../helperWidgets/RuleComponents/RuleCheckBoxComponent";
-import { FontsData } from "../../global/FontsData";
+import { appendPvValue, evaluatePvExpression, parsePvExpression, type type_pv_expression } from "./PvExpression";
+import { ruleComponentCreators } from "./ruleComponentCreators";
 
 export type type_rule_tdl = {
     boolExpression: string;
     propertyName: string;
-    // ! alwasy string, it may contain PV name, must be converted to the corresponding value: number, boolean or others
+    // ! always string, it may contain PV name, must be converted to the corresponding value: number, boolean or others
     propertyValue: string | undefined;
     id: string;
 };
@@ -29,560 +23,94 @@ export abstract class BaseWidgetRule {
     _index: number;
     _ruleComponent: RuleComponent | undefined;
     /**
-     * Types of rules in this BaseWidgetRule.
+     * Types of rules that this widget can have, the subclass fills it in with addRuleComponentTypes()
      */
     _ruleComponentTypes: string[] = [];
     _ruleComponentTypesMap: Record<string, string> = {};
 
-    // bool expression
-    _channelNamesInBoolExpression: string[] = [];
-    _expandedChannelNamesInBoolExpression: string[] = [];
-    _channelNameIndicesInBoolExpression: number[] = [];
-    _boolExpressionArray: (string | number)[] = [];
-    // property value
-    _channelNamesInPropertyValue: string[] = [];
-    _expandedChannelNamesInPropertyValue: string[] = [];
-    _channelNameIndicesInPropertyValue: number[] = [];
-    _propertyValueArray: (string | number)[] = [];
+    // the expressions with the PV names as written in the tdl. The bool expression is undefined until the display operates.
+    private _boolExpression: type_pv_expression | undefined = undefined;
+    private _propertyValue: type_pv_expression = { pvNames: [], parts: [] };
+    // the PV names in these expressions after the expansion of macros
+    private _expandedChannelNamesInBoolExpression: string[] = [];
+    private _expandedChannelNamesInPropertyValue: string[] = [];
+
+    // the bool expression that has been reported in the log
+    private _reportedBoolExpression: string | undefined = undefined;
+
+    _formStyle: Record<string, any> = {
+        display: "inline-flex",
+        flexDirection: "row",
+        justifyContent: "space-between",
+        alignItems: "center",
+        marginTop: 2,
+        marginBottom: 2,
+    };
+
+    _inputStyle: Record<string, any> = {
+        width: "65%",
+        fontFamily: defaultFontFamily,
+        fontSize: defaultFontSize,
+    };
 
     constructor(index: number, baseWidgetRules: BaseWidgetRules) {
         this._rules = baseWidgetRules;
         this._index = index;
-
-        // all rule component types, remove the un-needed types in sub-class using this.removeRuleComponentTypes()
-        this._ruleComponentTypes = [];
     }
 
-    // --------------------------- rule component ------------------------
+    // ------------------------- rule component -------------------------
 
     /**
-     * Contains all rule types
-     *
-     * Obtain a function that creates a rule type object. <br>
-     *
-     * The name of each property matches with its name of SidebarXXX, e.g. "RuleBackgroundColor" has
-     * a "BackgroundColor" name below, and the corresponding sidebar component is "SidebarBackgroundColor"
-     */
-    static createRuleComponent = (rule: BaseWidgetRule): Record<string, () => any> => {
-        const ruleComponents = {
-            RuleX: () => {
-                // return new RuleX(rule);
-                return new RuleInputComponent(rule, "style", "left", "number");
-            },
-            RuleY: () => {
-                // return new RuleY(rule);
-                return new RuleInputComponent(rule, "style", "top", "number");
-            },
-            RuleWidth: () => {
-                // return new RuleWidth(rule);
-                return new RuleInputComponent(rule, "style", "width", "number");
-            },
-            RuleHeight: () => {
-                // return new RuleHeight(rule);
-                return new RuleInputComponent(rule, "style", "height", "number");
-            },
-            RuleAngle: () => {
-                return new RuleAngle(rule);
-            },
-            RuleBackgroundColor: () => {
-                // return new RuleBackgroundColor(rule);
-                return new RuleColorComponent(rule, "style", "backgroundColor");
-            },
-            RuleColor: () => {
-                // return new RuleColor(rule);
-                return new RuleColorComponent(rule, "style", "color");
-            },
-            RuleBorderColor: () => {
-                // return new RuleBorderColor(rule);
-                return new RuleColorComponent(rule, "style", "borderColor");
-            },
-            RuleBorderWidth: () => {
-                // return new RuleBorderWidth(rule);
-                return new RuleInputComponent(rule, "style", "borderWidth", "number");
-            },
-            RuleLineWidth: () => {
-                // return new RuleLineWidth(rule);
-                return new RuleInputComponent(rule, "text", "lineWidth", "number");
-            },
-            RuleLineColor: () => {
-                // return new RuleLineColor(rule);
-                return new RuleColorComponent(rule, "text", "lineColor");
-            },
-            RuleLineStyle: () => {
-                // return new RuleLineStyle(rule);
-                return new RuleChoicesComponent(rule, "text", "lineStyle", "string",
-                    {
-                        Solid: "solid",
-                        Dashed: "dashed",
-                        Dotted: "dotted",
-                        "Dash Dot": "dash-dot",
-                        "Dash Dot Dot": "dash-dot-dot"
-                    }
-                )
-            },
-            RuleShowArrowHead: () => {
-                // return new RuleShowArrowHead(rule);
-                return new RuleCheckBoxComponent(rule, "text", "showArrowHead");
-            },
-            RuleShowArrowTail: () => {
-                // return new RuleShowArrowTail(rule);
-                return new RuleCheckBoxComponent(rule, "text", "showArrowTail");
-            },
-            RuleFillColor: () => {
-                // return new RuleFillColor(rule);
-                return new RuleColorComponent(rule, "text", "fillColor");
-            },
-            RuleInvisibleInOperation: () => {
-                // return new RuleInvisibleInOperation(rule);
-                return new RuleCheckBoxComponent(rule, "text", "invisibleInOperation");
-            },
-            RulePolylineSmootherize: () => {
-                // return new RulePolylineSmootherize(rule);
-                return new RuleCheckBoxComponent(rule, "text", "smootherize");
-            },
-            RulePolylineFill: () => {
-                // return new RulePolylineFill(rule);
-                return new RuleCheckBoxComponent(rule, "text", "fill");
-            },
-            RulePolylineClosed: () => {
-                // return new RulePolylineClosed(rule);
-                return new RuleCheckBoxComponent(rule, "text", "closed");
-            },
-            RulePolylineArrowLength: () => {
-                // return new RulePolylineArrowLength(rule);
-                return new RuleInputComponent(rule, "text", "arrowLength", "number");
-            },
-            RulePolylineArrowWidth: () => {
-                // return new RulePolylineArrowWidth(rule);
-                return new RuleInputComponent(rule, "text", "arrowWidth", "number");
-            },
-            RuleFontSize: () => {
-                // return new RuleFontSize(rule);
-                return new RuleChoicesComponent(rule, "style", "fontSize", "number", Object.fromEntries(FontsData.g_fontSizes.map((n) => [`${n}`, `${n}`])))
-            },
-            RuleText: () => {
-                // return new RuleText(rule);
-                return new RuleInputComponent(rule, "text", "text", "string");
-            },
-            RuleWrapWord: () => {
-                // return new RuleWrapWord(rule);
-                return new RuleCheckBoxComponent(rule, "text", "wrapWord");
-            },
-            RuleAlarmBorder: () => {
-                // return new RuleAlarmBorder(rule);
-                return new RuleCheckBoxComponent(rule, "text", "alarmBorder");
-            },
-            RuleArcAngleStart: () => {
-                // return new RuleArcAngleStart(rule);
-                return new RuleInputComponent(rule, "text", "angleStart", "number");
-            },
-            RuleArcAngleRange: () => {
-                // return new RuleArcAngleRange(rule);
-                return new RuleInputComponent(rule, "text", "angleRange", "number");
-            },
-            RuleArcShowRadius: () => {
-                // return new RuleArcShowRadius(rule);
-                return new RuleChoicesComponent(rule, "text", "showRadius", "string",
-                    {
-                        None: "none",
-                        Radius: "radius",
-                        Secant: "secant",
-                    }
-                )
-            },
-            RuleXAlign: () => {
-                // return new RuleXAlign(rule);
-                return new RuleChoicesComponent(rule, "text", "horizontalAlign", "string",
-                    {
-                        Left: "flex-start",
-                        Center: "center",
-                        Right: "flex-end",
-                    }
-                )
-            },
-            RuleYAlign: () => {
-                // return new RuleYAlign(rule);
-                return new RuleChoicesComponent(rule, "text", "verticalAlign", "string",
-                    {
-                        Top: "flex-start",
-                        Middle: "center",
-                        Bottom: "flex-end",
-                    }
-                )
-            },
-            RuleSlideButtonBoxWidth: () => {
-                // return new RuleSlideButtonBoxWidth(rule);
-                return new RuleInputComponent(rule, "text", "boxWidth", "number");
-            },
-            RuleShowUnit: () => {
-                // return new RuleShowUnit(rule);
-                return new RuleCheckBoxComponent(rule, "text", "showUnit");
-            },
-            RuleChoiceButtonUseChannelItems: () => {
-                // return new RuleChoiceButtonUseChannelItems(rule);
-                return new RuleCheckBoxComponent(rule, "text", "useChannelItems");
-            },
-            RuleBooleanButtonUsePictures: () => {
-                // return new RuleBooleanButtonUsePictures(rule);
-                return new RuleCheckBoxComponent(rule, "text", "usePictures");
-            },
-            RuleBooleanButtonShowLED: () => {
-                // return new RuleBooleanButtonShowLED(rule);
-                return new RuleCheckBoxComponent(rule, "text", "showLED");
-            },
-            RuleLEDBit: () => {
-                // return new RuleLEDBit(rule);
-                return new RuleInputComponent(rule, "text", "bit", "number");
-            },
-            RuleLEDFallbackColor: () => {
-                // return new RuleLEDFallbackColor(rule);
-                return new RuleColorComponent(rule, "text", "fallbackColor");
-            },
-            RuleChoiceButtonUnselectedBackgroundColor: () => {
-                // return new RuleChoiceButtonUnselectedBackgroundColor(rule);
-                return new RuleColorComponent(rule, "text", "unselectedBackgroundColor");
-            },
-            RuleChoiceButtonSelectedBackgroundColor: () => {
-                // return new RuleChoiceButtonSelectedBackgroundColor(rule);
-                return new RuleColorComponent(rule, "text", "selectedBackgroundColor");
-            },
-            RuleCheckBoxSize: () => {
-                // return new RuleCheckBoxSize(rule);
-                return new RuleInputComponent(rule, "text", "size", "number");
-            },
-            RuleSlideButtonBoxRatio: () => {
-                // return new RuleSlideButtonBoxRatio(rule);
-                return new RuleInputComponent(rule, "text", "boxRatio", "number");
-            },
-            RuleProgressBarBackgroundColor: () => {
-                // return new RuleProgressBarBackgroundColor(rule);
-                return new RuleColorComponent(rule, "text", "backgroundColor");
-            },
-            RuleHighlightBackgroundColor: () => {
-                // return new RuleHighlightBackgroundColor(rule);
-                return new RuleColorComponent(rule, "text", "highlightBackgroundColor");
-            },
-            RuleMaxPvValue: () => {
-                // return new RuleMaxPvValue(rule);
-                return new RuleInputComponent(rule, "text", "maxPvValue", "number");
-            },
-            RuleMinPvValue: () => {
-                // return new RuleMinPvValue(rule);
-                return new RuleInputComponent(rule, "text", "minPvValue", "number");
-            },
-            RuleUsePvLimits: () => {
-                // return new RuleUsePvLimits(rule);
-                return new RuleCheckBoxComponent(rule, "text", "usePvLimits");
-            },
-            RuleSliderBlockWidth: () => {
-                // return new RuleSliderBlockWidth(rule);
-                return new RuleInputComponent(rule, "text", "sliderBlockWidth", "number");
-            },
-            RuleDirection: () => {
-                // return new RuleDirection(rule);
-                return new RuleChoicesComponent(rule, "text", "direction", "string",
-                    {
-                        Horizontal: "horizontal",
-                        Vertical: "vertical",
-                    }
-                )
-            },
-            RuleShowPvValue: () => {
-                // return new RuleShowPvValue(rule);
-                return new RuleCheckBoxComponent(rule, "text", "showPvValue");
-            },
-            RuleStepSize: () => {
-                // return new RuleStepSize(rule);
-                return new RuleInputComponent(rule, "text", "stepSize", "number");
-            },
-            RuleUseLogScale: () => {
-                // return new RuleUseLogScale(rule);
-                return new RuleCheckBoxComponent(rule, "text", "useLogScale");
-            },
-            RuleInvalidSeverityColor: () => {
-                // return new RuleInvalidSeverityColor(rule);
-                return new RuleColorComponent(rule, "text", "invalidSeverityColor");
-            },
-            RuleMajorSeverityColor: () => {
-                // return new RuleMajorSeverityColor(rule);
-                return new RuleColorComponent(rule, "text", "majorSeverityColor");
-            },
-            RuleMinorSeverityColor: () => {
-                // return new RuleMinorSeverityColor(rule);
-                return new RuleColorComponent(rule, "text", "minorSeverityColor");
-            },
-            RuleMeterAngleRange: () => {
-                // return new RuleMeterAngleRange(rule);
-                return new RuleInputComponent(rule, "text", "angleRange", "number");
-            },
-            RuleMeterDialColor: () => {
-                // return new RuleMeterDialColor(rule);
-                return new RuleColorComponent(rule, "text", "dialColor");
-            },
-            RuleMeterDialPercentage: () => {
-                // return new RuleMeterDialPercentage(rule);
-                return new RuleInputComponent(rule, "text", "dialPercentage", "number");
-            },
-            RuleMeterDialThickness: () => {
-                // return new RuleMeterDialThickness(rule);
-                return new RuleInputComponent(rule, "text", "dialThickness", "number");
-            },
-            RuleMeterPointerColor: () => {
-                // return new RuleMeterPointerColor(rule);
-                return new RuleColorComponent(rule, "text", "pointerColor");
-            },
-            RuleMeterPointerLengthPercentage: () => {
-                // return new RuleMeterPointerLengthPercentage(rule);
-                return new RuleInputComponent(rule, "text", "pointerLengthPercentage", "number");
-            },
-            RuleMeterPointerThickness: () => {
-                // return new RuleMeterPointerThickness(rule);
-                return new RuleInputComponent(rule, "text", "pointerThickness", "number");
-            },
-            RuleMeterLabelPositionPercentage: () => {
-                // return new RuleMeterLabelPositionPercentage(rule);
-                return new RuleInputComponent(rule, "text", "labelPositionPercentage", "number");
-            },
-            RuleMeterDialFontColor: () => {
-                // return new RuleMeterDialFontColor(rule);
-                return new RuleColorComponent(rule, "text", "dialFontColor");
-            },
-            RuleMeterDialFontSize: () => {
-                // return new RuleMeterDialFontSize(rule);
-                return new RuleChoicesComponent(rule, "text", "dialFontSize", "number", Object.fromEntries(FontsData.g_fontSizes.map((n) => [`${n}`, `${n}`])))
-            },
-            RuleTankShowLabels: () => {
-                // return new RuleTankShowLabels(rule);
-                return new RuleCheckBoxComponent(rule, "text", "showLabels");
-            },
-            RuleThermometerBulbDiameter: () => {
-                // return new RuleThermometerBulbDiameter(rule);
-                return new RuleInputComponent(rule, "text", "bulbDiameter", "number");
-            },
-            RuleThermometerTubeWidth: () => {
-                // return new RuleThermometerTubeWidth(rule);
-                return new RuleInputComponent(rule, "text", "tubeWidth", "number");
-            },
-            RuleThermometerWallThickness: () => {
-                // return new RuleThermometerWallThickness(rule);
-                return new RuleInputComponent(rule, "text", "wallThickness", "number");
-            },
-            RuleThermometerWallColor: () => {
-                // return new RuleThermometerWallColor(rule);
-                return new RuleColorComponent(rule, "text", "wallColor");
-            },
-            RuleLEDShape: () => {
-                // return new RuleLEDShape(rule);
-                return new RuleChoicesComponent(rule, "text", "dialFontSize", "number",
-                    {
-                        Round: "round",
-                        Square: "square",
-                    }
-                )
-            },
-            RuleLEDMultiStateFallbackText: () => {
-                // return new RuleLEDMultiStateFallbackText(rule);
-                return new RuleInputComponent(rule, "text", "fallbackText", "string");
-            },
-            RuleByteMonitorBitStart: () => {
-                // return new RuleByteMonitorBitStart(rule);
-                return new RuleInputComponent(rule, "text", "bitStart", "number");
-            },
-            RuleByteMonitorBitLength: () => {
-                // return new RuleByteMonitorBitLength(rule);
-                return new RuleInputComponent(rule, "text", "bitLength", "number");
-            },
-            RuleByteMonitorSequence: () => {
-                // return new RuleByteMonitorSequence(rule);
-                return new RuleChoicesComponent(rule, "text", "sequence", "string",
-                    {
-                        Positive: "positive",
-                        Reverse: "reverse",
-                    }
-                )
-            },
-            RuleRectangleCornerWidth: () => {
-                // return new RuleRectangleCornerWidth(rule);
-                return new RuleInputComponent(rule, "text", "cornerWidth", "number");
-            },
-            RuleRectangleCornerHeight: () => {
-                // return new RuleRectangleCornerHeight(rule);
-                return new RuleInputComponent(rule, "text", "cornerHeight", "number");
-            },
-            RulePictureOpacity: () => {
-                // return new RulePictureOpacity(rule);
-                return new RuleInputComponent(rule, "text", "opacity", "number");
-            },
-            RulePictureStretchToFit: () => {
-                // return new RulePictureStretchToFit(rule);
-                return new RuleCheckBoxComponent(rule, "text", "stretchToFit");
-            },
-            RuleMediaDefaultFileName: () => {
-                // return new RuleMediaDefaultFileName(rule);
-                return new RuleInputComponent(rule, "text", "fileName", "string");
-            },
-            RuleBooleanButtonOnColor: () => {
-                // return new RuleBooleanButtonOnColor(rule);
-                return new RuleColorComponent(rule, "text", "onColor");
-            },
-            RuleBooleanButtonOffColor: () => {
-                // return new RuleBooleanButtonOffColor(rule);
-                return new RuleColorComponent(rule, "text", "offColor");
-            },
-            RuleOutlineColor: () => {
-                // return new RuleOutlineColor(rule);
-                return new RuleColorComponent(rule, "style", "outlineColor");
-            },
-            RuleOutlineStyle: () => {
-                // return new RuleOutlineStyle(rule);
-                return new RuleChoicesComponent(rule, "style", "outlineStyle", "string",
-                    {
-                        Solid: "solid",
-                        None: "none",
-                    }
-                )
-            },
-            RuleOutlineWidth: () => {
-                // return new RuleOutlineWidth(rule);
-                return new RuleInputComponent(rule, "style", "outlineWidth", "number");
-            },
-            RuleEmbeddedDisplaySelectTabIndex: () => {
-                return new RuleEmbeddedDisplaySelectTabIndex(rule);
-            },
-            RuleImageXmin: () => {
-                // return new RuleImageXmin(rule);
-                return new RuleInputComponent(rule, "text", "xMin", "number");
-            },
-        };
-        return ruleComponents;
-    };
-
-    /** Invoked when the rule type is changed on the sidebar, i.e. when we select a new type,
+     * Invoked when the rule type is changed on the sidebar, i.e. when we select a new type,
      * or adding a new rule. The tdl property name should have been updated. <br>
      *
      * (1) create a new rule component according to the tdl, replace the old rule component <br>
      *
-     * (2) update property value in ruleTdl <br>
+     * (2) update property value in ruleTdl, the caller registers this change in the history <br>
      *
      * @param {boolean} useWidgetValue - If true, it gets the widget's current value and use it in rule;
-     * if false, it will get the value from rult tdl.
+     * if false, it will get the value from rule tdl.
      */
     renewRuleComponent = (useWidgetValue: boolean = false) => {
-        let newRuleComponent: any;
-        let widgetValue: any;
-
-        // internal type name: e.g. "backgroundColor"
+        // human readable name: e.g. "Background Color"
         const ruleType = this.getPropertyName();
 
-        // human readable name: e.g. "Background Color"
-        // if (!BaseWidgetRule.translateTypes(this.getRuleComponentTypes()).includes(ruleType)) {
         if (!this.getRuleComponentTypes().includes(ruleType)) {
             return;
-        } else {
-            // convert human-readable type name to internal type name
-            const internalRuleType = this.mapRuleComponentType(ruleType);
-            if (BaseWidgetRule.createRuleComponent(this)[internalRuleType] !== undefined) {
-                newRuleComponent = BaseWidgetRule.createRuleComponent(this)[internalRuleType]();
-            } else {
-                Log.error("Error! No creation function for", ruleType);
-                return;
-            }
-            // when we create a new rule, use widget's current value
-            if (useWidgetValue) {
-                widgetValue = newRuleComponent.getWidgetValue();
-                // newRuleComponent.updateRuleTdl(undefined, widgetValue);
-                this.setPropertyValue(widgetValue);
-            }
-            this.setRuleComponent(newRuleComponent);
         }
+        // convert human-readable type name to internal type name
+        const createRuleComponent = ruleComponentCreators[this.mapRuleComponentType(ruleType)];
+        if (createRuleComponent === undefined) {
+            Log.error("Error! No creation function for", ruleType);
+            return;
+        }
+        const newRuleComponent = createRuleComponent(this);
+        // when we create a new rule, use widget's current value
+        if (useWidgetValue) {
+            const widgetValue = newRuleComponent.getWidgetValue();
+            // a rule stores text, also for numbers and booleans
+            this.getRuleTdl()["propertyValue"] = widgetValue === undefined ? undefined : `${widgetValue}`;
+        }
+        this.setRuleComponent(newRuleComponent);
     };
 
     mapRuleComponentType = (ruleSpecificType: string) => {
         return this.getRuleComponentTypesMap()[ruleSpecificType];
     };
 
-    getRuleComponent = () => {
-        return this._ruleComponent;
-    };
-    setRuleComponent = (newRuleComponent: RuleComponent) => {
-        this._ruleComponent = newRuleComponent;
-    };
-
     addRuleComponentTypes = (newRuleComponentTypes: string[]) => {
         this.getRuleComponentTypes().push(...newRuleComponentTypes);
     };
 
-    // ------------------ internal data operations ---------------------------
-
-    resetStuff = () => {
-        this._channelNamesInBoolExpression = [];
-        this._channelNameIndicesInBoolExpression = [];
-        this._expandedChannelNamesInBoolExpression = [];
-        this._boolExpressionArray = [];
-
-        this._channelNamesInPropertyValue = [];
-        this._channelNameIndicesInPropertyValue = [];
-        this._expandedChannelNamesInPropertyValue = [];
-        this._propertyValueArray = [];
-    };
-
     /**
-     * Break the string to array of strings and numbers. The sub-string inside square brackets are parsed as
-     * PV names. <br>
-     *
-     * For example. `sin([val1]) > 99 * [val2]` is broken into an array [`sin(`, 0, `) > 99 * `, 1], where the pv names are
-     * [`val1`, `val2`]; the indices are [1, 3], which means the `val1` is at index 1 and `val2` is at index 3 in the array. <br>
+     * Do not offer these types for a new rule, because the widget does not use them. A saved rule keeps its type.
      */
-    parseString = (str: string) => {
-        let inside = false;
-        let pvName = "";
-        let rest = "";
-        let pvNames: string[] = [];
-        let result: (string | number)[] = [];
-        let indices: number[] = [];
-        let bracketCount = 0;
-
-        for (let ii = 0; ii < str.length; ii++) {
-            const c = str[ii];
-            if (c === "[") {
-                bracketCount++;
-                inside = true;
-                if (rest !== "") {
-                    result.push(rest);
-                    rest = "";
-                }
-                continue;
-            } else if (c === "]") {
-                bracketCount--;
-                inside = false;
-                pvNames.push(pvName);
-                pvName = "";
-                result.push(pvNames.length - 1);
-                indices.push(result.length - 1);
-                continue;
-            } else {
-                if (inside) {
-                    pvName = `${pvName}${c}`;
-                } else {
-                    rest = `${rest}${c}`;
-                }
-            }
-        }
-        // unbalanced pv names
-        if (bracketCount !== 0) {
-            return {
-                pvNames: [],
-                result: [],
-                indices: [],
-            };
-        }
-        result.push(rest);
-        return {
-            pvNames: pvNames,
-            result: result,
-            indices: indices,
-        };
+    removeRuleComponentTypes = (unusedTypes: string[]) => {
+        const savedType = this.getPropertyName();
+        this._ruleComponentTypes = this._ruleComponentTypes.filter((name) => name === savedType || !unusedTypes.includes(name));
     };
+
+    // -------------------------- expressions --------------------------
 
     /**
      * Parse bool expression to internal data structures. <br>
@@ -595,11 +123,8 @@ export abstract class BaseWidgetRule {
         if (boolExpression === undefined) {
             return;
         }
-        const result = this.parseString(boolExpression);
-        this._channelNamesInBoolExpression = result.pvNames;
-        this.expandChannelNamesInBoolExpression();
-        this._boolExpressionArray = result.result;
-        this._channelNameIndicesInBoolExpression = result.indices;
+        this._boolExpression = parsePvExpression(boolExpression);
+        this._expandedChannelNamesInBoolExpression = this.expandChannelNames(this._boolExpression.pvNames);
     };
 
     /**
@@ -612,90 +137,29 @@ export abstract class BaseWidgetRule {
         if (propertyValue === undefined) {
             return;
         }
-        const result = this.parseString(`${propertyValue}`);
-
-        this._channelNamesInPropertyValue = result.pvNames;
-        this.expandChannelNamesInPropertyValue();
-        this._propertyValueArray = result.result;
-        this._channelNameIndicesInPropertyValue = result.indices;
+        this._propertyValue = parsePvExpression(`${propertyValue}`);
+        this._expandedChannelNamesInPropertyValue = this.expandChannelNames(this._propertyValue.pvNames);
     };
 
-    /**
-     * Evaluate bool expression <br>
-     *
-     * @returns {boolean}
-     */
-    evaluateBoolExpression = (): boolean => {
-        if (g_widgets1.isEditing()) {
-            return false;
-        }
-        const tmp: any[] = [...this.getBoolExpressionArray()];
-        const channelNames = this.getExpandedChannelNamesInBoolExpression();
-        for (let index = 0; index < channelNames.length; index++) {
-            let channelName = channelNames[index];
-            // in some cases channelName is just a number
-            if (!isNaN(parseFloat(channelName))) {
-                tmp[this._channelNameIndicesInBoolExpression[index]] = `${parseFloat(channelName)}`;
-                continue;
-            }
-            try {
-                const value = g_widgets1.getChannelsManager().getWidgetValue(channelName, true);
-                tmp[this._channelNameIndicesInBoolExpression[index]] = `${value}`;
-            } catch (e) {
-                Log.error(e);
-                return false;
-            }
-        }
-        try {
-            const result = evaluate(tmp.join(""));
-            if (typeof result !== "boolean") {
-                return false;
-            } else {
-                return result;
-            }
-        } catch (e) {
-            return false;
-        }
+    resetStuff = () => {
+        this._boolExpression = undefined;
+        this._expandedChannelNamesInBoolExpression = [];
+
+        this._propertyValue = { pvNames: [], parts: [] };
+        this._expandedChannelNamesInPropertyValue = [];
     };
 
-    /**
-     * Evaluate the property value expression
-     *
-     * If the returned result is "undefined", this rule's value will be ignored. Depending on the rule's type,
-     * it may return a style or text for the widget.
-     */
-    evaluatePropertyValue = (): { style?: Record<string, any>; text?: Record<string, any> } | undefined => {
-        if (g_widgets1.isEditing()) {
-            return undefined;
-        }
-        const tmp: any[] = [...this.getPropertyValueArray()];
-        const channelNames = this.getExpandedChannelNamesInPropertyValue();
-
-        for (let index = 0; index < channelNames.length; index++) {
-            const channelName = channelNames[index];
-            try {
-                // const dbrData = channel.getDbrData();
-                // const value = dbrData["value"];
-                // const value = channel.getValue(true);
-                const value = g_widgets1.getChannelsManager().getWidgetValue(channelName, true);
-                if (value === undefined) {
-                    return undefined;
-                }
-                tmp[this._channelNameIndicesInPropertyValue[index]] = `${value}`;
-            } catch (e) {
-                Log.error(e);
-                return undefined;
-            }
-        }
-        try {
-            // the result's type must be correct for this property
-            // e.g. the "left" property must be a number
-            const result = this.getRuleComponent()?.evaluatePropertyValue(tmp.join(""));
-            return result;
-        } catch (e) {
-            return undefined;
-        }
+    getRawChannelNames = () => {
+        // .SEVR is converted to its original channel name in main process
+        return [...this._boolExpression?.pvNames ?? [], ...this._propertyValue.pvNames];
     };
+
+    private expandChannelNames = (rawChannelNames: string[]): string[] => {
+        const macros = this.getRules().getMainWidget().getAllMacros();
+        return rawChannelNames.map((rawChannelName) => BaseWidget.expandChannelName(rawChannelName, macros));
+    };
+
+    // -------------------- value in operating mode --------------------
 
     getValue = (): Record<string, any> | undefined => {
         if (g_widgets1.isEditing()) {
@@ -708,91 +172,111 @@ export abstract class BaseWidgetRule {
         }
     };
 
-    getBoolExpressionArray = () => {
-        return this._boolExpressionArray;
-    };
-    getPropertyValueArray = () => {
-        return this._propertyValueArray;
-    };
-
-    // --------------------- channels --------------------------------
-    getRawChannelNames = () => {
-        const result: string[] = [];
-        // .SEVR is converted to its original channel name in main process
-        for (let channelName of this._channelNamesInBoolExpression) {
-            result.push(channelName);
+    /**
+     * Evaluate bool expression <br>
+     *
+     * @returns {boolean} A finite number other than 0 counts as true. Anything else that is not true or false counts as false.
+     */
+    evaluateBoolExpression = (): boolean => {
+        const expression = this._boolExpression;
+        // a widget is drawn for the first time before its rules are active
+        if (g_widgets1.isEditing() || expression === undefined) {
+            return false;
         }
-        for (let channelName of this._channelNamesInPropertyValue) {
-            result.push(channelName);
+        const channelsManager = g_widgets1.getChannelsManager();
+        let hasAllValues = true;
+        let problem: unknown;
+        try {
+            const result = evaluatePvExpression(expression.parts, this._expandedChannelNamesInBoolExpression, (channelName) => {
+                const value = channelsManager.getWidgetValue(channelName, true);
+                hasAllValues = hasAllValues && value !== undefined;
+                return value;
+            });
+            if (typeof result === "boolean" || Number.isFinite(result)) {
+                return Boolean(result);
+            }
+            problem = `the result is ${result}`;
+        } catch (e) {
+            problem = e;
         }
-        return result;
+        // it is normal that a comparison fails as long as a PV is not connected
+        if (hasAllValues) {
+            this.reportBoolExpression(problem);
+        }
+        return false;
     };
 
-    getRawChannelNamesInBoolExpression = () => {
-        return this._channelNamesInBoolExpression;
+    /**
+     * Tell the author of the display why this rule does nothing, once for each expression.
+     */
+    private reportBoolExpression = (problem: unknown) => {
+        const boolExpression = this.getBoolExpression();
+        if (this._reportedBoolExpression === boolExpression) {
+            return;
+        }
+        this._reportedBoolExpression = boolExpression;
+        const widgetKey = this.getRules().getMainWidget().getWidgetKey();
+        Log.warn(`Rule ${this.getIndex() + 1} of ${widgetKey} counts as false, "${boolExpression}" is not true or false:`, `${problem}`);
     };
 
-    getRawChannelNamesInPropertyValue = () => {
-        return this._channelNamesInPropertyValue;
-    };
-
-    getExpandedChannelNames = () => {
-        return [...this._expandedChannelNamesInBoolExpression, ...this._expandedChannelNamesInPropertyValue];
-    };
-
-    getExpandedChannelNamesInBoolExpression = () => {
-        return this._expandedChannelNamesInBoolExpression;
-    };
-
-    getExpandedChannelNamesInPropertyValue = () => {
-        return this._expandedChannelNamesInPropertyValue;
-    };
-
-    getChannelNames = () => {
+    /**
+     * Evaluate the property value expression
+     *
+     * If the returned result is "undefined", this rule's value will be ignored. Depending on the rule's type,
+     * it may return a style or text for the widget.
+     */
+    evaluatePropertyValue = (): { style?: Record<string, any>; text?: Record<string, any> } | undefined => {
         if (g_widgets1.isEditing()) {
-            return this.getRawChannelNames();
-        } else {
-            return this.getExpandedChannelNames();
+            return undefined;
+        }
+        try {
+            const channelsManager = g_widgets1.getChannelsManager();
+            let propertyValue = "";
+            // the same as an expression to calculate, where a negative PV value needs parentheses
+            let expression = "";
+            for (const part of this._propertyValue.parts) {
+                const value = typeof part === "string"
+                    ? part
+                    : channelsManager.getWidgetValue(this._expandedChannelNamesInPropertyValue[part], true);
+                if (value === undefined) {
+                    return undefined;
+                }
+                propertyValue += `${value}`;
+                expression = appendPvValue(expression, value);
+            }
+            // the result's type must be correct for this property
+            // e.g. the "left" property must be a number
+            return this.getRuleComponent()?.evaluatePropertyValue(propertyValue, expression);
+        } catch (e) {
+            return undefined;
         }
     };
 
-    expandChannelNamesInBoolExpression = (): void => {
-        const result: string[] = [];
-        const widget = this.getRules().getMainWidget();
-        const canvas = g_widgets1.getWidget2("Canvas");
-        if (!(canvas instanceof Canvas)) {
-            const errMsg = "No Canvas widget";
-            throw new Error(errMsg);
-        }
-        // const macros = canvas.getAllMacros();
-        const macros = widget.getAllMacros();
+    // ---------------------------- elements ----------------------------
 
-        for (const rawChannelName of this.getRawChannelNamesInBoolExpression()) {
-            // result.push(widget.expandChannelName(rawChannelName, macros));
-            result.push(BaseWidget.expandChannelName(rawChannelName, macros));
-        }
-        this._expandedChannelNamesInBoolExpression = result;
+    _Element = () => {
+        const [, forceUpdate] = React.useState({});
+        return (
+            <this._BlockBody>
+                <div style={{ position: "relative", display: "inline-flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <div
+                        style={{
+                            fontWeight: "bold",
+                        }}
+                    >{`# ${this.getIndex() + 1}`}</div>
+                    <div style={{ display: "inline-flex", alignItems: "center" }}>
+                        <this.ElementRemoveRule></this.ElementRemoveRule>
+                        <this.ElementMoveUpRule></this.ElementMoveUpRule>
+                        <this.ElementMoveDownRule></this.ElementMoveDownRule>
+                    </div>
+                </div>
+
+                {this.getRuleComponent()?.getElementBoolExpression()}
+                <this.ElementSelectComponent forceUpdate={forceUpdate}></this.ElementSelectComponent>
+                {this.getRuleComponent()?.getElementPropertyValue()}
+            </this._BlockBody>
+        );
     };
-
-    expandChannelNamesInPropertyValue = (): void => {
-        const result: string[] = [];
-        const widget = this.getRules().getMainWidget();
-        const canvas = g_widgets1.getWidget2("Canvas");
-        if (!(canvas instanceof Canvas)) {
-            const errMsg = "No Canvas widget";
-            throw new Error(errMsg);
-        }
-        // const macros = canvas.getAllMacros();
-        const macros = widget.getAllMacros();
-
-        for (const rawChannelName of this.getRawChannelNamesInPropertyValue()) {
-            // result.push(widget.expandChannelName(rawChannelName, macros));
-            result.push(BaseWidget.expandChannelName(rawChannelName, macros));
-        }
-        this._expandedChannelNamesInPropertyValue = result;
-    };
-
-    // ---------------------- Elements -----------------------
 
     ElementRemoveRule = () => {
         return (
@@ -847,140 +331,31 @@ export abstract class BaseWidgetRule {
                         event.preventDefault();
                         this.setPropertyName(event.target.value);
                         this.renewRuleComponent(true);
+                        this.getRules().registerAction();
                         forceUpdate({});
                     }}
+                    value={this.getRuleTdl()["propertyName"]}
                 >
                     {this.getRuleComponentTypes().map((name: string, index: number) => {
-                        if (name === this.getRuleTdl()["propertyName"]) {
-                            return (
-                                <option key={`${name}-${index}`} selected>
-                                    {name}
-                                </option>
-                            );
-                        } else {
-                            return <option key={`${name}-${index}`}>{name}</option>;
-                        }
+                        return <option key={`${name}-${index}`}>{name}</option>;
                     })}
                 </select>
             </form>
         );
     };
 
-    _Element = () => {
-        const [, forceUpdate] = React.useState({});
-        return (
-            <this._BlockBody>
-                <div style={{ position: "relative", display: "inline-flex", justifyContent: "space-between", alignItems: "center" }}>
-                    <div
-                        style={{
-                            fontWeight: "bold",
-                        }}
-                    >{`# ${this.getIndex() + 1}`}</div>
-                    <div style={{ display: "inline-flex", alignItems: "center" }}>
-                        <this.ElementRemoveRule></this.ElementRemoveRule>
-                        <this.ElementMoveUpRule></this.ElementMoveUpRule>
-                        <this.ElementMoveDownRule></this.ElementMoveDownRule>
-                    </div>
-                </div>
-
-                {this.getRuleComponent()?.getElementBoolExpression()}
-                <this.ElementSelectComponent forceUpdate={forceUpdate}></this.ElementSelectComponent>
-                {this.getRuleComponent()?.getElementPropertyValue()}
-            </this._BlockBody>
-        );
-    };
-
-    getInputStyle = () => {
-        return this._inputStyle;
-    };
-
-    _formStyle: Record<string, any> = {
-        display: "inline-flex",
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        marginTop: 2,
-        marginBottom: 2,
-    };
-
-    _inputStyle: Record<string, any> = {
-        width: "65%",
-        fontFamily: defaultFontFamily,
-        fontSize: defaultFontSize,
-    };
-
-    getFormStyle = () => {
-        return this._formStyle;
-    };
-
-    _BlockBody = ({ children }: any) => {
-        return (
-            <div
-                style={{
-                    display: "inline-flex",
-                    flexDirection: "column",
-                    justifyContent: "center",
-                    marginTop: 2,
-                    marginBottom: 2,
-                    width: "100%",
-                }}
-            >
-                {" "}
-                {children}
-            </div>
-        );
-    };
-
-    _HorizontalLine = () => {
-        return <div>&nbsp;</div>;
-    };
-
-    _BlockTitle = ({ children }: any) => {
-        return (
-            <div
-                style={{
-                    marginTop: 2,
-                    marginBottom: 2,
-                    width: "100%",
-                }}
-            >
-                {children}
-            </div>
-        );
-    };
-
-    // ----------------------- getters and setters ----------------------------
-
-    getRuleTdl = (): type_rule_tdl => {
-        const rulesTdl = this.getRules().getRulesTdl();
-        return rulesTdl[this._index];
-    };
-
-    getIndex = () => {
-        return this._index;
-    };
-
-    setIndex = (newIndex: number) => {
-        this._index = newIndex;
-    };
-
-    getRules = () => {
-        return this._rules;
-    };
+    _BlockBody = SidebarBlockBody;
 
     getElement = (): React.JSX.Element => {
         return <this._Element key={`${this.getPropertyName()}-${this.getIndex()}`}></this._Element>;
     };
 
-    getRuleComponentTypes = () => {
-        return this._ruleComponentTypes;
-    };
+    // ---------------------------- rule tdl ----------------------------
 
-    getRuleComponentTypesMap = () => {
-        return this._ruleComponentTypesMap;
+    getRuleTdl = (): type_rule_tdl => {
+        const rulesTdl = this.getRules().getRulesTdl();
+        return rulesTdl[this._index];
     };
-
-    // ----------------------------- rule tdl ---------------------------
 
     getBoolExpression = (): string => {
         return this.getRuleTdl()["boolExpression"];
@@ -994,20 +369,14 @@ export abstract class BaseWidgetRule {
         return this.getRuleTdl()["propertyValue"];
     };
     /**
-     * Update property value in rule tdl
+     * Update property value in rule tdl, and register the change in the history
      */
     setPropertyValue = (propertyValue: string | undefined) => {
-        let newVal = propertyValue;
-        let oldVal = this.getRuleTdl()["propertyValue"];
-        if (newVal === oldVal) {
+        if (propertyValue === this.getPropertyValue()) {
             return;
         }
-        this.getRuleTdl()["propertyValue"] = newVal;
-
-        if (g_widgets1 !== undefined) {
-            const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-            history.registerAction();
-        }
+        this.getRuleTdl()["propertyValue"] = propertyValue;
+        this.getRules().registerAction();
     };
 
     getPropertyName = () => {
@@ -1016,5 +385,42 @@ export abstract class BaseWidgetRule {
 
     setPropertyName = (newType: string) => {
         this.getRuleTdl()["propertyName"] = newType;
+    };
+
+    // ---------------------- getters and setters ----------------------
+
+    getRules = () => {
+        return this._rules;
+    };
+
+    getIndex = () => {
+        return this._index;
+    };
+
+    setIndex = (newIndex: number) => {
+        this._index = newIndex;
+    };
+
+    getRuleComponent = () => {
+        return this._ruleComponent;
+    };
+    setRuleComponent = (newRuleComponent: RuleComponent) => {
+        this._ruleComponent = newRuleComponent;
+    };
+
+    getRuleComponentTypes = () => {
+        return this._ruleComponentTypes;
+    };
+
+    getRuleComponentTypesMap = () => {
+        return this._ruleComponentTypesMap;
+    };
+
+    getFormStyle = () => {
+        return this._formStyle;
+    };
+
+    getInputStyle = () => {
+        return this._inputStyle;
     };
 }

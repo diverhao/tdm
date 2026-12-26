@@ -1,191 +1,131 @@
-import fs from 'fs';
-import { promises as fsPromises } from 'fs';
 import * as path from 'path';
+import { promises as fsPromises } from 'fs';
 import { Log } from '../../common/Log';
+
+type type_fontTable = { offset: number, length: number };
 
 /**
  * Collection of methods for reading system font names.
+ *
+ * Only the header and the "name" table of each font file are read. All other contents,
+ * which can be many MB per file, are not needed.
  */
 export class LocalFontsReader {
-    constructor() {
-    }
 
-    // ----------------------- table -----------------------
+    // ----------------------- table directory -----------------------
 
+    // the file starts with a header, the number of tables is at 4
     static TABLE_COUNT_OFFSET = 4;
-    static TABLE_HEAD_OFFSET = 12;
-    static TABLE_HEAD_SIZE = 16;
-    static TAG_OFFSET = 0;
-    static TAG_SIZE = 4;
-    static CHECKSUM_OFFSET = this.TAG_OFFSET + this.TAG_SIZE;
-    static CHECKSUM_SIZE = 4;
-    static CONTENTS_PTR_OFFSET = this.CHECKSUM_OFFSET + this.CHECKSUM_SIZE;
-    static CONTENTS_PTR_SIZE = 4;
-    static LENGTH_OFFSET = this.TABLE_HEAD_SIZE + this.CONTENTS_PTR_OFFSET;
+    static HEADER_SIZE = 12;
+    // then one entry for each table: tag, checksum, offset and length, 4 bytes each
+    static TABLE_ENTRY_SIZE = 16;
+    // a larger name table is from a damaged file
+    static MAX_NAME_TABLE_SIZE = 4 * 1024 * 1024;
 
-    static getCount = (data: Buffer) => {
-        return data.readUInt16BE(this.TABLE_COUNT_OFFSET);
+    /**
+     * Read a part of the file.
+     *
+     * @returns undefined if the file is too short
+     */
+    private static readBytes = async (file: fsPromises.FileHandle, offset: number, length: number): Promise<Buffer | undefined> => {
+        const { buffer, bytesRead } = await file.read(Buffer.alloc(length), 0, length, offset);
+        return bytesRead === length ? buffer : undefined;
     };
 
-    static getTableHead = (data: Buffer, name: string) => {
-        let numTables = this.getCount(data);
-
-        for (let i = 0; i < numTables; ++i) {
-            const offset = this.TABLE_HEAD_OFFSET + i * this.TABLE_HEAD_SIZE;
-            const tag = data.slice(offset, offset + this.CONTENTS_PTR_SIZE).toString();
-
-            if (tag === name) {
-                const headerInfo = {
-                    tag: tag,
-                    checksum: data.readUInt32BE(offset + this.CHECKSUM_OFFSET),
-                    contents: data.readUInt32BE(offset + this.CONTENTS_PTR_OFFSET),
-                    length: data.readUInt32BE(offset + this.LENGTH_OFFSET)
-                };
-                return headerInfo;
-            }
+    private static readTableDirectory = async (file: fsPromises.FileHandle): Promise<Map<string, type_fontTable> | undefined> => {
+        const header = await this.readBytes(file, 0, this.HEADER_SIZE);
+        if (header === undefined) {
+            return undefined;
         }
-        return undefined;
-    }
+        const count = header.readUInt16BE(this.TABLE_COUNT_OFFSET);
+        const directory = await this.readBytes(file, this.HEADER_SIZE, count * this.TABLE_ENTRY_SIZE);
+        if (directory === undefined) {
+            return undefined;
+        }
+        const tables = new Map<string, type_fontTable>();
+        for (let entry = 0; entry < directory.length; entry += this.TABLE_ENTRY_SIZE) {
+            const tag = directory.toString("latin1", entry, entry + 4);
+            tables.set(tag, { offset: directory.readUInt32BE(entry + 8), length: directory.readUInt32BE(entry + 12) });
+        }
+        return tables;
+    };
 
     // --------------------------- name table -----------------------
 
-    static getNameTable = (data: Buffer) => {
-        const nameTableHead = this.getTableHead(data, "name");
-        if (nameTableHead === undefined) {
-            return undefined;
-        } else {
-            const ntOffset = nameTableHead.contents;
-            const offsetStorage = data.readUInt16BE(ntOffset + 4);
-            const numberNameRecords = data.readUInt16BE(ntOffset + 2);
+    // name IDs: the family for all applications, and the family for applications that know only 4 styles
+    static TYPOGRAPHIC_FAMILY = 16;
+    static FAMILY = 1;
 
-            const storage = offsetStorage + ntOffset;
+    /**
+     * Find a name in the name table.
+     *
+     * It is the first name with this ID. If that one is not in Latin letters, the English one is preferred.
+     */
+    private static getName = (nameTable: Buffer, wantedNameId: number): string | undefined => {
+        const count = nameTable.readUInt16BE(2);
+        const storage = nameTable.readUInt16BE(4);
+        let firstName: string | undefined = undefined;
 
-            let info: Record<string, string> = {};
-            for (let ii = 0; ii < numberNameRecords; ii++) {
-                const offset = ntOffset + 6 + ii * 12;
-
-                const platformId = data.readUInt16BE(offset);
-                const nameId = data.readUInt16BE(offset + 6);
-                const stringLength = data.readUInt16BE(offset + 8);
-                const stringOffset = data.readUInt16BE(offset + 10);
-
-                if (!info[nameId]) {
-                    info[nameId] = '';
-                    for (let jj = 0; jj < stringLength; jj++) {
-                        let charCode = data[storage + stringOffset + jj];
-                        if (charCode === 0) continue;
-                        info[nameId] += String.fromCharCode(charCode);
-                    }
+        for (let ii = 0; ii < count; ii++) {
+            const record = 6 + ii * 12;
+            if (nameTable.readUInt16BE(record + 6) !== wantedNameId) {
+                continue;
+            }
+            const platformId = nameTable.readUInt16BE(record);
+            const languageId = nameTable.readUInt16BE(record + 4);
+            const start = storage + nameTable.readUInt16BE(record + 10);
+            const name = this.decodeName(nameTable.subarray(start, start + nameTable.readUInt16BE(record + 8)), platformId);
+            if (name === "") {
+                continue;
+            }
+            if (firstName === undefined) {
+                firstName = name;
+                if (/^[\u0020-\u00ff]*$/.test(name)) {
+                    return name;
                 }
             }
-            return info;
+            // English (United States) on Windows
+            if (platformId === 3 && languageId === 0x0409) {
+                return name;
+            }
         }
+        return firstName;
     };
 
-    // --------------------------- post table -----------------------
-
-
-    static FORMAT_OFFSET = 0;
-    static ITALIC_ANGLE_OFFSET = this.FORMAT_OFFSET + 4;
-    static UNDERLINE_POSITION_OFFSET = this.ITALIC_ANGLE_OFFSET + 8;
-    static UNDERLINE_THICKNESS_OFFSET = this.UNDERLINE_POSITION_OFFSET + 2;
-    static IS_FIXED_PITCH_OFFSET = this.UNDERLINE_THICKNESS_OFFSET + 2;
-
-    static fixed16dot16 = (fixed: number) => {
-        if (fixed & 0x80000000) {
-            // negative number is stored in two's complement
-            fixed = -(~fixed + 1);
-        }
-
-        return fixed / 65536;
-    }
-
-
-    static getPostTable = (data: Buffer): Record<string, number> | undefined => {
-        const postTableHead = this.getTableHead(data, "post");
-        if (postTableHead === undefined) {
-            return undefined;
-        } else {
-            const offset = postTableHead.contents;
-            let result: Record<string, number> = {};
-
-            result["format"] = this.fixed16dot16(data.readUInt32BE(offset + this.FORMAT_OFFSET))
-            result["italicAngle"] = this.fixed16dot16(data.readUInt32BE(offset + this.ITALIC_ANGLE_OFFSET))
-            result["underlinePosition"] = data.readInt16BE(offset + this.UNDERLINE_POSITION_OFFSET)
-            result["underlineThickness"] = data.readInt16BE(offset + this.UNDERLINE_THICKNESS_OFFSET)
-            result["isFixedPitch"] = data.readUInt32BE(offset + this.IS_FIXED_PITCH_OFFSET)
-            result["minMemType42"] = data.readUInt32BE(offset + 7)
-            result["maxMemType42"] = data.readUInt32BE(offset + 9)
-            result["minMemType1"] = data.readUInt32BE(offset + 11)
-            result["maxMemType1"] = data.readUInt32BE(offset + 13)
-            return result;
-        }
-    }
-
-    // ------------------------ OS/2 table -------------------------
-
-    static VERSION_OFFSET = 0;
-    static WEIGHT_CLASS_OFFSET = 4;
-
-    static getOs2Table = (data: Buffer): Record<string, number> | undefined => {
-        const os2TableHead = this.getTableHead(data, "OS/2");
-        if (os2TableHead === undefined) {
-            return undefined;
-        } else {
-            const offset = os2TableHead.contents;
-            let result: Record<string, number> = {};
-
-            result["version"] = data.readUInt16BE(offset + this.VERSION_OFFSET);
-            result["weightClass"] = data.readUInt16BE(offset + this.WEIGHT_CLASS_OFFSET);
-            return result;
-        }
+    private static decodeName = (bytes: Buffer, platformId: number): string => {
+        // Unicode and Windows use UTF-16 with the high byte first, Macintosh one byte for each letter
+        const isUtf16 = (platformId === 0 || platformId === 3) && bytes.length % 2 === 0;
+        const text = isUtf16 ? Buffer.from(bytes).swap16().toString("utf16le") : bytes.toString("latin1");
+        return text.replaceAll("\0", "");
     };
 
-    // ------------------------- read info ------------------------------------
-
-    static getFontInfoPromise = (fontName: string) => {
-        const promise: Promise<undefined | {
-            tables: {
-                name: Record<string, string>,
-                post: Record<string, number>,
-                "OS/2": Record<string, number>,
-            },
-            fontFullFileName: string,
-        }> = new Promise((resolve, reject) => {
-            fs.readFile(fontName,
-                (err: any, data: Buffer) => {
-                    if (err !== null) {
-                        Log.error("error reading")
-                        resolve(undefined);
-                    } else {
-                        try {
-                            const nameTable = this.getNameTable(data);
-                            const postTable = this.getPostTable(data);
-                            const os2Table = this.getOs2Table(data);
-                            if (nameTable !== undefined && postTable !== undefined && os2Table !== undefined) {
-                                resolve({
-                                    tables: {
-                                        name: nameTable,
-                                        post: postTable,
-                                        'OS/2': os2Table,
-                                    },
-                                    fontFullFileName: fontName,
-                                });
-                            } else {
-                                // font file may miss some properties
-                                resolve(undefined);
-                            }
-                        } catch (e) {
-                            resolve(undefined);
-                        }
-                    }
-                }
-
-            )
-
-        })
-        return promise;
-    }
+    /**
+     * Read the family name of a font file.
+     *
+     * @returns undefined if the file is damaged or it is not a complete font.
+     */
+    static readFamily = async (fontFileName: string): Promise<string | undefined> => {
+        let file: fsPromises.FileHandle | undefined = undefined;
+        try {
+            file = await fsPromises.open(fontFileName, "r");
+            const tables = await this.readTableDirectory(file);
+            const nameTable = tables?.get("name");
+            // a font for the operating system has all these tables
+            if (nameTable === undefined || !tables?.has("post") || !tables.has("OS/2") || nameTable.length > this.MAX_NAME_TABLE_SIZE) {
+                return undefined;
+            }
+            const names = await this.readBytes(file, nameTable.offset, nameTable.length);
+            if (names === undefined) {
+                return undefined;
+            }
+            return this.getName(names, this.TYPOGRAPHIC_FAMILY) ?? this.getName(names, this.FAMILY);
+        } catch (e) {
+            Log.debug("Cannot read font file", fontFileName, e);
+            return undefined;
+        } finally {
+            await file?.close().catch(e => Log.debug("Cannot close font file", fontFileName, e));
+        }
+    };
 
     // --------------------------- higher level stuff -------------------------
 
@@ -226,6 +166,10 @@ export class LocalFontsReader {
         return folders;
     }
 
+    /**
+     * Collect the font files in a folder and its sub-folders. Font collections (.ttc and .dfont) are
+     * left out: they have no table directory at the start, so no name can be read from them.
+     */
     static getFontFileNames = async (folderName: string, result: string[]) => {
         Log.debug("reading", folderName);
         try {
@@ -235,64 +179,44 @@ export class LocalFontsReader {
                     await this.getFontFileNames(path.join(folderName, entry.name), result);
                 } else if (entry.isFile()) {
                     const ext = path.extname(entry.name).toLowerCase();
-                    if (ext === '.ttf' || ext === '.otf' || ext === '.ttc' || ext === '.dfont') {
+                    if (ext === '.ttf' || ext === '.otf') {
                         result.push(path.join(folderName, entry.name));
                     }
                 } else {
                     // soft link ...
-                    Log.error("Error: entry", entry.name, "is not a file or folder");
+                    Log.debug("Skip font", entry.name, "it is not a file or folder");
                 }
             }
         } catch (e) {
-            Log.error("Error reading folder", folderName, e);
+            // not all systems have all the folders
+            if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+                Log.debug("No font folder", folderName);
+            } else {
+                Log.error("Error reading folder", folderName, e);
+            }
         }
     }
 
-    static readLocalFontsMeta = async () => {
+    /**
+     * Read the family names of all fonts on this computer. A name can appear several times.
+     */
+    static readLocalFontFamilies = async (): Promise<string[]> => {
         const fontFiles: string[] = [];
-        for (let folder of this.getFontFolders()) {
+        for (const folder of this.getFontFolders()) {
             await this.getFontFileNames(folder, fontFiles);
         }
 
-        const fontsMetaPromises: Promise<{
-            tables: {
-                name: Record<string, string>;
-                post: Record<string, number>;
-                "OS/2": Record<string, number>;
-            };
-            fontFullFileName: string;
-        } | undefined>[] = [];
-
-        // full paths
-        for (const fontFile of fontFiles) {
-            const fontMetaPromise = this.getFontInfoPromise(fontFile);
-            fontsMetaPromises.push(fontMetaPromise);
-        }
-
-        const fontsMetaRaw = await Promise.all(fontsMetaPromises);
-
-        const fontsMeta: {
-            family: string;
-            subFamily: string;
-            postscriptName: string;
-            fontFullFileName: string;
-        }[] = [];
-
-        for (let fontMetaRaw of fontsMetaRaw) {
-            if (fontMetaRaw !== undefined) {
-                const info = fontMetaRaw.tables?.name;
-                const fontFullFileName = fontMetaRaw.fontFullFileName;
-                fontsMeta.push(
-                    {
-                        family: info['16'] ? info['16'] : info['1'],
-                        subFamily: info['17'] ? info['17'] : info['2'],
-                        postscriptName: info['6'],
-                        fontFullFileName: fontFullFileName,
-                    }
-                )
+        // only a few files at a time, the first windows are loading from the disk in the meantime
+        const families: (string | undefined)[] = [];
+        let next = 0;
+        const readFiles = async () => {
+            while (next < fontFiles.length) {
+                const ii = next++;
+                families[ii] = await this.readFamily(fontFiles[ii]);
             }
-        }
+        };
+        await Promise.all(Array.from({ length: 8 }, readFiles));
 
-        return fontsMeta
+        return families.filter(family => family !== undefined);
     }
 }

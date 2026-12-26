@@ -45,7 +45,7 @@ export class BinaryImage extends BaseWidget {
         );
     };
 
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
+    _ElementAreaRaw = (): React.JSX.Element => {
         const allText = this.getAllText();
         const whiteSpace = allText.wrapWord ? "normal" : "pre";
         const justifyContent = allText.horizontalAlign;
@@ -81,8 +81,19 @@ export class BinaryImage extends BaseWidget {
         const width = allStyle["width"];
         const height = allStyle["height"];
         const fit = allText["stretchToFit"] ? "fill" : "contain";
-        const src = g_widgets1.isEditing() === true ? `${getBasePath()}/webpack/resources/webpages/trend.svg` : `data:image/png;base64,${this._getChannelValue()}`;
         const opacity = allText["opacity"];
+
+        let src = `${getBasePath()}/webpack/resources/webpages/trend.svg`;
+        if (!g_widgets1.isEditing()) {
+            // an array without elements also gives an empty text
+            const value = this._hasFirstChannelValue() ? `${this._getChannelValue()}` : "";
+            if (value === "") {
+                // the browser would show a broken picture
+                return null;
+            }
+            src = `data:image/png;base64,${value}`;
+        }
+
         return (
             <img
                 width={width}
@@ -112,6 +123,7 @@ export class BinaryImage extends BaseWidget {
     generateDefaultTdl: () => any = BinaryImage.generateDefaultTdl;
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new BinaryImageSidebar(this);

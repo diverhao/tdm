@@ -5,7 +5,6 @@ export class SlideButtonRule extends BaseWidgetRule {
 	constructor(index: number, rules: BaseWidgetRules) {
 		super(index, rules);
 
-
 		// widget-specific rule type name vs global rule type name
 		this._ruleComponentTypesMap = {
 			X: "RuleX",
@@ -18,9 +17,6 @@ export class SlideButtonRule extends BaseWidgetRule {
 			"Font Size": "RuleFontSize",
 			"Border Width": "RuleBorderWidth",
 			"Border Color": "RuleBorderColor",
-			//! "Horizontal Align": "RuleXAlign",
-			//! "Vertical Align": "RuleYAlign",
-			//! "Wrap Word": "RuleWrapWord",
 			"Show Unit": "RuleShowUnit",
 			"Label": "RuleText",
             "Use Channel Items": "RuleChoiceButtonUseChannelItems",
@@ -35,6 +31,7 @@ export class SlideButtonRule extends BaseWidgetRule {
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));
+		this.removeRuleComponentTypes(["Show Unit", "Selected BG Color", "Unselected BG Color", "Box Ratio"]);
 		this.renewRuleComponent(false);
 	}
 }

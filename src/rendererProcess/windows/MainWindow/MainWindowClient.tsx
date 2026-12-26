@@ -1,5 +1,4 @@
 import * as React from "react";
-import ReactDOM from "react-dom/client";
 
 import { MainWindowProfileEditPage } from "../../../rendererProcess/mainWindow/MainWindowProfileEditPage";
 import { MainWindowStartupPage } from "../../../rendererProcess/mainWindow/MainWindowStartupPage";
@@ -21,7 +20,7 @@ export enum mainWindowState {
 /**
  * Represent one main window on renderer process. <br>
  *
- * This class is instantiated by `startMainWindowClient.js` invoked from `MainWindow.html`. <br>
+ * This class is instantiated by `MainWindow.html`. <br>
  *
  * There is at most one main window. Unlike the `DisplayWindowClient`, which contains a `Root` object
  * represting the display contents, we simply define the main window contents inside this class. <br>
@@ -29,21 +28,21 @@ export enum mainWindowState {
  * 3 pages are shown in the main window: startup page, profiles editor, and profile run page.
  */
 export class MainWindowClient {
-
     forceUpdate: any;
+
     /**
-     * Profiles is obtained from the main process via the "main-window-created" event after the main window GUI is created.
+     * Profiles is obtained from the main process via the "after-main-window-gui-created" event.
      */
     private _profiles: Record<string, Record<string, any>> = {};
     private _profilesFileName: string = "";
     private _selectedProfileName: string = "";
     private _editingProfileName: string = "";
 
-
     // 3 pages: start, edit, and run
     private _profileEditPage: MainWindowProfileEditPage | undefined = undefined;
     private _startupPage: MainWindowStartupPage | undefined = undefined;
     private _profileRunPage: MainWindowProfileRunPage | undefined = undefined;
+    private _state: mainWindowState = mainWindowState.start;
 
     private _logFileName: string = "";
 
@@ -53,10 +52,6 @@ export class MainWindowClient {
 
     private _wsOpenerPort: number = -1;
 
-    private _state: mainWindowState = mainWindowState.start;
-
-    private _hostname: string = "127.0.0.1";
-
     private _prompt: PromptOnMainWindow;
 
     private _envDefault: Record<string, any> = {};
@@ -64,16 +59,12 @@ export class MainWindowClient {
 
     private _site: string = "";
 
-    constructor(mainWindowId: string, ipcServerPort: number, hostname: string | undefined = undefined) {
+    constructor(mainWindowId: string, ipcServerPort: number) {
         Mouse.disableImageAndTextDragging();
         this._loadCustomFonts();
         this._windowId = mainWindowId;
         this.setProcessId(mainWindowId);
-        this._prompt = new PromptOnMainWindow(this);
-
-        if (hostname !== undefined) {
-            this._hostname = hostname;
-        }
+        this._prompt = new PromptOnMainWindow();
 
         this._ipcManager = new IpcManagerOnMainWindow(this, ipcServerPort);
         this.getIpcManager().startToListen();
@@ -82,7 +73,23 @@ export class MainWindowClient {
         window.addEventListener("mousedown", this.handleMouseDown)
     }
 
-    // ------------------------- methods --------------------------
+    // ------------------------- fonts and mouse -------------------------
+
+    /**
+     * load fonts that come with TDM, these fonts are guaranteed to be available over different platforms
+     */
+    private _loadCustomFonts = () => {
+        for (let font of Object.values(FontsData.g_fonts)) {
+            for (let fontFace of Object.values(font)) {
+                fontFace.load().then((ff) => {
+                    Log.debug("Loading TDM local font --", ff.family);
+                    document.fonts.add(fontFace);
+                }).catch((reason: any) => {
+                    Log.error(`${reason}`)
+                });
+            }
+        }
+    };
 
     /**
      * right button down event listener: invoke copy/cut/paste context menu
@@ -109,31 +116,16 @@ export class MainWindowClient {
                 this.getIpcManager().sendFromRendererProcess("main-window-show-context-menu", {
                     menu: menu as ("copy" | "cut" | "paste")[]
                 });
-            } else {
-                // don't show context menu
             }
-        } else {
-            // do nothing
         }
     }
 
-    /**
-     * load fonts that come with TDM, these fonts are guaranteed to be avaiable over different platforms
-     */
-    private _loadCustomFonts = () => {
-        for (let font of Object.values(FontsData.g_fonts)) {
-            for (let fontFace of Object.values(font)) {
-                fontFace.load().then((ff) => {
-                    Log.debug("Loading TDM local font --", ff.family);
-                    document.fonts.add(fontFace);
-                }).catch((reason: any) => {
-                    Log.error(`${reason}`)
-                });
-            }
-        }
+    // ------------------------- elements -------------------------
+
+    getElement = (): React.JSX.Element => {
+        return <this._Element></this._Element>;
     };
 
-    // ------------------------ Element ------------------------------
     private _Element = () => {
         const [, forceUpdate] = React.useState({});
         this.forceUpdate = forceUpdate;
@@ -148,15 +140,7 @@ export class MainWindowClient {
         );
     };
 
-    getElement = (): React.JSX.Element => {
-        return <this._Element></this._Element>;
-    };
-
-    // -------------------------- getters and setters -----------------------
-
-    getWindowId = (): string => {
-        return this._windowId;
-    };
+    // ------------------------- profiles -------------------------
 
     /**
      * Get the JSON format profiles
@@ -164,27 +148,11 @@ export class MainWindowClient {
     getProfiles = (): Record<string, any> => {
         return this._profiles;
     };
+
     setProfiles = (newProfiles: Record<string, any>) => {
         this._profiles = structuredClone(newProfiles);
     };
-    getProfileEditPage = () => {
-        return this._profileEditPage;
-    };
-    setProfileEditPage = (newPage: MainWindowProfileEditPage) => {
-        this._profileEditPage = newPage;
-    };
-    getStartupPage = () => {
-        return this._startupPage;
-    };
-    setStartupPage = (newPage: MainWindowStartupPage) => {
-        this._startupPage = newPage;
-    };
-    getProfileRunPage = () => {
-        return this._profileRunPage;
-    };
-    setProfileRunPage = (newPage: MainWindowProfileRunPage) => {
-        this._profileRunPage = newPage;
-    };
+
     saveProfiles = () => {
         this.getIpcManager().sendFromRendererProcess("save-profiles",
             {
@@ -192,61 +160,6 @@ export class MainWindowClient {
             }
         );
     };
-    getProcessId = () => {
-        return this._processId;
-    };
-    setProcessId = (newId: string) => {
-        this._processId = newId;
-    };
-
-    setWsOpenerPort = (newPort: number) => {
-        this._wsOpenerPort = newPort;
-    };
-
-    getWsOpenerPort = () => {
-        return this._wsOpenerPort;
-    };
-
-    getState = () => {
-        return this._state;
-    };
-
-    setState = (newState: mainWindowState) => {
-        this._state = newState;
-    };
-
-    getIpcManager = () => {
-        return this._ipcManager;
-    };
-    setEditingProfileName = (newName: string) => {
-        this._editingProfileName = newName;
-    };
-
-    getEditingProfileName = () => {
-        return this._editingProfileName;
-    };
-
-    /**
-     * get the main process mode: desktop or web
-     *      */
-    getMainProcessMode = (): type_MainProcessMode => {
-        const userAgent = navigator.userAgent.toLowerCase();
-        if (userAgent.indexOf(' electron/') > -1) {
-            // electron.js based
-            return "desktop"
-        } else {
-            // web based
-            return "web"
-        }
-    }
-
-    getHostname = () => {
-        return this._hostname;
-    }
-
-    getPrompt = () => {
-        return this._prompt;
-    }
 
     getProfilesFileName = () => {
         return this._profilesFileName;
@@ -268,6 +181,13 @@ export class MainWindowClient {
         return this._profiles[this._selectedProfileName];
     };
 
+    getEditingProfileName = () => {
+        return this._editingProfileName;
+    };
+
+    setEditingProfileName = (newName: string) => {
+        this._editingProfileName = newName;
+    };
 
     getProfileCategory = (profileName: string, categoryName: string) => {
         const profile = this._profiles[profileName];
@@ -291,18 +211,92 @@ export class MainWindowClient {
         return undefined;
     };
 
+    // ------------------------- getters and setters -------------------------
 
+    getState = () => {
+        return this._state;
+    };
+
+    setState = (newState: mainWindowState) => {
+        this._state = newState;
+    };
+
+    getStartupPage = () => {
+        return this._startupPage;
+    };
+
+    setStartupPage = (newPage: MainWindowStartupPage) => {
+        this._startupPage = newPage;
+    };
+
+    getProfileEditPage = () => {
+        return this._profileEditPage;
+    };
+
+    setProfileEditPage = (newPage: MainWindowProfileEditPage) => {
+        this._profileEditPage = newPage;
+    };
+
+    getProfileRunPage = () => {
+        return this._profileRunPage;
+    };
+
+    setProfileRunPage = (newPage: MainWindowProfileRunPage) => {
+        this._profileRunPage = newPage;
+    };
+
+    getIpcManager = () => {
+        return this._ipcManager;
+    };
+
+    getPrompt = () => {
+        return this._prompt;
+    }
+
+    getWindowId = (): string => {
+        return this._windowId;
+    };
+
+    getProcessId = () => {
+        return this._processId;
+    };
+
+    setProcessId = (newId: string) => {
+        this._processId = newId;
+    };
+
+    /**
+     * get the main process mode: desktop or web
+     */
+    getMainProcessMode = (): type_MainProcessMode => {
+        const userAgent = navigator.userAgent.toLowerCase();
+        if (userAgent.indexOf(' electron/') > -1) {
+            // electron.js based
+            return "desktop"
+        } else {
+            // web based
+            return "web"
+        }
+    }
+
+    getWsOpenerPort = () => {
+        return this._wsOpenerPort;
+    };
+
+    setWsOpenerPort = (newPort: number) => {
+        this._wsOpenerPort = newPort;
+    };
 
     getEnvDefault = () => {
         return this._envDefault;
     }
 
-    getEnvOs = () => {
-        return this._envOs;
-    }
-
     setEnvDefault = (newEnv: Record<string, any>) => {
         this._envDefault = newEnv;
+    }
+
+    getEnvOs = () => {
+        return this._envOs;
     }
 
     setEnvOs = (newEnv: Record<string, any>) => {
@@ -324,7 +318,6 @@ export class MainWindowClient {
     setSite = (newSite: string) => {
         this._site = newSite;
     }
-
 }
 
 

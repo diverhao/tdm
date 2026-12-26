@@ -1,4 +1,4 @@
-import { Root } from "../../helperWidgets/Root/Root";
+import type { Root } from "../../helperWidgets/Root/Root";
 
 
 export enum rendererWindowState {
@@ -20,12 +20,9 @@ export enum rendererWindowState {
 
 export class WindowState {
 
-    private readonly _root: Root;
-
-    private _state: rendererWindowState = rendererWindowState.editing;
+    private _state: rendererWindowState;
 
     constructor(root: Root) {
-        this._root = root;
         this._state = root.getInitialMode();
     }
 
@@ -45,8 +42,4 @@ export class WindowState {
     setState = (newState: rendererWindowState) => {
         this._state = newState;
     }
-    getRoot = () => {
-        return this._root;
-    }
-
 }

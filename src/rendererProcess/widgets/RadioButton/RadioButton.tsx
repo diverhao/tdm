@@ -24,15 +24,16 @@ export class RadioButton extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
-        const defaultTdl = this.generateDefaultTdl();
-        this._itemNames = deepMerge(defaultTdl.itemNames, widgetTdl.itemNames);
-        this._itemColors = deepMerge(defaultTdl.itemColors, widgetTdl.itemColors);
-        this._itemValues = deepMerge(defaultTdl.itemValues, widgetTdl.itemValues);
-        // ensure the same number of states
-        const numStates = Math.min(this._itemNames.length, this._itemColors.length, this._itemValues.length);
+        // a list that is shorter than the default is complete: the user removed the other items
+        this._itemNames = [...widgetTdl.itemNames];
+        this._itemValues = [...widgetTdl.itemValues];
+        // ensure the same number of states. A missing color does not hide an item: older files that
+        // were converted from Phoebus have only two colors.
+        const numStates = Math.min(this._itemNames.length, this._itemValues.length);
         this._itemNames.splice(numStates);
-        this._itemColors.splice(numStates);
         this._itemValues.splice(numStates);
+        const itemColors = deepMerge(defaultRadioButtonTdl.itemColors, widgetTdl.itemColors);
+        this._itemColors = this._itemNames.map((_, index) => itemColors[index] ?? itemColors[0]);
 
         this._rules = new BaseWidgetRules(this, widgetTdl, RadioButtonRule);
     }
@@ -52,7 +53,6 @@ export class RadioButton extends BaseWidget {
         return (
             <ErrorBoundary style={this.getStyle()} widgetKey={this.getWidgetKey()}>
                 <div style={this.getElementBodyRawStyle()}>
-                    {/* <this._ElementArea></this._ElementArea> */}
                     <this._ElementAreaRaw></this._ElementAreaRaw>
                     {this.showResizers() ? <this._ElementResizer /> : null}
                 </div>
@@ -95,14 +95,16 @@ export class RadioButton extends BaseWidget {
 
     _ElementRadioButton = () => {
 
-        const elementRef = React.useRef<HTMLFormElement>(null);
+        const elementRef = React.useRef<HTMLDivElement>(null);
 
         const itemNames = this.calcItemTexts();
 
         const allText = this.getAllText();
-        const flexDirection = allText["direction"] === "horizontal" ? "row" : "column";
-        const justifyContent = allText["verticalAlign"];
-        const alignItems = allText["horizontalAlign"];
+        const isHorizontal = allText["direction"] === "horizontal";
+        const flexDirection = isHorizontal ? "row" : "column";
+        // justifyContent works along the direction of the items
+        const justifyContent = isHorizontal ? allText["horizontalAlign"] : allText["verticalAlign"];
+        const alignItems = isHorizontal ? allText["verticalAlign"] : allText["horizontalAlign"];
         const backgroundColor = this._getElementAreaRawBackgroundStyle();
         const formBackgroundColor = this.calcItemColor();
 
@@ -113,14 +115,13 @@ export class RadioButton extends BaseWidget {
                     width: "100%",
                     height: "100%",
                     display: "inline-flex",
-                    cursor: "pointer",
                     flexDirection: flexDirection,
                     justifyContent: justifyContent,
                     alignItems: alignItems,
                     backgroundColor: backgroundColor,
                 }}
             >
-                <form
+                <div
                     ref={elementRef}
                     style={{
                         display: "inline-flex",
@@ -136,7 +137,7 @@ export class RadioButton extends BaseWidget {
                     {itemNames.map((name: string, index: number) => {
                         return <this._ElementRadioButtonItem key={`${name}-${index}`} index={index} name={name} />;
                     })}
-                </form>
+                </div>
             </div>
         );
     };
@@ -154,13 +155,14 @@ export class RadioButton extends BaseWidget {
                     justifyContent: "flex-start",
                     alignItems: "center",
                     cursor: "pointer",
-                    pointerEvents: this._getChannelAccessRight() < 1.5 ? "none" : "auto",
+                    pointerEvents: this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.READ_WRITE ? "none" : "auto",
                     color: isSelected ? this._getElementAreaRawTextStyle() : this.getAllStyle()["color"],
                 }}
             >
                 <input
                     type="radio"
-                    name="radio-group"
+                    // one group for each widget
+                    name={`radio-group-${this.getWidgetKey()}`}
                     id={`${this.getWidgetKey()}-${name}-${index}`}
                     onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                         if (event.target.checked) {
@@ -189,7 +191,6 @@ export class RadioButton extends BaseWidget {
     }
 
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
-    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
     // -------------------- helper functions ----------------
 
@@ -244,16 +245,18 @@ export class RadioButton extends BaseWidget {
 
     // --------------------- getters -------------------------
 
-    // override
     getItemNames() {
         return this._itemNames;
     };
+
     getItemColors() {
         return this._itemColors;
     };
+
     getItemValues() {
         return this._itemValues;
     };
+
     // -------------------------- sidebar ---------------------------
     createSidebar = () => {
         if (this._sidebar === undefined) {

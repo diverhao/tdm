@@ -1,12 +1,11 @@
 import * as React from "react";
-import { Help } from "../Help";
-import { LINK, IMG, ARTICLE, P, H1, H2, H3, SLIDESHOW, LI } from "../Elements"
+import { LINK, IMG, ARTICLE, P, H2, H3, LI, SLIDESHOW } from "../Elements"
 
-export const GetStarted = (widget: Help, linkPath: string) => {
-    return <Element widget={widget} linkPath={linkPath}></Element>
+export const GetStarted = (linkPath: string) => {
+    return <Element linkPath={linkPath}></Element>
 }
 
-const Element = ({ widget, linkPath }: any) => {
+const Element = ({ linkPath }: { linkPath: string }) => {
     const registry = React.useRef<Record<string, string[]>>({});
 
     return (<ARTICLE registry={registry} linkPath={linkPath} title={"Get Started"}>
@@ -24,8 +23,8 @@ const Element = ({ widget, linkPath }: any) => {
             The TDM web service can provide most functionalities that a desktop version can offer.
             However, there are some limitations compared to the desktop application. For example,
             there are more restrictions on modifying the TDM files on a web server; 
-            you cannot run a Python script attached to a TDM display.
-            To gain the full full functionality of TDM, you need to install the desktop version.
+            you cannot run a script attached to a TDM display, unless the administrator allows it.
+            To gain the full functionality of TDM, you need to install the desktop version.
             Below is a tutorial on how to use the desktop version of TDM.
         </P>
 
@@ -63,7 +62,7 @@ const Element = ({ widget, linkPath }: any) => {
         <H2 registry={registry}>Install and run</H2>
 
         <P>
-            The TDM binaries are distributed as portable software, then simply unzip the downloaded file to any folder on your hard to finish the installation.
+            The TDM binaries are distributed as portable software, then simply unzip the downloaded file to any folder on your hard drive to finish the installation.
             All necessary dependencies, including the EPICS Channel Access client, are bundled within the package.
             You do not need to install any additional third-party programs or libraries to run TDM.
         </P>
@@ -99,8 +98,8 @@ const Element = ({ widget, linkPath }: any) => {
         </P>
 
         <P>
-            In the Profile editor, you can rename the Profile by editing the text box in the top-left corner
-            (remember to hit enter to confirm the change).
+            In the Profile editor, you can rename the Profile by editing the text box in the top-left corner.
+            Hit enter after you have changed a value, and click <code>Save and return</code> to keep all changes.
             TDM provides a set of pre-defined categories and entries required for operation.
             One of the most important settings is the <code>EPICS_CA_ADDR_LIST</code> entry,
             found under the <code>EPICS CA Settings</code> category. This environment variable can be defined in three places:
@@ -135,7 +134,7 @@ const Element = ({ widget, linkPath }: any) => {
         <P>
             There are 2 modes for a Display Window: editing mode and operating mode.
             In editing mode, you can create and modify the widgets on the display;
-            in operate mode, the widgets are running and updating the values.
+            in operating mode, the widgets are running and updating the values.
             A newly created display window is initially in editing mode, as shown below:
         </P>
 
@@ -169,7 +168,7 @@ const Element = ({ widget, linkPath }: any) => {
             This is a consistent requirement for all input boxes in TDM, ensuring that your
             changes are properly registered and applied throughout the application.
             You can further customize the widget by adjusting its position, size, alarm settings, text properties, background color, and more.
-            Advanced features such as <code>Rules</code>for dynamic appearance changes will be introduced later.
+            Advanced features such as <code>Rules</code> for dynamic appearance changes will be introduced later.
         </P>
 
         <P>
@@ -228,26 +227,26 @@ const Element = ({ widget, linkPath }: any) => {
                 <P>
                     Static widgets. These widgets are used for displaying static content such as shapes, images, or fixed text.
                     They do not update automatically with EPICS PV changes and are ideal for adding labels, annotations, or decorative elements to the display.
-                    For example, the <LINK widget={widget} to={"/StaticWidgets/Label"}>Label</LINK> widget can show static text or LaTeX-formatted formulas,
-                    while the <LINK widget={widget} to={"/StaticWidgets/Media"}>Media</LINK> widget supports displaying images, PDF files, and local or remote video files.
+                    For example, the <LINK to={"/StaticWidgets/Label"}>Label</LINK> widget can show static text or LaTeX-formatted formulas,
+                    while the <LINK to={"/StaticWidgets/Media"}>Media</LINK> widget supports displaying images, PDF files, and local or remote video files.
                 </P>
             </li>
             <li>
                 <P>
                     Monitor widgets. These widgets are designed to visualize EPICS PV values in a variety of forms.
-                    For example, the <LINK widget={widget} to={"/MonitorWidgets/TextUpdate"}>Text Update</LINK> widget
+                    For example, the <LINK to={"/MonitorWidgets/TextUpdate"}>Text Update</LINK> widget
                     displays the current value as text within a rectangular block.
-                    The <LINK widget={widget} to={"/MonitorWidgets/Tank"}>Tank</LINK> widget represents
+                    The <LINK to={"/MonitorWidgets/Tank"}>Tank</LINK> widget represents
                     the value as the fill level of a water tank, providing an intuitive visual cue.
-                    The <LINK widget={widget} to={"/MonitorWidgets/LED"}>LED</LINK> widget offers a simple way
+                    The <LINK to={"/MonitorWidgets/LED"}>LED</LINK> widget offers a simple way
                     to monitor binary or status values, lighting up to indicate changes.
                 </P>
             </li>
             <li>
                 <P>
                     Control widgets. These widgets allow users to interact with and modify PV (Process Variable) values using various graphical controls.
-                    The most basic example is the <LINK widget={widget} to={"/ControlWidgets/TextEntry"}>Text Entry</LINK>, which lets users input and set values directly.
-                    For more intuitive adjustments, the <LINK widget={widget} to={"/ControlWidgets/ScaledSlider"}>Scaled Slider</LINK> enables
+                    The most basic example is the <LINK to={"/ControlWidgets/TextEntry"}>Text Entry</LINK>, which lets users input and set values directly.
+                    For more intuitive adjustments, the <LINK to={"/ControlWidgets/ScaledSlider"}>Scaled Slider</LINK> enables
                     users to change values by dragging a slider.
                     Control widgets are essential for real-time operation and provide flexible ways to manage process variables within your display.
                 </P>
@@ -256,10 +255,10 @@ const Element = ({ widget, linkPath }: any) => {
                 <P>
                     Complex widgets. These widgets are designed for advanced operations that often involve multiple PVs, displays, or steps of logic.
                     Complex widgets enable users to implement sophisticated workflows and interactions within TDM.
-                    For example, the <LINK widget={widget} to={"/ComplexWidgets/ActionButton"}>Action Button</LINK> can
+                    For example, the <LINK to={"/ComplexWidgets/ActionButton"}>Action Button</LINK> can
                     perform a variety of actions, such as opening another display window, launching a web page, or executing a command or
                     shell script with a single click.
-                    The <LINK widget={widget} to={"/ComplexWidgets/DataViewer"}>Data Viewer</LINK> allows you to
+                    The <LINK to={"/ComplexWidgets/DataViewer"}>Data Viewer</LINK> allows you to
                     visualize time series data for a PV.
                     If TDM is configured to be able to connect an Archiver, you can view both live and historical data together for comprehensive analysis.
                 </P>
@@ -311,16 +310,16 @@ const Element = ({ widget, linkPath }: any) => {
             ]}
             texts={[
                 `A table that shows many PVs at a time, allowing you to add, remove, and organize PVs or their fields in a tabular format for easy viewing and management.
-                Invoking it from a operating display window will automatically add the PVs in the display to the table.`,
-                `It listens to Channel Access name search requests in the network, in particular, the UDP traffice on port 5064 for any packets that 
-                has a 0x0006 header.`,
+                Invoking it from an operating display window will automatically add the PVs in the display to the table.`,
+                `It listens to Channel Access name search requests in the network, in particular, the UDP traffic on port 5064 for any packets that 
+                have a 0x0006 header.`,
                 "It shows the time-series data for multiple PVs. If the TDM is configured with an EPICS Archiver, it can show historical data.",
                 "It lists the detailed information about the PV, including its value, source, and all its field values.",
-                "An interactive GUI tool for visualizing relationships between channels. You can expand the relationships by clicking each nodes.",
+                "An interactive GUI tool for visualizing relationships between channels. You can expand the relationships by clicking each node.",
                 "A GUI State Machine running in the TDM. It uses the SNL-like language to define the state machine logic. Each node represents a state, and the edges represent the transitions.",
-                "It shows the all the EPICS Channel Access Server beacons in the network, i.e. the UDP packets on port 5065 that has a 0x000d header.",
+                "It shows all the EPICS Channel Access Server beacons in the network, i.e. the UDP packets on port 5065 that have a 0x000d header.",
                 "It shows the profiles in this TDM, and other runtime information, such as the EPICS CA settings, opened windows, CPU usage, and network status for this TDM instance.",
-                "A GUI tool for converting one or multiple .edl files to the TDM .tdl format.",
+                "A GUI tool for converting one or multiple .edl, .bob, .plt, and .stp files to the TDM .tdl format.",
             ]}
         >
         </SLIDESHOW>
@@ -337,19 +336,19 @@ const Element = ({ widget, linkPath }: any) => {
             TDM displays support <b><code>Rules</code></b>, which allow you to dynamically change the appearance or behavior of widgets based on PV values or other conditions.
             For example, you can automatically change a widget's color, visibility, or text when a PV exceeds a threshold or matches a specific value.
             This enables you to build interactive and responsive displays that visually highlight important changes or states in your system.
-            The <LINK widget={widget} to={"/AdvancedTopics/Rules"}>Rules</LINK> feature is explained in detail in its dedicated chapter.
+            The <LINK to={"/AdvancedTopics/Rule"}>Rules</LINK> feature is explained in detail in its dedicated chapter.
         </P>
 
         <P>
-            You can attach a <b><code>Python Script</code></b> to any TDM display to process data and dynamically control EPICS PV values.
-            TDM offers a set of <LINK widget={widget} to={"/AdvancedTopics/PythonScript"}>Python functions</LINK> for
+            You can attach a <b><code>Python Script</code></b> (or a JavaScript one) to any TDM display to process data and dynamically control EPICS PV values.
+            TDM offers a set of <LINK to={"/AdvancedTopics/PythonScript"}>Python functions</LINK> for
             reading, monitoring, and writing PVs directly from your script.
             In addition to these TDM-specific functions, you have access to all standard Python libraries
             installed on your system, as the script runs using your local Python interpreter.
-            The Python script executes automatically whenever the display is running.
+            The script executes automatically whenever the display is running.
             By combining scripting with <b><code>Virtual PVs</code></b>         (using the <code>loc://</code> or <code>glb://</code> prefixes),
             you can define local variables and implement custom logic or workflows tailored to your needs.
-            For details, please refer to the chapter on <LINK widget={widget} to={"/AdvancedTopics/LocalPv"}>Virtual PVs</LINK>.
+            For details, please refer to the chapter on <LINK to={"/AdvancedTopics/LocalPv"}>Virtual PVs</LINK>.
         </P>
 
         <P>

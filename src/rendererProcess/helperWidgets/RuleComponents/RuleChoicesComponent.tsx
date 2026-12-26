@@ -1,9 +1,8 @@
 import * as React from "react";
 import { BaseWidgetRule } from "../../widgets/BaseWidget/BaseWidgetRule";
 import { RuleComponent } from "./RuleComponent";
-import * as mathjs from "mathjs";
-import { g_widgets1 } from "../../global/GlobalVariables";
 import { Log } from "../../../common/Log";
+import { sidebarFormStyle, sidebarInputStyle } from "../SharedElements/SidebarBlocks";
 
 export class RuleChoicesComponent extends RuleComponent {
     private _obj: Record<string, any>;
@@ -11,39 +10,31 @@ export class RuleChoicesComponent extends RuleComponent {
     private _propertyValueType: "string" | "number";
     private _propertyName: string;
     private _choices: Record<string, string>;
+
     constructor(rule: BaseWidgetRule, objName: "text" | "style", propertyName: string, propertyValueType: "string" | "number", choices: Record<string, string>) {
         super(rule);
         this._propertyName = propertyName;
         this._propertyValueType = propertyValueType;
         this._objName = objName;
         this._choices = choices;
-        const style = this.getRule().getRules().getMainWidget().getStyle();
-        const text = this.getRule().getRules().getMainWidget().getText();
-        this._obj = text
-        if (objName === "text") {
-            this._obj = text;
-        } else if (objName === "style") {
-            this._obj = style;
-        }
+        const mainWidget = this.getRule().getRules().getMainWidget();
+        this._obj = objName === "style" ? mainWidget.getStyle() : mainWidget.getText();
     }
 
     ElementPropertyValue = () => {
         return (
-            <form style={this.getFormStyle()}>
+            <form style={sidebarFormStyle}>
                 <div>
                     is:
                 </div>
                 <select
-                    style={{ ...this.getInputStyle() }}
+                    style={sidebarInputStyle}
                     onChange={(event) => {
                         event?.preventDefault();
 
                         const propertyValue = event.target.value; // always a string
+                        // it also stores the undo step, no need to flush widget
                         this.getRule().setPropertyValue(propertyValue);
-
-                        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                        history.registerAction();
-                        // no need to flush widget
                     }}
                     defaultValue={this.getRule().getPropertyValue()}
                 >
@@ -63,30 +54,9 @@ export class RuleChoicesComponent extends RuleComponent {
         )
     };
 
-    updatePropertyValue = (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-        if (event) {
-            event.preventDefault();
-        }
-
-        const oldValStr = `${this.getRule().getPropertyValue()}`;
-        const newValStr = `${propertyValue}`;
-
-        if (oldValStr === newValStr) {
-            return;
-        } else {
-            this.getRule().setPropertyValue(newValStr);
-        }
-
-        // history
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        // no need to flush widget
-    };
-
     /**
-     * evalue the input string, we are expecting a propertyValueType data, 
-     * either a "number" or "string", then generate a 
+     * Convert the input string to the type of the property, either a "number" or a "string", then
+     * generate a style or text object with this property. The object is empty if the input does not fit.
      */
     evaluatePropertyValue = (input: string): Record<string, any> => {
         const propertyName = this.getPropertyName();
@@ -100,11 +70,9 @@ export class RuleChoicesComponent extends RuleComponent {
             if (propertyValueType === "number") {
                 const propertyValueNum = parseFloat(propertyValue);
                 if (isNaN(propertyValueNum)) {
-                    result[objName] = {};
                     return result;
-                } else {
-                    propertyValue = propertyValueNum;
                 }
+                propertyValue = propertyValueNum;
             }
             const result1: Record<string, any> = {};
             result1[propertyName] = propertyValue;
@@ -139,7 +107,7 @@ export class RuleChoicesComponent extends RuleComponent {
 
     /**
      * used in BaseWidgetRules.renewRuleComponent() to initialize the rule TDL
-     * value by retriving the current static value, e.g. style["left"]
+     * value by retrieving the current static value, e.g. style["left"]
      */
     getWidgetValue = () => {
         return this.getObj()[this.getPropertyName()];

@@ -1,12 +1,11 @@
 import { BrowserWindow, Menu } from "electron";
-import pidusage from "pidusage";
-import { IpcMainProcToMainWin } from "../../../common/types/IpcEventArgType";
+import type { type_processUsage } from "../../mainProcess/processUsage";
+import { IpcMainProcToMainWin, type_process_info } from "../../../common/types/IpcEventArgType";
 import { Log } from "../../../common/Log";
 import { generateAboutInfo } from "../../global/GlobalMethods";
 import { MainWindowAgent } from "./MainWindowAgent";
 
 type type_DialogShowMessageBoxInfo = IpcMainProcToMainWin["dialog-show-message-box"]["info"];
-type type_DialogShowMessageBoxExtraInfo = Omit<Partial<type_DialogShowMessageBoxInfo>, "messageType" | "humanReadableMessages" | "rawMessages">;
 type type_DialogShowInputBoxInfo = IpcMainProcToMainWin["dialog-show-input-box"]["info"];
 
 export class MainWindowUtilities {
@@ -16,13 +15,11 @@ export class MainWindowUtilities {
         this._mainWindowAgent = mainWindowAgent;
     }
 
+    // ----------------------- window title -----------------------
+
     generateWindowTitle = () => {
         const mainWindowAgent = this.getMainWindowAgent();
         let windowTitle = "TDM Main Window";
-
-        let hostname = "";
-
-        windowTitle = hostname + windowTitle;
 
         const selectedProfile = mainWindowAgent.getWindowAgentsManager().getMainProcess().getProfiles().getSelectedProfile();
         if (selectedProfile !== undefined) {
@@ -32,9 +29,58 @@ export class MainWindowUtilities {
         return windowTitle;
     };
 
-    showContextMenu = (menu: ("copy" | "cut" | "paste")[]) => {
-        const mainWindowAgent = this.getMainWindowAgent();
+    setTitle = (newTitle: string) => {
+        const browserWindow = this.getMainWindowAgent().getBrowserWindow();
+        if (browserWindow !== undefined) {
+            browserWindow.setTitle(newTitle);
+        }
+    };
 
+    getTitle = () => {
+        const browserWindow = this.getMainWindowAgent().getBrowserWindow();
+        if (browserWindow !== undefined) {
+            return browserWindow.getTitle();
+        }
+        return "";
+    };
+
+    /** The main window has no file, this name stands for it in the lists of windows. */
+    getTdlFileName = () => {
+        return "Main Window";
+    };
+
+    // -------------------- messages and menus --------------------
+
+    private showNotification = (info: type_DialogShowMessageBoxInfo): void => {
+        this.getMainWindowAgent().sendFromMainProcess("dialog-show-message-box", {
+            info: info,
+        });
+    };
+
+    showError = (humanReadableMessages: string[], rawMessages: string[] = []): void => {
+        this.showNotification({
+            messageType: "error",
+            humanReadableMessages,
+            rawMessages,
+        });
+    };
+
+    showInputBox = (info: type_DialogShowInputBoxInfo): void => {
+        this.getMainWindowAgent().sendFromMainProcess("dialog-show-input-box", {
+            info: info,
+        });
+    };
+
+    showAboutTdm = () => {
+        const mainWindowAgent = this.getMainWindowAgent();
+        if (mainWindowAgent.getWindowAgentsManager().getMainProcess().getMainProcessMode() === "desktop") {
+            mainWindowAgent.sendFromMainProcess("show-about-tdm", {
+                info: generateAboutInfo(),
+            });
+        }
+    };
+
+    showContextMenu = (menu: ("copy" | "cut" | "paste")[]) => {
         const contextMenuTemplate: (Electron.MenuItem | Electron.MenuItemConstructorOptions)[] = [];
         if (menu.includes("copy")) {
             contextMenuTemplate.push({
@@ -61,149 +107,10 @@ export class MainWindowUtilities {
         contextMenu.popup();
     };
 
-    showNotification = (info: type_DialogShowMessageBoxInfo): void => {
-        this.getMainWindowAgent().sendFromMainProcess("dialog-show-message-box", {
-            info: info,
-        });
-    };
+    // ----------------------- process info -----------------------
 
-    showInputBox = (info: type_DialogShowInputBoxInfo): void => {
-        this.getMainWindowAgent().sendFromMainProcess("dialog-show-input-box", {
-            info: info,
-        });
-    };
-
-    showError = (
-        humanReadableMessages: string[],
-        rawMessages: string[] = [],
-        extraInfo: type_DialogShowMessageBoxExtraInfo = {},
-    ): void => {
-        this.showNotification({
-            ...extraInfo,
-            messageType: "error",
-            humanReadableMessages,
-            rawMessages,
-        });
-    };
-
-    showInfo = (
-        humanReadableMessages: string[],
-        rawMessages: string[] = [],
-        extraInfo: type_DialogShowMessageBoxExtraInfo = {},
-    ): void => {
-        this.showNotification({
-            ...extraInfo,
-            messageType: "info",
-            humanReadableMessages,
-            rawMessages,
-        });
-    };
-
-    showWarning = (
-        humanReadableMessages: string[],
-        rawMessages: string[] = [],
-        extraInfo: type_DialogShowMessageBoxExtraInfo = {},
-    ): void => {
-        this.showNotification({
-            ...extraInfo,
-            messageType: "warning",
-            humanReadableMessages,
-            rawMessages,
-        });
-    };
-
-    showAboutTdm = () => {
+    getProcessInfo = async (withThumbnail: boolean, pid: number, usage: type_processUsage): Promise<type_process_info> => {
         const mainWindowAgent = this.getMainWindowAgent();
-        if (mainWindowAgent.getWindowAgentsManager().getMainProcess().getMainProcessMode() === "desktop") {
-            mainWindowAgent.sendFromMainProcess("show-about-tdm", {
-                info: generateAboutInfo(),
-            });
-        }
-    };
-
-    setTitle = (newTitle: string) => {
-        const browserWindow = this.getMainWindowAgent().getBrowserWindow();
-        if (browserWindow !== undefined) {
-            browserWindow.setTitle(newTitle);
-        }
-    };
-
-    getTitle = () => {
-        const browserWindow = this.getMainWindowAgent().getBrowserWindow();
-        if (browserWindow !== undefined) {
-            return browserWindow.getTitle();
-        }
-        return "";
-    };
-
-    getWindowName = () => {
-        return "Main Window";
-    };
-
-    getTdlFileName = () => {
-        return this.getWindowName();
-    };
-
-    takeThumbnail = async () => {
-        let thumbnail = "";
-        try {
-            const browserWindow = this.getMainWindowAgent().getBrowserWindow();
-            if (browserWindow instanceof BrowserWindow) {
-                const webContents = browserWindow.webContents;
-                thumbnail = await new Promise<string>((resolve) => {
-                    webContents.capturePage().then((image: Electron.NativeImage) => {
-                        const size = image.getSize();
-                        const resizedImage = size.height > size.width
-                            ? image.resize({ height: 100 })
-                            : image.resize({ width: 100 });
-                        const imageBuffer = resizedImage.toPNG();
-                        const imageBase64 = imageBuffer.toString("base64");
-                        resolve(`data:image/png;base64,${imageBase64}`);
-                    });
-                });
-            }
-        } catch (e) {
-            Log.error(e);
-        }
-        return thumbnail;
-    };
-
-    getProcessInfo = async (withThumbnail: boolean) => {
-        const mainWindowAgent = this.getMainWindowAgent();
-        const webContents = mainWindowAgent.getWebContents();
-        let pid = -1;
-        if (webContents !== undefined) {
-            pid = webContents.getOSProcessId();
-        }
-
-        let usage = {
-            "CPU usage [%]": -1,
-            "Memory usage [MB]": -1,
-            "Uptime [s]": -1,
-        };
-        if (pid !== -1) {
-            usage = await new Promise<{
-                "CPU usage [%]": number;
-                "Memory usage [MB]": number;
-                "Uptime [s]": number;
-            }>((resolve) => {
-                pidusage(pid, (err: any, stats: any) => {
-                    if (err) {
-                        resolve({
-                            "CPU usage [%]": -1,
-                            "Memory usage [MB]": -1,
-                            "Uptime [s]": -1,
-                        });
-                        return;
-                    }
-                    resolve({
-                        "CPU usage [%]": stats["cpu"],
-                        "Memory usage [MB]": Math.round(stats["memory"] / 1024 / 1024),
-                        "Uptime [s]": Math.round(stats["elapsed"] / 1000),
-                    });
-                });
-            });
-        }
 
         let thumbnail = "";
         if (withThumbnail === true) {
@@ -226,6 +133,24 @@ export class MainWindowUtilities {
             "Script PID": "N/A",
         };
     };
+
+    private takeThumbnail = async () => {
+        let thumbnail = "";
+        try {
+            const browserWindow = this.getMainWindowAgent().getBrowserWindow();
+            if (browserWindow instanceof BrowserWindow) {
+                const image = await browserWindow.webContents.capturePage();
+                const { width, height } = image.getSize();
+                const resizedImage = image.resize(height > width ? { height: 100 } : { width: 100 });
+                thumbnail = `data:image/png;base64,${resizedImage.toPNG().toString("base64")}`;
+            }
+        } catch (e) {
+            Log.error(e);
+        }
+        return thumbnail;
+    };
+
+    // ------------------------- getters -------------------------
 
     getMainWindowAgent = () => {
         return this._mainWindowAgent;

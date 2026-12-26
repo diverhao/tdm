@@ -5,7 +5,6 @@ export class ChoiceButtonRule extends BaseWidgetRule {
 	constructor(index: number, rules: BaseWidgetRules) {
 		super(index, rules);
 
-
 		// widget-specific rule type name vs global rule type name
 		this._ruleComponentTypesMap = {
 			X: "RuleX",
@@ -20,21 +19,17 @@ export class ChoiceButtonRule extends BaseWidgetRule {
 			"Border Color": "RuleBorderColor",
 			"Horizontal Align": "RuleXAlign",
 			"Vertical Align": "RuleYAlign",
-			// "Box Width": "RuleSlideButtonBoxWidth",
 			"Wrap Word": "RuleWrapWord",
 			"Show Unit": "RuleShowUnit",
 			"Use Channel Items": "RuleChoiceButtonUseChannelItems",
             "Selected BG Color": "RuleChoiceButtonSelectedBackgroundColor",
             "Unselected BG Color": "RuleChoiceButtonUnselectedBackgroundColor",
-			// "Use Pictures": "RuleBooleanButtonUsePictures",
-			// "Show LED": "RuleBooleanButtonShowLED",
-			// Bit: "RuleLEDBit",
 			"Alarm Border": "RuleAlarmBorder",
-			// "Fallback Color": "RuleLEDFallbackColor",
 			"Invisible in Operation": "RuleInvisibleInOperation",
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));
+		this.removeRuleComponentTypes(["Show Unit"]);
 		this.renewRuleComponent(false);
 	}
 }

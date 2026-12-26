@@ -3,17 +3,18 @@ import { g_widgets1 } from "../../global/GlobalVariables";
 import { LabelSidebar } from "./LabelSidebar";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
-import { BaseWidgetRules, type_rules_tdl } from "../BaseWidget/BaseWidgetRules";
+import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { LabelRule } from "./LabelRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { defaultLabelTdl, type_Label_tdl, type_Label_tdl_schema } from "../../../common/types/type_widget_tdl";
+import { calcTextAlign } from "../calcTextAlign";
+import { defaultLabelTdl, type_Label_tdl } from "../../../common/types/type_widget_tdl";
 
 export class Label extends BaseWidget {
 
     _rules: BaseWidgetRules;
+
     constructor(widgetTdl: type_Label_tdl) {
         super(widgetTdl);
-        
         this.initStyle(widgetTdl);
         this.initText(widgetTdl);
         this.setReadWriteType("read");
@@ -43,7 +44,7 @@ export class Label extends BaseWidget {
         );
     };
 
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
+    _ElementAreaRaw = (): React.JSX.Element => {
         const allText = this.getAllText();
         const whiteSpace = allText.wrapWord ? "normal" : "pre";
         const justifyContent = allText.horizontalAlign;
@@ -65,6 +66,7 @@ export class Label extends BaseWidget {
                     whiteSpace: whiteSpace,
                     justifyContent: justifyContent,
                     alignItems: alignItems,
+                    textAlign: calcTextAlign(justifyContent),
                     outline: outline,
                     color: color,
                     backgroundColor: backgroundColor,
@@ -72,7 +74,6 @@ export class Label extends BaseWidget {
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
             >
-                {/* skip the <_ElementLabel /> */}
                 {this.getTextText()}
             </div>
         );
@@ -103,7 +104,6 @@ export class Label extends BaseWidget {
             ...defaultLabelTdl,
             widgetKey: widgetKey,
         });
-
     };
 
     generateDefaultTdl: () => any = Label.generateDefaultTdl;

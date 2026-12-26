@@ -1,15 +1,21 @@
 import { v4 as uuidv4 } from "uuid";
 import { DisplayWindowClient } from "../../windows/DisplayWindow/DisplayWindowClient";
-import path from "path";
-import { g_widgets1,  } from "../../global/GlobalVariables";
+import { joinFilePath } from "../../../common/filePath";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../../common/GlobalVariables";
 import { Log } from "../../../common/Log";
 import { arrayBufferToBase64 } from "../../../common/GlobalMethods";
 import { EpicsDate } from "../../../common/EpicsDate";
 
+// a WebSocket message must be smaller than 100 MB, so the video is sent in parts of this size [byte]
+const videoPartSize = 8 * 1024 * 1024;
+
+// a recording is saved in pieces of this length [ms]: as a whole it would need gigabytes of memory after some hours
+const pieceDuration = 5 * 1000;
+
 export class VideoRecorder {
     private _sourceId: string = "";
-    blobs: Blob[] = [];
+    // the pieces are saved one after the other, also those of a recording that ends when the next one begins
+    private _lastSave: Promise<void> = Promise.resolve();
     status: "recording" | "stop" = "stop";
     recorder: MediaRecorder | undefined;
     divId: string = "";
@@ -20,51 +26,40 @@ export class VideoRecorder {
         this._displayWindowClient = displayWindowClient;
     }
 
-    getDisplayWindowClient = () => {
-        return this._displayWindowClient;
-    }
-
-    getSourceId = () => {
-        return this._sourceId;
-    };
-
-    setSourceId = (newId: string) => {
-        this._sourceId = newId;
-    };
-
     start = async (folder: string) => {
         if (this.status === "recording" || this.recorder !== undefined) {
             Log.error("Already recording, start failed");
             return;
         }
+        let stream: MediaStream | undefined = undefined;
+        // the browser goes on capturing the window until each track is stopped
+        const stopCapture = () => stream?.getTracks().forEach((track) => track.stop());
         try {
             Log.info("start recording");
             this.status = "recording";
-            const stream = await (navigator.mediaDevices as any).getUserMedia({
+            const capture: MediaStream = await (navigator.mediaDevices as any).getUserMedia({
                 audio: false,
                 video: {
                     mandatory: {
                         chromeMediaSource: "desktop",
                         chromeMediaSourceId: this.getSourceId(),
-                        // minWidth: 1280,
-                        // maxWidth: 1280,
-                        // minHeight: 720,
-                        // maxHeight: 720,
                     },
                 },
             });
-            // record the data, save to blobs
-            this.recorder = new MediaRecorder(stream, { mimeType: "video/webm" });
-            this.recorder.addEventListener("dataavailable", (event: BlobEvent) => {
-                this.blobs.push(event.data);
-            });
-            this.recorder.addEventListener("stop", (event: Event) => {
+            stream = capture;
+            this.recorder = new MediaRecorder(capture, { mimeType: "video/webm" });
+            const savePiece = this.createFile(folder);
+            this.recorder.addEventListener("dataavailable", (event: BlobEvent) => savePiece(event.data));
+            this.recorder.addEventListener("stop", () => {
                 Log.info("Video recording stopped");
+                stopCapture();
+                // the recording also ends when the system ends the capture
+                this.removeRecordingSign();
                 this.status = "stop";
                 this.recorder = undefined;
-                this.save(this.blobs, folder);
+                savePiece(undefined);
             });
-            this.recorder.start();
+            this.recorder.start(pieceDuration);
 
             // show a red disk on top-left
             const recordingSignDiv = document.createElement("div");
@@ -86,7 +81,7 @@ export class VideoRecorder {
             recordingSignDiv.style["fontSize"] = `${defaultFontSize}px`;
             recordingSignDiv.style["fontStyle"] = defaultFontStyle;
             recordingSignDiv.style["fontWeight"] = defaultFontWeight;
-            recordingSignDiv.addEventListener("click", (_event: MouseEvent) => {
+            recordingSignDiv.addEventListener("click", () => {
                 Log.info("stop recording");
                 this.stop();
             });
@@ -97,55 +92,109 @@ export class VideoRecorder {
                 count++;
                 recordingSignDiv.innerText = `${count}`;
             }, 1000)
-            recordingSignDiv.addEventListener("mouseover", (_event: MouseEvent) => {
+            recordingSignDiv.addEventListener("mouseover", () => {
                 recordingSignDiv.style["cursor"] = "pointer";
                 recordingSignDiv.style["outline"] = "solid 3px red";
             });
-            recordingSignDiv.addEventListener("mouseleave", (_event: MouseEvent) => {
+            recordingSignDiv.addEventListener("mouseleave", () => {
                 recordingSignDiv.style["cursor"] = "default";
                 recordingSignDiv.style["outline"] = "none";
             });
             document.body.append(recordingSignDiv);
         } catch (e) {
             Log.error(e);
+            stopCapture();
+            this.removeRecordingSign();
             this.recorder = undefined;
             this.status = "stop";
-            this.blobs.length = 0;
         }
+    };
+
+    private removeRecordingSign = () => {
+        document.getElementById(this.divId)?.remove();
+        clearInterval(this.counterInterval);
     };
 
     stop = () => {
-        const recordingSignDiv = document.getElementById(this.divId);
-        if (recordingSignDiv !== null) {
-            document.body.removeChild(recordingSignDiv);
-        }
-        clearInterval(this.counterInterval);
+        this.removeRecordingSign();
         this.recorder?.stop();
     };
 
-    // folder already checked: exist and writable
-    save = async (blobs: Blob[], folder: string) => {
-        const videoFileName = path.join(folder, "TDM-video-clip-" + EpicsDate.fromNow().toStringAsFileName() +`.webm`);
-        if (blobs.length >= 1) {
-            const a = await blobs[0].arrayBuffer();
+    /**
+     * Start a new video file.
+     *
+     * @param folder already checked: exist and writable
+     *
+     * @returns a function that saves the next piece of the recording, or finishes the file if there is none
+     */
+    private createFile = (folder: string): (piece: Blob | undefined) => void => {
+        const fileName = joinFilePath(folder, "TDM-video-clip-" + EpicsDate.fromNow().toStringAsFileName() + ".webm");
+        let savedSize = 0;
+        let isBroken = false;
 
-            g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("save-video-file", {
-                displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
-                fileName: videoFileName,
-                fileContents: arrayBufferToBase64(a), // send base64 data
-            })
-        } else {
-            this.getDisplayWindowClient().getPrompt().createElement(
-                "dialog-message-box",
-                {
-                    messageType: "error",
-                    humanReadableMessages: ["Failed to record video."],
-                    rawMessages: [],
-                    buttons: undefined,
+        const save = async (piece: Blob | undefined) => {
+            if (isBroken) {
+                return;
+            }
+            try {
+                if (piece === undefined) {
+                    if (savedSize === 0) {
+                        throw new Error("The recording is empty");
+                    }
+                    await this.sendPart(fileName, new Blob([]), false, true);
+                    return;
                 }
-            )
-        }
-        this.blobs.length = 0;
-
+                for (let start = 0; start < piece.size; start += videoPartSize) {
+                    const part = piece.slice(start, start + videoPartSize);
+                    await this.sendPart(fileName, part, savedSize === 0, false);
+                    savedSize += part.size;
+                }
+            } catch (e) {
+                isBroken = true;
+                Log.error("Failed to save video", fileName, e);
+                this.getDisplayWindowClient().getPrompt().createElement(
+                    "dialog-message-box",
+                    {
+                        messageType: "error",
+                        humanReadableMessages: ["Failed to record video."],
+                        rawMessages: [],
+                    }
+                )
+            }
+        };
+        return (piece) => {
+            this._lastSave = this._lastSave.then(() => save(piece));
+        };
     }
+
+    private sendPart = async (fileName: string, part: Blob, isFirstPart: boolean, isLastPart: boolean) => {
+        const displayWindowClient = this.getDisplayWindowClient();
+        const ipcManager = displayWindowClient.getIpcManager();
+        const fileContents = arrayBufferToBase64(await part.arrayBuffer()); // send base64 data
+        // a part that gets lost while the window connects again would leave a hole in the video
+        while (ipcManager.getWebSocketClient()?.readyState !== WebSocket.OPEN) {
+            await new Promise((resolve) => setTimeout(resolve, 1000));
+        }
+        ipcManager.sendFromRendererProcess("save-video-file", {
+            displayWindowId: displayWindowClient.getWindowId(),
+            fileName: fileName,
+            fileContents: fileContents,
+            isFirstPart: isFirstPart,
+            isLastPart: isLastPart,
+        });
+    }
+
+    // --------------------- getters and setters ---------------------
+
+    getDisplayWindowClient = () => {
+        return this._displayWindowClient;
+    }
+
+    getSourceId = () => {
+        return this._sourceId;
+    };
+
+    setSourceId = (newId: string) => {
+        this._sourceId = newId;
+    };
 }

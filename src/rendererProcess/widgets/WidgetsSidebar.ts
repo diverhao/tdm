@@ -47,10 +47,9 @@ export class WidgetsSidebar {
         }
     };
 
-
     /**
      * Set the widget key whose sidebar is shown. Invoked by GroupSelection2.calcAndSetSidebar().
-     * Note: do not directly used to set the sidebar. Use GroupSelection2.calcAndSetSidebar() to set the sidebar.
+     * Do not call it to change the sidebar, use GroupSelection2.calcAndSetSidebar() for that.
      * @param {string} widgetKey
      * @param {boolean} doFlush
      */
@@ -70,9 +69,7 @@ export class WidgetsSidebar {
         return this._sidebarWidgetKey;
     };
 
-
     getSidebarWidgetsList = () => {
         return this._sidebarWidgetsList;
     }
-
 }

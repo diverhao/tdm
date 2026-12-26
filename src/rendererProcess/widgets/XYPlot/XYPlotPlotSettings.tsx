@@ -15,11 +15,14 @@ export class XYPlotPlotSettings {
         this._plot = plot;
     }
 
-
+    /** Prepare the inputs of the page for the present traces. Call it when the page opens. */
     createComponents = () => {
         const yAxes = this.getPlot().yAxes;
         const xAxis = this.getPlot().xAxis;
-        const sidebar = this.getPlot().getMainWidget().getSidebar();
+        const mainWidget = this.getPlot().getMainWidget();
+        // the inputs are sidebar components, but a widget has no sidebar until it is edited
+        mainWidget.createSidebar();
+        const sidebar = mainWidget.getSidebar();
         if (sidebar === undefined) {
             return;
         }
@@ -47,15 +50,12 @@ export class XYPlotPlotSettings {
             ];
             this._yAxesComponents.push(yAxisComponents);
         }
-
     }
 
     _Element = () => {
         if (g_widgets1.isEditing()) {
             return null;
         }
-
-
 
         return (
             <div
@@ -100,7 +100,7 @@ export class XYPlotPlotSettings {
                         <b>{"X axis"}</b>
                         {this.getXAxisComponents().map((component: SidebarNumberInput | SidebarCheckBox, index: number) => {
                             return (
-                                component.getElement()
+                                <component._Element key={index}></component._Element>
                             )
                         })}
                     </div>
@@ -110,6 +110,7 @@ export class XYPlotPlotSettings {
                     const yAxis = this.getPlot().yAxes[index];
                     return (
                         <div
+                            key={index}
                             style={{
                                 display: "inline-flex",
                                 width: "90%",
@@ -135,7 +136,7 @@ export class XYPlotPlotSettings {
                                 </div>
                                 {yAxisComponents.map((component: SidebarNumberInput | SidebarCheckBox, index: number) => {
                                     return (
-                                        component.getElement()
+                                        <component._Element key={index}></component._Element>
                                     )
                                 })}
                             </div>
@@ -155,33 +156,30 @@ export class XYPlotPlotSettings {
                 marginBottom={10}
                 handleClick={() => {
                     const plot = this.getPlot();
-                    const yAxes = plot.yAxes;
                     plot.getMainWidget().showSettings = false;
-                    for (let ii = 0; ii < yAxes.length; ii++) {
+                    for (let ii = 0; ii < plot.yAxes.length; ii++) {
                         plot.updateTicksInfo(ii);
                     }
 
-                    g_widgets1.addToForceUpdateWidgets(this.getPlot().getMainWidget().getWidgetKey());
+                    g_widgets1.addToForceUpdateWidgets(plot.getMainWidget().getWidgetKey());
                     g_widgets1.addToForceUpdateWidgets("GroupSelection2");
                     g_flushWidgets();
-                }
-                }>
+                }}
+            >
                 OK
             </ElementRectangleButton>
         )
     }
 
-    // -------------------- methods -----------------------
+    // -------------------- getters -----------------------
 
     getPlot = () => {
         return this._plot;
     }
 
-
     getElementSettings = () => {
         return <this._Element></this._Element>;
     };
-
 
     getXAxisComponents = () => {
         return this._xAxisComponents;

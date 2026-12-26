@@ -1,25 +1,24 @@
 /**
  * ROI (Region of Interest) overlay for the Image widget.
  *
- * Each ROI is stored in **image-pixel coordinates** (matching the axes)
- * and rendered as a CSS-positioned rectangle overlay on the three.js canvas.
+ * Each ROI is stored in **image-pixel coordinates** and rendered as a
+ * CSS-positioned rectangle overlay on the three.js canvas.
+ * As in areaDetector, Y counts from the first data row, which is drawn at the top.
+ * The Y axis of the plot counts from the bottom.
  * The overlay automatically tracks with pan/zoom because screen positions
  * are recomputed from the current view range (`imageInfo`) on every render.
  *
  * Interactions:
  * - **Move**: mouseDown on the ROI interior -> drag to reposition
  * - **Resize**: mouseDown on an edge handle -> drag to resize
- * - On mouseUp the updated image-pixel position/size is written to the
- *   four EPICS PVs (x, y, width, height) defined in `regionsOfInterest`.
- *
- * Follows the same single-class pattern used by {@link ImageConfigPage}:
- * the class holds a reference to its parent {@link ImagePlot}, exposes
- * public methods and `Element*` arrow-functions for React sub-components.
+ * - On mouseUp the image-pixel positions/sizes that have changed are written to
+ *   their EPICS PVs (x, y, width, height) defined in `regionsOfInterest`.
+ * - Only the left button drags, and only after all PVs of the region have a value.
  */
 import * as React from "react";
 import type { ImagePlot } from "./ImagePlot";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { Log } from "../../../common/Log";
+import { undoRotationOfMovement } from "../../global/PlotHelpers";
 import { type_Image_roi } from "../../../common/types/type_widget_tdl";
 
 /** Screen pixels for each edge resize hit-area. */
@@ -28,44 +27,63 @@ const HANDLE_THICKNESS = 6;
 /** Minimum ROI dimension in image pixels. */
 const MIN_ROI_SIZE = 1;
 
-export class ImageRoi {
+/**
+ * Position and size of a region of interest in image pixels, as in its PVs: X and Y are the distance
+ * of the left and the top edge from the first column and the first row of the image.
+ */
+type type_RoiBox = { x: number, y: number, w: number, h: number };
 
+/** Y is undefined as long as the box is at its default position, near the bottom of the image. */
+type type_ShownRoiBox = Omit<type_RoiBox, "y"> & { y: number | undefined };
+
+/**
+ * What a mouse movement of (dx, dy) image pixels does to the box, for each handle.
+ * Y increases downwards. The edge opposite to the dragged one does not move.
+ */
+const dragHandles: Record<"move" | "top" | "right" | "bottom" | "left", (box: type_RoiBox, dx: number, dy: number) => type_RoiBox> = {
+    move: (box, dx, dy) => ({ ...box, x: box.x + dx, y: box.y + dy }),
+    top: (box, _dx, dy) => {
+        const h = Math.max(MIN_ROI_SIZE, box.h - dy);
+        return { ...box, y: box.y + box.h - h, h };
+    },
+    right: (box, dx) => ({ ...box, w: Math.max(MIN_ROI_SIZE, box.w + dx) }),
+    bottom: (box, _dx, dy) => ({ ...box, h: Math.max(MIN_ROI_SIZE, box.h + dy) }),
+    left: (box, dx) => {
+        const w = Math.max(MIN_ROI_SIZE, box.w - dx);
+        return { ...box, x: box.x + box.w - w, w };
+    },
+};
+
+export class ImageRoi {
     private readonly _plot: ImagePlot;
 
     /**
      * Registry of per-ROI state updaters.  Each `_ElementRoi` registers
-     * its React state setters here on mount and unregisters on unmount.
+     * its React state setter here on mount and unregisters on unmount.
      * Called by `updateRoisFromPvs()` to push PV-driven changes into
      * the overlay boxes.
      */
-    roiUpdaters: Map<number, {
-        setRoiX: (v: number) => void;
-        setRoiY: (v: number) => void;
-        setRoiW: (v: number) => void;
-        setRoiH: (v: number) => void;
-    }> = new Map();
+    roiUpdaters: Map<number, React.Dispatch<React.SetStateAction<type_ShownRoiBox>>> = new Map();
 
     /**
-     * Indices of ROIs currently being dragged (move or resize).
+     * ROIs currently being dragged (move or resize), with the function that stops the drag.
      * `updateRoisFromPvs()` skips these so that incoming PV values
      * (which haven't been updated yet — PVs are written on mouseUp)
      * don't overwrite the in-progress drag position.
      */
-    private draggingIndices: Set<number> = new Set();
+    private drags: Map<number, () => void> = new Map();
 
     constructor(plot: ImagePlot) {
         this._plot = plot;
     }
+
+    // ---------------------- elements ----------------------
 
     /**
      * Renders all ROI overlays for the image plot.
      * Positioned as an absolute overlay on top of the three.js canvas.
      */
     ElementRois = () => {
-
-        /**
-         * ROI config from text["regionsOfInterest"]
-         */
         const rois = this.getPlot().getMainWidget().getRegionsOfInterest();
         if (rois.length === 0 || g_widgets1.isEditing()) {
             return null;
@@ -99,12 +117,10 @@ export class ImageRoi {
      * A single ROI rectangle overlaid on the image.
      *
      * Coordinates in image-pixel space:
-     * - `roiX` : left edge   (X increases rightward)
-     * - `roiY` : bottom edge (Y increases upward, matching the axis)
-     * - `roiW` : width
-     * - `roiH` : height
-     *
-     * The rectangle covers `[roiX, roiX+roiW] * [roiY, roiY+roiH]` in image space.
+     * - `x` : left edge   (X increases rightward)
+     * - `y` : top edge    (Y increases downward, starting at the first data row)
+     * - `w` : width
+     * - `h` : height
      */
     private _ElementRoi = ({
         index,
@@ -121,194 +137,99 @@ export class ImageRoi {
         // so multiple ROIs with no PV values don't stack on top of each other.
         const DEFAULT_WH = 50;
         const DEFAULT_XY = 20 + index * (DEFAULT_WH + 10);
+        const [shownBox, setBox] = React.useState<type_ShownRoiBox>(() => {
+            return this.readRoiBox(roiData, { x: DEFAULT_XY, y: undefined, w: DEFAULT_WH, h: DEFAULT_WH });
+        });
 
-        const [roiX, setRoiX] = React.useState(() => this.readRoiPvValue(roiData.xPv, DEFAULT_XY));
-        const [roiY, setRoiY] = React.useState(() => this.readRoiPvValue(roiData.yPv, DEFAULT_XY));
-        const [roiW, setRoiW] = React.useState(
-            () => Math.max(MIN_ROI_SIZE, this.readRoiPvValue(roiData.widthPv, DEFAULT_WH))
-        );
-        const [roiH, setRoiH] = React.useState(
-            () => Math.max(MIN_ROI_SIZE, this.readRoiPvValue(roiData.heightPv, DEFAULT_WH))
-        );
-
-        // Register state setters so updateRoisFromPvs() can push
+        // Register the state setter so updateRoisFromPvs() can push
         // PV-driven updates into this component.
         React.useEffect(() => {
-            this.roiUpdaters.set(index, { setRoiX, setRoiY, setRoiW, setRoiH });
-            return () => { this.roiUpdaters.delete(index); };
+            this.roiUpdaters.set(index, setBox);
+            // a value may have arrived since the box was rendered
+            this.updateRoiFromPvs(roiData, setBox);
+            return () => {
+                this.roiUpdaters.delete(index);
+                this.drags.get(index)?.();
+            };
         }, [index]);
 
-
         const info = plot.getImageInfo();
-        const { imageShownXmin, imageShownXmax, imageShownYmin, imageShownYmax } = info;
+        const { xMin, xMax, yMin, yMax } = plot.getShownRange();
         const plotW = plot.getPlotWidth();
         const plotH = plot.getPlotHeight();
-        const xRange = imageShownXmax - imageShownXmin;
-        const yRange = imageShownYmax - imageShownYmin;
+        const xRange = xMax - xMin;
+        const yRange = yMax - yMin;
 
         if (xRange <= 0 || yRange <= 0 || plotW <= 0 || plotH <= 0) {
             return null;
         }
 
-        // image-pixel -> screen-pixel CSS values
-        const screenLeft = ((roiX - imageShownXmin) / xRange) * plotW;
-        const screenTop = ((imageShownYmax - roiY - roiH) / yRange) * plotH;
-        const screenWidth = (roiW / xRange) * plotW;
-        const screenHeight = (roiH / yRange) * plotH;
+        // where the first data row begins on the Y axis of the plot
+        const imageTop = info.imageHeight * info.yBinning;
+        const box: type_RoiBox = { ...shownBox, y: shownBox.y ?? imageTop - DEFAULT_XY - shownBox.h };
 
-        // conversion factors for drag deltas (constant during a drag session)
-        const imgPerScreenX = xRange / plotW;
-        const imgPerScreenY = yRange / plotH;
+        // image-pixel -> screen-pixel CSS values
+        const screenLeft = ((box.x - xMin) / xRange) * plotW;
+        const screenTop = ((yMax - imageTop + box.y) / yRange) * plotH;
+        const screenWidth = (box.w / xRange) * plotW;
+        const screenHeight = (box.h / yRange) * plotH;
 
         const borderColor = roiData.color || "yellow";
 
-        // handlers fro move and resize
+        const startDrag = (event: React.MouseEvent, handle: keyof typeof dragHandles) => {
+            // the other buttons are for the widget, for example to open the context menu
+            if (event.button !== 0) {
+                return;
+            }
+            event.stopPropagation();
+            event.preventDefault();
+            // the box is still at its default position, it must not get into the PVs
+            if (!this.hasRoiValues(roiData)) {
+                return;
+            }
 
-        /** Write the rounded image-pixel position/size to the four PVs. */
-        const writePvs = (x: number, y: number, w: number, h: number) => {
-            this.writeRoiPvValue(roiData.xPv, Math.round(x));
-            this.writeRoiPvValue(roiData.yPv, Math.round(y));
-            this.writeRoiPvValue(roiData.widthPv, Math.round(w));
-            this.writeRoiPvValue(roiData.heightPv, Math.round(h));
-        };
+            // the mouse button may have been released where the window did not notice it
+            this.drags.get(index)?.();
 
-        const handleMoveStart = (e: React.MouseEvent) => {
-            e.stopPropagation();
-            e.preventDefault();
-            this.draggingIndices.add(index);
-            let curX = roiX;
-            let curY = roiY;
-            const curW = roiW;
-            const curH = roiH;
-
+            const start = this.readRoiBox(roiData, box);
+            let current = start;
+            // how far the mouse is from where the drag began, in image pixels
+            let [movedX, movedY] = [0, 0];
+            // The distance comes from these positions and not from event.movementX, which is in screen pixels: in a
+            // zoomed window these are not the pixels of the plot.
+            let { clientX, clientY } = event;
             const onMove = (ev: MouseEvent) => {
-                curX += ev.movementX * imgPerScreenX;
-                curY -= ev.movementY * imgPerScreenY; // screen Y is flipped
-                setRoiX(curX);
-                setRoiY(curY);
-            };
-            const onUp = () => {
-                this.draggingIndices.delete(index);
-                writePvs(curX, curY, curW, curH);
-                window.removeEventListener("mousemove", onMove);
-                window.removeEventListener("mouseup", onUp);
-            };
-            window.addEventListener("mousemove", onMove);
-            window.addEventListener("mouseup", onUp);
-        };
-
-        /**
-         * Screen-top edge = image-space top (roiY + roiH).
-         * Dragging up (negative screen dY) increases roiH; roiY unchanged.
-         */
-        const handleResizeTopStart = (e: React.MouseEvent) => {
-            e.stopPropagation();
-            e.preventDefault();
-            this.draggingIndices.add(index);
-            let curH = roiH;
-            const onMove = (ev: MouseEvent) => {
-                const dImgY = -ev.movementY * imgPerScreenY;
-                curH = Math.max(MIN_ROI_SIZE, curH + dImgY);
-                setRoiH(curH);
-            };
-            const onUp = () => {
-                this.draggingIndices.delete(index);
-                writePvs(roiX, roiY, roiW, curH);
-                window.removeEventListener("mousemove", onMove);
-                window.removeEventListener("mouseup", onUp);
-            };
-            window.addEventListener("mousemove", onMove);
-            window.addEventListener("mouseup", onUp);
-        };
-
-        /**
-         * Screen-bottom edge = image-space bottom (roiY).
-         * Dragging down (positive screen dY, negative image dY) decreases roiY,
-         * increases roiH.
-         */
-        const handleResizeBottomStart = (e: React.MouseEvent) => {
-            e.stopPropagation();
-            e.preventDefault();
-            this.draggingIndices.add(index);
-            let curY = roiY;
-            let curH = roiH;
-            const onMove = (ev: MouseEvent) => {
-                const dImgY = -ev.movementY * imgPerScreenY;
-                const newY = curY + dImgY;
-                const newH = curH - dImgY;
-                if (newH >= MIN_ROI_SIZE) {
-                    curY = newY;
-                    curH = newH;
-                    setRoiY(curY);
-                    setRoiH(curH);
+                if (ev.buttons === 0) {
+                    // the window did not notice that the button was released, nobody has seen this position
+                    stop();
+                    this.updateRoiFromPvs(roiData, setBox);
+                    return;
                 }
+                const [dx, dy] = undoRotationOfMovement(ev.clientX - clientX, ev.clientY - clientY, plot.getMainWidget().getStyle().transform);
+                ({ clientX, clientY } = ev);
+                // the wheel can zoom the image during the drag
+                const range = plot.getShownRange();
+                movedX += dx / plot.getPlotWidth() * (range.xMax - range.xMin);
+                movedY += dy / plot.getPlotHeight() * (range.yMax - range.yMin);
+                current = dragHandles[handle](start, movedX, movedY);
+                setBox(current);
             };
-            const onUp = () => {
-                this.draggingIndices.delete(index);
-                writePvs(roiX, curY, roiW, curH);
+            const stop = () => {
+                this.drags.delete(index);
                 window.removeEventListener("mousemove", onMove);
                 window.removeEventListener("mouseup", onUp);
             };
+            const onUp = () => {
+                stop();
+                this.writeRoiBox(roiData, start, current);
+                // the PVs may refuse the values, then the box goes back to the place that they have
+                plot.getMainWidget().addSchedule(setTimeout(this.updateRoisFromPvs, 500));
+            };
+            this.drags.set(index, stop);
             window.addEventListener("mousemove", onMove);
             window.addEventListener("mouseup", onUp);
         };
 
-        /**
-         * Screen-left edge = image-space left (roiX).
-         * Dragging left (negative screen dX, negative image dX) decreases roiX,
-         * increases roiW.
-         */
-        const handleResizeLeftStart = (e: React.MouseEvent) => {
-            e.stopPropagation();
-            e.preventDefault();
-            this.draggingIndices.add(index);
-            let curX = roiX;
-            let curW = roiW;
-            const onMove = (ev: MouseEvent) => {
-                const dImgX = ev.movementX * imgPerScreenX;
-                const newX = curX + dImgX;
-                const newW = curW - dImgX;
-                if (newW >= MIN_ROI_SIZE) {
-                    curX = newX;
-                    curW = newW;
-                    setRoiX(curX);
-                    setRoiW(curW);
-                }
-            };
-            const onUp = () => {
-                this.draggingIndices.delete(index);
-                writePvs(curX, roiY, curW, roiH);
-                window.removeEventListener("mousemove", onMove);
-                window.removeEventListener("mouseup", onUp);
-            };
-            window.addEventListener("mousemove", onMove);
-            window.addEventListener("mouseup", onUp);
-        };
-
-        /**
-         * Screen-right edge = image-space right (roiX + roiW).
-         * Dragging right increases roiW; roiX unchanged.
-         */
-        const handleResizeRightStart = (e: React.MouseEvent) => {
-            e.stopPropagation();
-            e.preventDefault();
-            this.draggingIndices.add(index);
-            let curW = roiW;
-            const onMove = (ev: MouseEvent) => {
-                const dImgX = ev.movementX * imgPerScreenX;
-                curW = Math.max(MIN_ROI_SIZE, curW + dImgX);
-                setRoiW(curW);
-            };
-            const onUp = () => {
-                this.draggingIndices.delete(index);
-                writePvs(roiX, roiY, curW, roiH);
-                window.removeEventListener("mousemove", onMove);
-                window.removeEventListener("mouseup", onUp);
-            };
-            window.addEventListener("mousemove", onMove);
-            window.addEventListener("mouseup", onUp);
-        };
-        
         return (
             <div
                 style={{
@@ -342,7 +263,7 @@ export class ImageRoi {
                         cursor: "move",
                         pointerEvents: "auto",
                     }}
-                    onMouseDown={handleMoveStart}
+                    onMouseDown={(event) => startDrag(event, "move")}
                 />
 
                 {/* Top resize handle */}
@@ -356,7 +277,7 @@ export class ImageRoi {
                         cursor: "ns-resize",
                         pointerEvents: "auto",
                     }}
-                    onMouseDown={handleResizeTopStart}
+                    onMouseDown={(event) => startDrag(event, "top")}
                 />
 
                 {/* Bottom resize handle */}
@@ -370,7 +291,7 @@ export class ImageRoi {
                         cursor: "ns-resize",
                         pointerEvents: "auto",
                     }}
-                    onMouseDown={handleResizeBottomStart}
+                    onMouseDown={(event) => startDrag(event, "bottom")}
                 />
 
                 {/* Left resize handle */}
@@ -384,7 +305,7 @@ export class ImageRoi {
                         cursor: "ew-resize",
                         pointerEvents: "auto",
                     }}
-                    onMouseDown={handleResizeLeftStart}
+                    onMouseDown={(event) => startDrag(event, "left")}
                 />
 
                 {/* Right resize handle */}
@@ -398,46 +319,78 @@ export class ImageRoi {
                         cursor: "ew-resize",
                         pointerEvents: "auto",
                     }}
-                    onMouseDown={handleResizeRightStart}
+                    onMouseDown={(event) => startDrag(event, "right")}
                 />
             </div>
         );
     };
 
-
     // ---------------------- helpers ----------------------
 
-    /** Check if a PV name is a non-empty, recognized channel. */
-    private isValidRoiPv = (pvName: string): boolean => {
-        if (!pvName) return false;
-        return g_widgets1.getChannelsManager().keyFor(pvName) !== undefined;
+    /**
+     * Name of a ROI PV with all macros expanded, `undefined` if it is empty or not a valid channel name.
+     * Inside an Embedded Display or a Repeater only the widget knows all macros.
+     */
+    private resolvePvName = (pvName: string): string | undefined => {
+        const name = this.getPlot().getMainWidget().expandRoiPvName(pvName);
+        return g_widgets1.getChannelsManager().keyFor(name) === undefined ? undefined : name;
     };
 
     /**
-     * Read the current numeric value of a channel PV.
-     * Returns `defaultValue` when the PV name is empty or the channel
+     * Read the current numeric value of a ROI PV.
+     * Returns `undefined` when the PV name is empty or the channel
      * is not yet available.
      */
-    readRoiPvValue(pvName: string, defaultValue: number): number;
-    readRoiPvValue(pvName: string, defaultValue: undefined): number | undefined;
-    readRoiPvValue(pvName: string, defaultValue: number | undefined): number | undefined {
-        if (!this.isValidRoiPv(pvName)) return defaultValue;
-        const val = g_widgets1.getChannelsManager().getValue(pvName);
-        if (typeof val === "number") return val;
-        // Fallback: parse initial value from PV name  (e.g. "loc://roi_x=42")
-        const parts = pvName.split("=");
-        if (parts.length >= 2) {
-            const parsed = parseFloat(parts[parts.length - 1]);
-            if (!isNaN(parsed)) return parsed;
+    readRoiPvValue = (pvName: string): number | undefined => {
+        const name = this.resolvePvName(pvName);
+        if (name === undefined) {
+            return undefined;
         }
-        return defaultValue;
-    }
+        // it has no value while the PV is not connected, a drag must not start from an old one
+        const val = g_widgets1.getChannelsManager().getWidgetValue(name, true);
+        if (typeof val === "number") {
+            return Number.isFinite(val) ? val : undefined;
+        }
+        // Fallback: parse initial value from PV name  (e.g. "loc://roi_x=42")
+        const parts = name.split("=");
+        const parsed = parts.length >= 2 ? parseFloat(parts[parts.length - 1]) : NaN;
+        return isNaN(parsed) ? undefined : parsed;
+    };
 
-    /** Write a numeric value to a channel PV.
-     *  Silently skipped when the PV name is empty or invalid. */
-    private writeRoiPvValue = (pvName: string, value: number) => {
-        if (!this.isValidRoiPv(pvName)) return;
-        void g_widgets1.getChannelsManager().put(pvName, value);
+    /** The box with the present PV values, and the values of `fallback` where a PV has none. */
+    private readRoiBox = <T extends type_ShownRoiBox>(roi: type_Image_roi, fallback: T) => {
+        const y: number | T["y"] = this.readRoiPvValue(roi.yPv) ?? fallback.y;
+        return {
+            x: this.readRoiPvValue(roi.xPv) ?? fallback.x,
+            y: y,
+            w: Math.max(MIN_ROI_SIZE, this.readRoiPvValue(roi.widthPv) ?? fallback.w),
+            h: Math.max(MIN_ROI_SIZE, this.readRoiPvValue(roi.heightPv) ?? fallback.h),
+        };
+    };
+
+    /** Whether each PV that is configured for this region has a value. */
+    private hasRoiValues = (roi: type_Image_roi): boolean => {
+        return [roi.xPv, roi.yPv, roi.widthPv, roi.heightPv]
+            .every((pvName) => this.resolvePvName(pvName) === undefined || this.readRoiPvValue(pvName) !== undefined);
+    };
+
+    /**
+     * Write the positions/sizes that a drag has changed to their PVs, in whole image pixels. The size is the
+     * distance of the rounded edges, so that rounding does not move the edge opposite to the dragged one.
+     */
+    private writeRoiBox = (roi: type_Image_roi, before: type_RoiBox, after: type_RoiBox) => {
+        const write = (pvName: string, oldValue: number, newValue: number, rounded: number) => {
+            const name = this.resolvePvName(pvName);
+            // a drag of less than half an image pixel does not change the PV
+            if (newValue !== oldValue && rounded !== oldValue && name !== undefined) {
+                void g_widgets1.getChannelsManager().put(name, rounded);
+            }
+        };
+        const [x, y] = [Math.round(after.x), Math.round(after.y)];
+        write(roi.xPv, before.x, after.x, x);
+        write(roi.yPv, before.y, after.y, y);
+        write(roi.widthPv, before.w, after.w, Math.round(after.x + after.w) - x);
+        write(roi.heightPv, before.h, after.h, Math.round(after.y + after.h) - y);
     };
 
     /**
@@ -447,23 +400,23 @@ export class ImageRoi {
      */
     updateRoisFromPvs = () => {
         const rois = this.getPlot().getMainWidget().getRegionsOfInterest();
-        for (const [index, updaters] of this.roiUpdaters) {
-            if (this.draggingIndices.has(index)) continue;
+        for (const [index, setBox] of this.roiUpdaters) {
             const roi = rois[index];
-            if (roi === undefined) continue;
-            const x = this.readRoiPvValue(roi.xPv, undefined);
-            const y = this.readRoiPvValue(roi.yPv, undefined);
-            const w = this.readRoiPvValue(roi.widthPv, undefined);
-            const h = this.readRoiPvValue(roi.heightPv, undefined);
-            if (x !== undefined) updaters.setRoiX(x);
-            if (y !== undefined) updaters.setRoiY(y);
-            if (w !== undefined) updaters.setRoiW(Math.max(1, w));
-            if (h !== undefined) updaters.setRoiH(Math.max(1, h));
+            if (roi !== undefined && !this.drags.has(index)) {
+                this.updateRoiFromPvs(roi, setBox);
+            }
         }
+    };
+
+    private updateRoiFromPvs = (roi: type_Image_roi, setBox: React.Dispatch<React.SetStateAction<type_ShownRoiBox>>) => {
+        setBox((box) => {
+            const newBox = this.readRoiBox(roi, box);
+            const unchanged = newBox.x === box.x && newBox.y === box.y && newBox.w === box.w && newBox.h === box.h;
+            return unchanged ? box : newBox;
+        });
     };
 
     // ------------------- getters --------------------
 
     getPlot = () => this._plot;
-
 }

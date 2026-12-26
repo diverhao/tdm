@@ -1,21 +1,19 @@
-import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { XYPlotSidebar } from "./XYPlotSidebar";
 import { XYPlotPlot } from "./XYPlotPlot";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { deepMerge } from "../../../common/GlobalMethods";
+import { deepMerge, generateWidgetKey } from "../../../common/GlobalMethods";
 import { defaultXYPlotTdl, type_XYPlot_tdl } from "../../../common/types/type_widget_tdl";
 
-export { type_XYPlot_tdl };
-
-
 export class XYPlot extends BaseWidget {
-
-    showSettingsPage: boolean = false;
     _plot: XYPlotPlot;
     showSettings: boolean = false;
+
+    // The settings as they were edited, not undefined while the display operates. The user can change them on the
+    // running plot, but these changes belong neither to the file nor to the next editing mode.
+    private _editedSettings: ReturnType<XYPlot["copySettings"]> | undefined = undefined;
 
     constructor(widgetTdl: type_XYPlot_tdl) {
         super(widgetTdl);
@@ -26,11 +24,7 @@ export class XYPlot extends BaseWidget {
         this._plot = new XYPlotPlot(this);
         this.getPlot().xAxis = deepMerge(this.generateDefaultTdl().xAxis, widgetTdl.xAxis);
         this.getPlot().yAxes = deepMerge(this.generateDefaultTdl().yAxes, widgetTdl.yAxes);
-
-        // the setting page needs it
-        this._sidebar = new XYPlotSidebar(this);
     }
-
 
     // ------------------------------ elements ---------------------------------
 
@@ -61,7 +55,6 @@ export class XYPlot extends BaseWidget {
         );
     };
 
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
     _ElementAreaRaw = (): React.JSX.Element => {
         const overflow = this.getText().overflowVisible ? "visible" : "hidden";
         return (
@@ -76,6 +69,7 @@ export class XYPlot extends BaseWidget {
                     overflow: overflow,
                     flexDirection: "column",
                     whiteSpace: "nowrap",
+                    outline: this._getDisconnectOutlineStyle(this.getChannelNames()),
                 }}
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
@@ -85,7 +79,6 @@ export class XYPlot extends BaseWidget {
         );
     };
 
-
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
@@ -94,38 +87,41 @@ export class XYPlot extends BaseWidget {
     mapDbrDataWitNewData = (newChannelNames: string[]) => {
         this.getPlot().mapDbrDataWitNewData(newChannelNames);
     };
+
+    /** The plot finds its channels by their position, so a channel that is used twice stays in the list twice. */
+    processChannelNames() {
+        super.processChannelNames(false);
+    }
+
     // -------------------------- tdl -------------------------------
 
     static generateDefaultTdl = (): type_XYPlot_tdl => {
-        const widgetKey = GlobalMethods.generateWidgetKey(defaultXYPlotTdl.type);
+        const widgetKey = generateWidgetKey(defaultXYPlotTdl.type);
         return structuredClone({
             ...defaultXYPlotTdl,
             widgetKey: widgetKey,
         });
     };
 
-
     generateDefaultTdl = XYPlot.generateDefaultTdl;
 
-    // static method for generating a widget tdl with external PV name
-    static generateWidgetTdl = (utilityOptions: Record<string, any>): type_XYPlot_tdl => {
-        const result = this.generateDefaultTdl();
-        result.channelNames = utilityOptions.channelNames as string[];
-        return result;
-    };
-
-    // override, has 'yAxes' property
     getTdlCopy(newKey: boolean = true): Record<string, any> {
         const result = super.getTdlCopy(newKey);
-        result["xAxis"] = structuredClone(this.getPlot().xAxis);
-        const yAxesRaw = this.getPlot().yAxes;
-        // exclude runtime data
-        result["yAxes"] = yAxesRaw.map(({ xData, yData, ticksInfo, ...rest }) => {
-            return {
-                ...rest
-            }
-        });
+        const { showLegend, xAxis, yAxes } = structuredClone(this._editedSettings ?? this.copySettings());
+        result["text"]["showLegend"] = showLegend;
+        result["xAxis"] = xAxis;
+        result["yAxes"] = yAxes;
         return result;
+    }
+
+    /** The settings that can also be changed on the running plot, and the other settings of the axes. */
+    private copySettings() {
+        return {
+            showLegend: this.getText()["showLegend"],
+            xAxis: { ...this.getPlot().xAxis },
+            // exclude runtime data
+            yAxes: this.getPlot().yAxes.map(({ xData, yData, ticksInfo, ...rest }) => rest),
+        };
     }
 
     // --------------------- getters -------------------------
@@ -145,12 +141,26 @@ export class XYPlot extends BaseWidget {
         }
     }
 
+    // ----------------------- mode ---------------------------
+
+    jobsAsEditingModeBegins() {
+        super.jobsAsEditingModeBegins();
+        if (this._editedSettings !== undefined) {
+            const { showLegend, xAxis, yAxes } = this._editedSettings;
+            this._editedSettings = undefined;
+            this.getText()["showLegend"] = showLegend;
+            Object.assign(this.getPlot().xAxis, xAxis);
+            this.getPlot().yAxes.forEach((yAxis, index) => Object.assign(yAxis, yAxes[index]));
+        }
+    }
+
     jobsAsOperatingModeBegins() {
         super.jobsAsOperatingModeBegins();
-        // the super.jobsAsEditingModeBegins() runs this.processChannelNames()
-        // in here we should not remove duplicates
-        this.processChannelNames([], false);
+        this._editedSettings ??= this.copySettings();
         this.getPlot().initRuntimeData();
-        this.getPlot().getSettings().createComponents();
+        if (this.showSettings) {
+            // left open before editing, the traces may be different now
+            this.getPlot().getSettings().createComponents();
+        }
     }
 }

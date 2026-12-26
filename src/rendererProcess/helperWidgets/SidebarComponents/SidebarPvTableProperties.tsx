@@ -1,23 +1,14 @@
 import * as React from "react";
-import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
-import { g_widgets1 } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
 import { PvTable } from "../../widgets/PvTable/PvTable";
 
 /**
- * Represents the X component in sidebar. <br>
- *
- * It provides: (1) the JSX element, (2) the method to udpate the widget from sidebar, and (3) the method to
- * update this sidebar component from widget.
+ * Represents the columns of a PV Table in the sidebar.
  */
 export class SidebarPvTableProperties extends SidebarComponent {
-    constructor(sidebar: BaseWidgetSidebar) {
-        super(sidebar);
-    }
-
     _Element = () => {
-        const [propertyNamesStr, setPropertyNamesStr] = React.useState<string>(`${(this.getMainWidget() as PvTable).getStrippedFieldNames()}`);
+        const [propertyNamesStr, setPropertyNamesStr] = React.useState<string>(`${(this.getMainWidget() as PvTable).getFieldlNames()}`);
 
         return (
             <form
@@ -43,12 +34,8 @@ export class SidebarPvTableProperties extends SidebarComponent {
                         setPropertyNamesStr(event.target.value);
                     }}
                     // must use enter to change the value
-                    onBlur={(event) => {
-                        const orig = `${(this.getMainWidget() as PvTable).getStrippedFieldNames()}`;
-                        if (orig !== propertyNamesStr) {
-                            setPropertyNamesStr(orig);
-                            // setChanneNameColor(GlobalMethods.validateChannelName(orig) ? "black" : "red");
-                        }
+                    onBlur={() => {
+                        setPropertyNamesStr(`${(this.getMainWidget() as PvTable).getFieldlNames()}`);
                     }}
                 />
             </form>
@@ -60,23 +47,13 @@ export class SidebarPvTableProperties extends SidebarComponent {
 
         const mainWidget = this.getMainWidget() as PvTable;
 
-        const newVal = propertyValue as string;
-        const newVals1 = newVal.split(",");
-        const newPropertyNames: string[] = [];
-        for (let propertyName of newVals1) {
-            if (propertyName.trim() !== "") {
-                newPropertyNames.push(propertyName.trim());
-            }
+        const newPropertyNames = `${propertyValue}`.split(",").map(propertyName => propertyName.trim()).filter(propertyName => propertyName !== "");
+        // field names do not contain commas
+        if (`${newPropertyNames}` === `${mainWidget.getFieldlNames()}`) {
+            return;
         }
         mainWidget.setFieldNames(newPropertyNames);
-        // mainWidget.addDefaultFieldNames();
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(this.getWidgetKey());
     };
 }

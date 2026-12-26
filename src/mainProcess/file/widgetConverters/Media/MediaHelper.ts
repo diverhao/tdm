@@ -85,7 +85,7 @@ export class MediaHelper extends BaseWidgetHelper {
     };
 
     static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_Media_tdl => {
-        Log.info("\n------------", `Parsing "picture"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "picture"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -96,7 +96,7 @@ export class MediaHelper extends BaseWidgetHelper {
             "macros", // not in tdm
             "name", // not in tdm
             "opacity",
-            "rotation", // todo: when rotates in Phoebus, the image size is changed
+            "rotation",
             "rules",
             "scripts", // not in tdm
             "stretch_image",
@@ -110,49 +110,56 @@ export class MediaHelper extends BaseWidgetHelper {
 
         tdl["style"]["width"] = 150;
         tdl["style"]["height"] = 100;
-        tdl["text"]["stretchToFit"] = true;
-
+        tdl["text"]["stretchToFit"] = false;
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "file") {
                     tdl["text"]["fileName"] = BobPropertyConverter.convertBobString(propertyValue);
-                } else if (propertyName === "line_width") {
-                    // tdl["text"]["lineWidth"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "opacity") {
-                    tdl["text"]["opacity"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["text"]["opacity"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["opacity"]);
                 } else if (propertyName === "rotation") {
-                    const angle = BobPropertyConverter.convertBobNum(propertyValue);
-                    tdl["style"]["transform"] = `rotate(${angle}deg)`;
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["transform"] = BobPropertyConverter.convertBobAngleNum(propertyValue);
                 } else if (propertyName === "x") {
                     tdl["style"]["left"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "stretch_image") {
-                    tdl["text"]["stretchToFit"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["stretchToFit"] = BobPropertyConverter.convertBobBoolean(propertyValue, false);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
 
+        this.fitRotatedPicture(tdl["style"], BobPropertyConverter.convertBobNum(bobWidgetJson["rotation"]));
 
         return tdl;
+    };
+
+    /**
+     * Phoebus makes a rotated picture so small that it fits into its widget. TDM turns the widget with the picture, so
+     * the widget must be smaller. Its center stays where it is.
+     */
+    private static fitRotatedPicture = (style: type_Media_tdl["style"], angle: number) => {
+        const { left, top, width, height } = style;
+        const cos = Math.abs(Math.cos(angle * Math.PI / 180));
+        const sin = Math.abs(Math.sin(angle * Math.PI / 180));
+        const isUpright = cos < 1e-6;
+        const scale = Math.min(1, width / (width * cos + height * sin), height / (width * sin + height * cos));
+        style["width"] = isUpright ? height : width * scale;
+        style["height"] = isUpright ? width : height * scale;
+        style["left"] = left + (width - style["width"]) / 2;
+        style["top"] = top + (height - style["height"]) / 2;
     };
 }

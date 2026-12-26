@@ -6,7 +6,6 @@ const { SeqProgram } = require("../dist/rendererProcess/widgets/SeqGraph/SeqProg
 const { SeqStateSet } = require("../dist/rendererProcess/widgets/SeqGraph/SeqStateSet");
 const { SeqState } = require("../dist/rendererProcess/widgets/SeqGraph/SeqState");
 const { Condition } = require("../dist/rendererProcess/widgets/SeqGraph/Condition");
-const { SeqChannel } = require("../dist/rendererProcess/widgets/SeqGraph/SeqChannel");
 
 test("terminals isolate overlapping request IDs and ignore late or duplicate replies", async () => {
     const a = new TerminalIos();
@@ -54,21 +53,20 @@ test("the local and global input parser preserves value types, array elements an
 
 test("sequence components share graph IDs and preserve transition order and state", async () => {
     const events = [];
-    const program = new SeqProgram("counter", { updateLogElement() {} });
-    const channel = new SeqChannel(program);
+    const program = new SeqProgram({ updateLogElement() {}, showCurrentStates() {}, showProgramStatus() {} });
+    let ready = false;
     const set = new SeqStateSet(program, "test");
     const initial = new SeqState(set, "initial", () => events.push("enter"), () => events.push("exit"), "", "");
     const done = new SeqState(set, "done", () => events.push("done"), () => {}, "", "");
-    const condition = new Condition(done, () => channel.getChannel().ready, () => events.push("action"), "", "");
+    const condition = new Condition(done, () => ready, () => events.push("action"), "", "");
     initial.addCondition(condition);
     set.addState(initial);
     set.addState(done);
     program.addStateSet(set);
-    assert.equal(new Set([set, initial, done, condition].map(node => node.getId())).size, 4);
-    channel.setChannel({ ready: false });
+    assert.equal(new Set([initial, done, condition].map(node => node.getId())).size, 3);
     await program.start();
     assert.equal(set.getCurrentState(), initial);
-    channel.setChannel({ ready: true });
+    ready = true;
     await program.checkCurrentStates();
     assert.deepEqual(events, ["enter", "action", "exit", "done"]);
     assert.equal(set.getCurrentState(), done);

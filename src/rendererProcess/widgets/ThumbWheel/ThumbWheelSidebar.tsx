@@ -1,63 +1,25 @@
 import * as React from "react";
 import { ThumbWheel } from "./ThumbWheel";
 import { BaseWidgetSidebar } from "../BaseWidget/BaseWidgetSidebar";
-import {Log} from "../../../common/Log";
-import { g_widgets1, calcSidebarWidth } from "../../global/GlobalVariables";
+import { useSidebarUpdates } from "../BaseWidget/useSidebarUpdates";
 
 export class ThumbWheelSidebar extends BaseWidgetSidebar {
-
     constructor(thumbWheel: ThumbWheel) {
         super(thumbWheel);
     }
 
-
     // ------------------------------------- elements --------------------------------------
-    // mockup definition to let TypeScript stop complaining
-    updateFromWidget = (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => { };
+    /** Defined by useSidebarUpdates(). */
+    updateFromWidget: BaseWidgetSidebar["updateFromWidget"] = () => { };
 
-    // override
     _Element = (): React.JSX.Element => {
-        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous 
-        // calculation of window size, 
-        // check the window vertical scrollbar width one more time to have a correct sidebar width
-        const [sidebarWidthUpdater, setSidebarWidthUpdater] = React.useState<number>(calcSidebarWidth());
-        React.useEffect(() => {
-            if (sidebarWidthUpdater !== calcSidebarWidth()) {
-                setSidebarWidthUpdater(calcSidebarWidth());
-                g_widgets1.updateSidebar(true);
-            }
-        })
-
-        // defined in sidebar, invoked from main widget
-        const _updateFromWidget = React.useCallback(
-            (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => {
-                switch (propertyName) {
-                    case "left":
-                        this.getSidebarX().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "top":
-                        this.getSidebarY().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "width":
-                        this.getSidebarWidth().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "height":
-                        this.getSidebarHeight().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    default:
-                        Log.error("Unknown property from sidebar: ", propertyName);
-                }
-            },
-            []
-        );
-        // update every time
-        this.updateFromWidget = _updateFromWidget;
+        useSidebarUpdates(this);
 
         return (
             <div style={{ ...this.getStyle() }}
                 onMouseDown={this.handleMouseDown}
             >
-                <h3>Spinner</h3>
+                <h3>Thumb Wheel</h3>
                 {/* ---------------- positions -------------------------- */}
                 <this._BlockTitle>
                     <b>Position</b>
@@ -78,12 +40,6 @@ export class ThumbWheelSidebar extends BaseWidgetSidebar {
                     {this.getSidebarChannelName().getElement()}
                     {this.getSidebarShowUnit().getElement()}
                     {this.getSidebarAlarmBorder().getElement()}
-                    {/* {this.getSidebarMaxPvValue().getElement()} */}
-                    {/* {this.getSidebarMinPvValue().getElement()} */}
-                    {/* {this.getSidebarUsePvLimits().getElement()} */}
-                    {/* {this.getSidebarScaledSliderSliderBlockWidth().getElement()} */}
-                    {/* {this.getSidebarDirection().getElement()} */}
-                    {/* {this.getSidebarShowPvValue().getElement()} */}
                     {this.getSidebarStepSize().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
@@ -96,7 +52,6 @@ export class ThumbWheelSidebar extends BaseWidgetSidebar {
                     {this.getSidebarBackgroundColor().getElement()}
                     {this.getSidebarInvisibleInOperation().getElement()}
                 </this._BlockBody>
-                {/* <this._BlockBody>{this.getSidebarHighlightBackgroundColor().getElement()}</this._BlockBody> */}
                 <this._HorizontalLine />
                 {/* ---------------- text -------------------------- */}
                 <this._BlockTitle>
@@ -104,9 +59,6 @@ export class ThumbWheelSidebar extends BaseWidgetSidebar {
                 </this._BlockTitle>
                 <this._BlockBody>
                     {this.getSidebarTextColor().getElement()}
-                    {/* {this.getSidebarXAlign().getElement()} */}
-                    {/* todo: {this.getSidebarYAlign().getElement()} */}
-                    {/* todo: {this.getSidebarWrapWord().getElement()} */}
                 </this._BlockBody>
                 <this._HorizontalLine />
                 {/* ----------------------- font --------------------------- */}
@@ -138,27 +90,4 @@ export class ThumbWheelSidebar extends BaseWidgetSidebar {
             </div>
         );
     };
-
-    // defined in super class
-    // getElement()
-    // _HorizontalLine()
-    // _BlockBody()
-    // _BlockTitle()
-
-    // ---------------------- getters --------------------------
-
-    // defined in super class
-    // getWidgetKey()
-    // getMainWidget()
-    // getUpdateFromSidebar()
-    // getStyle()
-    // getFormStyle()
-    // getInputStyle()
-
-    // ------------------------- style -------------------------
-
-    // defined in super class
-    // _style
-    // _inputStyle
-    // _formStyle
 }

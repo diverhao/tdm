@@ -1,10 +1,13 @@
 import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
+import { convertBobPvName } from "../../convertBobPvName";
 import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import { EdlConverter } from "../../EdlConverter";
 import { v4 as uuidv4 } from "uuid";
-import { defaultComboBoxTdl, type_ComboBox_tdl } from "../../../../common/types/type_widget_tdl";
+import { defaultComboBoxTdl, type_ActionButton_tdl, type_ComboBox_tdl } from "../../../../common/types/type_widget_tdl";
 import { generateWidgetKey } from "../../../../common/GlobalMethods";
+import { isNumericText } from "../../../../common/Epics";
+import { ActionButtonHelper } from "../ActionButton/ActionButtonHelper";
 
 
 export class ComboBoxHelper extends BaseWidgetHelper {
@@ -269,8 +272,8 @@ export class ComboBoxHelper extends BaseWidgetHelper {
     };
 
 
-    static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_ComboBox_tdl => {
-        Log.info("\n------------", `Parsing "combo"`, "------------------\n");
+    static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_ComboBox_tdl | type_ActionButton_tdl => {
+        Log.debug("\n------------", `Parsing "combo"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -292,12 +295,12 @@ export class ComboBoxHelper extends BaseWidgetHelper {
             "foreground_color",
             "background_color",
             "items",
-            "items_from_pv",
+            "items_from_pv", // see below
             "editable",  // not in tdm
-            "enabled", // not in tdm
-            "confirm_dialog", // not in tdm
+            "enabled",
+            "show_confirm_dialog",
             "confirm_message", // not in tdm
-            "password", // not in tdm
+            "password",
         ];
 
         tdl["style"]["top"] = 0;
@@ -305,17 +308,16 @@ export class ComboBoxHelper extends BaseWidgetHelper {
         tdl["style"]["width"] = 100;
         tdl["style"]["height"] = 30;
         tdl["itemNames"] = ["item 0"];
-        tdl["itemValues"] = [0];
+        // Phoebus looks for the item among the states of an enum PV, also if the items do not come from the PV. The
+        // states can be in another order, so the widget must show them to write the right one.
         tdl["text"]["useChannelItems"] = true;
+        tdl["text"]["horizontalAlign"] = "flex-start";
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -323,41 +325,49 @@ export class ComboBoxHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "pv_name") {
-                    tdl["channelNames"].push(BobPropertyConverter.convertBobString(propertyValue));
+                    tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
                 } else if (propertyName === "border_alarm_sensitive") {
-                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "font") {
-                    const data = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = data["fontSize"];
-                    tdl["style"]["fontFamily"] = data["fontFamily"];
-                    tdl["style"]["fontStyle"] = data["fontStyle"];
-                    tdl["style"]["fontWeight"] = data["fontWeight"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "foreground_color") {
                     tdl["style"]["color"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "background_color") {
                     tdl["style"]["backgroundColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "items") {
                     tdl["itemNames"] = BobPropertyConverter.convertBobStrings(propertyValue, "item");
-                } else if (propertyName === "items_from_pv") {
-                    tdl["text"]["useChannelItems"] = BobPropertyConverter.convertBobBoolean(propertyValue);
+                } else if (propertyName === "show_confirm_dialog") {
+                    tdl["text"]["confirmOnWrite"] = BobPropertyConverter.convertBobConfirmDialog(propertyValue);
+                } else if (propertyName === "password") {
+                    Object.assign(tdl["text"], BobPropertyConverter.convertBobPassword(propertyValue));
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
 
-        tdl["itemValues"] = [];
-        for (let ii = 0; ii < tdl["itemNames"].length; ii++) {
-            tdl["itemValues"].push(ii);
+        if (tdl["itemNames"].every(isNumericText)) {
+            // like Phoebus, write the number that is shown
+            tdl["itemValues"] = tdl["itemNames"].map(Number);
+        } else {
+            tdl["itemValues"] = tdl["itemNames"].map((_, index) => index);
         }
+        // the widget shows only the items that have a color
+        tdl["itemColors"] = tdl["itemNames"].map((_, index) => tdl["itemColors"][index] ?? tdl["itemColors"][0]);
+
+        if (BobPropertyConverter.isLocalTextPv(tdl["channelNames"][0])) {
+            return ActionButtonHelper.generateTextMenuTdl(tdl, tdl["style"]["backgroundColor"], BobPropertyConverter.isBobDisabled(bobWidgetJson));
+        }
+        if (!tdl["itemNames"].every(isNumericText) && !BobPropertyConverter.convertBobBoolean(bobWidgetJson["items_from_pv"], true)) {
+            Log.warn("Phoebus combo", tdl["channelNames"], "writes the text of its items, TDM writes their index if the PV is not an enum:", tdl["itemNames"]);
+        }
+        BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl["channelNames"]);
 
         return tdl;
     };

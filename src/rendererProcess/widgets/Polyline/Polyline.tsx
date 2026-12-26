@@ -7,9 +7,10 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { PolylineSmoother } from "./PolylineSmoother";
 import { PolylineRule } from "./PolylineRule";
+import { roundCoordinate } from "./roundCoordinate";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { strokeDasharray } from "../strokeDasharray";
 import { defaultPolylineTdl, type_Polyline_tdl } from "../../../common/types/type_widget_tdl";
-
 
 export class Polyline extends BaseWidget {
 
@@ -136,6 +137,7 @@ export class Polyline extends BaseWidget {
                 ) : (
                     <this._ElementLineSegments></this._ElementLineSegments>
                 )}
+                {allText["closed"] ? <this._ElementClosedLineArrows></this._ElementClosedLineArrows> : null}
 
                 {this.selectedPointIndex === -1 ?
                     null :
@@ -191,7 +193,6 @@ export class Polyline extends BaseWidget {
                     />
                 </marker>
             </defs>
-
         )
     }
 
@@ -201,19 +202,19 @@ export class Polyline extends BaseWidget {
     _ElementLineSmootherized = () => {
         const allText = this.getAllText();
         const widgetKey = this.getWidgetKey();
+        const lineClosed = allText["closed"];
 
-        // arrow
-        const showArrowHead = allText["showArrowHead"];
-        const showArrowTail = allText["showArrowTail"];
+        // arrow, see _ElementClosedLineArrows for a closed line
+        const showArrowHead = allText["showArrowHead"] && !lineClosed;
+        const showArrowTail = allText["showArrowTail"] && !lineClosed;
         const markerEnd = showArrowHead ? `url(#arrowTail-${widgetKey})` : "";
         const markerStart = showArrowTail ? `url(#arrowHead-${widgetKey})` : ""
 
         // line
         const points = this.generateSmoothPolylinePoints(showArrowTail, showArrowHead);
-        const lineClosed = allText["closed"];
         const lineWidth = allText["lineWidth"];
         const lineColor = this._getElementAreaRawShapeStyle();
-        const dashArray = this.generateStrokeDasharray();
+        const dashArray = strokeDasharray(allText["lineStyle"], lineWidth);
 
         // fill
         const fill = allText["fill"];
@@ -232,20 +233,20 @@ export class Polyline extends BaseWidget {
             />
         )
     }
+
     /**
-     * When line is not smootherized, and closed
+     * when the line is not smootherized, it handles closed and non-closed cases
      */
     _ElementLineSegments = () => {
-
         const allText = this.getAllText();
         const widgetKey = this.getWidgetKey();
 
         // if the line is closed
         const lineClosed = allText["closed"];
 
-        // arrow
-        const showArrowHead = allText["showArrowHead"];
-        const showArrowTail = allText["showArrowTail"];
+        // arrow, see _ElementClosedLineArrows for a closed line
+        const showArrowHead = allText["showArrowHead"] && !lineClosed;
+        const showArrowTail = allText["showArrowTail"] && !lineClosed;
         const markerEnd = showArrowHead ? `url(#arrowTail-${widgetKey})` : "";
         const markerStart = showArrowTail ? `url(#arrowHead-${widgetKey})` : "";
 
@@ -253,7 +254,7 @@ export class Polyline extends BaseWidget {
         const points = `${this.generatePolylinePoints(showArrowTail, showArrowHead)}`;
         const lineWidth = allText["lineWidth"];
         const lineColor = this._getElementAreaRawShapeStyle();
-        const dashArray = this.generateStrokeDasharray();
+        const dashArray = strokeDasharray(allText["lineStyle"], lineWidth);
 
         // fill
         const fill = allText["fill"];
@@ -289,56 +290,32 @@ export class Polyline extends BaseWidget {
     }
 
     /**
-     * indicator for the selected point
+     * The arrows of a closed line point to its first and its last point, as those of an open line. They belong to an
+     * open line that is not visible, because the browser would draw both of them at the first point of a closed one.
      */
-    _ElementSelectedPoint = () => {
-        if (this.isSelected() === false) {
+    _ElementClosedLineArrows = () => {
+        const { lineWidth, smootherize, showArrowHead, showArrowTail } = this.getAllText();
+        if (!showArrowHead && !showArrowTail) {
             return null;
         }
-
-        if (g_widgets1.isEditing()) {
-            return null;
-        }
-
-        if (this.selectedPointIndex < 0 || this.selectedPointIndex > this.getPointsRelativeX().length) {
-            return null;
-        }
+        const widgetKey = this.getWidgetKey();
+        const points = smootherize
+            ? this.generateSmoothPolylinePoints(showArrowTail, showArrowHead)
+            : `M ${this.generatePolylinePoints(showArrowTail, showArrowHead)}`;
 
         return (
-            <circle
-                r={this.getAllText()["lineWidth"] + 3}
-                cx={this.calcPolylinePoint(this.selectedPointIndex).split(",")[0]}
-                cy={this.calcPolylinePoint(this.selectedPointIndex).split(",")[1]}
-                fill={"red"} />
-        )
+            <path
+                d={points}
+                strokeWidth={lineWidth}
+                stroke="none"
+                fill="none"
+                markerEnd={showArrowHead ? `url(#arrowTail-${widgetKey})` : ""}
+                markerStart={showArrowTail ? `url(#arrowHead-${widgetKey})` : ""}
+            />
+        );
     }
 
     // -------------------- helper functions ----------------
-
-    /**
-     * generate a string that represents the line pattern
-     */
-    generateStrokeDasharray = () => {
-
-        const allText = this.getAllText();
-        const lineWidth = allText["lineWidth"];
-        const lineStyle = allText["lineStyle"];
-
-        switch (lineStyle) {
-            case "solid":
-                return ``;
-            case "dotted":
-                return `${lineWidth},${lineWidth}`;
-            case "dashed":
-                return `${4 * lineWidth},${2 * lineWidth}`;
-            case "dash-dot":
-                return `${4 * lineWidth},${lineWidth},${lineWidth},${lineWidth}`;
-            case "dash-dot-dot":
-                return `${4 * lineWidth},${lineWidth},${lineWidth},${lineWidth},${lineWidth},${lineWidth}`;
-            default:
-                return "";
-        }
-    };
 
     /**
      * calculate one point coordinate (in unit of px) inside the widget
@@ -351,11 +328,8 @@ export class Polyline extends BaseWidget {
         return `${width * this.getPointsRelativeX()[ii]},${height * this.getPointsRelativeY()[ii]}`;
     };
 
-
     /**
-     * generate a long string that contains the X and Y coordinates of all points
-     * 
-     * the coordinates are the pixel locations inside the widget
+     * calculate the coordinates (in unit of px) of all points inside the widget
      */
     calcPolylinePoints = (): [number, number][] => {
         const allStyle = this.getAllStyle();
@@ -373,6 +347,9 @@ export class Polyline extends BaseWidget {
         return result;
     };
 
+    /**
+     * move the ends of the line towards their neighbors, so that the arrows fit in the original line
+     */
     shortenPolylinePointsForArrows = (points: [number, number][], showArrowTail: boolean, showArrowHead: boolean): [number, number][] => {
         const result = points.map((point): [number, number] => [point[0], point[1]]);
 
@@ -425,6 +402,11 @@ export class Polyline extends BaseWidget {
         return result;
     };
 
+    /**
+     * generate a long string that contains the X and Y coordinates of all points
+     * 
+     * the coordinates are the pixel locations inside the widget
+     */
     generatePolylinePoints = (showArrowTail: boolean = false, showArrowHead: boolean = false): string => {
         const points = this.shortenPolylinePointsForArrows(this.calcPolylinePoints(), showArrowTail, showArrowHead);
         let result = "";
@@ -437,16 +419,11 @@ export class Polyline extends BaseWidget {
     };
 
     /**
-     * generate a long string that contains the X and Y coordinates of all points
-     * for smooth curve
+     * generate the path of a smooth curve through all points
      * 
      * the coordinates are the pixel locations inside the widget
      */
     generateSmoothPolylinePoints = (showArrowTail: boolean = false, showArrowHead: boolean = false): string => {
-        const allStyle = this.getAllStyle();
-        const width = allStyle["width"];
-        const height = allStyle["height"];
-
         const pointsX = [];
         const pointsY = [];
         const points = this.shortenPolylinePointsForArrows(this.calcPolylinePoints(), showArrowTail, showArrowHead);
@@ -454,7 +431,7 @@ export class Polyline extends BaseWidget {
             pointsX.push(x);
             pointsY.push(y);
         }
-        return PolylineSmoother.resize(pointsX, pointsY, width, height);
+        return PolylineSmoother.smooth(pointsX, pointsY);
     };
 
     /**
@@ -488,7 +465,8 @@ export class Polyline extends BaseWidget {
         } else if (pointX < 0) {
             // if new point is on left side of widget
             this.getStyle()["left"] = this.getStyle()["left"] + pointX;
-            const newWidth = width - pointX;
+            // the widget ends at the line, it can have been larger only because of its minimum size
+            const newWidth = Math.max(width * Math.max(0, ...this.getPointsRelativeX()) - pointX, this.minSize);
             this.getStyle()["width"] = newWidth;
             for (let ii = 0; ii < this.getPointsRelativeX().length; ii++) {
                 this.getPointsRelativeX()[ii] = (this.getPointsRelativeX()[ii] * width - pointX) / newWidth;
@@ -510,7 +488,7 @@ export class Polyline extends BaseWidget {
             this.getPointsRelativeY().push(1);
         } else if (pointY < 0) {
             this.getStyle()["top"] = this.getStyle()["top"] + pointY;
-            const newHeight = height - pointY;
+            const newHeight = Math.max(height * Math.max(0, ...this.getPointsRelativeY()) - pointY, this.minSize);
             this.getStyle()["height"] = newHeight;
             for (let ii = 0; ii < this.getPointsRelativeY().length; ii++) {
                 this.getPointsRelativeY()[ii] = (this.getPointsRelativeY()[ii] * height - pointY) / newHeight;
@@ -552,7 +530,7 @@ export class Polyline extends BaseWidget {
         }
 
         // index beyond range
-        if (index < 0 || index > this.getPointsRelativeX().length) {
+        if (index < 0 || index >= this.getPointsRelativeX().length) {
             return;
         }
 
@@ -566,7 +544,10 @@ export class Polyline extends BaseWidget {
         this.getPointsRelativeX().splice(index, 1);
         this.getPointsRelativeY().splice(index, 1);
 
-        if (pointRelativeX >= 0.999999) {
+        // without a point left there is nothing to fit the widget to
+        const hasPoints = this.getPointsRelativeX().length > 0;
+
+        if (hasPoints && pointRelativeX >= 0.999999) {
             let newWidth = width * Math.max(...this.getPointsRelativeX());
             if (newWidth < this.minSize) {
                 newWidth = this.minSize;
@@ -576,7 +557,7 @@ export class Polyline extends BaseWidget {
             for (let ii = 0; ii < this.getPointsRelativeX().length; ii++) {
                 this.getPointsRelativeX()[ii] = this.getPointsRelativeX()[ii] * ratio;
             }
-        } else if (pointRelativeX <= 0.000001) {
+        } else if (hasPoints && pointRelativeX <= 0.000001) {
             let newWidth = width * (1 - Math.min(...this.getPointsRelativeX()));
             if (newWidth < this.minSize) {
                 newWidth = this.minSize;
@@ -591,7 +572,7 @@ export class Polyline extends BaseWidget {
             }
         }
 
-        if (pointRelativeY >= 0.999999) {
+        if (hasPoints && pointRelativeY >= 0.999999) {
             let newHeight = height * Math.max(...this.getPointsRelativeY());
             if (newHeight < this.minSize) {
                 newHeight = this.minSize;
@@ -602,7 +583,7 @@ export class Polyline extends BaseWidget {
             for (let ii = 0; ii < this.getPointsRelativeY().length; ii++) {
                 this.getPointsRelativeY()[ii] = this.getPointsRelativeY()[ii] * ratio;
             }
-        } else if (pointRelativeY <= 0.000001) {
+        } else if (hasPoints && pointRelativeY <= 0.000001) {
             let newHeight = height * (1 - Math.min(...this.getPointsRelativeY()));
             if (newHeight < this.minSize) {
                 newHeight = this.minSize;
@@ -649,8 +630,8 @@ export class Polyline extends BaseWidget {
         const width = this.getStyle()["width"];
         const height = this.getStyle()["height"];
         for (let ii = 0; ii < this.getPointsRelativeX().length; ii++) {
-            result["pointsX"].push(width * this.getPointsRelativeX()[ii]);
-            result["pointsY"].push(height * this.getPointsRelativeY()[ii]);
+            result["pointsX"].push(roundCoordinate(width * this.getPointsRelativeX()[ii]));
+            result["pointsY"].push(roundCoordinate(height * this.getPointsRelativeY()[ii]));
         }
         return result;
     }

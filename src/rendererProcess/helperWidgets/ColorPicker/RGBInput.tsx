@@ -4,8 +4,6 @@ import { g_widgets1 } from "../../global/GlobalVariables";
 const RGBInputRaw = ({ rgb, handleColorUpdate }: any) => {
 	const [rgbColor, setRgbColor] = React.useState([...rgb]);
 
-	const rgbColorValidVals = React.useRef([...rgb]);
-
 	React.useEffect(() => {
 		let red = Math.round(rgb[0]);
 		let green = Math.round(rgb[1]);
@@ -14,40 +12,25 @@ const RGBInputRaw = ({ rgb, handleColorUpdate }: any) => {
 		setRgbColor([red, green, blue, opacity]);
 	}, [rgb]);
 
-	const handleChange = (event: React.ChangeEvent<HTMLInputElement>, colorType: string) => {
-		let red = rgbColor[0];
-		let green = rgbColor[1];
-		let blue = rgbColor[2];
-		let opacity = rgbColor[3];
-
-		let parsed: number = parseInt(event.target.value);
-
-		if (isNaN(parsed)) {
-			parsed = 0;
+	const handleChange = (event: React.ChangeEvent<HTMLInputElement>, index: number) => {
+		const parsed = parseInt(event.target.value);
+		// an empty box shows 0, but the color changes only when a number is typed
+		const isEmpty = isNaN(parsed);
+		const value = isEmpty ? 0 : parsed;
+		const maxValue = index === 3 ? 100 : 255;
+		if (value < 0 || value > maxValue) {
+			return;
 		}
 
-		if (parsed >= 0 && parsed <= 255) {
-			let tmp = [red, green, blue, opacity];
-			if (colorType === "red") {
-				tmp = [parsed, green, blue, opacity];
-			} else if (colorType === "green") {
-				tmp = [red, parsed, blue, opacity];
-			} else if (colorType === "blue") {
-				tmp = [red, green, parsed, opacity];
-			} else if (colorType === "opacity") {
-				if (parsed <= 100) {
-					tmp = [red, green, blue, parsed];
-				}
-			}
-			setRgbColor(tmp);
-			if (parsed !== 0) {
-				rgbColorValidVals.current = [...tmp];
-			}
-			handleColorUpdate(rgbColorValidVals.current);
-            const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-            history.registerAction();
-    
+		const newColor = [...rgbColor];
+		newColor[index] = value;
+		setRgbColor(newColor);
+		if (isEmpty) {
+			return;
 		}
+		handleColorUpdate(newColor);
+		const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
+		history.registerAction();
 	};
 
 	const _divStyle: Record<string, any> = {
@@ -77,16 +60,16 @@ const RGBInputRaw = ({ rgb, handleColorUpdate }: any) => {
 			}}
 		>
 			<div style={_divStyle}>
-				<input value={rgbColor[0]} type="text" style={_inputStyle} onChange={(event) => handleChange(event, "red")}></input>R{" "}
+				<input value={rgbColor[0]} type="text" style={_inputStyle} onChange={(event) => handleChange(event, 0)}></input>R{" "}
 			</div>
 			<div style={_divStyle}>
-				<input value={rgbColor[1]} type="text" style={_inputStyle} onChange={(event) => handleChange(event, "green")}></input>G{" "}
+				<input value={rgbColor[1]} type="text" style={_inputStyle} onChange={(event) => handleChange(event, 1)}></input>G{" "}
 			</div>
 			<div style={_divStyle}>
-				<input value={rgbColor[2]} type="text" style={_inputStyle} onChange={(event) => handleChange(event, "blue")}></input>B{" "}
+				<input value={rgbColor[2]} type="text" style={_inputStyle} onChange={(event) => handleChange(event, 2)}></input>B{" "}
 			</div>
 			<div style={_divStyle}>
-				<input value={rgbColor[3]} type="text" style={_inputStyle} onChange={(event) => handleChange(event, "opacity")}></input>A{" "}
+				<input value={rgbColor[3]} type="text" style={_inputStyle} onChange={(event) => handleChange(event, 3)}></input>A{" "}
 			</div>
 		</div>
 	);

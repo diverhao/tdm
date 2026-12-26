@@ -1,14 +1,12 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { colorSumChange } from "../../../common/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
-import { BaseWidgetRules, type_rules_tdl } from "../BaseWidget/BaseWidgetRules";
+import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { LEDMultiStateSidebar } from "./LEDMultiStateSidebar";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
-import { deepMerge, rgbaStrToRgbaArray } from "../../../common/GlobalMethods";
 import { LEDMultiStateRule } from "./LEDMultiStateRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { calcSelectionOutlineColor } from "../calcSelectionOutlineColor";
 import { defaultLEDMultiStateTdl, type_LEDMultiState_tdl } from "../../../common/types/type_widget_tdl";
 
 export class LEDMultiState extends BaseWidget {
@@ -24,10 +22,10 @@ export class LEDMultiState extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("read");
 
-        const defaultTdl = this.generateDefaultTdl();
-        this._itemNames = deepMerge(defaultTdl.itemNames, widgetTdl.itemNames);
-        this._itemColors = deepMerge(defaultTdl.itemColors, widgetTdl.itemColors);
-        this._itemValues = deepMerge(defaultTdl.itemValues, widgetTdl.itemValues);
+        // a list that is shorter than the default is complete
+        this._itemNames = [...widgetTdl.itemNames];
+        this._itemColors = [...widgetTdl.itemColors];
+        this._itemValues = [...widgetTdl.itemValues];
         // ensure the same number of states
         const numStates = Math.min(this._itemNames.length, this._itemColors.length, this._itemValues.length);
         this._itemNames.splice(numStates);
@@ -60,7 +58,7 @@ export class LEDMultiState extends BaseWidget {
         );
     };
 
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
+    _ElementAreaRaw = (): React.JSX.Element => {
         const allText = this.getAllText();
         const whiteSpace = allText.wrapWord ? "normal" : "pre";
         const justifyContent = "center";
@@ -95,7 +93,6 @@ export class LEDMultiState extends BaseWidget {
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
-
     _ElementLED = () => {
         const allText = this.getAllText();
         const shape = allText["shape"];
@@ -123,6 +120,7 @@ export class LEDMultiState extends BaseWidget {
                         height: "100%",
                         justifyContent: "center",
                         alignItems: "center",
+                        textAlign: "center",
                     }}
                 >
                     {this.calcItemText()}
@@ -139,9 +137,9 @@ export class LEDMultiState extends BaseWidget {
         const lineWidth = allText["lineWidth"];
         const width = allStyle["width"];
         const height = allStyle["height"];
-        const dBorder = `M 0 0 L ${width} 0 L ${width} ${height} L 0 ${height} L 0 0`;
+        const dBorder = `M 0 0 L ${width} 0 L ${width} ${height} L 0 ${height} z`;
         const outlineWidth = this.isSelected() ? 1 : 0;
-        const outlineColor = this.calcOutlineColor();
+        const outlineColor = calcSelectionOutlineColor(lineColor);
 
         return (
             <svg
@@ -230,6 +228,8 @@ export class LEDMultiState extends BaseWidget {
     _ElementLEDRoundEditing = () => {
         const allText = this.getAllText();
         const itemColors = this.getItemColors();
+        // an arc cannot go all the way around, so a single state is drawn as two halves
+        const sectorColors = itemColors.length === 1 ? [itemColors[0], itemColors[0]] : itemColors;
         const lineColor = allText["lineColor"];
         const lineWidth = allText["lineWidth"];
 
@@ -244,10 +244,8 @@ export class LEDMultiState extends BaseWidget {
                     overflow: "visible",
                 }}
             >
-                {itemColors.map((color: string, index: number) => {
-                    const fillColor = color;
-                    const d0 = this.calcLEDRoundPointXY(index)[0];
-                    const d1 = this.calcLEDRoundPointXY(index)[1];
+                {sectorColors.map((fillColor: string, index: number) => {
+                    const [d0, d1] = this.calcLEDRoundPointXY(index, sectorColors.length);
                     return (
                         <React.Fragment key={index}>
                             <path
@@ -314,19 +312,6 @@ export class LEDMultiState extends BaseWidget {
     // -------------------- helper functions ----------------
 
     /**
-     * When the square LED is selected, we want to let the outline standout
-     */
-    calcOutlineColor = () => {
-        const lineColor = rgbaStrToRgbaArray(this.getAllText()["lineColor"]);
-        // same as color collapsible title
-        if (lineColor[0] + lineColor[1] + lineColor[2] > colorSumChange) {
-            return "rgba(30, 30, 30, 1)";
-        } else {
-            return "rgba(230,230,230,1)";
-        }
-    };
-
-    /**
      * calculate coordinate for one point on square LED
      */
     calcLEDSquarePointXY = (theta: number, rX: number, rY: number) => {
@@ -379,15 +364,15 @@ export class LEDMultiState extends BaseWidget {
     };
 
     /**
-     * calculate coordinate for one point on round LED
+     * calculate the outline and the inner triangle of one sector on round LED
      */
-    calcLEDRoundPointXY = (index: number): string[] => {
+    calcLEDRoundPointXY = (index: number, numSectors: number): string[] => {
         const allStyle = this.getStyle();
         const width = allStyle["width"];
         const height = allStyle["height"];
 
         const pi = 3.1415926;
-        const dTheta = 360 / this.getItemNames().length;
+        const dTheta = 360 / numSectors;
         const theta1 = 45 + index * dTheta;
         const theta2 = 45 + (index + 1) * dTheta;
 
@@ -425,7 +410,6 @@ export class LEDMultiState extends BaseWidget {
         return result;
     }
 
-
     // --------------------- getters -------------------------
 
     getItemNames() {
@@ -439,6 +423,7 @@ export class LEDMultiState extends BaseWidget {
     };
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new LEDMultiStateSidebar(this);

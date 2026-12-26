@@ -1,43 +1,59 @@
 import * as React from "react";
-import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
-import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
 import { XYPlot } from "../../widgets/XYPlot/XYPlot";
 import { XYPlotSidebar } from "../../widgets/XYPlot/XYPlotSidebar";
-
+import { sidebarFormStyle } from "../SharedElements/SidebarBlocks";
+import { SidebarXYPlotIconButton } from "./SidebarXYPlotIconButton";
+import { SidebarXYPlotNumberInput } from "./SidebarXYPlotNumberInput";
 import { SidebarXYPlotYAxis } from "./SidebarXYPlotYAxis";
+import type { type_XYPlot_xAxis } from "../../../common/types/type_widget_tdl";
+
+/** A line with a title on the left and an input on the right. */
+const formStyle: React.CSSProperties = { ...sidebarFormStyle, width: "100%" };
+const inputStyle: React.CSSProperties = { width: "55%" };
+
 /**
- * Represents the channel names component in sidebar. <br>
- *
- * It is different from the SidebarChannelName. This one accepts multiple PV names, separated by commas.
- *
- * It provides: (1) the JSX element, (2) the method to udpate the widget from sidebar, and (3) the method to
- * update this sidebar component from widget.
+ * The x axis in the sidebar of the XY Plot, and above it the title of all traces with the button that adds a trace.
  */
 export class SidebarXYPlotXAxis extends SidebarComponent {
     hideContents: boolean = false;
-    constructor(sidebar: BaseWidgetSidebar) {
-        super(sidebar);
-        // this.yAxes = sidebarXYPlotYAxes;
-        // this.yIndex = yIndex;
-    }
 
-    updateWidget = (event: React.SyntheticEvent | null | undefined, propertyValue: string | number | boolean | number[] | string[] | undefined) => { };
+    // required by SidebarComponent, updateXAxis() is used instead
+    updateWidget = () => { };
 
-    getPlot = () => {
-        return (this.getMainWidget() as XYPlot).getPlot();
+    // ------------------------ update widget ------------------------
+
+    /** Store a new setting of the x axis and draw the plot again. */
+    updateXAxis = <K extends keyof type_XYPlot_xAxis>(propertyName: K, newValue: type_XYPlot_xAxis[K]) => {
+        const xAxis = this.getPlotXAxis();
+        if (xAxis[propertyName] === newValue) {
+            return;
+        }
+        xAxis[propertyName] = newValue;
+        commitSidebarEdit(this.getWidgetKey());
     };
-    getPlotXAxis = () => {
-        return this.getPlot().xAxis;
+
+    /** Add a trace without channels to the plot and to the sidebar. */
+    addTrace = () => {
+        const sidebar = this.getSidebar() as XYPlotSidebar;
+        const yIndex = sidebar.getYAxes().length;
+        // the x and the y channel
+        this.getMainWidget().getChannelNamesLevel0().push("", "");
+        this.getPlot().yAxes.push(this.getPlot().generateDefaultYAxis(yIndex));
+        this.getPlot().initRuntimeData();
+        sidebar.getYAxes().push(new SidebarXYPlotYAxis(sidebar.getSidebarXYPlotYAxes(), yIndex));
+        commitSidebarEdit(this.getWidgetKey());
     };
+
+    // --------------------------- elements ---------------------------
 
     _Element = () => {
         return (
             <>
                 <this._BlockTitle>
                     <b>Traces</b>
-                    <this._ElementAddYAxis></this._ElementAddYAxis>
+                    <SidebarXYPlotIconButton picture="add-symbol.svg" onClick={this.addTrace} />
                 </this._BlockTitle>
 
                 <div
@@ -51,11 +67,10 @@ export class SidebarXYPlotXAxis extends SidebarComponent {
                     <this._ElementTitle></this._ElementTitle>
                     {this.hideContents ? null : <>
                         <this._ElementLabel></this._ElementLabel>
-                        <this._ElementXValMin></this._ElementXValMin>
-                        <this._ElementXValMax></this._ElementXValMax>
-                        {/* <this._ElementAutoScale></this._ElementAutoScale> */}
+                        <this._ElementNumber name="valMin">X Val Min:</this._ElementNumber>
+                        <this._ElementNumber name="valMax">X Val Max:</this._ElementNumber>
                         <this._ElementShowGrid></this._ElementShowGrid>
-                        <this._ElementNumGrids></this._ElementNumGrids>
+                        <this._ElementNumber name="numGrids">Grid #:</this._ElementNumber>
                     </>
                     }
                 </div>
@@ -67,10 +82,8 @@ export class SidebarXYPlotXAxis extends SidebarComponent {
         return (
             <div
                 style={{
-                    ...(this._styleForm),
+                    ...formStyle,
                     backgroundColor: "rgba(200, 200, 200, 1)",
-                    width: "100%",
-
                 }}
             >
                 <b>{`x Axis`}</b>
@@ -80,110 +93,18 @@ export class SidebarXYPlotXAxis extends SidebarComponent {
     };
 
     _ElementHideContents = () => {
-        const elementRef = React.useRef<HTMLDivElement>(null);
-        const [hideContents, setHideContents] = React.useState(false);
+        const [hideContents, setHideContents] = React.useState(this.hideContents);
         return (
-            <div
-                style={{
-                    opacity: 0.25,
-                    marginRight: 5,
-                }}
-                ref={elementRef}
-                onMouseEnter={() => {
-                    if (elementRef.current !== null) {
-                        elementRef.current.style["cursor"] = "pointer";
-                        elementRef.current.style["opacity"] = "1";
-                    }
-                }}
-                onMouseLeave={() => {
-                    if (elementRef.current !== null) {
-                        elementRef.current.style["cursor"] = "default";
-                        elementRef.current.style["opacity"] = "0.25";
-                    }
-                }}
-                onClick={(event: React.MouseEvent) => {
-
+            <SidebarXYPlotIconButton
+                picture={hideContents ? "arrowDown-thin.svg" : "arrowUp-thin.svg"}
+                marginRight={5}
+                onClick={() => {
                     this.hideContents = !hideContents;
                     setHideContents(!hideContents);
-                    // update widget
-                    g_widgets1.addToForceUpdateWidgets(this.getMainWidget().getWidgetKey());
-                    g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-                    g_flushWidgets();
+                    commitSidebarEdit(this.getMainWidget().getWidgetKey(), false);
                 }}
-            >
-                {hideContents ?
-                    <img src={`${getBasePath()}/webpack/resources/webpages/arrowDown-thin.svg`} width="12px"></img>
-                    :
-                    <img src={`${getBasePath()}/webpack/resources/webpages/arrowUp-thin.svg`} width="12px"></img>
-                }
-            </div>
+            />
         );
-    };
-
-    _ElementAddYAxis = () => {
-        const elementRef = React.useRef<HTMLDivElement>(null);
-        return (
-            <div
-                style={{
-                    opacity: 0.25,
-                }}
-                ref={elementRef}
-                onMouseEnter={() => {
-                    if (elementRef.current !== null) {
-                        elementRef.current.style["cursor"] = "pointer";
-                        elementRef.current.style["opacity"] = "1";
-                    }
-                }}
-                onMouseLeave={() => {
-                    if (elementRef.current !== null) {
-                        elementRef.current.style["cursor"] = "default";
-                        elementRef.current.style["opacity"] = "0.25";
-                    }
-                }}
-                onClick={(event: React.MouseEvent) => {
-                    const newYIndex = (this.getSidebar() as XYPlotSidebar).getYAxes().length;
-
-                    // add channel name pair
-                    this.getMainWidget().getChannelNamesLevel0().push("");
-                    this.getMainWidget().getChannelNamesLevel0().push("");
-                    // remove yaxis in main widget
-                    const defaultYAxis = (this.getMainWidget() as XYPlot).getPlot().generateDefaultYAxis(newYIndex);
-                    (this.getMainWidget() as XYPlot).getPlot().yAxes.push(defaultYAxis);
-                    // update xy data
-                    (this.getMainWidget() as XYPlot).getPlot().initRuntimeData();
-                    // remove axis in SidebarXYPlotYAxes
-                    (this.getSidebar() as XYPlotSidebar)
-                        .getYAxes()
-                        .push(new SidebarXYPlotYAxis((this.getSidebar() as XYPlotSidebar).getSidebarXYPlotYAxes(), newYIndex));
-                    // no need to update SidebarXYPlotYAxis yIndex
-                    // add to history
-                    const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                    history.registerAction();
-                    // update widget
-                    g_widgets1.addToForceUpdateWidgets(this.getMainWidget().getWidgetKey());
-                    g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-                    g_flushWidgets();
-                }}
-            >
-                <img src={`${getBasePath()}/webpack/resources/webpages/add-symbol.svg`} width="12px"></img>
-            </div>
-        );
-    };
-
-    _styleInput = {
-        width: "55%",
-    };
-
-    _styleForm: React.CSSProperties = {
-        display: "inline-flex",
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        width: "100%",
-        marginTop: 2,
-        marginBottom: 2,
     };
 
     _ElementLabel = () => {
@@ -191,332 +112,73 @@ export class SidebarXYPlotXAxis extends SidebarComponent {
         return (
             <form
                 spellCheck={false}
-                onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.updateWidgetLabel(event, label)}
-                style={this._styleForm}
+                onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
+                    event.preventDefault();
+                    this.updateXAxis("label", label);
+                }}
+                style={formStyle}
             >
                 <this._ElementInputLabel
                     value={label}
                     setValue={setLabel}
                     readableText={"X Axis label"}
-                    updater={(newValue: string) => { this.updateWidgetLabel(undefined, newValue) }}
+                    updater={(newValue: string) => this.updateXAxis("label", newValue)}
                 >
                     Label:
                 </this._ElementInputLabel>
                 <input
-                    style={{ ...this._styleInput }}
+                    style={inputStyle}
                     type="text"
                     name="label"
                     value={label}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                        const newVal = event.target.value;
-                        setLabel(newVal);
-                    }}
+                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => setLabel(event.target.value)}
                     // must use enter to change the value
-                    onBlur={(event) => {
-                        const orig = this.getPlotXAxis()["label"];
-                        if (orig !== label) {
-                            setLabel(orig);
-                        }
-                    }}
+                    onBlur={() => setLabel(this.getPlotXAxis()["label"])}
                 />
             </form>
         );
     };
-
-    updateWidgetLabel = (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-        event?.preventDefault();
-
-        this.getPlotXAxis()["label"] = `${propertyValue}`;
-        // ! shall we do it?
-        // mainWidget.setExpanedBaseChannelNames();
-        // mainWidget.expandAndExtractChannelNames();
-
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(this.getMainWidget().getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
-    };
-
-    // _ElementAutoScale = () => {
-    //     const [autoScale, setAutoScale] = React.useState<boolean>(this.getPlotXAxis()["autoScale"]);
-
-    //     return (
-    //         <form
-    //             onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.updateWidgetAutoScale(event, autoScale)}
-    //             style={{ ...(this._styleForm as any) }}
-    //         >
-    //             <div>Auto scale:</div>
-    //             <input
-    //                 type="checkbox"
-    //                 // uncheck if there are more than one traces
-    //                 // checked={this.getMainWidget().getChannelNamesLevel0().length > 2 ? false : autoScale}
-    //                 checked={autoScale}
-    //                 // greg out when there are more than one traces
-    //                 // disabled={this.getMainWidget().getChannelNamesLevel0().length > 2 ? true : false}
-    //                 onChange={(event: any) => {
-    //                     this.updateWidgetAutoScale(event, !autoScale);
-    //                     setAutoScale((prevVal: boolean) => {
-    //                         return !prevVal;
-    //                     });
-    //                 }}
-    //             />
-    //         </form>
-    //     );
-    // };
-
-    // updateWidgetAutoScale = (event: any, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-    //     // do not preventDefault()
-
-    //     const oldVal = this.getPlotXAxis()["autoScale"];
-    //     if (propertyValue === oldVal) {
-    //         return;
-    //     } else {
-    //         if (typeof propertyValue === "boolean") {
-    //             this.getPlotXAxis()["autoScale"] = propertyValue;
-    //         }
-    //     }
-
-    //     const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-    //     history.registerAction();
-
-    //     g_widgets1.addToForceUpdateWidgets(this.getMainWidget().getWidgetKey());
-    //     g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-    //     g_flushWidgets();
-    // };
-
 
     _ElementShowGrid = () => {
         const [showGrid, setShowGrid] = React.useState<boolean>(this.getPlotXAxis()["showGrid"]);
 
         return (
             <form
-                onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.updateWidgetShowGrid(event, showGrid)}
-                style={this._styleForm}
+                onSubmit={(event: React.FormEvent<HTMLFormElement>) => event.preventDefault()}
+                style={formStyle}
             >
                 <div>Show grid:</div>
                 <input
                     type="checkbox"
-                    // uncheck if there are more than one traces
                     checked={showGrid}
-                    // greg out when there are more than one traces
-                    // disabled={this.getMainWidget().getChannelNamesLevel0().length > 2 ? true : false}
-                    onChange={(event) => {
-                        this.updateWidgetShowGrid(event, !showGrid);
-                        setShowGrid((prevVal: boolean) => {
-                            return !prevVal;
-                        });
+                    onChange={() => {
+                        this.updateXAxis("showGrid", !showGrid);
+                        setShowGrid(!showGrid);
                     }}
                 />
             </form>
         );
     };
 
-
-    updateWidgetShowGrid = (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-        // do not preventDefault()
-
-        const oldVal = this.getPlotXAxis()["showGrid"];
-        if (propertyValue === oldVal) {
-            return;
-        } else {
-            if (typeof propertyValue === "boolean") {
-                this.getPlotXAxis()["showGrid"] = propertyValue;
-            }
-        }
-
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(this.getMainWidget().getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
-    };
-
-
-    _ElementNumGrids = () => {
-        // always string
-        const [numGrids, setNumGrids] = React.useState(`${this.getPlotXAxis()["numGrids"]}`);
+    _ElementNumber = ({ name, children }: { name: "valMin" | "valMax" | "numGrids", children: React.ReactNode }) => {
         return (
-            <form
-                spellCheck={false}
-                onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.updateWidgetNumGrids(event, numGrids)}
-                style={this._styleForm}
+            <SidebarXYPlotNumberInput
+                name={name}
+                getValue={() => this.getPlotXAxis()[name]}
+                updateValue={(newValue: number) => this.updateXAxis(name, newValue)}
             >
-                <div>Grid #:</div>
-                <input
-                    style={{ ...this._styleInput }}
-                    type="text"
-                    name="numGrids"
-                    value={numGrids}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                        const newVal = event.target.value;
-                        setNumGrids(newVal);
-                    }}
-                    // must use enter to change the value
-                    onBlur={(event) => {
-                        const orig = `${this.getPlotXAxis()["numGrids"]}`;
-                        if (orig !== numGrids) {
-                            setNumGrids(orig);
-                        }
-                    }}
-                />
-            </form>
+                {children}
+            </SidebarXYPlotNumberInput>
         );
     };
 
+    // --------------------------- getters ---------------------------
 
-    updateWidgetNumGrids = (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-        event?.preventDefault();
-        const mainWidget = this.getMainWidget();
-
-        // const index = this.yIndex * 2;
-
-        // mainWidget.getUnprocessedChannelNames()[index] = `${propertyValue}`;
-        const oldValue = `${this.getPlotXAxis()["numGrids"]}`;
-        if (oldValue === propertyValue) {
-            return;
-        }
-
-        if (typeof propertyValue === "string") {
-            this.getPlotXAxis()["numGrids"] = parseInt(propertyValue);
-        }
-
-        // ! shall we do it?
-        // mainWidget.setExpanedBaseChannelNames();
-        // mainWidget.expandAndExtractChannelNames();
-
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(this.getMainWidget().getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+    getPlot = () => {
+        return (this.getMainWidget() as XYPlot).getPlot();
     };
 
-
-    _ElementXValMin = () => {
-        // always string
-        const [valMin, setValMin] = React.useState(`${this.getPlotXAxis()["valMin"]}`);
-        return (
-            <form
-                spellCheck={false}
-                onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.updateWidgetXValMin(event, valMin)}
-                style={this._styleForm}
-            >
-                <div>X Val Min:</div>
-                <input
-                    style={{ ...this._styleInput }}
-                    type="text"
-                    name="valMin"
-                    value={valMin}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                        const newVal = event.target.value;
-                        setValMin(newVal);
-                    }}
-                    // must use enter to change the value
-                    onBlur={(event) => {
-                        const orig = `${this.getPlotXAxis()["valMin"]}`;
-                        if (orig !== valMin) {
-                            setValMin(orig);
-                        }
-                    }}
-                />
-            </form>
-        );
-    };
-
-    _ElementXValMax = () => {
-        // always string
-        const [valMax, setValMax] = React.useState(`${this.getPlotXAxis()["valMax"]}`);
-        return (
-            <form
-                spellCheck={false}
-                onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.updateWidgetXValMax(event, valMax)}
-                style={this._styleForm}
-            >
-                <div>X Val Max:</div>
-                <input
-                    style={{ ...this._styleInput }}
-                    type="text"
-                    name="valMax"
-                    value={valMax}
-                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                        const newVal = event.target.value;
-                        setValMax(newVal);
-                    }}
-                    // must use enter to change the value
-                    onBlur={(event) => {
-                        const orig = `${this.getPlotXAxis()["valMax"]}`;
-                        if (orig !== valMax) {
-                            setValMax(orig);
-                        }
-                    }}
-                />
-            </form>
-        );
-    };
-
-    updateWidgetXValMin = (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-        event?.preventDefault();
-        const mainWidget = this.getMainWidget();
-
-        // const index = this.yIndex * 2;
-
-        // mainWidget.getUnprocessedChannelNames()[index] = `${propertyValue}`;
-        const oldValue = `${this.getPlotXAxis()["valMin"]}`;
-        if (oldValue === propertyValue) {
-            return;
-        }
-
-        if (typeof propertyValue === "string") {
-            this.getPlotXAxis()["valMin"] = parseFloat(propertyValue);
-        }
-
-        // ! shall we do it?
-        // mainWidget.setExpanedBaseChannelNames();
-        // mainWidget.expandAndExtractChannelNames();
-
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(this.getMainWidget().getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
-    };
-
-    updateWidgetXValMax = (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-        event?.preventDefault();
-        const mainWidget = this.getMainWidget();
-
-        // const index = this.yIndex * 2;
-
-        // mainWidget.getUnprocessedChannelNames()[index] = `${propertyValue}`;
-        const oldValue = `${this.getPlotXAxis()["valMax"]}`;
-        if (oldValue === propertyValue) {
-            return;
-        }
-
-        if (typeof propertyValue === "string") {
-            this.getPlotXAxis()["valMax"] = parseFloat(propertyValue);
-        }
-
-        // ! shall we do it?
-        // mainWidget.setExpanedBaseChannelNames();
-        // mainWidget.expandAndExtractChannelNames();
-
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(this.getMainWidget().getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+    getPlotXAxis = () => {
+        return this.getPlot().xAxis;
     };
 }

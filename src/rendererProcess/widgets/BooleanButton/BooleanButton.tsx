@@ -7,8 +7,12 @@ import { BooleanButtonSidebar } from "./BooleanButtonSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { BooleanButtonRule } from "./BooleanButtonRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { calcButtonOutline } from "../calcButtonOutline";
+import { calcTextAlign } from "../calcTextAlign";
+import { isHotSpot } from "../isHotSpot";
 import { deepMerge } from "../../../common/GlobalMethods";
 import { type_BooleanButton_tdl, defaultBooleanButtonTdl } from "../../../common/types/type_widget_tdl";
+import { calcToggledItem, writeItem } from "../BaseWidget/twoStateWrite";
 
 export class BooleanButton extends BaseWidget {
 
@@ -17,9 +21,9 @@ export class BooleanButton extends BaseWidget {
     _itemColors: string[];
     _itemValues: (number | string)[];
 
-    // used for indicating if the mouse button is down
+    // draw the button pressed once after a click, before the PV follows
     buttonPressed: boolean = false;
-    forceUpdateButton = (input: any) => { };
+    forceUpdateButton = (_input: {}) => { };
 
     constructor(widgetTdl: type_BooleanButton_tdl) {
         super(widgetTdl);
@@ -27,11 +31,9 @@ export class BooleanButton extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
-
-        const defaultTdl = this.generateDefaultTdl();
-        this._itemNames = deepMerge(defaultTdl.itemNames, widgetTdl.itemNames);
-        this._itemColors = deepMerge(defaultTdl.itemColors, widgetTdl.itemColors,);
-        this._itemValues = deepMerge(defaultTdl.itemValues, widgetTdl.itemValues);
+        this._itemNames = deepMerge(defaultBooleanButtonTdl.itemNames, widgetTdl.itemNames);
+        this._itemColors = deepMerge(defaultBooleanButtonTdl.itemColors, widgetTdl.itemColors);
+        this._itemValues = deepMerge(defaultBooleanButtonTdl.itemValues, widgetTdl.itemValues);
         // ensure the same number of states
         const numStates = 2;
         this._itemNames.splice(numStates);
@@ -65,7 +67,7 @@ export class BooleanButton extends BaseWidget {
         );
     };
 
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
+    _ElementAreaRaw = (): React.JSX.Element => {
         const allText = this.getAllText();
         const whiteSpace = allText.wrapWord ? "normal" : "pre";
         const outline = this._getElementAreaRawOutlineStyle();
@@ -118,28 +120,18 @@ export class BooleanButton extends BaseWidget {
         const ledCircleDiameter = Math.min(width, height) * 0.5;
 
         // color and text
-        const itemColor = this.calcItemColor();
+        const itemIndex = this.calcItemIndex();
+        const itemColor = this.calcRuleColor(itemIndex) || this.calcItemColor();
         const itemText = this.calcItemText();
-        const buttonColor = showLED === true ? "rgba(0,0,0,0)" : itemColor;
-        const ledColor = showLED === true ? itemColor : "rgba(0,0,0,0)";
-
+        // without the LED the whole button shows the color of the item
+        const buttonColor = showLED === true ? undefined : itemColor;
 
         // 3D shadow
-        let threeDStyle = {};
-        if (this.buttonPressed) {
-            // force change when mouse down
-            threeDStyle = this.get3dButtonStyle(this.buttonPressed);
-            this.buttonPressed = false;
-        } else {
-            // use PV value
-            const itemIndex = this.calcItemIndex();
-            if (itemIndex === 0) {
-                threeDStyle = this.get3dButtonStyle(false);
-            } else {
-                threeDStyle = this.get3dButtonStyle(true);
-            }
-        }
-        const outline = this.calcOutline();
+        // it is forced once after the mouse button went down, otherwise it follows the PV value
+        const isPressed = this.buttonPressed || this.calcIsPressed(itemIndex);
+        this.buttonPressed = false;
+        const threeDStyle = this.get3dButtonStyle(isPressed, buttonColor);
+        const outline = calcButtonOutline(this.getAllText()["appearance"]);
 
         const ledTextSpacing = itemText.trim() === "" ? 0 : 4;
 
@@ -151,7 +143,10 @@ export class BooleanButton extends BaseWidget {
                     display: "inline-flex",
                     alignItems: alignItems,
                     justifyContent: justifyContent,
-                    // backgroundColor: buttonColor,
+                    // a text with several lines
+                    textAlign: calcTextAlign(justifyContent),
+                    // the contemporary look has the color in its 3D style
+                    backgroundColor: allText["appearance"] === "traditional" ? buttonColor : undefined,
                     outline: outline,
                     overflow: "hidden",
                     ...threeDStyle,
@@ -159,8 +154,7 @@ export class BooleanButton extends BaseWidget {
                     height: "100%",
                     boxSizing: "border-box",
                 }}
-                onMouseDown={(event) => { this.handleMouseActionOnButton(event, "down") }}
-                onMouseUp={(event) => { this.handleMouseActionOnButton(event, "up") }}
+                onMouseDown={this.handleMouseDownOnButton}
                 // do not use onMouseOver, which also applies to the children elements
                 onMouseEnter={(event) => this.hanldeMouseEnterWriteWidget(event, elementRef)}
                 // do not use onMouseOut
@@ -179,11 +173,9 @@ export class BooleanButton extends BaseWidget {
                             maxWidth: ledCircleDiameter,
                             maxHeight: ledCircleDiameter,
                             display: "inline-flex",
-                            borderRadius: ledCircleDiameter / 2,
-                            backgroundColor: ledColor,
+                            borderRadius: "50%",
+                            backgroundColor: itemColor,
                             border: "solid 1px rgba(30,30,30,1)",
-                            opacity: showLED === true ? 1 : 0,
-                            // visibility: showLED === true ? "visible" : "hidden",
                             marginRight: ledTextSpacing,
                         }}
                     ></div>
@@ -196,9 +188,25 @@ export class BooleanButton extends BaseWidget {
     // -------------------- helper functions ----------------
 
     /**
-     * when the mouse is down or up on the button, do something
+     * The color that a rule gives to the present item, undefined if there is no such rule
      */
-    handleMouseActionOnButton = (event: React.MouseEvent<HTMLElement>, direction: "down" | "up") => {
+    private calcRuleColor = (itemIndex: number | undefined): string | undefined => {
+        const { offColor, onColor } = this.getRulesText();
+        return itemIndex === 0 ? offColor : itemIndex === 1 ? onColor : undefined;
+    };
+
+    /**
+     * The button is pressed for each value that is not item 0. In operating mode a PV without a value, for example a
+     * disconnected one, leaves it released.
+     */
+    private calcIsPressed = (itemIndex: number | undefined): boolean => {
+        return itemIndex !== 0 && (g_widgets1.isEditing() || this._hasFirstChannelValue());
+    };
+
+    /**
+     * Write the PV when the mouse button goes down. In the "Push" modes the other item is written when it goes up.
+     */
+    handleMouseDownOnButton = (event: React.MouseEvent<HTMLElement>) => {
         event.preventDefault();
         // left button only
         if (event.button !== 0) {
@@ -212,78 +220,69 @@ export class BooleanButton extends BaseWidget {
         if (this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.READ_WRITE) {
             return;
         }
-
-        if (direction === "down") {
-            this.buttonPressed = true;
+        if (!g_widgets1.getChannelsManager().findChannel(this.getChannelNames()[0])?.isConnected()) {
+            return;
         }
-
-        const allText = this.getAllText();
-        const onValue = this.getItemValues()[1];
-        const offValue = this.getItemValues()[0];
-        const buttonMode = allText["mode"];
-        let targetValue = allText["onValue"];
-
-        let currentValue = this._getChannelValue(true);
-
+        // not an array
+        const currentValue = this._getChannelValue(true);
         if (typeof currentValue !== "number" && typeof currentValue !== "string") {
             return;
         }
-        if (typeof currentValue === "number" && typeof offValue === "number" && currentValue !== offValue) {
-            currentValue = onValue;
-        }
 
+        const buttonMode = this.getAllText()["mode"];
         if (buttonMode === "Toggle") {
-            if (direction === "down") {
-                if (currentValue === onValue) {
-                    targetValue = offValue;
-                } else {
-                    targetValue = onValue;
-                }
-            } else {
-                this.forceUpdateButton({});
-                return;
-            }
+            writeItem(this, calcToggledItem(this));
+            this.holdButton(undefined);
         } else if (buttonMode === "Push") {
-            if (direction === "down") {
-                targetValue = onValue;
-            } else {
-                targetValue = offValue;
-            }
+            writeItem(this, 1);
+            this.holdButton(0);
         } else if (buttonMode === "Push (inverted)") {
-            if (direction === "down") {
-                targetValue = offValue;
-            } else {
-                targetValue = onValue;
-            }
+            writeItem(this, 0);
+            this.holdButton(1);
         } else {
             return;
         }
 
-        const channelName = this.getChannelNames()[0];
-        this.putChannelValue(channelName, targetValue);
+        this.buttonPressed = true;
         this.forceUpdateButton({});
     };
 
+    /**
+     * Wait until the mouse button goes up, then write the release item. The button must not stay pressed, so this does
+     * not depend on where the pointer is. It also ends when the window loses the focus or is closed, and before the PV
+     * is released.
+     */
+    private holdButton = (releaseItem: 0 | 1 | undefined) => {
+        const channelsManager = g_widgets1.getChannelsManager();
+        // The question for a confirmation is answered after the mouse button is up. Until then nothing was written that
+        // could be taken back, and a second question would replace the first one.
+        const writesRelease = releaseItem !== undefined && this.getAllText()["confirmOnWrite"] !== true;
 
-    handleSelectAFile = (options: Record<string, any>, fileName: string) => {
-        const itemIndex = options["itemIndex"];
-        const sidebar = this.getSidebar();
-        if (typeof itemIndex === "number" && sidebar !== undefined) {
-            (sidebar as BooleanButtonSidebar).setBeingUpdatedItemIndex(itemIndex);
-            sidebar.updateFromWidget(undefined, "select-a-file", fileName);
-        }
+        const release = () => {
+            window.removeEventListener("mouseup", handleMouseUp, true);
+            window.removeEventListener("mousedown", release, true);
+            window.removeEventListener("blur", release);
+            window.removeEventListener("pagehide", release);
+            channelsManager.setLastWrite(this.getWidgetKey(), undefined);
+            if (writesRelease) {
+                writeItem(this, releaseItem);
+            }
+            this.forceUpdateButton({});
+        };
+        const handleMouseUp = (event: MouseEvent) => {
+            if (event.button === 0) {
+                release();
+            }
+        };
+
+        window.addEventListener("mouseup", handleMouseUp, true);
+        // another mouse button can open a menu, then the page does not see that this one goes up
+        window.addEventListener("mousedown", release, true);
+        window.addEventListener("blur", release);
+        window.addEventListener("pagehide", release);
+        channelsManager.setLastWrite(this.getWidgetKey(), release);
     };
 
-
-    calcOutline = () => {
-        const allText = this.getAllText();
-        const appearance = allText["appearance"];
-        if (appearance === "traditional") {
-            return "solid 1px rgba(100, 100, 100, 0.5)";
-        } else {
-            return "none";
-        }
-    }
     // -------------------------- tdl -------------------------------
 
     static generateDefaultTdl = (): type_BooleanButton_tdl => {
@@ -296,7 +295,7 @@ export class BooleanButton extends BaseWidget {
 
     generateDefaultTdl: () => any = BooleanButton.generateDefaultTdl;
 
-    // overload
+    // override
     getTdlCopy(newKey: boolean = true): Record<string, any> {
         const result = super.getTdlCopy(newKey);
         result["itemColors"] = structuredClone(this.getItemColors());
@@ -304,6 +303,13 @@ export class BooleanButton extends BaseWidget {
         result["itemValues"] = structuredClone(this.getItemValues());
         return result;
     }
+
+    // -------------------- mouse while invisible ----------------
+
+    protected reactsWhileInvisible(): boolean {
+        return isHotSpot(this);
+    }
+
     // --------------------- getters -------------------------
 
     // override
@@ -318,6 +324,7 @@ export class BooleanButton extends BaseWidget {
     };
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
         if (this._sidebar === undefined) {
             this._sidebar = new BooleanButtonSidebar(this);

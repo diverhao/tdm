@@ -1,12 +1,14 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { Channel_ACCESS_RIGHTS } from "../../../common/Epics";
 import * as React from "react";
+import { isEnterKey } from "../../helperWidgets/SharedElements/isEnterKey";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { TextEntrySidebar } from "./TextEntrySidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { TextEntryRule } from "./TextEntryRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { calcTextAlign } from "../calcTextAlign";
 import { type_TextEntry_tdl, defaultTextEntryTdl } from "../../../common/types/type_widget_tdl";
 
 export class TextEntry extends BaseWidget {
@@ -45,7 +47,7 @@ export class TextEntry extends BaseWidget {
                         :
                         // in operating mode, skip the body layer
                         // the CPU usage is reduced by 10% 
-                        // this trick is only used in TextUpdate and TextEntry
+                        // this trick is only used in TextUpdate, TextEntry and Table
                         <this._ElementArea></this._ElementArea>
                 }
                 {this.showSidebar() ? this.getSidebar()?.getElement() : null}
@@ -99,67 +101,58 @@ export class TextEntry extends BaseWidget {
         const fontStyle = allStyle["fontStyle"];
         const fontWeight = allStyle["fontWeight"];
         const color = this._getElementAreaRawTextStyle();
-        const textAlign = allText.horizontalAlign === "flex-start"
-            ? "left"
-            : allText.horizontalAlign === "center"
-                ? "center"
-                : "right";
+        const textAlign = calcTextAlign(allText.horizontalAlign);
 
-        // value
-        const valueRaw = this.getFormattedChannelValue(true);
-        const [value, setValue] = React.useState<string>(valueRaw);
-        const isFocused = React.useRef<boolean>(false);
-        const keyRef = React.useRef<HTMLInputElement>(null);
-        const keyRefForm = React.useRef<HTMLFormElement>(null);
+        // the text while the user edits it, undefined when the widget follows the channel value
+        const [editedText, setEditedText] = React.useState<string | undefined>(undefined);
+        const isFocused = editedText !== undefined;
+        const text = editedText ?? this.calcValueText();
 
         // event handlers
         /**
          * submit the new value
          */
-        const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
-            event.preventDefault();
-            (event.currentTarget.elements[0] as HTMLInputElement).blur();
-            if (this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.WRITE_ONLY) {
-                // no write access, do not write
+        const handleSubmit = (event: React.KeyboardEvent<HTMLInputElement>) => {
+            event.currentTarget.blur();
+            if (!this.canWrite()) {
                 return;
             }
-            this.putChannelValue(this.getChannelNames()[0], value);
+            this.putChannelValue(this.getChannelNames()[0], text);
         };
 
         /**
-         * when the element is not focused
-         *  (1) update the display every time when the value is changed
-         * 
-         * when the element is focused, 
-         *  (1) prevent updating the display each time when the value is changed
-         *  (2) change background color
+         * From now on the text belongs to the user: new channel values do not change it until the focus is lost
          */
         const handleFocus = (event: React.FocusEvent<HTMLInputElement>) => {
-            isFocused.current = true;
-            if (keyRef.current !== null) {
-                keyRef.current.select();
-                keyRef.current.style["backgroundColor"] = allText["highlightBackgroundColor"];
-            }
+            event.currentTarget.select();
+            setEditedText(text);
         }
 
         const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
             event.preventDefault();
-            if (this._getChannelAccessRight() < 1.5) {
+            if (!this.canWrite()) {
                 // no write access, do not update
                 return;
             }
-            setValue(event.target.value);
+            setEditedText(event.target.value);
         };
 
         /**
          * when the input is blurred, the displayed value goes back to the 
          * current channel value
          */
-        const handleBlur = (event: React.FocusEvent<HTMLInputElement>) => {
-            isFocused.current = false;
-            setValue(this.getFormattedChannelValue(true));
-            if (keyRef.current !== null) {
-                keyRef.current.style["backgroundColor"] = allText["invisibleInOperation"] ? "rgba(0,0,0,0)" : this._getElementAreaRawBackgroundStyle();
+        const handleBlur = () => {
+            setEditedText(undefined);
+        };
+
+        /**
+         * the enter key writes the text, the escape key leaves the input box
+         */
+        const handleKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+            if (isEnterKey(event)) {
+                handleSubmit(event);
+            } else if (event.key === "Escape") {
+                event.currentTarget.blur();
             }
         };
 
@@ -169,11 +162,7 @@ export class TextEntry extends BaseWidget {
         const handleMouseOver = (event: React.MouseEvent<HTMLElement>) => {
             event.preventDefault();
             if (!g_widgets1.isEditing()) {
-                if (this._getChannelAccessRight() >= Channel_ACCESS_RIGHTS.READ_WRITE) {
-                    (event.target as HTMLElement).style["cursor"] = "text";
-                } else {
-                    (event.target as HTMLElement).style["cursor"] = "not-allowed";
-                }
+                (event.target as HTMLElement).style["cursor"] = this.canWrite() ? "text" : "not-allowed";
             } else {
                 (event.target as HTMLElement).style["cursor"] = "default";
             }
@@ -184,45 +173,17 @@ export class TextEntry extends BaseWidget {
             (event.target as HTMLElement).style["cursor"] = "default";
         };
 
-        /**
-         * when the value is changed, update the input display if the widget is not focused
-         */
-        React.useEffect(() => {
-            setValue((oldValue: string) => {
-                if (isFocused.current) {
-                    return oldValue;
-                } else {
-                    return `${valueRaw}`;
-                }
-            });
-        }, [valueRaw]);
-
-        // press escape key to blur input box
-        React.useEffect(() => {
-            const blurOnEscapeKey = (event: KeyboardEvent) => {
-                if (event.key === "Escape") {
-                    keyRef.current?.blur();
-                }
-            };
-            document.addEventListener("keydown", blurOnEscapeKey);
-            return () => {
-                document.removeEventListener("keydown", blurOnEscapeKey);
-            };
-        }, []);
-
         return (
-            <form
-                ref={keyRefForm}
-                onSubmit={handleSubmit}
+            <div
                 style={{
                     width: "100%",
                     height: "100%",
                 }}
             >
                 <input
-                    ref={keyRef}
                     style={{
-                        backgroundColor: "rgba(0,0,0,0)",
+                        // transparent, the background and alarm colors are on the element behind it
+                        backgroundColor: isFocused ? allText["highlightBackgroundColor"] : "rgba(0,0,0,0)",
                         padding: 0,
                         margin: 0,
                         width: width,
@@ -245,17 +206,32 @@ export class TextEntry extends BaseWidget {
                     name="value"
                     onMouseOver={handleMouseOver}
                     onMouseOut={handleMouseOut}
-                    value={value}
+                    value={text}
                     onFocus={handleFocus}
                     onChange={handleChange}
                     onBlur={handleBlur}
+                    onKeyDown={handleKeyDown}
                 />
-            </form>
+            </div>
         );
     };
 
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
+
+    // -------------------- helper functions ----------------
+
+    private canWrite = (): boolean => {
+        return this._getChannelAccessRight() >= Channel_ACCESS_RIGHTS.WRITE_ONLY;
+    };
+
+    private calcValueText = (): string => {
+        if (!this.getChannelNamesLevel0()[0]) {
+            // the first PV is one of a rule
+            return "";
+        }
+        return this.getFormattedChannelValue(this.getAllText()["showUnit"]);
+    };
 
     // -------------------------- tdl -------------------------------
 

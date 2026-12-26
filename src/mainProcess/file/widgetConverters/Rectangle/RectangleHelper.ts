@@ -214,7 +214,7 @@ export class RectangleHelper extends BaseWidgetHelper {
         return tdl;
     };
     static convertBobToTdl = (bobWidgetJson: Record<string, any>): type_Rectangle_tdl => {
-        Log.info("\n------------", `Parsing "rectangle"`, "------------------\n");
+        Log.debug("\n------------", `Parsing "rectangle"`, "------------------\n");
         const tdl = this.generateDefaultTdl() as type_Rectangle_tdl;
         // all properties for this widget
         const propertyNames: string[] = [
@@ -250,11 +250,7 @@ export class RectangleHelper extends BaseWidgetHelper {
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "background_color") {
@@ -269,23 +265,21 @@ export class RectangleHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "line_color") {
                     tdl["text"]["lineColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "line_style") {
                     tdl["text"]["lineStyle"] = BobPropertyConverter.convertBobLineStyle(propertyValue);
                 } else if (propertyName === "line_width") {
-                    tdl["text"]["lineWidth"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["text"]["lineWidth"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["lineWidth"]);
                 } else if (propertyName === "transparent") {
-                    transparent = BobPropertyConverter.convertBobBoolean(propertyValue);
+                    transparent = BobPropertyConverter.convertBobBoolean(propertyValue, false);
                 } else if (propertyName === "visible") {
-                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue);
+                    tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
@@ -295,6 +289,12 @@ export class RectangleHelper extends BaseWidgetHelper {
             tdl["text"]["fill"] = false;
         }
 
+        const { width, height } = tdl["style"];
+        if (2 * tdl["text"]["lineWidth"] >= Math.min(width, height)) {
+            // Phoebus has the lines inside, they cover a small rectangle. In TDM one pixel is left between them.
+            tdl["text"]["fill"] = true;
+            tdl["text"]["fillColor"] = tdl["text"]["lineColor"];
+        }
 
         return tdl;
     };

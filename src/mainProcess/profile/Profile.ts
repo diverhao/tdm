@@ -1,20 +1,18 @@
-import { v4 as uuidv4, validate as uuidValidate } from "uuid";
+import { validate as uuidValidate } from "uuid";
 
 export class Profile {
     private _contents: Record<string, any>;
     _name: string;
-    private _isSshConfig: boolean = false;
 
     constructor(name: string, contents: Record<string, any>) {
         this._contents = contents;
         this._name = name;
-        // the profile may be an ssh config
-        if (Object.keys(contents).includes("SSH Configuration")) {
-            this._isSshConfig = true;
-        }
     }
 
 
+    /**
+     * Convert the values to strings. An entry without a value is left out, as if it was not set.
+     */
     convertToTcaInput = (): Record<string, any> => {
         const contentsCopy = structuredClone(this._contents);
 
@@ -28,13 +26,20 @@ export class Profile {
                     continue;
                 }
 
-                const entry = category[entryName]["value"];
+                const entry = category[entryName]?.["value"];
+                if (entry === undefined || entry === null) {
+                    delete categoryCopy[entryName];
+                    continue;
+                }
 
                 // convert number/string array to string separated by space
                 if (Array.isArray(entry)) {
                     let result = "";
                     for (let ii = 0; ii < entry.length; ii++) {
                         let elementRaw = entry[ii];
+                        if (elementRaw === undefined || elementRaw === null) {
+                            continue;
+                        }
                         // special case: if the user sets "DO NOT SET" for the following properties,
                         //               replace it to an invalid IP address 0.0.0.0.0 so that this
                         //               property is ignored. 
@@ -68,13 +73,15 @@ export class Profile {
     };
 
     getSearchPaths = (): string[] | undefined => {
-        return this._contents["EPICS Custom Environment"]["Default Search Paths"]["value"];
+        return this.getEntry("EPICS Custom Environment", "Default Search Paths");
     };
 
-    toIpcMessage = (): Record<string, any> => {
-        let tmp: Record<string, any> = {};
-        tmp[this._name] = this._contents;
-        return { tmp };
+    /**
+     * @returns a copy, so that the caller cannot change the profile. It is empty if there are no default files.
+     */
+    getDefaultTdlFiles = (): string[] => {
+        const tdlFileNames = this.getEntry("EPICS Custom Environment", "Default TDL Files");
+        return Array.isArray(tdlFileNames) ? [...tdlFileNames] : [];
     };
 
     getCategory = (categoryName: string) => {
@@ -82,59 +89,30 @@ export class Profile {
     };
 
     getMacros = () => {
-        const macros = this._contents["EPICS Custom Environment"]["Macros"];
-        if (macros === undefined) {
-            return []
-        } else {
-            return macros["value"];
-        }
+        return this.getEntry("EPICS Custom Environment", "Macros") ?? [];
     }
 
     getMode = () => {
-        const mode = this._contents["EPICS Custom Environment"]["Default Mode"];
-        if (mode === undefined) {
-            return "operating";
-        } else {
-            return mode["value"];
-        }
+        return this.getEntry("EPICS Custom Environment", "Default Mode") ?? "operating";
     }
 
     getManuallyOpenedTdlMode = () => {
-        const mode = this._contents["EPICS Custom Environment"]["Manually Opened TDL Mode"];
-        if (mode === undefined) {
-            return "operating";
-        } else {
-            return mode["value"];
-        }
+        return this.getEntry("EPICS Custom Environment", "Manually Opened TDL Mode") ?? "operating";
     }
 
     getEditable = () => {
-        const editable = this._contents["EPICS Custom Environment"]["Editable"];
-        if (editable === undefined) {
-            return false;
-        } else {
-            return editable["value"] === "Yes" ? true : false;
-        }
+        return this.getEntry("EPICS Custom Environment", "Editable") === "Yes";
     }
 
     getManuallyOpenedTdlEditable = () => {
-        const editable = this._contents["EPICS Custom Environment"]["Manually Opened TDL Editable"];
-        if (editable === undefined) {
-            return false;
-        } else {
-            return editable["value"] === "Yes" ? true : false;
-        }
+        return this.getEntry("EPICS Custom Environment", "Manually Opened TDL Editable") === "Yes";
     }
 
+    /**
+     * Get the value of an entry. It is `undefined` if the category, the entry or its value does not exist.
+     */
     getEntry = (categoryName: string, entryName: string) => {
-        const category = this.getCategory(categoryName);
-        if (category !== undefined) {
-            const entry = category[entryName];
-            if (entry !== undefined) {
-                return entry["value"];
-            }
-        }
-        return undefined;
+        return this.getCategory(categoryName)?.[entryName]?.["value"];
     };
 
 
@@ -144,11 +122,6 @@ export class Profile {
 
     getDisablePut = () => {
         return this.getEntry("EPICS Custom Environment", "Disable PUT");
-    }
-
-
-    isSshConfig = () => {
-        return this._isSshConfig;
     }
 
 }

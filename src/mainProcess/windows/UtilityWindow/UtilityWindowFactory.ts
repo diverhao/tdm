@@ -3,153 +3,46 @@ import * as os from "os";
 import path from "path";
 import { Log } from "../../../common/Log";
 import { type_tdl } from "../../../common/GlobalVariables";
+import { getFileRefusal } from "../../file/fileAccess";
+import { hideOraclePassword } from "../../profile/hideOraclePassword";
 import { WindowAgentsManager } from "../WindowAgentsManager";
 import type { type_options_createDisplayWindow } from "../WindowAgentsManager";
-import { defaultCanvasTdl, type_Canvas_tdl, type_utilityWindowType } from "../../../common/types/type_widget_tdl";
+import type { type_utilityWindowType } from "../../../common/types/type_utilityWindow";
+import { defaultCanvasTdl, type_Canvas_tdl } from "../../../common/types/type_widget_tdl";
 
-// stores static methods for creating utility windows
-// does not have BrowserWindow, should not be compared to "class MainWindow" or "class DisplayWindow"
+const utilityCanvases: Record<type_utilityWindowType, { windowName: string, width: number, height: number, style?: Record<string, string> }> = {
+    Probe: { windowName: "TDM Probe", width: 500, height: 500 },
+    PvTable: { windowName: "TDM PV Table", width: 1024, height: 700 },
+    DataViewer: { windowName: "TDM Data Viewer", width: 800, height: 500 },
+    ProfilesViewer: { windowName: "TDM Profiles Viewer", width: 800, height: 500 },
+    LogViewer: { windowName: "TDM Log Viewer", width: 800, height: 500 },
+    TdlViewer: { windowName: "TDM TDL Viewer", width: 800, height: 500, style: { boxSizing: "border-box" } },
+    TextEditor: { windowName: "TDM Text Editor", width: 800, height: 500, style: { boxSizing: "border-box" } },
+    Terminal: { windowName: "TDM Terminal", width: 800, height: 500, style: { backgroundColor: "rgba(0, 0, 0,1)" } },
+    Calculator: { windowName: "TDM Calculator", width: 500, height: 500, style: { backgroundColor: "rgba(255, 255, 255, 1)" } },
+    ChannelGraph: { windowName: "TDM Channel Graph", width: 800, height: 500 },
+    CaSnooper: { windowName: "TDM CA Snooper", width: 1050, height: 800 },
+    Casw: { windowName: "TDM Casw", width: 1050, height: 800 },
+    PvMonitor: { windowName: "TDM PV Monitor", width: 1050, height: 800 },
+    Help: { windowName: "TDM Help", width: 1200, height: 1000 },
+    FileConverter: { windowName: "TDM File Converter", width: 1050, height: 800 },
+    Talhk: { windowName: "T Alarm Handler Kit", width: 1050, height: 800 },
+    FileBrowser: { windowName: "TDM File Browser", width: 1050, height: 800 },
+    SeqGraph: { windowName: "TDM Seq Graph", width: 800, height: 500 },
+};
+
+/**
+ * Opens the utility windows, which are display windows with one utility widget. It collects the data
+ * of the main process that the widget needs.
+ */
 export class UtilityWindowFactory {
     private readonly _windowAgentsManager: WindowAgentsManager;
+
     constructor(windowAgentsManager: WindowAgentsManager) {
         this._windowAgentsManager = windowAgentsManager;
     }
 
-    // -------------------- utility options builders ----------------------
-
-    private buildProfilesUtilityOptions = (): Record<string, any> => {
-        const mainProcess = this.getMainProcess();
-        return {
-            profiles: mainProcess.getProfiles().serialize(),
-            profilesFileName: mainProcess.getProfiles().getFilePath(),
-        };
-    };
-
-    private buildEpicsCaEnvUtilityOptions = (): Record<string, any> => {
-        const context = this.getMainProcess().getChannelAgentsManager().getContext();
-        if (context === undefined) {
-            return {};
-        }
-        const envInstance = context.getEnvInstance();
-        if (envInstance === undefined) {
-            return {};
-        }
-        return {
-            "Values used in TDM runtime": envInstance.getEnv(),
-            "TDM uses": envInstance.getEnvSource(),
-            "User defined": envInstance.getEnvUser(),
-            "Operating system defined": envInstance.getEnvOs(),
-            "EPICS default": envInstance.getEnvDefault(),
-        };
-    };
-
-    private buildProfilesViewerUtilityOptions = (): Record<string, any> => {
-        const mainProcess = this.getMainProcess();
-        const utilityOptions = this.buildProfilesUtilityOptions();
-        utilityOptions["epics-ca-env"] = this.buildEpicsCaEnvUtilityOptions();
-        utilityOptions["selected-profile-name"] = { "Selected profile": mainProcess.getProfiles().getSelectedProfileName() };
-        utilityOptions["log-file-name"] = mainProcess.getLogFileName();
-        utilityOptions["log-file-name-in-profiles"] = mainProcess.getProfiles().getLogFile();
-        return utilityOptions;
-    };
-
-    private buildTdlViewerUtilityOptions = (utilityOptions: Record<string, any>): Record<string, any> => {
-        const nextUtilityOptions = { ...utilityOptions };
-        const tdl = nextUtilityOptions["tdl"];
-        let scriptFullFileName = "";
-        let scriptFileContents = "";
-
-        if (tdl !== undefined) {
-            const canvasTdl = tdl["Canvas"];
-            if (canvasTdl !== undefined) {
-                const scriptFileName = canvasTdl["script"];
-                if (typeof scriptFileName === "string" && scriptFileName.trim() !== "") {
-                    if (scriptFileName.trim().endsWith(".py") || scriptFileName.trim().endsWith(".js")) {
-                        if (path.isAbsolute(scriptFileName)) {
-                            scriptFullFileName = scriptFileName;
-                        } else {
-                            scriptFullFileName = path.join(nextUtilityOptions["tdlFileName"], scriptFileName);
-                        }
-                        try {
-                            scriptFileContents = fs.readFileSync(scriptFullFileName, "utf-8");
-                        } catch (e) {
-                            Log.error("Cannot read script file", scriptFullFileName, e);
-                        }
-                    } else {
-                        scriptFullFileName = scriptFileName;
-                        scriptFileContents = "TDM can only run Python or JavaScript script.";
-                    }
-                }
-            }
-        }
-
-        nextUtilityOptions["scriptFullFileName"] = scriptFullFileName;
-        nextUtilityOptions["scriptFileContents"] = scriptFileContents;
-        return nextUtilityOptions;
-    };
-
-    private buildCaSnooperUtilityOptions = (): Record<string, any> => {
-        const utilityOptions = this.buildProfilesUtilityOptions();
-        utilityOptions["EPICS_CA_SERVER_PORT"] = this.getEpicsPort("EPICS_CA_SERVER_PORT");
-        return utilityOptions;
-    };
-
-    private buildCaswUtilityOptions = (): Record<string, any> => {
-        const utilityOptions = this.buildProfilesUtilityOptions();
-        utilityOptions["EPICS_CA_REPEATER_PORT"] = this.getEpicsPort("EPICS_CA_REPEATER_PORT");
-        return utilityOptions;
-    };
-
-    private buildFileBrowserUtilityOptions = (utilityOptions: Record<string, any>): Record<string, any> => {
-        if (utilityOptions["path"] !== "$HOME") {
-            return utilityOptions;
-        }
-        return {
-            ...utilityOptions,
-            path: os.homedir(),
-        };
-    };
-
-    private buildUtilityOptions = (
-        utilityType: type_utilityWindowType,
-        utilityOptions: Record<string, any>,
-    ): Record<string, any> => {
-        let nextUtilityOptions = utilityOptions;
-
-        if (utilityType === "ProfilesViewer") {
-            nextUtilityOptions = this.buildProfilesViewerUtilityOptions();
-        } else if (utilityType === "TdlViewer") {
-            nextUtilityOptions = this.buildTdlViewerUtilityOptions(utilityOptions);
-        } else if (utilityType === "CaSnooper") {
-            nextUtilityOptions = this.buildCaSnooperUtilityOptions();
-        } else if (utilityType === "Casw") {
-            nextUtilityOptions = this.buildCaswUtilityOptions();
-        } else if (utilityType === "FileBrowser") {
-            nextUtilityOptions = this.buildFileBrowserUtilityOptions(utilityOptions);
-        }
-
-        return nextUtilityOptions;
-    };
-
-    private buildCreateDisplayWindowOptions = (
-        utilityType: type_utilityWindowType,
-        utilityOptions: Record<string, any>,
-        windowId: string,
-    ): type_options_createDisplayWindow => {
-        const tdl = UtilityWindowFactory.creatUtilityBlankTdl(utilityType) as type_tdl;
-        return {
-            tdl: tdl,
-            mode: "operating" as "editing" | "operating",
-            editable: this.isEditableUtilityWindow(utilityType),
-            tdlFileName: "",
-            macros: [],
-            replaceMacros: false,
-            hide: false,
-            utilityType: utilityType,
-            utilityOptions: utilityOptions,
-            windowId: windowId,
-        };
-    };
+    // ----------------- create a utility window -----------------
 
     createUtilityDisplayWindow = async (
         utilityType: type_utilityWindowType,
@@ -172,18 +65,44 @@ export class UtilityWindowFactory {
         }
     };
 
-    // ---------------------- blank TDL builders --------------------
-
-    private static buildCanvasStyle = (
-        width: number,
-        height: number,
-        backgroundColor: string = `rgba(232,232,232,1)`,
-        extraStyle: Record<string, any> = {},
-    ) => {
+    private buildCreateDisplayWindowOptions = (
+        utilityType: type_utilityWindowType,
+        utilityOptions: Record<string, any>,
+        windowId: string,
+    ): type_options_createDisplayWindow => {
+        const tdl = UtilityWindowFactory.creatUtilityBlankTdl(utilityType) as type_tdl;
         return {
+            tdl: tdl,
+            mode: "operating" as "editing" | "operating",
+            editable: this.isEditableUtilityWindow(utilityType),
+            tdlFileName: "",
+            macros: [],
+            hide: false,
+            utilityType: utilityType,
+            utilityOptions: utilityOptions,
+            windowId: windowId,
+        };
+    };
+
+    private isEditableUtilityWindow = (utilityType: type_utilityWindowType): boolean => {
+        return utilityType === "DataViewer"
+            || utilityType === "Probe"
+            || utilityType === "ChannelGraph"
+            || utilityType === "PvTable"
+            || utilityType === "PvMonitor"
+            || utilityType === "SeqGraph";
+    };
+
+    /** The display of a utility window before the utility widget is added to it: only a Canvas. */
+    static creatUtilityBlankTdl = (utilityType: type_utilityWindowType): { Canvas: type_Canvas_tdl } => {
+        const { windowName, width, height, style } = utilityCanvases[utilityType];
+        const canvas = structuredClone(defaultCanvasTdl);
+        canvas.windowName = windowName;
+        canvas.isUtilityWindow = true;
+        canvas.style = {
             position: "absolute",
             display: "inline-block",
-            backgroundColor: backgroundColor,
+            backgroundColor: "rgba(232,232,232,1)",
             margin: 0,
             border: 0,
             padding: 0,
@@ -192,129 +111,120 @@ export class UtilityWindowFactory {
             height: height,
             width: width,
             overflow: "hidden",
-            ...extraStyle,
+            ...style,
+        };
+        return { Canvas: canvas };
+    };
+
+    // --------------------- utility options ---------------------
+
+    private buildUtilityOptions = (
+        utilityType: type_utilityWindowType,
+        utilityOptions: Record<string, any>,
+    ): Record<string, any> => {
+        let nextUtilityOptions = utilityOptions;
+
+        if (utilityType === "ProfilesViewer") {
+            nextUtilityOptions = this.buildProfilesViewerUtilityOptions();
+        } else if (utilityType === "TdlViewer") {
+            nextUtilityOptions = this.buildTdlViewerUtilityOptions(utilityOptions);
+        } else if (utilityType === "CaSnooper") {
+            nextUtilityOptions = this.buildCaSnooperUtilityOptions();
+        } else if (utilityType === "Casw") {
+            nextUtilityOptions = this.buildCaswUtilityOptions();
+        } else if (utilityType === "FileBrowser") {
+            nextUtilityOptions = this.buildFileBrowserUtilityOptions(utilityOptions);
+        }
+
+        return nextUtilityOptions;
+    };
+
+    private buildProfilesViewerUtilityOptions = (): Record<string, any> => {
+        const mainProcess = this.getMainProcess();
+        const utilityOptions = this.buildProfilesUtilityOptions();
+        utilityOptions["epics-ca-env"] = this.buildEpicsCaEnvUtilityOptions();
+        utilityOptions["selected-profile-name"] = { "Selected profile": mainProcess.getProfiles().getSelectedProfileName() };
+        utilityOptions["log-file-name"] = mainProcess.getLogFileName();
+        utilityOptions["log-file-name-in-profiles"] = mainProcess.getProfiles().getLogFile();
+        return utilityOptions;
+    };
+
+    private buildProfilesUtilityOptions = (): Record<string, any> => {
+        const mainProcess = this.getMainProcess();
+        const profiles = mainProcess.getProfiles().serialize();
+        if (mainProcess.getMainProcessMode() === "web") {
+            for (const [profileName, contents] of Object.entries(profiles)) {
+                profiles[profileName] = hideOraclePassword(contents);
+            }
+        }
+        return {
+            profiles: profiles,
+            profilesFileName: mainProcess.getProfiles().getFilePath(),
         };
     };
 
-    private static buildCanvasTdl = (
-        windowName: string,
-        width: number,
-        height: number,
-        backgroundColor: string = `rgba(232,232,232,1)`,
-        extraStyle: Record<string, any> = {},
-    ) => {
-        let canvas = structuredClone(defaultCanvasTdl);
-        canvas.windowName = windowName;
-        canvas.isUtilityWindow = true;
-        canvas.style = UtilityWindowFactory.buildCanvasStyle(width, height, backgroundColor, extraStyle);
-        return {Canvas: canvas};
-    };
-
-    private static buildProbeBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM Probe", 500, 500);
-    };
-
-    private static buildPvTableBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM PV Table", 1024, 700);
-    };
-
-    private static buildDataViewerBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM Data Viewer", 800, 500);
-    };
-
-    private static buildProfilesViewerBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM Profiles Viewer", 800, 500);
-    };
-
-    private static buildLogViewerBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM Log Viewer", 800, 500);
-    };
-
-    private static buildTerminalBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM Terminal", 800, 500, `rgba(0, 0, 0,1)`);
-    };
-
-    private static buildChannelGraphBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM Channel Graph", 800, 500);
-    };
-
-    private static buildSeqGraphBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM Seq Graph", 800, 500);
-    };
-
-    private static buildCalculatorBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM Calculator", 500, 500, `rgba(255, 255, 255, 1)`);
-    };
-
-    private static buildTdlViewerBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM TDL Viewer", 800, 500, `rgba(232,232,232,1)`, {
-            boxSizing: "border-box",
-        });
-    };
-
-    private static buildTextEditorBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM Text Editor", 800, 500, `rgba(232,232,232,1)`, {
-            boxSizing: "border-box",
-        });
-    };
-
-    private static buildHelpBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM Help", 1200, 1000);
-    };
-
-    private static buildCaSnooperBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM CA Snooper", 1050, 800);
-    };
-
-    private static buildCaswBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM CA Snooper", 1050, 800);
-    };
-
-    private static buildFileConverterBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM File Converter", 1050, 800);
-    };
-
-    private static buildPvMonitorBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM PV Monitor", 1050, 800);
-    };
-
-    private static buildFileBrowserBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("TDM File Browser", 1050, 800);
-    };
-
-    private static buildTalhkBlankTdl = () => {
-        return UtilityWindowFactory.buildCanvasTdl("T Alarm Handler Kit", 1050, 800);
-    };
-
-    static creatUtilityBlankTdl = (
-        utilityType: type_utilityWindowType
-    ) => {
-        const builders: Record<type_utilityWindowType, () => Record<string, type_Canvas_tdl>> = {
-            Probe: UtilityWindowFactory.buildProbeBlankTdl,
-            PvTable: UtilityWindowFactory.buildPvTableBlankTdl,
-            DataViewer: UtilityWindowFactory.buildDataViewerBlankTdl,
-            ProfilesViewer: UtilityWindowFactory.buildProfilesViewerBlankTdl,
-            LogViewer: UtilityWindowFactory.buildLogViewerBlankTdl,
-            TdlViewer: UtilityWindowFactory.buildTdlViewerBlankTdl,
-            TextEditor: UtilityWindowFactory.buildTextEditorBlankTdl,
-            Terminal: UtilityWindowFactory.buildTerminalBlankTdl,
-            Calculator: UtilityWindowFactory.buildCalculatorBlankTdl,
-            ChannelGraph: UtilityWindowFactory.buildChannelGraphBlankTdl,
-            CaSnooper: UtilityWindowFactory.buildCaSnooperBlankTdl,
-            Casw: UtilityWindowFactory.buildCaswBlankTdl,
-            PvMonitor: UtilityWindowFactory.buildPvMonitorBlankTdl,
-            Help: UtilityWindowFactory.buildHelpBlankTdl,
-            FileConverter: UtilityWindowFactory.buildFileConverterBlankTdl,
-            Talhk: UtilityWindowFactory.buildTalhkBlankTdl,
-            FileBrowser: UtilityWindowFactory.buildFileBrowserBlankTdl,
-            SeqGraph: UtilityWindowFactory.buildSeqGraphBlankTdl,
+    private buildEpicsCaEnvUtilityOptions = (): Record<string, any> => {
+        const context = this.getMainProcess().getChannelAgentsManager().getContext();
+        if (context === undefined) {
+            return {};
+        }
+        const envInstance = context.getEnvInstance();
+        if (envInstance === undefined) {
+            return {};
+        }
+        return {
+            "Values used in TDM runtime": envInstance.getEnv(),
+            "TDM uses": envInstance.getEnvSource(),
+            "User defined": envInstance.getEnvUser(),
+            "Operating system defined": envInstance.getEnvOs(),
+            "EPICS default": envInstance.getEnvDefault(),
         };
-
-        const builder = builders[utilityType];
-        return builder === undefined ? {} : builder();
     };
 
-    // -------------------- helpers ----------------------
+    private buildTdlViewerUtilityOptions = (utilityOptions: Record<string, any>): Record<string, any> => {
+        const { fullFileName, contents } = this.readAttachedScript(utilityOptions["tdl"]?.["Canvas"]?.["script"], utilityOptions["tdlFileName"]);
+        return {
+            ...utilityOptions,
+            scriptFullFileName: fullFileName,
+            scriptFileContents: contents,
+        };
+    };
+
+    /**
+     * @param script file name in the Canvas TDL. A relative one is meant from the folder of the display.
+     */
+    private readAttachedScript = (script: unknown, tdlFileName: unknown): { fullFileName: string, contents: string } => {
+        if (typeof script !== "string" || script.trim() === "") {
+            return { fullFileName: "", contents: "" };
+        }
+        if (!script.trim().endsWith(".py") && !script.trim().endsWith(".js")) {
+            return { fullFileName: script, contents: "TDM can only run Python or JavaScript script." };
+        }
+        const isInDisplayFolder = !path.isAbsolute(script) && typeof tdlFileName === "string" && tdlFileName !== "";
+        const fullFileName = isInDisplayFolder ? path.join(path.dirname(tdlFileName), script) : script;
+        const refusal = getFileRefusal(fullFileName, "read");
+        if (refusal !== undefined) {
+            return { fullFileName, contents: refusal };
+        }
+        try {
+            return { fullFileName, contents: fs.readFileSync(fullFileName, "utf-8") };
+        } catch (e) {
+            Log.error("Cannot read script file", fullFileName, e);
+            return { fullFileName, contents: "" };
+        }
+    };
+
+    private buildCaSnooperUtilityOptions = (): Record<string, any> => {
+        const utilityOptions = this.buildProfilesUtilityOptions();
+        utilityOptions["EPICS_CA_SERVER_PORT"] = this.getEpicsPort("EPICS_CA_SERVER_PORT");
+        return utilityOptions;
+    };
+
+    private buildCaswUtilityOptions = (): Record<string, any> => {
+        const utilityOptions = this.buildProfilesUtilityOptions();
+        utilityOptions["EPICS_CA_REPEATER_PORT"] = this.getEpicsPort("EPICS_CA_REPEATER_PORT");
+        return utilityOptions;
+    };
 
     private getEpicsPort = (envName: "EPICS_CA_SERVER_PORT" | "EPICS_CA_REPEATER_PORT"): number => {
         const context = this.getMainProcess().getChannelAgentsManager().getContext();
@@ -335,17 +245,18 @@ export class UtilityWindowFactory {
         const port = env[envName];
         return typeof port === "number" ? port : -1;
     };
-    private isEditableUtilityWindow = (utilityType: type_utilityWindowType): boolean => {
-        return utilityType === "DataViewer"
-            || utilityType === "Probe"
-            || utilityType === "ChannelGraph"
-            || utilityType === "PvTable"
-            || utilityType === "PvMonitor"
-            || utilityType === "SeqGraph";
+
+    private buildFileBrowserUtilityOptions = (utilityOptions: Record<string, any>): Record<string, any> => {
+        if (utilityOptions["path"] !== "$HOME") {
+            return utilityOptions;
+        }
+        return {
+            ...utilityOptions,
+            path: os.homedir(),
+        };
     };
 
-
-    // --------------------- getters ---------------------
+    // ------------------------- getters -------------------------
 
     getWindowAgentsManager = () => {
         return this._windowAgentsManager;
@@ -354,5 +265,4 @@ export class UtilityWindowFactory {
     private getMainProcess = () => {
         return this.getWindowAgentsManager().getMainProcess();
     };
-
 }

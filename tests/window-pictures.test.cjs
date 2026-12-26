@@ -1,0 +1,151 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { existsSync, mkdirSync, readdirSync, writeFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { startTdm, until, electron } = require("./support/tdm.cjs");
+const { app, desktopCapturer, dialog, clipboard } = electron;
+
+const usage = { "CPU usage [%]": 1, "Memory usage [MB]": 1, "Uptime [s]": 1 };
+const failing = async () => { throw new Error("no picture"); };
+
+/** Count the pictures that are taken of a window. */
+function countPictures(window) {
+    const { capturePage } = window.webContents;
+    const counter = { pictures: 0 };
+    window.webContents.capturePage = () => {
+        counter.pictures++;
+        return capturePage();
+    };
+    return counter;
+}
+
+/** Start TDM with one display. The interval is called by the test, the first pictures are over. */
+async function startWithDisplay(t) {
+    const tdm = await startTdm(t);
+    const display = await tdm.open("/a.tdl");
+    const utilities = display.getDisplayWindowUtilities();
+    await until("the first picture", () => utilities.getThumbnail() !== "");
+    let tick;
+    t.mock.method(globalThis, "setInterval", callback => { tick = callback; });
+    utilities.startThumbnailInterval();
+    t.mock.restoreAll();
+    return { tdm, display, utilities, window: display.getBrowserWindow(), tick };
+}
+
+test("a display that nobody can see is not captured", async t => {
+    const { tdm, display, window, tick } = await startWithDisplay(t);
+    display.setWindowName("Pump");
+    const counter = countPictures(window);
+    const gallery = () => tdm.mainWindow().page.events("new-thumbnail").map(({ data }) => data[display.getId()]);
+
+    await tick();
+    assert.equal(counter.pictures, 1);
+    await until("the picture", () => gallery().at(-1)?.windowName === "Pump");
+    assert.equal(gallery().at(-1).tdlFileName, "/a.tdl");
+
+    window.isMinimized = () => true;
+    await tick();
+    window.isMinimized = () => false;
+    if (process.platform === "darwin") {
+        app.isHidden = () => true;
+        await tick();
+        app.isHidden = () => false;
+    }
+    assert.equal(counter.pictures, 1);
+
+    // macOS may say that a window behind another one is not visible, but the gallery shows it
+    window.visible = false;
+    await tick();
+    assert.equal(counter.pictures, 2);
+
+    // without a main window there is no gallery, but the next main window gets the picture of a minimized display
+    tdm.mainWindow().close();
+    await until("the main window to close", () => tdm.mainWindow() === undefined);
+    window.visible = true;
+    await tick();
+    assert.equal(counter.pictures, 2);
+    await tdm.windows.bringUpMainWindow();
+    window.isMinimized = () => true;
+    await tick();
+    assert.equal(counter.pictures, 2);
+    await until("the gallery", () => gallery().length > 0);
+    assert.equal(gallery()[0].windowName, "Pump");
+});
+
+test("the process list takes a new picture only if the old one is outdated", async t => {
+    const { tdm, utilities, window } = await startWithDisplay(t);
+    const counter = countPictures(window);
+    assert.notEqual((await utilities.getProcessInfo(true, 1, usage)).Thumbnail, "");
+    assert.equal(counter.pictures, 0);
+    const now = Date.now();
+    t.mock.method(Date, "now", () => now + 6000);
+    await utilities.getProcessInfo(true, 1, usage);
+    await utilities.getProcessInfo(true, 1, usage);
+    assert.equal(counter.pictures, 1);
+    assert.equal((await utilities.getProcessInfo(false, 1, usage)).Thumbnail, "");
+
+    // the preloaded window is never on the screen
+    await tdm.preloaded();
+    const preloaded = tdm.windows.preloadedDisplayWindowAgent;
+    const preloadedCounter = countPictures(preloaded.getBrowserWindow());
+    const { Thumbnail, Visible } = await preloaded.getProcessInfo(true, 1, usage);
+    assert.deepEqual([preloadedCounter.pictures, Thumbnail, Visible], [0, "", "No"]);
+});
+
+test("the process list does not wait for a window that cannot be captured", async t => {
+    const tdm = await startTdm(t);
+    tdm.mainWindow().webContents.capturePage = failing;
+    const info = await tdm.windows.getMainWindowAgent().getMainWindowUtilities().getProcessInfo(true, 1, usage);
+    assert.equal(info.Thumbnail, "");
+});
+
+test("failed pictures are reported, a cancelled dialog is not", async t => {
+    const { display, utilities, window } = await startWithDisplay(t);
+    const messages = () => window.page.events("dialog-show-message-box").map(({ info }) => info.humanReadableMessages[0]);
+    window.webContents.printToPDF = async () => Buffer.from("pdf");
+    await utilities.takeScreenshot();
+    await utilities.printToPdf();
+    window.webContents.capturePage = failing;
+    window.webContents.printToPDF = failing;
+    desktopCapturer.getSources = failing;
+    window.getMediaSourceId = () => "window:12:0";
+    await utilities.takeScreenshot();
+    await utilities.takeScreenshotToFolder();
+    await utilities.takeScreenshotToClipboard();
+    await utilities.printToPdf();
+    await utilities.startRecordVideo();
+    display.showInfo(["the last message"]);
+    await until("the messages", () => messages().includes("the last message"));
+    assert.equal(messages().length, 6);
+});
+
+test("pictures and PDF files are written", async t => {
+    const { tdm, display, utilities, window } = await startWithDisplay(t);
+    const images = join(tdm.folder, "images"), videos = join(tdm.folder, "videos");
+    mkdirSync(images);
+    mkdirSync(videos);
+    const profile = tdm.main.getProfiles().getSelectedProfile();
+    const folders = { "Image Saving Folder": images, "Video Saving Folder": videos };
+    const { getEntry } = profile;
+    profile.getEntry = (category, entry) => folders[entry] ?? getEntry(category, entry);
+
+    window.webContents.printToPDF = async () => Buffer.from("pdf");
+    for (const [name, action] of [["a.png", utilities.takeScreenshot], ["a.pdf", utilities.printToPdf]]) {
+        t.mock.method(dialog, "showSaveDialog", async () => ({ canceled: false, filePath: join(tdm.folder, name) }));
+        await action();
+        await until(name, () => existsSync(join(tdm.folder, name)));
+    }
+    await utilities.takeScreenshotToFolder();
+    await until("the screenshot", () => readdirSync(images).length === 1);
+    let copied;
+    clipboard.writeImage = image => { copied = image; };
+    await utilities.takeScreenshotToClipboard();
+    assert.ok(copied);
+
+    // two windows with the same title
+    desktopCapturer.getSources = async () => [{ id: "window:11:0", name: window.getTitle() }, { id: "window:12:0", name: window.getTitle() }];
+    window.getMediaSourceId = () => "window:12:1";
+    await display.startRecordVideo();
+    await until("the start", () => window.page.events("start-record-video").length === 1);
+    assert.deepEqual(window.page.events("start-record-video"), [{ sourceId: "window:12:0", folder: videos }]);
+});

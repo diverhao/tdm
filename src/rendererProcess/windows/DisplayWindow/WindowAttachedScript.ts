@@ -1,4 +1,4 @@
-import path from "path";
+import { isAbsoluteFilePath, joinFilePath } from "../../../common/filePath";
 import { Log } from "../../../common/Log";
 import { Root } from "../../helperWidgets/Root/Root";
 
@@ -25,10 +25,8 @@ export class WindowAttachedScript {
             Log.error("Window attached script", script, "must be a .js or .py file.");
             return;
         }
-        if (!path.isAbsolute(script)) {
-            const tdlFileName = this.getRoot().getDisplayWindowClient().getTdlFileName();
-            const dirName = path.dirname(tdlFileName);
-            script = path.join(dirName, script);
+        if (!isAbsoluteFilePath(script)) {
+            script = joinFilePath(this.getRoot().getDisplayWindowClient().getTdlFolder(), script);
         }
         if (this.activeScript === script) return;
         this.terminateScript();

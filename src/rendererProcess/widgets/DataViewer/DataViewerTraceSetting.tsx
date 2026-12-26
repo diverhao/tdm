@@ -1,9 +1,9 @@
 import * as React from "react";
-import { DataViewerPlot, settingsIndexChoices } from "./DataViewerPlot";
+import { settingsIndexChoices } from "./DataViewerPlot";
 import { type_DataViewer_yAxis } from "../../../common/types/type_widget_tdl";
 import { DataViewer } from "./DataViewer";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../../common/GlobalVariables";
-import { g_widgets1 } from "../../global/GlobalVariables";
+import { useChannelNameHint } from "../../helperWidgets/ChannelNameHint/useChannelNameHint";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
 import { SidebarNumberInput } from "../../helperWidgets/SidebarComponents/SidebarNumberInput";
 import { SidebarCheckBox } from "../../helperWidgets/SidebarComponents/SidebarCheckBox";
@@ -12,10 +12,9 @@ import { SidebarColor } from "../../helperWidgets/SidebarComponents/SidebarColor
 
 export class DataViewerTraceSetting {
     private readonly _mainWidget: DataViewer;
-    private readonly _index: number;
-    constructor(mainWidget: DataViewer, index: number = 0) {
+
+    constructor(mainWidget: DataViewer) {
         this._mainWidget = mainWidget;
-        this._index = index;
     }
 
     _ElementRaw = ({ yAxis }: { yAxis: type_DataViewer_yAxis }) => {
@@ -77,7 +76,6 @@ export class DataViewerTraceSetting {
                     }}
                 >
                     <this._ElementChannelNameInput></this._ElementChannelNameInput>
-                    {Math.random()}
                     <div style={{
                         width: "45%",
                     }}>
@@ -117,21 +115,19 @@ export class DataViewerTraceSetting {
     };
 
     _ElementRemoveTraceButton = () => {
-        const index = this.getPlot().getMainWidget().getSettingsIndex();
+        const index = this.getMainWidget().getSettingsIndex();
         return (
             <ElementRectangleButton
                 defaultBackgroundColor={"rgba(255,0,0,1)"}
                 highlightBackgroundColor={"rgba(255,0,0,0.8)"}
                 marginTop={10}
                 marginBottom={10}
-
                 handleClick={() => {
                     this.getPlot().removeTrace(index);
                 }}
             >
                 Remove
             </ElementRectangleButton>
-
         )
     }
 
@@ -141,7 +137,7 @@ export class DataViewerTraceSetting {
                 marginTop={10}
                 marginBottom={10}
                 handleClick={() => {
-                    this.getPlot().getMainWidget().setSettingsIndex(settingsIndexChoices.NONE);
+                    this.getMainWidget().setSettingsIndex(settingsIndexChoices.NONE);
                     this.getPlot().updatePlot();
                 }}
             >
@@ -150,36 +146,35 @@ export class DataViewerTraceSetting {
         )
     }
 
+    /** Keeps the OK button in the middle. */
     _ElementFakeButton = () => {
         return (
             <div>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</div>
         )
     }
 
-
     _ElementChannelNameInput = () => {
-        const index = this.getPlot().getMainWidget().getSettingsIndex();
+        const index = this.getMainWidget().getSettingsIndex();
         const elementRefChannelNameInput = React.useRef<HTMLInputElement>(null);
         const channelName = this.getChannelNames()[index];
         const [channelNameInput, setChannelNameInput] = React.useState(channelName);
 
         // channel name hint
         const formElementRef = React.useRef<HTMLFormElement>(null);
-
-        const [showChannelNameHint, setShowChannelNameHint] = React.useState(false);
-        const ChannelNameHintElement = g_widgets1.getRoot().getDisplayWindowClient().getChannelNameHint()._Element;
-        const [channelNameHintElementDimension, setChannelNameHintElementDimension] = React.useState({ width: 0, maxHeight: 0, left: 0, top: 0 });
-        const [channelNameHintData, setChannelNameHintData] = React.useState<string[]>([]);
-
-        const selectHint = (channelName: string) => {
+        const channelNameHint = useChannelNameHint(() => {
+            const recForm = formElementRef.current?.getBoundingClientRect();
+            return recForm && {
+                left: recForm.left,
+                top: recForm.top + recForm.height + 5,
+                width: recForm.width - 5,
+                maxHeight: 200,
+            };
+        }, (channelName: string) => {
             setChannelNameInput(channelName);
-            setShowChannelNameHint(false)
-
-            this.getPlot().renameTrace(index, channelName, true)
-            setTimeout(() => {
-                this.getPlot().updatePlot();
-            }, 500);
-        }
+            channelNameHint.hide();
+            this.getPlot().renameTrace(index, channelName);
+            this.updatePlotLater(500);
+        });
 
         return (
             <form
@@ -195,11 +190,9 @@ export class DataViewerTraceSetting {
                 }}
                 onSubmit={(event) => {
                     event.preventDefault();
-                    setShowChannelNameHint(false);
-                    this.getPlot().renameTrace(index, channelNameInput, true)
-                    setTimeout(() => {
-                        this.getPlot().updatePlot();
-                    }, 5000);
+                    channelNameHint.hide();
+                    this.getPlot().renameTrace(index, channelNameInput);
+                    this.updatePlotLater(5000);
                 }}
             >
                 <input
@@ -215,44 +208,12 @@ export class DataViewerTraceSetting {
                     }}
                     spellCheck={false}
                     value={channelNameInput}
-                    onChange={
-                        (event: React.ChangeEvent<HTMLInputElement>) => {
-                            const newVal = event.target.value;
-                            setChannelNameInput(newVal);
-
-                            // send query for channel name if there are more than 1 character input
-                            if (newVal.trim().length >= 2) {
-                                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                                const queryStr = displayWindowClient.generateChannelLookupQuery(newVal);
-                                if (queryStr !== "") {
-                                    fetch(queryStr)
-                                        .then(res => res.json())
-                                        .then((data: any) => {
-                                            if (Object.keys(data).length > 0 && formElementRef.current !== null) {
-
-                                                // const rectInput = inputElementRef.current.getBoundingClientRect();
-                                                const recForm = formElementRef.current.getBoundingClientRect();
-                                                setChannelNameHintElementDimension({
-                                                    left: recForm.left, // rectInput.left, // - recForm.left,
-                                                    top: recForm.top + recForm.height + 5, //rectInput.top - recForm.top + rectInput.height,
-                                                    width: recForm.width - 5,
-                                                    maxHeight: 200,
-                                                })
-                                                setChannelNameHintData(Object.keys(data));
-                                                setShowChannelNameHint(true);
-                                            } else {
-                                                setChannelNameHintData(data);
-                                                setShowChannelNameHint(false);
-                                            }
-                                        })
-                                }
-                            }
-
-                        }
-                    }
-                    onBlur={(event) => {
-                        setShowChannelNameHint(false);
-                        setChannelNameHintData([]);
+                    onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+                        setChannelNameInput(event.target.value);
+                        channelNameHint.search(event.target.value);
+                    }}
+                    onBlur={() => {
+                        channelNameHint.hide();
 
                         if (elementRefChannelNameInput.current !== null) {
                             elementRefChannelNameInput.current.style["color"] = "rgba(0,0,0,1)";
@@ -263,17 +224,17 @@ export class DataViewerTraceSetting {
                         }
                     }}
                     placeholder="Channel Name"
-                    onFocus={(event) => {
+                    onFocus={() => {
                         if (elementRefChannelNameInput.current !== null) {
                             elementRefChannelNameInput.current.style["color"] = "rgba(255,0,0,1)";
                         }
                     }}
-                    onMouseEnter={(event) => {
+                    onMouseEnter={() => {
                         if (elementRefChannelNameInput.current !== null) {
                             elementRefChannelNameInput.current.style["color"] = "rgba(255,0,0,1)";
                         }
                     }}
-                    onMouseLeave={(event) => {
+                    onMouseLeave={() => {
                         if (document.activeElement !== elementRefChannelNameInput.current &&
                             elementRefChannelNameInput.current !== null) {
                             elementRefChannelNameInput.current.style["color"] = "rgba(0,0,0,1)";
@@ -281,20 +242,19 @@ export class DataViewerTraceSetting {
                     }}
                 ></input>
 
-                <ChannelNameHintElement
-                    show={showChannelNameHint}
-                    additionalStyle={channelNameHintElementDimension}
-                    channelNames={channelNameHintData}
-                    selectHint={selectHint}
-                ></ChannelNameHintElement>
+                {channelNameHint.element}
 
             </form>
-
         )
     }
 
-        getElement = () => {
-        const yAxis = this.getMainWidget().getPlot().yAxes[this.getMainWidget().getSettingsIndex()];
+    /** Show the first samples of a new PV before the next periodic update. */
+    private updatePlotLater = (delay: number) => {
+        this.getMainWidget().addSchedule(setTimeout(() => this.getPlot().updatePlot(), delay));
+    };
+
+    getElement = () => {
+        const yAxis = this.getPlot().yAxes[this.getMainWidget().getSettingsIndex()];
         if (yAxis === undefined) {
             return null;
         } else {
@@ -315,10 +275,6 @@ export class DataViewerTraceSetting {
     }
 
     getChannelNames = () => {
-        return this.getPlot().getMainWidget().getChannelNames();
-    }
-
-    getIndex = () => {
-        return this._index;
+        return this.getMainWidget().getChannelNames();
     }
 }

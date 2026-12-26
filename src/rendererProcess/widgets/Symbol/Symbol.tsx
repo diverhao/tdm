@@ -1,29 +1,31 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
-import { deepMerge } from "../../../common/GlobalMethods";
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
+import { getCurrentTdlFolder } from "../BaseWidget/currentTdlFolder";
 import { SymbolRule } from "./SymbolRule";
 import { SymbolSidebar } from "./SymbolSidebar";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import path from "path";
+import { isAbsoluteFilePath, joinFilePath, toFileAddress } from "../../../common/filePath";
 import { type_Symbol_tdl, defaultSymbolTdl } from "../../../common/types/type_widget_tdl";
 
 export class Symbol extends BaseWidget {
     _rules: BaseWidgetRules;
     _itemNames: string[];
     _itemValues: number[];
+    // web mode: the pictures read from the server by their full file names, "" for a file that cannot be read
+    private readonly _serverPictures = new Map<string, string>();
 
     constructor(widgetTdl: type_Symbol_tdl) {
         super(widgetTdl);
         this.initStyle(widgetTdl);
         this.initText(widgetTdl);
-        this.setReadWriteType("write");
+        this.setReadWriteType("read");
 
-        const defaultTdl = this.generateDefaultTdl();
-        this._itemNames = deepMerge(defaultTdl.itemNames, widgetTdl.itemNames);
-        this._itemValues = deepMerge(defaultTdl.itemValues, widgetTdl.itemValues);
+        // copies, because the sidebar changes the lists in place
+        this._itemNames = [...widgetTdl.itemNames];
+        this._itemValues = [...widgetTdl.itemValues];
         // ensure the same number of states
         const numStates = Math.min(this._itemNames.length, this._itemValues.length);
         this._itemNames.splice(numStates);
@@ -105,7 +107,6 @@ export class Symbol extends BaseWidget {
             fileName = this.resolveFileName(fallbackFileNameRaw);
         }
 
-
         const truncateString = (str: string, length: number = 3) => {
             if (str && str.length > length) {
                 return str.substring(0, length) + '...';
@@ -113,13 +114,20 @@ export class Symbol extends BaseWidget {
             return str;
         };
 
-
         const [imageError, setImageError] = React.useState(false);
         React.useEffect(() => {
             setImageError(false);
+            this.fetchServerPicture(fileName);
         }, [fileName])
 
-        if (imageError) {
+        const isServerFile = this.isServerFile(fileName);
+        const serverPicture = this._serverPictures.get(fileName);
+        if (isServerFile && serverPicture === undefined) {
+            // it comes in a moment
+            return null;
+        }
+
+        if (imageError || (isServerFile && serverPicture === "")) {
             // if cannot find the image (regular image or fallback image), show a simple SVG
             return (
                 <svg
@@ -139,20 +147,21 @@ export class Symbol extends BaseWidget {
                         fontSize="36"
                         fill="#999"
                     >
-                        {truncateString(`${value}`)}
+                        {value === undefined ? "" : truncateString(`${value}`)}
                     </text>
                 </svg>
             );
         } else {
             return (
                 <img
-                    src={fileName}
+                    src={isServerFile ? serverPicture : toFileAddress(fileName)}
                     style={{
                         width: "100%",
                         height: "100%",
                         objectFit: objectFit,
+                        opacity: allText["opacity"],
                     }}
-                    onError={(e) => {
+                    onError={() => {
                         // cannot find the corresponding image
                         setImageError(true);
                     }}
@@ -168,60 +177,69 @@ export class Symbol extends BaseWidget {
      * resolve a file name, do not check if the file exists, this is handled in
      * on-error event
      * 
-     * if the file name is a URI type image (e.g., data:image/...), return directly.
+     * if the file name is a URI type image (e.g., data:image/...), or an address on a web server, return directly.
      * if the file name is relative, it is expanded with respect to the tdl file location.
      */
     resolveFileName = (fileName: string): string => {
-        // if it's a URI type image (e.g., data:image/svg+xml;base64,...), return directly
-        if (fileName.startsWith('data:')) {
+        if (GlobalMethods.isDataUri(fileName) || GlobalMethods.isRemotePath(fileName)) {
             return fileName;
         }
 
-        let absoluteFileName = fileName;
-
-        // if a relative path, use TDL file foler as base path
-        if (!path.isAbsolute(fileName)) {
-            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-            const tdlFileName = displayWindowClient.getTdlFileName();
-            // if the TDL is on hard drive
-            const tdlFileFolder = path.dirname(tdlFileName);
-            return path.join(tdlFileFolder, fileName);
+        // if a relative path, use TDL file folder as base path
+        if (!isAbsoluteFilePath(fileName)) {
+            return joinFilePath(getCurrentTdlFolder(this), fileName);
         } else {
-            return absoluteFileName;
+            return fileName;
         }
+    }
+
+    /** Whether the picture is a file on the server, which the web browser cannot read by its name. */
+    private isServerFile = (fileName: string): boolean => {
+        return fileName !== "" && !GlobalMethods.isDataUri(fileName) && !GlobalMethods.isRemotePath(fileName)
+            && g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web";
+    }
+
+    /** Web mode: ask for a picture when it is needed for the first time, the reply comes to setServerPicture(). */
+    private fetchServerPicture = (fileName: string) => {
+        if (!this.isServerFile(fileName) || this._serverPictures.has(fileName)) {
+            return;
+        }
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        displayWindowClient.getIpcManager().sendFromRendererProcess("get-media-content", {
+            fullFileName: fileName,
+            widgetKey: this.getWidgetKey(),
+            displayWindowId: displayWindowClient.getWindowId(),
+        });
+    }
+
+    setServerPicture = (fileName: string, content: string) => {
+        this._serverPictures.set(fileName, content);
     }
 
     /**
      * calculate the file name: compare the PV value with the this._itemValues
      * then resolve the corresponding this._itemNames (image names)
-     * if cannot find the corresponding image, return the fallback image
+     * 
+     * in editing mode, and if the widget has no PV, it is the first image
      *
+     * @returns index -1 if there is no corresponding image, for example because the PV is disconnected or its value is
+     *          not a number, then the fallback image is shown
      */
-    calcFileName = (): { index: number, value: any, fileName: string } => {
-        // in editing mode, always show the first 
-        if (g_widgets1.isEditing()) {
-            return {
-                index: 0,
-                value: undefined,
-                fileName: this.resolveFileName(`${this.getItemNames()[0]}`),
-            };
-        } else {
-            const channelValue = this._getChannelValue(true);
-            if (typeof channelValue !== "number") {
-                return {
-                    index: 0,
-                    value: undefined,
-                    fileName: this.resolveFileName(`${this.getItemNames()[0]}`),
-                }
-            }
-            const index = this.getItemValues().indexOf(channelValue);
-            return {
-                index: index,
-                value: channelValue,
-                fileName: this.resolveFileName(`${this.getItemNames()[index]}`),
-            }
+    calcFileName = (): { index: number, value: number | undefined, fileName: string } => {
+        const isEditing = g_widgets1.isEditing();
+        const channelValue = isEditing ? undefined : this._getChannelValue(true);
+        const value = typeof channelValue === "number" ? channelValue : undefined;
+        let index = 0;
+        if (value !== undefined) {
+            index = this.getItemValues().indexOf(value);
+        } else if (!isEditing && this.getChannelNamesLevel0()[0]) {
+            index = -1;
         }
-
+        const itemName = this.getItemNames()[index];
+        if (itemName === undefined) {
+            return { index: -1, value: value, fileName: "" };
+        }
+        return { index: index, value: value, fileName: this.resolveFileName(itemName) };
     };
 
     handleSelectAFile = (options: Record<string, any>, fileName: string) => {
@@ -258,7 +276,6 @@ export class Symbol extends BaseWidget {
 
     // --------------------- getters -------------------------
 
-    // override
     getItemNames() {
         return this._itemNames;
     };

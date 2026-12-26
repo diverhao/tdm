@@ -1,0 +1,33 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+require("./support/electron.cjs");
+const { built } = require("./support/main.cjs");
+const { UtilityWindowFactory } = built("mainProcess/windows/UtilityWindow/UtilityWindowFactory");
+
+test("the TDL Viewer gets the script beside the display", async t => {
+    const folder = mkdtempSync(join(tmpdir(), "tdm-viewer-"));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const script = join(folder, "motor.py"), tdlFileName = join(folder, "motor.tdl");
+    writeFileSync(script, "print(1)");
+    let options;
+    const factory = new UtilityWindowFactory({ createDisplayWindow: async created => { options = created.utilityOptions; } });
+    const show = async (script, tdlFileName) => {
+        await factory.createUtilityDisplayWindow("TdlViewer", { tdl: { Canvas: { script } }, tdlFileName }, "1-1");
+        return [options.scriptFullFileName, options.scriptFileContents];
+    };
+    assert.deepEqual(await show("motor.py", tdlFileName), [script, "print(1)"]);
+    assert.deepEqual(await show(script, ""), [script, "print(1)"]);
+    assert.deepEqual(await show("missing.py", tdlFileName), [join(folder, "missing.py"), ""]);
+    assert.deepEqual(await show("", tdlFileName), ["", ""]);
+    assert.equal((await show("motor.sh", tdlFileName))[0], "motor.sh");
+});
+
+test("each utility window has its own title", () => {
+    const types = ["Probe", "PvTable", "DataViewer", "ProfilesViewer", "LogViewer", "TdlViewer", "TextEditor", "Terminal", "Calculator",
+        "ChannelGraph", "CaSnooper", "Casw", "PvMonitor", "Help", "FileConverter", "Talhk", "FileBrowser", "SeqGraph"];
+    const titles = types.map(type => UtilityWindowFactory.creatUtilityBlankTdl(type).Canvas.windowName);
+    assert.equal(new Set(titles).size, types.length);
+});

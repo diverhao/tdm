@@ -1,7 +1,7 @@
 import * as React from "react"
 import { defaultFontSize } from "../../../common/GlobalVariables";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../Root/Root";
+import { commitSidebarEdit } from "../SidebarComponents/commitSidebarEdit";
 import { type_macro_tdl, type_macros_tdl } from "../../../common/types/type_widget_tdl";
 
 const disableImageDrag = (children: React.ReactNode): React.ReactNode => {
@@ -27,28 +27,14 @@ const disableImageDrag = (children: React.ReactNode): React.ReactNode => {
     });
 };
 
-/**
- * Used on sidebar, for Canvas, Action Button (open display), Embedded Display, and PvTable setting page
- */
-export const ElementMacrosTable = (
-    {
-        headlineName1,
-        headlineName2,
-        macrosData,
-        addRowCallback,
-        deleteRowCallback,
-        modifyCellCallback,
-    }: {
-        headlineName1: string,
-        headlineName2: string,
-        macrosData: type_macros_tdl,
-        addRowCallback: () => void,
-        deleteRowCallback: (index: number) => void,
-        modifyCellCallback: (rowIndex: number, columnIndex: number, value: string) => void,
-    }
-) => {
-    const [, forceUpdate] = React.useState({});
+type type_row = {
+    key: string;
+    cell1: React.ReactNode;
+    cell2: React.ReactNode;
+};
 
+/** A table with two columns, a button that adds a row and in each row a button that deletes it. */
+const renderTable = (headlineName1: string, headlineName2: string, rows: type_row[], addRow: () => void, deleteRow: (index: number) => void) => {
     return (
         <table
             style={{
@@ -73,25 +59,8 @@ export const ElementMacrosTable = (
                     >
                         <b>{headlineName2}</b>
                     </ElementMacroTd>
-
-                    {/* add new row */}
-                    <ElementMacroTd
-                        style={{
-                            width: "10%",
-                        }}
-                    >
-                        <ElementButton
-                            onClick={() => {
-                                macrosData.push(["", ""]);
-                                if (addRowCallback !== undefined) {
-                                    addRowCallback()
-                                }
-                                // add to history
-                                const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                                history.registerAction();
-                                forceUpdate({});
-                            }}
-                        >
+                    <ElementMacroTd style={{ width: "10%" }}>
+                        <ElementButton onClick={addRow}>
                             <img
                                 src={`${getBasePath()}/webpack/resources/webpages/add-symbol.svg`}
                                 style={{
@@ -99,57 +68,27 @@ export const ElementMacrosTable = (
                                     height: "60%",
                                 }}
                             ></img>
-
-                            {/* &#65291; */}
                         </ElementButton>
                     </ElementMacroTd>
                 </ElementMacroTr>
 
                 {/* data rows */}
-                {macrosData.map((item: type_macro_tdl, index: number) => {
-                    const name = item[0];
-                    const value = item[1];
+                {rows.map(({ key, cell1, cell2 }, index) => {
                     return (
-                        <ElementMacroTr key={`macros-${name}-${value}-${index}`} index={index + 1}>
-                            {/* column 1, name */}
+                        <ElementMacroTr key={key} index={index + 1}>
                             <ElementMacroTd style={{ width: "40%" }}>
-                                <ElementMacroInput
-                                    rowIndex={index}
-                                    columnIndex={0}
-                                    macrosData={macrosData}
-                                    modifyCellCallback={modifyCellCallback}
-                                ></ElementMacroInput>
+                                {cell1}
                             </ElementMacroTd>
-                            {/* column 2, value */}
                             <ElementMacroTd
                                 style={{
                                     borderLeft: "1px solid #dddddd",
                                     width: "50%",
                                 }}
                             >
-                                <ElementMacroInput
-                                    rowIndex={index}
-                                    columnIndex={1}
-                                    macrosData={macrosData}
-                                    modifyCellCallback={modifyCellCallback}
-                                ></ElementMacroInput>
-
+                                {cell2}
                             </ElementMacroTd>
-                            {/* delete this row */}
                             <ElementMacroTd style={{ width: "10%" }}>
-                                <ElementButton
-                                    onClick={() => {
-                                        macrosData.splice(index, 1);
-                                        // macrosData.splice(index, 1);
-                                        if (deleteRowCallback !== undefined) {
-                                            deleteRowCallback(index)
-                                        }
-                                        // add to history
-                                        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                                        history.registerAction();
-                                        forceUpdate({});
-                                    }}
-                                >
+                                <ElementButton onClick={() => deleteRow(index)}>
                                     <img
                                         src={`${getBasePath()}/webpack/resources/webpages/delete-symbol.svg`}
                                         style={{
@@ -157,7 +96,6 @@ export const ElementMacrosTable = (
                                             height: "50%",
                                         }}
                                     ></img>
-
                                 </ElementButton>
                             </ElementMacroTd>
                         </ElementMacroTr>
@@ -165,151 +103,109 @@ export const ElementMacrosTable = (
                 })}
             </tbody>
         </table>
-    )
+    );
+};
+
+/**
+ * Used on sidebar, for Canvas, Action Button (open display), Embedded Display, and PvTable setting page
+ */
+export const ElementMacrosTable = ({ headlineName1, headlineName2, macrosData }: {
+    headlineName1: string,
+    headlineName2: string,
+    macrosData: type_macros_tdl,
+}) => {
+    const [, forceUpdate] = React.useState({});
+
+    const registerAction = () => {
+        g_widgets1.getRoot().getDisplayWindowClient().getActionHistory().registerAction();
+    };
+
+    const renderInput = (rowIndex: number, columnIndex: number) => {
+        return (
+            <ElementMacroInput
+                getStoredValue={() => macrosData[rowIndex][columnIndex]}
+                storeValue={(newValue: string) => {
+                    macrosData[rowIndex][columnIndex] = newValue;
+                    registerAction();
+                }}
+            ></ElementMacroInput>
+        );
+    };
+
+    return renderTable(
+        headlineName1,
+        headlineName2,
+        macrosData.map(([name, value]: type_macro_tdl, index: number) => ({
+            key: `macros-${name}-${value}-${index}`,
+            cell1: renderInput(index, 0),
+            cell2: renderInput(index, 1),
+        })),
+        () => {
+            macrosData.push(["", ""]);
+            registerAction();
+            forceUpdate({});
+        },
+        (index: number) => {
+            macrosData.splice(index, 1);
+            registerAction();
+            forceUpdate({});
+        },
+    );
 }
 
 /**
  * One column of data, but show 2 columns: the 1st column is index
- * 
+ *
  * It can be used in ByteMonitor bit names
  */
-export const ElementMacrosTableSingleColumnData = (
-    {
-        headlineName1,
-        headlineName2,
-        macrosData, // string[]
-        widgetKey,
-        indexOffset,
-    }: any
-) => {
+export const ElementMacrosTableSingleColumnData = ({ headlineName1, headlineName2, macrosData, widgetKey, indexOffset }: {
+    headlineName1: string,
+    headlineName2: string,
+    macrosData: string[],
+    widgetKey: string,
+    indexOffset: number,
+}) => {
     const [, forceUpdate] = React.useState({});
 
-    return (
-        <table
-            style={{
-                margin: 0,
-                padding: 0,
-                borderSpacing: 0,
-                width: "100%",
-            }}
-        >
-            <tbody>
-                {/* head line row */}
-                <ElementMacroTr index={0}>
-                    <ElementMacroTd style={{ width: "40%" }}>
-                        <b>{headlineName1}</b>
-                    </ElementMacroTd>
-                    <ElementMacroTd
-                        style={{
-                            borderLeft: "1px solid #dddddd",
-                            paddingLeft: 3,
-                            width: "50%",
-                        }}
-                    >
-                        <b>{headlineName2}</b>
-                    </ElementMacroTd>
-
-                    {/* add new row */}
-                    <ElementMacroTd
-                        style={{
-                            width: "10%",
-                        }}
-                    >
-                        <ElementButton
-                            onClick={() => {
-                                macrosData.push("");
-                                // add to history
-                                const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                                history.registerAction();
-                                forceUpdate({});
-                            }}
-                        >
-                            <img
-                                src={`${getBasePath()}/webpack/resources/webpages/add-symbol.svg`}
-                                style={{
-                                    width: "60%",
-                                    height: "60%",
-                                }}
-                            ></img>
-
-                            {/* &#65291; */}
-                        </ElementButton>
-                    </ElementMacroTd>
-                </ElementMacroTr>
-
-                {/* data rows */}
-                {macrosData.map((item: string, index: number) => {
-                    return (
-                        <ElementMacroTr key={`macros-${item}-${index}`} index={index + 1}>
-                            {/* column 1, name */}
-                            <ElementMacroTd style={{ width: "40%" }}>
-                                {index + indexOffset}
-                            </ElementMacroTd>
-                            {/* column 2, value */}
-                            <ElementMacroTd
-                                style={{
-                                    borderLeft: "1px solid #dddddd",
-                                    width: "50%",
-                                }}
-                            >
-                                <ElementMacroInputSingleColumnData
-                                    rowIndex={index}
-                                    columnIndex={0}
-                                    macrosData={macrosData}
-                                    widgetKey={widgetKey}
-                                ></ElementMacroInputSingleColumnData>
-
-                            </ElementMacroTd>
-                            {/* delete this row */}
-                            <ElementMacroTd style={{ width: "10%" }}>
-                                <ElementButton
-                                    onClick={() => {
-                                        macrosData.splice(index, 1);
-                                        // add to history
-                                        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                                        history.registerAction();
-                                        forceUpdate({});
-                                    }}
-                                >
-                                    <img
-                                        src={`${getBasePath()}/webpack/resources/webpages/delete-symbol.svg`}
-                                        style={{
-                                            width: "50%",
-                                            height: "50%",
-                                        }}
-                                    ></img>
-
-                                </ElementButton>
-                            </ElementMacroTd>
-                        </ElementMacroTr>
-                    );
-                })}
-            </tbody>
-        </table>
-    )
+    return renderTable(
+        headlineName1,
+        headlineName2,
+        macrosData.map((item: string, index: number) => ({
+            key: `macros-${item}-${index}`,
+            cell1: index + indexOffset,
+            cell2: (
+                <ElementMacroInput
+                    getStoredValue={() => macrosData[index]}
+                    storeValue={(newValue: string) => {
+                        macrosData[index] = newValue;
+                        commitSidebarEdit(widgetKey);
+                    }}
+                ></ElementMacroInput>
+            ),
+        })),
+        () => {
+            macrosData.push("");
+            commitSidebarEdit(widgetKey);
+            forceUpdate({});
+        },
+        (index: number) => {
+            macrosData.splice(index, 1);
+            commitSidebarEdit(widgetKey);
+            forceUpdate({});
+        },
+    );
 }
 
-
-export const ElementMacroInput = ({ rowIndex, columnIndex, macrosData, modifyCellCallback }:
-    {
-        rowIndex: number, columnIndex: number, macrosData: type_macros_tdl, modifyCellCallback: (rowIndex: number, columnIndex: number, value: string) => void
-    }
-) => {
+/** The enter key stores the text, leaving the field without it shows the stored one again. */
+const ElementMacroInput = ({ getStoredValue, storeValue }: { getStoredValue: () => string, storeValue: (newValue: string) => void }) => {
     const refElement = React.useRef<HTMLInputElement>(null);
-    const [value, setValue] = React.useState(macrosData[rowIndex][columnIndex]);
+    const [value, setValue] = React.useState(getStoredValue());
     return (
         <form
             onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
                 event.preventDefault();
-                const origValue = macrosData[rowIndex][columnIndex];
-                if (origValue !== value) {
-                    macrosData[rowIndex][columnIndex] = value;
-                    if (modifyCellCallback !== undefined) {
-                        modifyCellCallback(rowIndex, columnIndex, value);
-                    }
-                    // add to history
-                    const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                    history.registerAction();
+                if (getStoredValue() !== value) {
+                    storeValue(value);
                 }
             }}
             style={{
@@ -348,84 +244,11 @@ export const ElementMacroInput = ({ rowIndex, columnIndex, macrosData, modifyCel
                         refElement.current.style["outline"] = "solid 1px black";
                     }
                 }}
-                onBlur={(event) => {
+                onBlur={() => {
                     if (refElement.current !== null) {
                         refElement.current.style["outline"] = "solid 0px black";
                     }
-                    const origValue = macrosData[rowIndex][columnIndex];
-                    if (origValue !== value) {
-                        setValue(origValue);
-                    }
-                }}
-            >
-            </input>
-        </form>
-    )
-}
-
-export const ElementMacroInputSingleColumnData = ({ widgetKey, rowIndex, macrosData }: any) => {
-    const refElement = React.useRef<HTMLInputElement>(null);
-    const [value, setValue] = React.useState(macrosData[rowIndex]);
-    return (
-        <form
-            onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                event.preventDefault();
-                const origValue = macrosData[rowIndex];
-                if (origValue !== value) {
-                    macrosData[rowIndex] = value;
-                    // add to history
-                    const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                    history.registerAction();
-                    // flush this widget
-                    g_widgets1.addToForceUpdateWidgets(widgetKey);
-                    g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-                    g_flushWidgets();
-                }
-            }}
-            style={{
-                display: "inline-flex",
-                flexDirection: "row",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginTop: 2,
-                marginBottom: 2,
-                width: "95%",
-                paddingLeft: 3
-            }}
-        >
-
-            <input
-                ref={refElement}
-                type={"text"}
-                spellCheck={false}
-                placeholder={""}
-                onChange={(event) => {
-                    event.preventDefault();
-                    setValue(event.target.value);
-                }}
-                value={value}
-                style={{
-                    width: "100%",
-                    padding: 0,
-                    margin: 0,
-                    border: 0,
-                    outline: "none",
-                    backgroundColor: "rgba(0, 0, 0, 0)",
-                    cursor: "text",
-                }}
-                onFocus={() => {
-                    if (refElement.current !== null) {
-                        refElement.current.style["outline"] = "solid 1px black";
-                    }
-                }}
-                onBlur={(event) => {
-                    if (refElement.current !== null) {
-                        refElement.current.style["outline"] = "solid 0px black";
-                    }
-                    const origValue = macrosData[rowIndex];
-                    if (origValue !== value) {
-                        setValue(origValue);
-                    }
+                    setValue(getStoredValue());
                 }}
             >
             </input>
@@ -460,42 +283,6 @@ export const ElementMacroTd = ({ children, style }: any) => {
     )
 }
 
-
-
-export const ElementSmallButton = ({ children, onMouseDown }: any) => {
-    const refElement = React.useRef<HTMLDivElement>(null);
-    return (
-        <div
-            ref={refElement}
-            style={{
-                aspectRatio: "1/1",
-                borderRadius: 2,
-                display: "inline-flex",
-                alignItems: "center",
-                opacity: 0.2,
-                justifyContent: "center",
-                cursor: "pointer",
-                fontSize: 20,
-            }}
-            onMouseEnter={() => {
-                if (refElement.current !== null) {
-                    refElement.current.style["opacity"] = "1";
-                }
-            }}
-            onMouseLeave={() => {
-                if (refElement.current !== null) {
-                    refElement.current.style["opacity"] = "0.2";
-                }
-            }}
-            onMouseDown={(event) => {
-                onMouseDown(event);
-            }}
-        >
-            {disableImageDrag(children)}
-        </div>
-    )
-}
-
 export const ElementButton = ({ children, onClick, style }: { children?: React.ReactNode; onClick?: (event: React.MouseEvent<HTMLDivElement>) => void; style?: React.CSSProperties }) => {
     const refElement = React.useRef<HTMLDivElement>(null);
     return (
@@ -522,9 +309,7 @@ export const ElementButton = ({ children, onClick, style }: { children?: React.R
                     refElement.current.style["opacity"] = "0.3";
                 }
             }}
-            onClick={(event) => {
-                if (onClick) onClick(event)
-            }}
+            onClick={onClick}
         >
             {disableImageDrag(children)}
         </div>

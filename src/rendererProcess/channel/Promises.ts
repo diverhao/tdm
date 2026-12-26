@@ -11,6 +11,9 @@ export class Promises<Metadata extends object, Result = unknown> {
     readonly registry: Record<number, Metadata & Pending<Result>> = {};
     private lastId = 0;
 
+    /** @param onSettled called when a request is no longer pending, also after a timeout */
+    constructor(private readonly onSettled?: (id: number, entry: Metadata) => void) {}
+
     add(timeoutSeconds: number, metadata: Metadata) {
         do {
             this.lastId = (this.lastId + 1) % 0xffffffff;
@@ -41,6 +44,7 @@ export class Promises<Metadata extends object, Result = unknown> {
         if (!entry) return undefined;
         clearTimeout(entry.timerHandle);
         delete this.registry[id];
+        this.onSettled?.(id, entry);
         return entry;
     }
 

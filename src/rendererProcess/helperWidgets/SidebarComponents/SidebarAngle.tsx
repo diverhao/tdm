@@ -1,25 +1,24 @@
 import * as React from "react";
-import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
 import { g_widgets1 } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 
+// the slider: width of the block that can be moved [px], and the values at its two ends
+const blockWidth = 10;
+const valueMin = 0;
+const valueMax = 360;
+
 /**
- * Represents the X component in sidebar. <br>
- *
- * It provides: (1) the JSX element, (2) the method to udpate the widget from sidebar, and (3) the method to
- * update this sidebar component from widget.
+ * Represents the angle in the sidebar.
  */
 export class SidebarAngle extends SidebarComponent {
 	moving: boolean = false;
-	initialAngle: number = 0;
-	constructor(sidebar: BaseWidgetSidebar) {
-		super(sidebar);
-	}
+	private _initialTransform: string = "";
 
 	_Element = () => {
-		const [angle, setAngle] = React.useState<number>(GlobalMethods.parseCSSAngle(this.getStyle().transform));
+		// empty while there is no number in the input box
+		const [angle, setAngle] = React.useState<number | "">(GlobalMethods.parseCSSAngle(this.getStyle().transform));
 
 		this._updateFromWidget = (propertyValue: number) => {
 			setAngle(propertyValue);
@@ -31,23 +30,9 @@ export class SidebarAngle extends SidebarComponent {
 		const calcParameters = (x: number) => {
 			const elementRefCurrent = elementRef.current;
 			if (elementRefCurrent !== null) {
-				// an object with following properties
-				// bottom: 335.25
-				// height: 15
-				// left: 1295
-				// right: 1480
-				// top: 320.25
-				// width: 185
-				// x: 1295
-				// y: 320.25
 				const element = elementRefCurrent.getBoundingClientRect();
 				const barWidth = element.width;
-
-				const blockWidth = 10;
-				const valueMin = 0;
-				const valueMax = 360;
 				const relativeX = x - element.x;
-				// const relativeLeft = Math.min(Math.max(relativeX, blockWidth / 2), barWidth - blockWidth / 2) - blockWidth / 2;
 				const blockLeft = Math.min(Math.max(relativeX, blockWidth / 2), barWidth - blockWidth / 2) - blockWidth / 2;
 				const value = valueMin + (blockLeft / (barWidth - blockWidth)) * (valueMax - valueMin);
 				return [(Math.round((value * 360) / (valueMax - valueMin)) * (valueMax - valueMin)) / 360, blockLeft];
@@ -62,10 +47,6 @@ export class SidebarAngle extends SidebarComponent {
 			if (elementRefCurrent !== null) {
 				const element = elementRefCurrent.getBoundingClientRect();
 				const barWidth = element.width;
-
-				const blockWidth = 10;
-				const valueMin = 0;
-				const valueMax = 360;
 				const blockLeft =
 					((barWidth - blockWidth) * (GlobalMethods.parseCSSAngle(this.getStyle().transform) - valueMin)) / (valueMax - valueMin);
 				setBlockLeft(blockLeft);
@@ -73,7 +54,7 @@ export class SidebarAngle extends SidebarComponent {
 		});
 
 		const handleMouseDown = (event: React.MouseEvent) => {
-			this.initialAngle = angle;
+			this._initialTransform = this.getStyle()["transform"];
 			const x = event.clientX;
 			const [value, blockLeft] = calcParameters(x);
 			this.moving = true;
@@ -81,8 +62,7 @@ export class SidebarAngle extends SidebarComponent {
 			window.addEventListener("mouseup", handleMouseUp);
 			setBlockLeft(blockLeft);
 			setAngle(value);
-			// do not record history
-			this.updateWidget(undefined, value);
+			this.updateWidget(undefined, value, false);
 		};
 
 		const handleMouseMoving = (event: MouseEvent) => {
@@ -91,18 +71,16 @@ export class SidebarAngle extends SidebarComponent {
 				const [value, blockLeft] = calcParameters(x);
 				setBlockLeft(blockLeft);
 				setAngle(value);
-				// do not record history
-				this.updateWidget(undefined, value);
+				this.updateWidget(undefined, value, false);
 			}
 		};
 
 		const handleMouseUp = () => {
 			this.moving = false;
-			// remove all event handlers
 			window.removeEventListener("mousemove", handleMouseMoving);
 			window.removeEventListener("mouseup", handleMouseUp);
 			// record history
-			if (this.initialAngle !== angle) {
+			if (this._initialTransform !== this.getStyle()["transform"]) {
 				const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
 				history.registerAction();
 			}
@@ -116,7 +94,13 @@ export class SidebarAngle extends SidebarComponent {
 					flexDirection: "column",
 				}}
 			>
-				<form onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.updateWidget(event, angle)} style={this.getFormStyle()}>
+				<form
+					onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
+						this.updateWidget(event, angle);
+						setAngle(GlobalMethods.parseCSSAngle(this.getStyle().transform));
+					}}
+					style={this.getFormStyle()}
+				>
 					<div>Angle:</div>
 					<input
 						style={this.getInputStyle()}
@@ -126,12 +110,12 @@ export class SidebarAngle extends SidebarComponent {
 						min="0"
 						max="360"
 						onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-							const newVal = event.target.value;
-							setAngle(Math.min(Math.max(parseInt(newVal), 0), 360));
+							const newVal = parseInt(event.target.value);
+							setAngle(isNaN(newVal) ? "" : Math.min(Math.max(newVal, 0), 360));
 						}}
 						// must use enter to change the value
-						onBlur={(event) => {
-							const orig = GlobalMethods.parseCSSAngle(this.getMainWidget().getStyle().transform);
+						onBlur={() => {
+							const orig = GlobalMethods.parseCSSAngle(this.getStyle().transform);
 							if (orig !== angle) {
 								setAngle(orig);
 							}
@@ -189,23 +173,23 @@ export class SidebarAngle extends SidebarComponent {
 		);
 	};
 
-	updateWidget = (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-		if (event) {
-			event.preventDefault();
+	/**
+	 * Moving the block passes false for recordHistory: the undo step is stored when the mouse button is released.
+	 */
+	updateWidget = (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined, recordHistory: boolean = true) => {
+		event?.preventDefault();
+
+		if (typeof propertyValue !== "number" || isNaN(propertyValue)) {
+			return;
 		}
 
 		const oldValStr = this.getStyle()["transform"];
-		const newValStr = GlobalMethods.replaceCSSAngle(propertyValue as number, oldValStr);
+		const newValStr = GlobalMethods.replaceCSSAngle(propertyValue, oldValStr);
 
 		if (oldValStr === newValStr) {
 			return;
-		} else {
-			this.getStyle()["transform"] = newValStr;
 		}
-
-		g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-		g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-		g_flushWidgets();
+		this.getStyle()["transform"] = newValStr;
+		commitSidebarEdit(this.getWidgetKey(), recordHistory);
 	};
 }

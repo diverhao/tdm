@@ -1,28 +1,24 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../../common/GlobalVariables";
 import * as React from "react";
-import { g_widgets1, getMouseEventClientY } from "../../global/GlobalVariables";
+import { g_widgets1 } from "../../global/GlobalVariables";
+import { copyText } from "../../global/copyText";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { Table } from "../../helperWidgets/Table/Table";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
+import { parseMaxLineNum } from "../PvMonitor/PvMonitorLog";
 import { type_logData } from "../../../common/types/IpcEventArgType";
 import { defaultLogViewerTdl, type_LogViewer_tdl } from "../../../common/types/type_widget_tdl";
 import { EpicsDate } from "../../../common/EpicsDate";
 
 export class LogViewer extends BaseWidget {
-    showProcessInfo = false;
-
-    memoId: string = "";
-
-    _table: Table;
-    forceUpdateTable: any = undefined;
+    private readonly _table: Table;
     _ElementTableCell: ({ children, columnIndex, additionalStyle }: any) => React.JSX.Element;
     _ElementTableLine: ({ children, additionalStyle, lineIndex }: any) => React.JSX.Element;
     _ElementTableHeaderResizer: ({ columnIndex }: any) => React.JSX.Element;
-    _ElementTableLineMemo: React.MemoExoticComponent<(input: any) => React.JSX.Element>;
-    tableRef: React.MutableRefObject<any> | undefined = undefined;
+    _ElementLinesInView: Table["_ElementLinesInView"];
 
     private _logData: type_logData[] = [];
 
@@ -34,13 +30,11 @@ export class LogViewer extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
-        // assign the sidebar
-        // this._sidebar = new ProfilesViewerSidebar(this);
-        this._table = new Table([defaultFontSize * 5, defaultFontSize * 30, defaultFontSize * 40, defaultFontSize * 30, defaultFontSize * 10], this);
+        this._table = new Table([defaultFontSize * 15, defaultFontSize * 10, defaultFontSize * 10, defaultFontSize * 30], this);
         this._ElementTableCell = this.getTable().getElementTableCell();
         this._ElementTableLine = this.getTable().getElementTableLine();
-        this._ElementTableLineMemo = this.getTable().getElementTableLineMemo();
         this._ElementTableHeaderResizer = this.getTable().getElementTableHeaderResizer();
+        this._ElementLinesInView = this.getTable().getElementLinesInView();
     }
 
     // ------------------------------ elements ---------------------------------
@@ -77,8 +71,7 @@ export class LogViewer extends BaseWidget {
         );
     };
 
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
-    _ElementAreaRaw = ({ }: any): React.JSX.Element => {
+    _ElementAreaRaw = (): React.JSX.Element => {
         return (
             <div
                 style={{
@@ -88,19 +81,8 @@ export class LogViewer extends BaseWidget {
                     left: 0,
                     width: "100%",
                     height: "100%",
-                    // userSelect: "none",
-                    // different from regular widget
-                    // overflow: this.getText().overflowVisible ? "visible" : "hidden",
-                    // overflow: "scroll",
-                    // overflow: "scroll",
-                    // overflow: "scroll",
                     flexDirection: "column",
-                    // fontSize: "30px",
-                    // fontFamily: this.getText().fontFamily,
                     fontSize: `${this.getStyle().fontSize}px`,
-                    // fontStyle: this.getText().fontStyle,
-                    // contentVisibility: "hidden"
-                    // padding: "20px",
                 }}
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
@@ -111,13 +93,20 @@ export class LogViewer extends BaseWidget {
         );
     };
 
+    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
+    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
+    _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
+
     _ElementLogViewer = () => {
+        // the main process sends its log only while it is shown
         React.useEffect(() => {
-            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient()
-            displayWindowClient.getIpcManager().sendFromRendererProcess("register-log-viewer", {
-                displayWindowId: displayWindowClient.getWindowId(),
-                widgetKey: this.getWidgetKey(),
-            })
+            const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+            const ipcManager = displayWindowClient.getIpcManager();
+            const viewer = { displayWindowId: displayWindowClient.getWindowId(), widgetKey: this.getWidgetKey() };
+            ipcManager.sendFromRendererProcess("register-log-viewer", viewer);
+            return () => {
+                ipcManager.sendFromRendererProcess("unregister-log-viewer", viewer);
+            };
         }, [])
         return (
             <div style={{
@@ -154,12 +143,7 @@ export class LogViewer extends BaseWidget {
         )
     }
 
-
     _ElementFilters = () => {
-        // const [filteredChannelName, setFilteredChannelName] = React.useState(this.filteredChannelName);
-        // const [filteredIp, setFilteredIp] = React.useState(this.filteredIp);
-        // const [filteredPort, setFilteredPort] = React.useState(this.filteredPort);
-        // const selectRef = React.useRef<any>(null);
         return (
             <div style={{
                 display: "inline-flex",
@@ -187,33 +171,11 @@ export class LogViewer extends BaseWidget {
         )
     }
 
-
     _ElementTable = () => {
         const tableRef = React.useRef<HTMLDivElement>(null);
 
-        this.tableRef = tableRef;
-
         const [, forceUpdate] = React.useState({});
-        this.forceUpdateTable = () => { forceUpdate({}) };
-        this.getTable().updateForceUpdateTableFunc(this.forceUpdateTable);
-
-
-        const scrollToBottom = () => {
-            if (tableRef.current !== null) {
-                tableRef.current.scrollTop = tableRef.current.scrollHeight;
-            }
-        };
-
-        let isScrolledToBottom = false;
-        if (tableRef.current !== null) {
-            isScrolledToBottom = tableRef.current.scrollHeight - tableRef.current.scrollTop - tableRef.current.clientHeight < 5;
-        }
-        React.useEffect(() => {
-            // Automatically scroll to bottom on component mount and updates
-            if (isScrolledToBottom) {
-                scrollToBottom(); // Scroll to bottom only if it was already at the bottom
-            }
-        });
+        this.getTable().updateForceUpdateTableFunc(() => { forceUpdate({}) });
 
         return (<div
             ref={tableRef}
@@ -228,7 +190,7 @@ export class LogViewer extends BaseWidget {
                 flexDirection: "column",
                 flexWrap: "nowrap",
                 justifyContent: "flex-start",
-                alignItems: 'center',
+                alignItems: "flex-start",
                 overflowY: "scroll",
                 overflowX: "scroll",
                 border: "solid 1px rgba(0,0,0,1)",
@@ -261,46 +223,64 @@ export class LogViewer extends BaseWidget {
             </this._ElementTableLine>
 
             {/* data lines */}
-            {this.getLogData().map((data: type_logData, index: number) => {
-                let content = "";
-                for (let arg of data["args"]) {
-                    if (typeof arg === "string") {
-                        content = content + " " + arg;
-                    } else {
-                        content = content + " " + JSON.stringify(arg);
-                    }
-                }
-                const timeStr = EpicsDate.fromUnixTimeMs(data["timeMsSinceEpoch"]).toString();
-                return (
-                    <this._ElementTableLine
-                        key={`${timeStr}-${data["type"]}-${this.memoId}-${index}`}
-                        lineIndex={index}
-                        additionalStyle={{
-                            overflowX: "visible",
-                        }}
-                    >
-                        <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between", minWidth: this.getAllStyle()["fontSize"] * 15 }}>
-                            {timeStr}
-                        </this._ElementTableCell>
-                        <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between", width: this.getAllStyle()["fontSize"] * 10 }}>
-                            {data["profileName"]}
-                        </this._ElementTableCell>
-                        <this._ElementTableCell columnIndex={2} additionalStyle={{ justifyContent: "space-between", width: this.getAllStyle()["fontSize"] * 10 }}>
-                            {data["type"]}
-                        </this._ElementTableCell>
-                        <this._ElementTableCell columnIndex={3} additionalStyle={{ justifyContent: "space-between", overflow: "visible" }}>
-                            {content}
-                        </this._ElementTableCell>
-                    </this._ElementTableLine>
-
-                )
-            })}
+            <this._ElementLinesInView
+                scrollRef={tableRef}
+                lineCount={this.getLogData().length}
+                drawLine={this.drawLine}
+            ></this._ElementLinesInView>
         </div>
         )
     }
 
+    private drawLine = (lineIndex: number) => {
+        const data = this.getLogData()[lineIndex];
+        let content = "";
+        for (let arg of data["args"]) {
+            if (typeof arg === "string") {
+                content = content + " " + arg;
+            } else {
+                content = content + " " + JSON.stringify(arg);
+            }
+        }
+        return (
+            <this._ElementTableLine
+                key={lineIndex + this.getTable().dataOffset}
+                lineIndex={lineIndex}
+                additionalStyle={{
+                    overflowX: "visible",
+                }}
+            >
+                <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between", minWidth: this.getAllStyle()["fontSize"] * 15 }}>
+                    {EpicsDate.fromUnixTimeMs(data["timeMsSinceEpoch"]).toString()}
+                </this._ElementTableCell>
+                <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between", width: this.getAllStyle()["fontSize"] * 10 }}>
+                    {data["profileName"]}
+                </this._ElementTableCell>
+                <this._ElementTableCell columnIndex={2} additionalStyle={{ justifyContent: "space-between", width: this.getAllStyle()["fontSize"] * 10 }}>
+                    {data["type"]}
+                </this._ElementTableCell>
+                <this._ElementTableCell columnIndex={3} additionalStyle={{ justifyContent: "space-between", overflow: "visible" }}>
+                    {content}
+                </this._ElementTableCell>
+            </this._ElementTableLine>
+        )
+    }
+
     _ElementSettings = () => {
-        const [maxLineNum, setMaxLineNum] = React.useState<number>(parseFloat(this.getText()["maxLineNum"]));
+        const [maxLineNumText, setMaxLineNumText] = React.useState(`${this.getText()["maxLineNum"]}`);
+
+        /** Use the typed limit. Text that is not a valid limit goes back to the present one. */
+        const applyMaxLineNum = () => {
+            const maxLineNum = parseMaxLineNum(maxLineNumText);
+            if (maxLineNum === undefined) {
+                setMaxLineNumText(`${this.getText()["maxLineNum"]}`);
+                return;
+            }
+            // we do this only in operating mode, no history recorded
+            this.getText()["maxLineNum"] = maxLineNum;
+            this.trimLogData(maxLineNum);
+        };
+
         return (
             <div style={{
                 width: "100%",
@@ -313,25 +293,8 @@ export class LogViewer extends BaseWidget {
                 {/* buffer limit */}
                 <form onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
                     event.preventDefault();
-
-                    const oldVal = this.getText()["maxLineNum"];
-                    if (maxLineNum === oldVal) {
-                        return;
-                    } else {
-                        this.getText()["maxLineNum"] = maxLineNum;
-                        if (this.getLogData().length > maxLineNum) {
-                            this.getLogData().splice(0, this.getLogData().length - maxLineNum)
-                        }
-                    }
-                    // we do this only in operating mode, no history recorded
-                    // const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                    // history.registerAction();
-
-                    g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                    // g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-                    g_flushWidgets();
-
+                    applyMaxLineNum();
+                    this.redraw();
                 }}>
                     <div
                         style={{
@@ -349,17 +312,15 @@ export class LogViewer extends BaseWidget {
                         }}
                         type="number"
                         name="maxLineNum"
-                        value={maxLineNum}
+                        value={maxLineNumText}
                         step="any"
                         onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                            const newVal = event.target.value;
-                            setMaxLineNum(parseFloat(newVal));
+                            setMaxLineNumText(event.target.value);
                         }}
-                        readOnly={this.getText()["usePvLimits"] ? true : false}
-                        // must use enter to change the value
-                        onBlur={(event) => {
-                            if (parseFloat(this.getText()["maxLineNum"]) !== maxLineNum) {
-                                setMaxLineNum(parseFloat(this.getText()["maxLineNum"]));
+                        // must use enter or the OK button to change the value
+                        onBlur={() => {
+                            if (parseMaxLineNum(maxLineNumText) === undefined) {
+                                setMaxLineNumText(`${this.getText()["maxLineNum"]}`);
                             }
                         }}
                     />
@@ -368,9 +329,9 @@ export class LogViewer extends BaseWidget {
                 {/* OK button*/}
                 <ElementRectangleButton
                     handleClick={() => {
+                        applyMaxLineNum();
                         this.showSettings = false;
-                        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                        g_flushWidgets();
+                        this.redraw();
                     }}
                 >
                     OK
@@ -379,77 +340,47 @@ export class LogViewer extends BaseWidget {
         )
     }
 
-    addNewLogData = (data: {
-        widgetKey: string,
-        timeMsSinceEpoch: number,
-        profileName: string,
-        type: "fatal" | "error" | "warn" | "info" | "debug" | "trace",
-        args: any[],
-    }) => {
-        this._logData.push(data);
+    // -------------------- log data ----------------
 
-        if (this.getLogData().length > this.getAllText()["maxLineNum"]) {
-            this.getLogData().shift();
-            // reduce selected lines by 1
-            for (let ii = 0; ii < this.getTable().selectedLines.length; ii++) {
-                this.getTable().selectedLines[ii] = this.getTable().selectedLines[ii] - 1;
-                if (this.getTable().selectedLines[ii] < 0) {
-                    this.getTable().selectedLines.splice(ii, 1);
-                }
-            }
+    addNewLogData = (data: type_logData[]) => {
+        this._logData.push(...data);
+        this.trimLogData(this.getAllText()["maxLineNum"]);
+        this.redraw();
+    }
+
+    /** Remove the oldest entries above the limit. The same entries stay selected. */
+    private trimLogData = (maxLineNum: number) => {
+        const count = this._logData.length - Math.trunc(maxLineNum);
+        if (count > 0) {
+            this._logData.splice(0, count);
+            this.getTable().dropOldestLines(count);
+            this.getTable().dataOffset += count;
         }
-
-
-        this.forceUpdateTable();
-        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-        g_flushWidgets();
     }
 
     clearLogData = () => {
-        this.getLogData().length = 0;
+        this._logData.length = 0;
+        this.getTable().clearSelectedLines();
+        this.getTable().dataOffset = 0;
     }
 
-    // concretize abstract method
-    _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
-    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
-    _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
-
-    // defined in super class
-    // getElement()
-    // getSidebarElement()
-
-    // -------------------- helper functions ----------------
-
-    // defined in super class
-    // showSidebar()
-    // showResizers()
-    // _useMemoedElement()
-    // hasChannel()
-    // isInGroup()
-    // isSelected()
-    // _getElementAreaRawOutlineStyle()
-
-    _getChannelValue = () => {
-        return this._getFirstChannelValue();
-    };
-    _getChannelSeverity = () => {
-        return this._getFirstChannelSeverity();
-    };
-    _getChannelUnit = () => {
-        return this._getFirstChannelUnit();
-    };
-    getTable = () => {
-        return this._table;
+    private getSelectedLogData = () => {
+        return this.getTable().selectedLines.map((index) => this._logData[index]).filter((data) => data !== undefined);
     }
 
-    getLogData = () => {
-        return this._logData;
+    private saveToFile = (data: type_logData[]) => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        displayWindowClient.getIpcManager().sendFromRendererProcess("save-data-to-file",
+            {
+                displayWindowId: displayWindowClient.getWindowId(),
+                data: data,
+                preferredFileTypes: ["json"],
+                fileName: "",
+            }
+        )
     }
 
-    mouseEventInsideTable = (ponterX: number, pointerY: number) => {
-        return true;
-    }
-
+    // -------------------- context menu ----------------
 
     mouseRightButtonDownContextMenuActions: {
         "Clear data": any,
@@ -461,67 +392,52 @@ export class LogViewer extends BaseWidget {
         "Set buffer limit": any,
     } = {
             "Copy selected data": () => {
-                const result: type_logData[] = [];
-                for (let index of this.getTable().selectedLines) {
-                    const data = this.getLogData()[index];
-                    result.push(data)
-                }
-                navigator.clipboard.writeText(JSON.stringify(result, null, 4));
+                copyText(JSON.stringify(this.getSelectedLogData(), null, 4));
             },
             "Copy all data": () => {
-                navigator.clipboard.writeText(JSON.stringify(this.getLogData(), null, 4));
+                copyText(JSON.stringify(this.getLogData(), null, 4));
             },
             "Save selected data": () => {
-                const result: type_logData[] = [];
-                for (let index of this.getTable().selectedLines) {
-                    const data = this.getLogData()[index];
-                    result.push(data)
+                const data = this.getSelectedLogData();
+                if (data.length > 0) {
+                    this.saveToFile(data);
                 }
-                if (result.length < 1) {
-                    return;
-                }
-                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                const ipcManager = displayWindowClient.getIpcManager();
-                const displayWindowId = displayWindowClient.getWindowId();
-                ipcManager.sendFromRendererProcess("save-data-to-file",
-                    {
-                        displayWindowId: displayWindowId,
-                        data: result,
-                        preferredFileTypes: ["json"],
-                        fileName: "",
-                    }
-                )
             },
             "Save all data": () => {
-                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                const ipcManager = displayWindowClient.getIpcManager();
-                const displayWindowId = displayWindowClient.getWindowId();
-                ipcManager.sendFromRendererProcess("save-data-to-file",
-                    {
-                        displayWindowId: displayWindowId,
-                        data: this.getLogData(),
-                        preferredFileTypes: ["json"],
-                        fileName: "",
-                    }
-                )
+                this.saveToFile(this.getLogData());
             },
             "Unselect data": () => {
-                this.getTable().selectedLines.length = 0;
-                g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                g_flushWidgets();
+                this.getTable().clearSelectedLines();
+                this.redraw();
             },
             "Clear data": () => {
                 this.clearLogData();
-                g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                g_flushWidgets();
+                this.redraw();
             },
             "Set buffer limit": () => {
                 this.showSettings = true;
-                g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                g_flushWidgets();
+                this.redraw();
             },
         };
 
+    mouseEventInsideTable = (_pointerX: number, _pointerY: number) => {
+        return true;
+    }
+
+    // -------------------- helper functions ----------------
+
+    private redraw = () => {
+        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
+        g_flushWidgets();
+    }
+
+    getTable = () => {
+        return this._table;
+    }
+
+    getLogData = () => {
+        return this._logData;
+    }
 
     // -------------------------- tdl -------------------------------
 
@@ -535,7 +451,7 @@ export class LogViewer extends BaseWidget {
 
     generateDefaultTdl: () => any = LogViewer.generateDefaultTdl;
 
-    // static method for generating a widget tdl with external PV name
+    /** The TDL for a utility window. */
     static generateWidgetTdl = (utilityOptions: Record<string, any>): type_LogViewer_tdl => {
         const result = this.generateDefaultTdl();
         result.text = {
@@ -546,6 +462,7 @@ export class LogViewer extends BaseWidget {
     };
 
     // -------------------------- sidebar ---------------------------
+
     createSidebar = () => {
     }
 }

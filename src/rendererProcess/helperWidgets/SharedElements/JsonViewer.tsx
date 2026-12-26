@@ -8,7 +8,12 @@ const style: React.CSSProperties = {
     marginTop: 3,
 }
 
-export const ElementJsonViewer = ({ json, topLevel, }: { json: Record<string, any>, topLevel: boolean, }) => {
+/** React shows nothing for a boolean. A null in the data of a channel arrives in the window as undefined. */
+const toText = (value: unknown): string => {
+    return String(value ?? null);
+}
+
+export const ElementJsonViewer = ({ json, topLevel }: { json: Record<string, any>, topLevel: boolean }) => {
     return (
         <div
             style={{
@@ -19,7 +24,7 @@ export const ElementJsonViewer = ({ json, topLevel, }: { json: Record<string, an
         >
             {Object.entries(json).map(([fieldName, value]) => {
                 return (
-                    <ElementJsonViewerField fieldName={fieldName} value={value} topLevel={topLevel}></ElementJsonViewerField>
+                    <ElementJsonViewerField key={fieldName} fieldName={fieldName} value={value} topLevel={topLevel}></ElementJsonViewerField>
                 )
             })}
         </div>
@@ -37,34 +42,23 @@ const ElementJsonViewerArray = ({ value }: { value: any[] }) => {
             {value.slice(0, 10).map(
                 (element, index) => {
                     if (Array.isArray(element)) {
-                        return <ElementJsonViewerArray value={element} />
-                    } else if (typeof element === "object") {
-                        return <ElementJsonViewerField fieldName="" value={element} topLevel={false}></ElementJsonViewerField>
+                        return <ElementJsonViewerArray key={index} value={element} />
+                    } else if (typeof element === "object" && element !== null) {
+                        return <ElementJsonViewerField key={index} fieldName="" value={element} topLevel={false}></ElementJsonViewerField>
                     } else {
-                        return <div style={{ left: 20 }}>{element}</div>;
+                        return <div key={index} style={{ left: 20 }}>{toText(element)}</div>;
                     }
-                    return (index === value.length - 1 ? `${element}` : `${element}, `)
                 })}
             {value.length > 10 ? `${value.length - 10} more elements ...` : ""}
-            
         </div>
     )
 }
 
-
 const ElementJsonViewerField = ({ fieldName, value, topLevel }: { fieldName: string, value: any, topLevel: boolean }) => {
     const [expanded, setExpanded] = React.useState(true);
 
-    if (typeof value === "number" || typeof value === "string" || typeof value === "boolean") {
-        return (
-            <div
-                style={{ ...style, left: topLevel === true ? 0 : 20 }}
-            >
-                {fieldName} : {value}
-            </div>
-        )
-    } else if (Array.isArray(value)) {
-        // only show first 20 elements
+    if (Array.isArray(value)) {
+        // only the first 10 elements are shown
         return (
             <div
                 style={{ ...style, left: topLevel === true ? 0 : 20, flexDirection: "column" }}
@@ -74,7 +68,7 @@ const ElementJsonViewerField = ({ fieldName, value, topLevel }: { fieldName: str
                 <div style={{ ...style, left: 0 }}>]</div>
             </div>
         )
-    } else if (typeof value === "object") {
+    } else if (typeof value === "object" && value !== null) {
         return (
             <div
                 style={{ ...style, left: topLevel === true ? 0 : 20 }}
@@ -88,13 +82,14 @@ const ElementJsonViewerField = ({ fieldName, value, topLevel }: { fieldName: str
                         cursor: "pointer",
                     }}
                     onMouseDown={(event) => {
-                        setExpanded(!expanded);
+                        if (event.button === 0) {
+                            setExpanded(!expanded);
+                        }
                     }}
                 >
                     {fieldName} {" "}
                     <img src={`${getBasePath()}/webpack/resources/webpages/arrowDown.svg`} height={"8px"}
                         style={{ marginLeft: 5, transform: expanded === true ? "" : `rotate(270deg)` }}
-
                     ></img>
                 </div>
                 {expanded === true ?
@@ -109,7 +104,7 @@ const ElementJsonViewerField = ({ fieldName, value, topLevel }: { fieldName: str
             <div
                 style={{ ...style, left: topLevel === true ? 0 : 20 }}
             >
-                {fieldName} : {value}
+                {fieldName} : {toText(value)}
             </div>
         )
     }

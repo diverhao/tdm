@@ -1,27 +1,24 @@
 import * as React from "react";
-import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../../common/GlobalVariables";
-import { g_widgets1 } from "../../global/GlobalVariables";
+import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight, type_tdl } from "../../../common/GlobalVariables";
+import { g_setWidgets1, g_widgets1 } from "../../global/GlobalVariables";
 import type { type_widget } from "../../widgets/WidgetCreator";
-import { g_setWidgets1 } from "../../global/GlobalVariables";
-import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
+import { rendererWindowState, WindowState } from "../../windows/DisplayWindow/WindowState";
 import { DisplayWindowClient } from "../../windows/DisplayWindow/DisplayWindowClient";
-import { type_tdl } from "../../../common/GlobalVariables";
 import { Log } from "../../../common/Log";
 import { ActionButton } from "../../widgets/ActionButton/ActionButton";
 import { Macros } from "../../../common/Macros";
 import { ChannelsManager } from "../../channel/ChannelsManager";
 import { WidgetsManager } from "../../widgets/WidgetsManager";
-import { WindowState } from "../../windows/DisplayWindow/WindowState";
 import { WindowModeController } from "../../windows/DisplayWindow/WindowModeController";
 import { WindowAttachedScript } from "../../windows/DisplayWindow/WindowAttachedScript";
 import { PeekComponents } from "../PeekComponents/PeekComponents";
+import { WidgetChunks } from "./WidgetChunks";
 
 /**
  * Update the widgets.
  */
 export let g_flushWidgets: (widgetKeys?: string[]) => void;
 
-// todo: macros
 /**
  * Represents the root JSX elements. All widgets, including `Canvas`, `BaseWidget` and `GroupSelection2`, are
  * its children. <br>
@@ -30,9 +27,7 @@ export let g_flushWidgets: (widgetKeys?: string[]) => void;
  */
 export class Root {
     /**
-     * Update widgets <br>
-     *
-     * Stolen from _Element
+     * Draw the widgets again, assigned inside _Element
      */
     private _setWidgets: any = undefined;
     private _displayWindowClient: DisplayWindowClient;
@@ -43,24 +38,28 @@ export class Root {
     private readonly _windowModeController: WindowModeController;
     private readonly _windowAttachedScript: WindowAttachedScript;
     private readonly _peekComponents: PeekComponents;
+    private readonly _widgetChunks = new WidgetChunks();
 
     /**
-     * The inital mode of this display window: editing or operating.
+     * The initial mode of this display window: editing or operating.
      */
     private readonly _initialMode: rendererWindowState.editing | rendererWindowState.operating;
 
     /**
-     * If this display window editable.
+     * Whether this display window can be edited.
      */
     private readonly _editable: boolean;
 
     /**
      * Macros set by upper-level window
      */
-    private _externalMacros: Macros;
-    private _useExternalMacros: boolean;
+    private readonly _externalMacros: Macros;
+
+    private _dropDownsTimer: ReturnType<typeof setTimeout> | undefined = undefined;
 
     isNewTdl: boolean = true;
+    // the next TDL may arrive before this one is rendered, so the number is read when this Root is created
+    private readonly _newTdlUpdateId: number | undefined;
 
     constructor(
         tdl: type_tdl,
@@ -68,20 +67,19 @@ export class Root {
         initialMode: rendererWindowState.editing | rendererWindowState.operating,
         editable: boolean,
         externalMacros: Macros, // go to Canvas
-        useExternalMacros: boolean // go to Canvas
     ) {
         this._displayWindowClient = displayWindowClient;
+        this._newTdlUpdateId = displayWindowClient.getIpcManager().getNewTdlUpdateId();
         this._initialMode = initialMode;
         this._editable = editable;
         this._externalMacros = externalMacros;
-        this._useExternalMacros = useExternalMacros;
         // A new TDL (including undo/redo) replaces the previous display in this renderer.
         g_widgets1?.getRoot().dispose();
         this._windowState = new WindowState(this);
         this._channelsManager = new ChannelsManager(this);
         this._windowModeController = new WindowModeController(this);
         this._windowAttachedScript = new WindowAttachedScript(this);
-        this._peekComponents = new PeekComponents(this);
+        this._peekComponents = new PeekComponents();
         this._widgetsManager = new WidgetsManager(this, tdl.Canvas);
         g_setWidgets1(this._widgetsManager);
         g_flushWidgets = this.flushWidgets;
@@ -92,20 +90,38 @@ export class Root {
         this.getWindowModeController().cancel();
         this.getWindowAttachedScript().terminateScript();
         const widgets = this.getWidgetsManager();
-        for (const key of widgets.getBaseWidgets().keys()) widgets.getBaseWidget(key)?.clearSchedule();
+        // their window listeners must not reach the next display
+        widgets.getWidgetCreator().getMouseCreator().cancel(false);
+        widgets.getMouseSelectionRegionWidget()?.stopListeners();
+        for (const key of widgets.getBaseWidgets().keys()) widgets.getBaseWidget(key)?.dispose();
         this.getChannelsManager().destroyAllChannels();
         this.getPeekComponents().removeChannelNamePeekDiv();
-        window.removeEventListener("resize", this.getWidgetsManager().getCanvasWidget().handleWindowResize);
+        widgets.getCanvasWidget().dispose();
+        clearTimeout(this._dropDownsTimer);
+    };
+
+    /** Render the dropdown menus in small groups, all at once would block a page with many buttons. */
+    private activateDropDowns = (buttons: ActionButton[], delay: number) => {
+        if (buttons.length === 0) {
+            return;
+        }
+        this._dropDownsTimer = setTimeout(() => {
+            for (const button of buttons.slice(0, 10)) {
+                button.activateDropDown();
+            }
+            this.activateDropDowns(buttons.slice(10), 0);
+        }, delay);
     };
 
     // ------------------------ elements -------------------------
+
     flushWidgets = (notMemoedWidgets: string[] = []) => {
         try {
-            for (let widgetKey of notMemoedWidgets) {
+            for (const widgetKey of notMemoedWidgets) {
                 this.getWidgetsManager().markForRedraw(widgetKey);
             }
             if (this._setWidgets !== undefined) {
-                this._setWidgets([...this.getWidgetsManager().getWidgets().values()]);
+                this._setWidgets(this.getWidgetsManager().getWidgets());
             }
         } catch (e) {
             Log.error(e);
@@ -115,7 +131,7 @@ export class Root {
     // singleton class
     private _Element = () => {
         // synchronize with an object g_widgets
-        const [widgets, setWidgets] = React.useState<(type_widget | undefined)[]>([...this.getWidgetsManager().getWidgets().values()]);
+        const [widgets, setWidgets] = React.useState<ReadonlyMap<string, type_widget | undefined>>(() => this.getWidgetsManager().getWidgets());
 
         // always use brutal force!
         this._setWidgets = setWidgets;
@@ -145,27 +161,18 @@ export class Root {
                         displayWindowId: displayWindowId,
                         windowName: windowName,
                         tdlFileName: tdlFileName,
-                        mode: mode
+                        mode: mode,
+                        updateId: this._newTdlUpdateId,
                     }
                 );
                 Log.info("New tdl", this.getDisplayWindowClient().getTdlFileName(), "rendered")
 
                 // lazy render ActionButtons
-                // because this rendering only happens once, for newly created ActionButton widget, 
+                // because this rendering only happens once, for newly created ActionButton widget,
                 // the dropdown is not activated here, but in jobsAsOperatingModeBegins()
-                setTimeout(() => {
-                    for (const widget of widgets) {
-                        if (widget !== undefined && widget instanceof ActionButton && widget.getActions().length > 1) {
-                            widget.setDropDownActivated((value: any) => {
-                                return true;
-                            });
-                        }
-                    }
-                }, 50 + 0.1 * widgets.length);
+                const buttons = [...widgets.values()].filter((widget) => widget instanceof ActionButton && widget.getActions().length > 1);
+                this.activateDropDowns(buttons as ActionButton[], 50 + 0.1 * widgets.size);
             }
-            // todo: history
-            // g_widgets1.getEditorHistory().setIsValidHistory(true);
-            // g_widgets1.addToHistories([...this.getWidgetsManager().getWidgets().keys()], g_widgets1.getWidgetsIndices([...this.getWidgetsManager().getWidgets().keys()]));
         }, []);
 
         // "Root" does not need a size, it is the parent of "Canvas" and any widgets
@@ -180,15 +187,10 @@ export class Root {
                     fontWeight: defaultFontWeight,
                 }}
             >
-                {widgets.map((widget: any) => {
-                    // widget is null when it is selected and stored in GroupSelection2._widgets
-                    // In this case, this widget is rendered under GroupSelection2 widget
-                    if (widget === undefined) {
-                        return null;
-                    }
-
-                    return widget.getElement();
-                })}
+                {/* a selected widget is not in there, it is rendered under the GroupSelection2 widget */}
+                {this._widgetChunks.arrange(widgets).map(({ id, widgets }) => (
+                    <div key={id}>{widgets.map((widget) => widget.getElement())}</div>
+                ))}
             </div>
         );
     };
@@ -196,14 +198,6 @@ export class Root {
     // ------------------------ getters and setters -------------------------
     getExternalMacros = () => {
         return this._externalMacros;
-    };
-
-    getUseExternalMacros = () => {
-        return this._useExternalMacros;
-    };
-
-    setUseExternalMacros = (use: boolean) => {
-        this._useExternalMacros = use;
     };
 
     getDisplayWindowClient = () => {

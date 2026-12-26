@@ -1,9 +1,9 @@
-console.log(`[${Math.round(performance.now())}]`, "[INFO]\n  ", "Start to load modules.")
-
+import { getParentFolder } from "../../../common/filePath";
 import ReactDOM from "react-dom/client";
 import { g_widgets1, getBasePath } from "../../../rendererProcess/global/GlobalVariables";
 import { Canvas } from "../../../rendererProcess/helperWidgets/Canvas/Canvas";
 import { IpcManagerOnDisplayWindow } from "./IpcManagerOnDisplayWindow";
+import { FileDragAndDrop } from "./FileDragAndDrop";
 import { FontsData } from "../../../rendererProcess/global/FontsData";
 import { Keyboard } from "../../../rendererProcess/keyboard_mouse/Keyboard";
 import { Mouse } from "../../../rendererProcess/keyboard_mouse/Mouse";
@@ -17,66 +17,54 @@ import { PromptOnDisplayWindow } from "../../../rendererProcess/helperWidgets/Pr
 // so we cannot use "../../../webpack/resources/...", but using the path in `src/`
 import '../../../common/resources/css/katex.min.css'
 
-// there is no typescrit def for this lib, I created a wrapper at dom-to-image-more.d.ts
-import { toBlob } from "dom-to-image-more";
+import { lazyDomToImage } from "../../lazy/lazyLibraries";
 import { ChannelNameHint } from "../../../rendererProcess/helperWidgets/ChannelNameHint/ChannelNameHint";
 import { SymbolGallery } from "../../helperWidgets/SymbolGallery/SymbolGallery";
 import { DisplayWindowFile } from "./DisplayWindowFile";
 import { DisplayWindowEvent } from "./DisplayWindowEvent";
 import { type_MainProcessMode } from "../../../common/types/type_widget_tdl";
 
-console.log(`[${Math.round(performance.now())}]`, "[INFO]\n  ", "Finished loading modules.")
-
 /**
  * . <br>
  * └── DisplayWindowClient <br>
- *     ├── IpcManager <br>
+ *     ├── IpcManagerOnDisplayWindow <br>
  *     ├── Root <br>
- *     │   └── Widgets (g_widgets1) <br>
- *     │       ├── Widget <br>
- *     │       └── WidgetSidebar <br>
- *     └── window_title <br>
+ *     │   └── WidgetsManager (g_widgets1) <br>
+ *     │       └── Widget <br>
+ *     │           └── WidgetSidebar <br>
+ *     └── window title <br>
  *
  * The DisplayWindowClient corresponds to the renderer window. <br>
  *
- * The IpcManager is responsible for receving the messages from main process, i.e. IpcManagerOnMainProcess. <br>
- *
- * The window_title is the window title. <br>
+ * The IpcManager is responsible for receiving the messages from main process, i.e. IpcManagerOnMainProcess. <br>
  *
  * Each Root has a lifecycle of the tdl file. If the tdl file is loaded/reloaded, the Root object must
- * be created/re-created. The Widgets object is for all the widgets. Each Widget has a widget body and
- * a sidebar. <br>
- *
+ * be created/re-created. The WidgetsManager holds all the widgets. Each Widget has a widget body and
+ * a sidebar.
  */
 export class DisplayWindowClient {
     private _windowId: string = "";
+    private _processId: string = "";
+    private _hostname: string = "127.0.0.1";
     // full path of the tdl file
     private _tdlFileName: string = "";
-    private _root: ReactDOM.Root;
+    // folder for relative file names if the display is not saved yet, e.g. a duplicated display
+    private _baseFolder: string | undefined = undefined;
     private _windowTitleType: "file-name" | "window-name" | "uuid";
+    private _profileContents: Record<string, any> = {};
+    // undefined until canUseWebGl() is called for the first time
+    private _webGlSupported: boolean | undefined = undefined;
+
+    private _root: ReactDOM.Root;
     private _ipcManager: IpcManagerOnDisplayWindow;
     private _keyboard: Keyboard;
     private _actionHistory: ActionHistory;
     private _videoRecorder: VideoRecorder;
-    private _site: string = "";
-
-    private _profileContents: Record<string, any> = {};
-
-
-    private _processId: string = "";
-
-    private _webGlSupported: boolean = false;
-
     private _contextMenu: ContextMenu;
-
-    private _hostname: string = "127.0.0.1";
-
     private _prompt: PromptOnDisplayWindow;
     private _symbolGallery: SymbolGallery;
     private _channelNameHint: ChannelNameHint;
-
     private _displayWindowFile: DisplayWindowFile;
-    private _displayWindowEvent: DisplayWindowEvent;
 
     constructor(displayWindowId: string, ipcServerPort: number | undefined, hostname: string | undefined = undefined) {
         // set log level
@@ -113,10 +101,10 @@ export class DisplayWindowClient {
         this._contextMenu = new ContextMenu(this);
 
         this.getIpcManager().startToListen();
-        this.getIpcManager().startToListenDragAndDrop();
+        new FileDragAndDrop(this).startToListen();
         this.getKeyboard().startToListen();
 
-        this._prompt = new PromptOnDisplayWindow(this);
+        this._prompt = new PromptOnDisplayWindow();
         this._symbolGallery = new SymbolGallery(this);
         this._channelNameHint = new ChannelNameHint();
 
@@ -126,24 +114,32 @@ export class DisplayWindowClient {
             this._hostname = hostname;
         }
 
-        this.checkWebGLSupported();
-
-
         // if there is a `nav` parameter, remove it, it is for preventing refresh/back/forward
         const url = new URL(window.location.href);
         url.searchParams.delete("nav");
         history.replaceState(null, "", url.toString());
 
         this._displayWindowFile = new DisplayWindowFile(this);
-        this._displayWindowEvent = new DisplayWindowEvent(this);
-        this._displayWindowEvent.startToListenMouseEvents();
+        new DisplayWindowEvent(this).startToListenMouseEvents();
 
         Log.debug("Finished creating DisplayWindowClient object");
     }
 
-    // ---------------------- window ----------------------------
+    // -------------------------- custom fonts --------------------------
 
+    private _loadCustomFonts = () => {
+        for (let font of Object.values(FontsData.g_fonts)) {
+            for (let fontFace of Object.values(font)) {
+                fontFace.load().then(() => {
+                    document.fonts.add(fontFace);
+                }).catch((reason: any) => {
+                    Log.error(reason)
+                });
+            }
+        }
+    };
 
+    // ----------------------------- window -----------------------------
 
     moveWindow = (dx: number, dy: number) => {
         this.getIpcManager().sendFromRendererProcess("move-window", {
@@ -153,14 +149,12 @@ export class DisplayWindowClient {
         })
     }
 
-
     /**
      * Window title is stored in Canvas <br>
      * 
      * Priority: current window title type > window-name > file-name > uuid
      */
     updateWindowTitle = () => {
-
         let hostname = this.getHostname();
         if (hostname === "127.0.0.1") {
             hostname = "";
@@ -217,8 +211,6 @@ export class DisplayWindowClient {
 
         // update url by adding file name in browser address bar
         if (this.getMainProcessMode() === "web") {
-            // const currentSite = `https://${window.location.host}/`;
-            // const currentSite = `${window.location.origin}/`;
             const httpScheme = window.location.protocol;
             const webPath = this.getWebPath();
             const newUrl = `${httpScheme}//${webPath}/DisplayWindow.html?displayWindowId=${this.getWindowId()}&file=${this.getTdlFileName()}`;
@@ -254,6 +246,17 @@ export class DisplayWindowClient {
         this._windowTitleType = newType;
     };
 
+    getIsUtilityWindow = () => {
+        if (g_widgets1 === undefined) {
+            return false;
+        }
+        const canvas = g_widgets1.getWidget("Canvas");
+        if (!(canvas instanceof Canvas)) {
+            return false;
+        }
+        return canvas.isUtilityWindow();
+    }
+
     /**
      * Print from renderer process or web browser
      */
@@ -266,7 +269,7 @@ export class DisplayWindowClient {
             return;
         }
         try {
-            const blob = await toBlob(document.body);
+            const blob = await lazyDomToImage().toBlob(document.body);
             if (blob !== null) {
                 try {
                     await navigator.clipboard.write([
@@ -282,8 +285,6 @@ export class DisplayWindowClient {
             Log.error('Error capturing screenshot:', err);
         }
     }
-
-    // -------------------- context menu -------------------------
 
     /**
      * Callback when we click right button. Show context menu. <br>
@@ -303,141 +304,11 @@ export class DisplayWindowClient {
         this.getContextMenu().show(widgetKey, [x, y], options);
     };
 
-    inPageContextMenu: HTMLDivElement | undefined = undefined;
-
-    // --------------------------- custom fonts ------------------------------------
-    private _loadCustomFonts = () => {
-        for (let font of Object.values(FontsData.g_fonts)) {
-            for (let fontFace of Object.values(font)) {
-                fontFace.load().then(() => {
-                    document.fonts.add(fontFace);
-                }).catch((reason: any) => {
-                    Log.error(reason)
-                });
-            }
-        }
-    };
-
-    // ------------------------ getters and setters --------------------------------
-
-    getDisplayWindowFile = () => {
-        return this._displayWindowFile;
-    }
-
-    getDisplayWindowEvent = () => {
-        return this._displayWindowEvent;
-    }
-
-    getRoot = () => {
-        return this._root;
-    };
-
-    setRoot = (newRoot: ReactDOM.Root) => {
-        this._root = newRoot;
-    };
-
-    getWindowId = () => {
-        return this._windowId;
-    };
-
-    /**
-     * Set _windowId (e.g. "1-22") and processId (e.g. 1). The processId is contained in window ID
-     */
-    setWindowId = (newId: string) => {
-        this._windowId = newId;
-        // process ID, part of display window
-        const newIdArray = newId.split("-");
-        if (newIdArray.length === 2) {
-            if (this.getProcessId() === "") {
-                this.setProcessId(newIdArray[0]);
-            }
-        }
-    };
-
-    getIpcManager = () => {
-        return this._ipcManager;
-    };
-
-    getTdlFileName = () => {
-        return this._tdlFileName;
-    };
-
-    setTdlFileName = (newName: string) => {
-        this._tdlFileName = newName;
-    };
-
-    getKeyboard = () => {
-        return this._keyboard;
-    };
-
-    getActionHistory = () => {
-        return this._actionHistory;
-    };
-
-    getVideoRecorder = () => {
-        return this._videoRecorder;
-    };
-
-    getProcessId = () => {
-        return this._processId;
-    };
-    setProcessId = (newId: string) => {
-        this._processId = newId;
-    };
-
-    getMainProcessMode = (): type_MainProcessMode => {
-        const userAgent = navigator.userAgent.toLowerCase();
-        if (userAgent.indexOf(' electron/') > -1) {
-            return "desktop"
-        } else {
-            return "web"
-        }
-    }
-
-    getOsType = () => {
-        const platform = navigator.platform.toLowerCase();
-        // keep the same as os.platform()
-        if (platform.includes('win')) return 'win32';
-        if (platform.includes('mac')) return 'darwin';
-        if (platform.includes('linux')) return 'linux';
-        return "unknown";
-    }
-
-    getContextMenu = () => {
-        return this._contextMenu;
-    }
-
-    getHostname = () => {
-        return this._hostname;
-    }
-
-    getIsUtilityWindow = () => {
-        if (g_widgets1 === undefined) {
-            return false;
-        }
-        const canvas = g_widgets1.getWidget("Canvas");
-        if (!(canvas instanceof Canvas)) {
-            return false;
-        }
-        return canvas.isUtilityWindow();
-    }
-
-    getPrompt = () => {
-        return this._prompt;
-    }
-
-    getSymbolGallery = () => {
-        return this._symbolGallery;
-    }
-
-    getProfileContents = () => {
-        return this._profileContents
-    }
+    // ---------------------------- profile ----------------------------
 
     setProfileContents = (newContents: Record<string, any>) => {
         this._profileContents = newContents;
     }
-
 
     getProfileCategory = (categoryName: string) => {
         return this._profileContents[categoryName];
@@ -463,41 +334,6 @@ export class DisplayWindowClient {
         }
     }
 
-    getSite = () => {
-        return this._site;
-    }
-
-    setSite = (newSite: string) => {
-        this._site = newSite;
-    }
-
-
-    checkWebGLSupported = () => {
-        try {
-            const canvas = document.createElement('canvas');
-            this._webGlSupported = !!(window.WebGLRenderingContext &&
-                (canvas.getContext('webgl') || canvas.getContext('experimental-web-gl')));
-        } catch (e) {
-            this._webGlSupported = false;
-        }
-    }
-
-    canUseWebGl = () => {
-        return this._webGlSupported;
-    }
-
-
-    setWindowAlwaysOnTop = (state: boolean) => {
-        this.getIpcManager().sendFromRendererProcess("set-window-always-on-top", {
-            displayWindowId: this.getWindowId(),
-            state: state,
-        })
-    }
-
-    getChannelNameHint = () => {
-        return this._channelNameHint;
-    }
-
     generateChannelLookupQuery = (channelNamesStr: string) => {
         const channelFinderAddress = this.getProfileEntry("EPICS Custom Environment", "Channel Lookup Server Address");
         if (channelFinderAddress !== undefined && channelFinderAddress.trim() !== "") {
@@ -517,14 +353,135 @@ export class DisplayWindowClient {
         return "";
     }
 
+    // -------------------------- environment --------------------------
+
+    getMainProcessMode = (): type_MainProcessMode => {
+        const userAgent = navigator.userAgent.toLowerCase();
+        if (userAgent.indexOf(' electron/') > -1) {
+            return "desktop"
+        } else {
+            return "web"
+        }
+    }
+
+    getOsType = () => {
+        const platform = navigator.platform.toLowerCase();
+        // keep the same as os.platform()
+        if (platform.includes('win')) return 'win32';
+        if (platform.includes('mac')) return 'darwin';
+        if (platform.includes('linux')) return 'linux';
+        return "unknown";
+    }
+
+    getHostname = () => {
+        return this._hostname;
+    }
+
     /**
-     * abc.com/def
+     * The address of TDM in web mode without the scheme, for example abc.com/def
      */
     getWebPath = () => {
         const basePath = getBasePath();
         return `${window.location.host}${basePath}`;
     }
-}
 
+    canUseWebGl = (): boolean => {
+        if (this._webGlSupported === undefined) {
+            const context = document.createElement('canvas').getContext('webgl');
+            this._webGlSupported = context !== null;
+            // a page can hold only a limited number of contexts, leave them to the plots
+            context?.getExtension('WEBGL_lose_context')?.loseContext();
+        }
+        return this._webGlSupported;
+    }
+
+    // ------------------------ file and folder ------------------------
+
+    getTdlFileName = () => {
+        return this._tdlFileName;
+    };
+
+    setTdlFileName = (newName: string) => {
+        this._tdlFileName = newName;
+    };
+
+    setBaseFolder = (newFolder: string | undefined) => {
+        this._baseFolder = newFolder;
+    };
+
+    /**
+     * The folder for files with a relative name: embedded displays, linked displays, scripts and pictures
+     */
+    getTdlFolder = (): string => {
+        return this._tdlFileName === "" ? this._baseFolder ?? "." : getParentFolder(this._tdlFileName);
+    };
+
+    // ---------------------- getters and setters ----------------------
+
+    getWindowId = () => {
+        return this._windowId;
+    };
+
+    /**
+     * Set _windowId (e.g. "1-22") and processId (e.g. 1). The processId is contained in window ID
+     */
+    setWindowId = (newId: string) => {
+        this._windowId = newId;
+        // process ID, part of display window
+        const newIdArray = newId.split("-");
+        if (newIdArray.length === 2) {
+            if (this.getProcessId() === "") {
+                this.setProcessId(newIdArray[0]);
+            }
+        }
+    };
+
+    getProcessId = () => {
+        return this._processId;
+    };
+    setProcessId = (newId: string) => {
+        this._processId = newId;
+    };
+
+    getRoot = () => {
+        return this._root;
+    };
+
+    getIpcManager = () => {
+        return this._ipcManager;
+    };
+
+    getKeyboard = () => {
+        return this._keyboard;
+    };
+
+    getActionHistory = () => {
+        return this._actionHistory;
+    };
+
+    getVideoRecorder = () => {
+        return this._videoRecorder;
+    };
+
+    getContextMenu = () => {
+        return this._contextMenu;
+    }
+
+    getPrompt = () => {
+        return this._prompt;
+    }
+
+    getSymbolGallery = () => {
+        return this._symbolGallery;
+    }
+
+    getChannelNameHint = () => {
+        return this._channelNameHint;
+    }
+
+    getDisplayWindowFile = () => {
+        return this._displayWindowFile;
+    }
+}
 
 (window as any).DisplayWindowClientClass = DisplayWindowClient;

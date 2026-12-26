@@ -5,9 +5,9 @@ import { BrowserWindow, Menu, systemPreferences } from "electron";
 /**
  * Application menu.
  */
-
 export class ApplicationMenu {
     _mainProcess: MainProcess;
+
     constructor(mainProcess: MainProcess) {
         this._mainProcess = mainProcess;
         // remove annoying emoji menus in macos
@@ -48,7 +48,6 @@ export class ApplicationMenu {
             {
                 label: 'View',
                 submenu: [
-                    // { role: 'reload' },
                     {
                         label: 'About',
                         click: () => {
@@ -64,7 +63,6 @@ export class ApplicationMenu {
                                     windowAgent.showAboutTdm();
                                 }
                             }
-
                         },
                     },
                     { role: 'toggleDevTools' }

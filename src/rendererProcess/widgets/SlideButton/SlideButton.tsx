@@ -9,7 +9,7 @@ import { SlideButtonRule } from "./SlideButtonRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { deepMerge } from "../../../common/GlobalMethods";
 import { type_SlideButton_tdl, defaultSlideButtonTdl } from "../../../common/types/type_widget_tdl";
-
+import { calcToggledItem, writeItem } from "../BaseWidget/twoStateWrite";
 
 export class SlideButton extends BaseWidget {
 
@@ -24,10 +24,9 @@ export class SlideButton extends BaseWidget {
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
-        const defaultTdl = this.generateDefaultTdl();
-        this._itemNames = deepMerge(defaultTdl.itemNames, widgetTdl.itemNames);
-        this._itemColors = deepMerge(defaultTdl.itemColors, widgetTdl.itemColors);
-        this._itemValues = deepMerge(defaultTdl.itemValues, widgetTdl.itemValues);
+        this._itemNames = deepMerge(defaultSlideButtonTdl.itemNames, widgetTdl.itemNames);
+        this._itemColors = deepMerge(defaultSlideButtonTdl.itemColors, widgetTdl.itemColors);
+        this._itemValues = deepMerge(defaultSlideButtonTdl.itemValues, widgetTdl.itemValues);
         // ensure the same number of states
         const numStates = 2;
         this._itemNames.splice(numStates);
@@ -36,7 +35,6 @@ export class SlideButton extends BaseWidget {
 
         this._rules = new BaseWidgetRules(this, widgetTdl, SlideButtonRule);
     }
-
 
     // ------------------------------ elements ---------------------------------
 
@@ -93,8 +91,6 @@ export class SlideButton extends BaseWidget {
     };
 
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
-    _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
-
 
     _ElementSlideButton = () => {
         const boxHeight = this.getAllText()["boxWidth"] * 0.54;
@@ -102,28 +98,31 @@ export class SlideButton extends BaseWidget {
         const backgroundColor = this.calcItemColor();
         const buttonPosition = this.calcButtonPosition();
         const border = "solid 1px rgba(30,30,30,1)";
-        const text = this.calcItemText();
+        // the text of the rule "Label" comes before the texts of the items
+        const text = this.getRulesText()["text"] ?? this.calcItemText();
 
         return (
             <div
-                ref={elementRef}
                 style={{
                     position: "relative",
                     display: "inline-flex",
                     alignItems: "center",
                     justifyContent: "center",
                 }}
-                onMouseEnter={(event) => this.hanldeMouseEnterWriteWidget(event, elementRef)}
-                onMouseLeave={(event) => this.handleMouseLeaveWriteWidget(event, elementRef)}
             >
-                {/* sliding area */}
+                {/* sliding area, the text does not react to the mouse */}
                 <div
+                    ref={elementRef}
+                    onMouseEnter={(event) => this.hanldeMouseEnterWriteWidget(event, elementRef)}
+                    onMouseLeave={(event) => this.handleMouseLeaveWriteWidget(event, elementRef)}
                     onClick={(event) => {
                         this.handleMouseClick(event);
                     }}
                     style={{
                         width: this.getAllText()["boxWidth"],
                         height: boxHeight,
+                        // a long text must not squeeze it, the knob would have no room to show the state
+                        flexShrink: 0,
                         display: "inline-flex",
                         borderRadius: boxHeight / 2,
                         backgroundColor: backgroundColor,
@@ -164,7 +163,7 @@ export class SlideButton extends BaseWidget {
     }
 
     /**
-     * when the mouse is down or up on the button, do something
+     * write the other one of the two items
      */
     handleMouseClick = (event: React.MouseEvent<HTMLElement>) => {
         event.preventDefault();
@@ -181,28 +180,11 @@ export class SlideButton extends BaseWidget {
             return;
         }
 
-        const allText = this.getAllText();
-        const itemValues = this.calcItemValues();
-        const onValue = itemValues[1];
-        const offValue = itemValues[0];
-        let targetValue = onValue;
-
-        let currentValue = this._getChannelValue(true);
-        if (typeof currentValue !== "number") {
+        if (typeof this._getChannelValue(true) !== "number") {
             return;
         }
-        if (currentValue !== offValue) {
-            currentValue = onValue;
-        }
 
-        if (currentValue === offValue) {
-            targetValue = onValue;
-        } else {
-            targetValue = offValue;
-        }
-
-        const channelName = this.getChannelNames()[0];
-        this.putChannelValue(channelName, targetValue);
+        writeItem(this, calcToggledItem(this));
     };
 
     // -------------------------- tdl -------------------------------
@@ -217,7 +199,6 @@ export class SlideButton extends BaseWidget {
 
     generateDefaultTdl: () => any = SlideButton.generateDefaultTdl;
 
-    // overload
     getTdlCopy(newKey: boolean = true): Record<string, any> {
         const result = super.getTdlCopy(newKey);
         result["itemColors"] = structuredClone(this.getItemColors());
@@ -225,15 +206,17 @@ export class SlideButton extends BaseWidget {
         result["itemValues"] = structuredClone(this.getItemValues());
         return result;
     }
+
     // --------------------- getters -------------------------
 
-    // override
     getItemNames() {
         return this._itemNames;
     };
+
     getItemColors() {
         return this._itemColors;
     };
+
     getItemValues() {
         return this._itemValues;
     };

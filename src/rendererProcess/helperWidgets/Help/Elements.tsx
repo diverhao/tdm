@@ -1,15 +1,17 @@
 import * as React from "react";
 import { Link } from "react-router-dom";
-import { Help } from "./Help";
 import { HashLink } from "react-router-hash-link";
 import { Log } from "../../../common/Log";
-
 
 /**
  * Shared elements used by Help widget
 */
 
-export const LINK = ({ link, to, widget, children }: { link?: string; to?: string; widget?: Help; children?: React.ReactNode }) => {
+/**
+ * @param link address of an external page
+ * @param to path of an article in this help. The sidebar follows the article that is shown.
+ */
+export const LINK = ({ link, to, children }: { link?: string; to?: string; children?: React.ReactNode }) => {
     const elementRef = React.useRef<HTMLAnchorElement>(null)
     if (to === undefined) {
         return (
@@ -59,46 +61,6 @@ export const LINK = ({ link, to, widget, children }: { link?: string; to?: strin
                     onMouseLeave={() => {
                         if (elementRef.current !== null) {
                             elementRef.current.style["textDecoration"] = "none";
-                        }
-                    }}
-
-                    onClick={() => {
-                        if (widget instanceof Help) {
-
-                            widget.selectedLinkPath = to;
-                            widget.selectedChapter = "";
-                            widget.expandedChapter = "";
-                            // find new selected and expanded chapter
-                            for (let content of widget.data) {
-                                if ("articleName" in content) {
-                                    const article = content;
-                                    const articleName = article["articleName"];
-                                    const linkPath = article["linkPath"];
-                                    const element = article["element"];
-                                    if (linkPath === to) {
-
-                                    }
-                                } else if ("chapterName" in content) {
-                                    const chapter = content;
-                                    const chapterName = chapter["chapterName"];
-                                    const articles = chapter["articles"];
-                                    for (let article of articles) {
-                                        const articleName = article["articleName"];
-                                        const linkPath = article["linkPath"];
-                                        const element = article["element"];
-                                        if (linkPath === to) {
-                                            widget.selectedChapter = chapterName;
-                                            widget.expandedChapter = chapterName;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                            if (widget.forceUpdate !== undefined) {
-                                widget.forceUpdate({});
-                            }
-
-                        } else {
                         }
                     }}
                 >
@@ -209,7 +171,7 @@ export const LI = ({ children }: { children: React.ReactNode }) => {
 export const CODE = ({ children }: { children: React.ReactNode }) => {
     const lines: string[] = [];
     if (typeof children === "string") {
-        children.split("\n").forEach((line: string, index: number) => {
+        children.split("\n").forEach((line: string) => {
             if (line.trim() !== "") {
                 lines.push(line);
             }
@@ -249,6 +211,7 @@ export const CODE = ({ children }: { children: React.ReactNode }) => {
                         <pre style={{
                             marginTop: 3,
                             marginBottom: 3,
+                            whiteSpace: "pre-wrap",
                         }} key={index}>
                             {line}
                         </pre>
@@ -262,6 +225,7 @@ export const CODE = ({ children }: { children: React.ReactNode }) => {
                     backgroundColor: "rgba(240,240,240,1)",
                     height: "100%",
                     display: "inline-flex",
+                    flexShrink: 0,
                     justifyContent: "flex-start",
                     alignItems: "flex-end",
                     marginTop: 0,
@@ -284,15 +248,18 @@ export const CODE = ({ children }: { children: React.ReactNode }) => {
                         elementCopyRef.current.style["backgroundColor"] = "rgba(240,240,240,1)";
                     }
                 }}
-                onClick={() => {
-                    if (elementCopyRef.current !== null) {
-                        navigator.clipboard.writeText(lines.join("\n")).then(() => {
-                            setCopyText("Copied");
-                            setTimeout(() => {
-                                setCopyText("Copy");
-                            }, 1000);
-                        });
+                onClick={async () => {
+                    try {
+                        // there is no clipboard in a page that is served over plain http
+                        await navigator.clipboard.writeText(lines.join("\n"));
+                    } catch (e) {
+                        Log.error(e);
+                        return;
                     }
+                    setCopyText("Copied");
+                    setTimeout(() => {
+                        setCopyText("Copy");
+                    }, 1000);
                 }}
             >
                 {copyText}
@@ -308,7 +275,6 @@ export const SLIDESHOW = ({ images, titles, texts, width }: { images: string[]; 
             width: width === undefined ? "70%" : width,
             aspectRatio: "2/1",
             position: "relative",
-            // border: "solid 1px blue",
             display: "inline-flex",
             justifyContent: "center",
             alignItems: "center",
@@ -408,87 +374,42 @@ export const HASHLINK = ({ linkPath, text }: { linkPath: string; text: string })
     )
 }
 
+/** A file has an empty text, a folder has its contents. */
+type type_tree = { [name: string]: type_tree | string };
 
+/** Each level of the tree is one of these blocks at the start of a line. */
+const treeIndentation = /(│   |├── |└── |    )/g;
 
-
-const treeResult: Record<string, any> = {};
-
-export const parseTree = (tree: string): any => {
-    const lines = tree.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-        const line = lines[i].trim();
-        if (line.startsWith("├── ") || line.startsWith("└── ") || line.startsWith("│   ")) {
-            parseLine(lines, i, treeResult);
-            break;
-        }
-    }
-    return treeResult;
+const getTreeLevel = (line: string): number => {
+    return line.match(treeIndentation)?.length ?? 0;
 }
 
-const findLastFolderContentOnLevel = (level: number, data: Record<string, any>) => {
-    if (level === 0) {
-        return data;
-    }
+/**
+ * Convert the output of the "tree" command to an object. An empty folder looks like a file.
+ */
+export const parseTree = (tree: string): type_tree => {
+    // names that end with ~ are backup files of an editor
+    const lines = tree.split('\n').filter(line => line.includes("── ") && !line.trim().endsWith("~"));
 
-    const lastElement = Object.values(data).reverse()[0];
-    if (typeof lastElement === 'object') {
-        return findLastFolderContentOnLevel(level - 1, lastElement);
-    } else {
-        return data;
-    }
-}
-
-const parseLine = (lines: string[], lineNum: number, parentData: Record<string, any>): any => {
-    const reg = /(│   |├── |└── |    )/g;
-
-    let line = lines[lineNum];
-    if (line.trim().endsWith("~")) {
-        // skip lines that end with ~
-        parseLine(lines, lineNum + 1, parentData);
-        return;
-    }
-    const level = line.match(reg)?.length || 0;
-    const name = line.replace(reg, "").trim();
-
-    const nextLine = lines[lineNum + 1];
-    if (nextLine === undefined || nextLine.trim() === "") {
-        // reach the end of the tree
-    }
-    const nextLineLevel = nextLine?.match(reg)?.length || -1;
-    const nextName = nextLine?.replace(reg, "").trim();
-
-    if (level === nextLineLevel) {
-        // next line is a sibling file or sibling folder
-        // they have the same parent
-        // this line may be a file or empty folder
-        parentData[name] = "";
-        parseLine(lines, lineNum + 1, parentData);
-    } else if (level < nextLineLevel) {
-        // next line is a child, this line must be a folder
-        parentData[name] = {};
-        parseLine(lines, lineNum + 1, parentData[name]);
-    } else if (level > nextLineLevel) {
-        // next line is an uncle or aunt
-        // this line may be a file or empty folder
-        // we are reaching the end of a branch
-        parentData[name] = "";
-        if (nextLineLevel === -1) {
-            // end of file, return
-            return;
+    const root: type_tree = {};
+    // the folder that is open on each level
+    const folders: type_tree[] = [root];
+    lines.forEach((line, index) => {
+        const level = getTreeLevel(line);
+        const name = line.replace(treeIndentation, "").trim();
+        const parent = folders[level - 1];
+        if (index + 1 < lines.length && getTreeLevel(lines[index + 1]) > level) {
+            const folder: type_tree = {};
+            parent[name] = folder;
+            folders[level] = folder;
         } else {
-            // we need to go back to find the next line's parent folder
-            const parentLevel = nextLineLevel - 1;
-            const parentFolder = findLastFolderContentOnLevel(parentLevel, treeResult);
-            if (parentFolder === undefined) {
-                Log.error("Parent folder not found for level", parentLevel, "in", treeResult);
-                return;
-            }
-            parseLine(lines, lineNum + 1, parentFolder);
+            parent[name] = "";
         }
-    }
+    });
+    return root;
 }
 
-export const TREEWRAP = ({ tree, sideNote }: { tree: Record<string, any>; sideNote: Record<string, string> }) => {
+export const TREEWRAP = ({ tree, sideNote }: { tree: type_tree; sideNote: Record<string, string> }) => {
     return (
         <div style={{
             border: "solid 1px rgba(200,200,200,1)",
@@ -506,8 +427,7 @@ export const TREEWRAP = ({ tree, sideNote }: { tree: Record<string, any>; sideNo
     )
 }
 
-export const TREE = ({ tree, sideNote, prefix }: { tree: Record<string, any>, sideNote: any, prefix: string }) => {
-
+const TREE = ({ tree, sideNote, prefix }: { tree: type_tree, sideNote: Record<string, string>, prefix: string }) => {
     return (
         <div
             style={{
@@ -521,25 +441,18 @@ export const TREE = ({ tree, sideNote, prefix }: { tree: Record<string, any>, si
                 boxSizing: "border-box",
             }}
         >
-            {Object.entries(tree).map(([key, value]: [string, any]) => {
-                if (typeof value === 'object' && value !== null) {
+            {Object.entries(tree).map(([key, value]) => {
+                if (typeof value === 'object') {
                     // a folder
                     return (
                         <TREEFOLDER name={key} value={value} key={key} sideNote={sideNote} prefix={prefix}>
                         </TREEFOLDER>
                     );
-                } else if (value === "") {
+                } else {
                     // a file or empty folder
                     return (
                         <div key={key} style={{ marginLeft: 30, padding: 0, display: "inline-flex", flexDirection: "column", justifyContent: "center", alignItems: "flex-start", backgroundColor: "rgba(240,240,240,0)", borderRadius: 3, boxSizing: "border-box", }}>
                             <TREENAME prefix={prefix} name={key} type={"file"} expanded={undefined} setExpanded={undefined} sideNote={sideNote} />
-                        </div>
-                    );
-                } else {
-                    // fallback case, should not happen
-                    return (
-                        <div key={key} style={{ marginLeft: 30 }}>
-                            <span>{key}: {value}</span>
                         </div>
                     );
                 }
@@ -548,17 +461,8 @@ export const TREE = ({ tree, sideNote, prefix }: { tree: Record<string, any>, si
     )
 }
 
-const TREEFOLDER = ({ name, value, sideNote, prefix }: { name: string; value: Record<string, any>; sideNote: Record<string, string>; prefix: string }) => {
+const TREEFOLDER = ({ name, value, sideNote, prefix }: { name: string; value: type_tree; sideNote: Record<string, string>; prefix: string }) => {
     const [expanded, setExpanded] = React.useState(false);
-    const contentRef = React.useRef<HTMLDivElement>(null);
-    const [maxHeight, setMaxHeight] = React.useState(0);
-    const calcTransitionDuration = () => {
-        if (contentRef.current !== null) {
-            const scrollHeight = contentRef.current.scrollHeight;
-            return scrollHeight / 1500 * 4 + "s";
-        }
-        return "0.4s";
-    }
 
     return (
         <div
@@ -577,14 +481,9 @@ const TREEFOLDER = ({ name, value, sideNote, prefix }: { name: string; value: Re
         >
             <TREENAME prefix={prefix} name={name} type={"folder"} expanded={expanded} setExpanded={setExpanded} sideNote={sideNote} />
             <div
-                ref={contentRef}
                 style={{
-                    // maxHeight: expanded ? 5000 : 0,
-                    // height: calcTransitionDuration(),
                     opacity: 1,
                     overflow: "hidden",
-                    // transition: `max-height ${calcTransitionDuration()} cubic-bezier(0.4, 0, 0.2, 1)`,
-
                     width: "100%",
                 }}
             >
@@ -593,7 +492,6 @@ const TREEFOLDER = ({ name, value, sideNote, prefix }: { name: string; value: Re
                     : null}
             </div>
         </div>
-
     )
 }
 
@@ -605,7 +503,6 @@ const TREENAME = ({ name, type, expanded, setExpanded, sideNote, prefix }: { nam
                 cursor: type === "file" ? "default" : "pointer",
                 display: "inline-flex",
                 alignItems: "center",
-                // justifyContent: "center",
                 gap: 5,
                 padding: 5,
                 boxSizing: "border-box",
@@ -644,13 +541,7 @@ const TREESIDENOTE = ({ text }: { text: string | undefined }) => {
 
     return (
         <div style={{
-            // width: "100%",
             display: "inline-flex",
-            // flexDirection: "column",
-            // justifyContent: "flex-start",
-            // alignItems: "flex-start",
-            // paddingLeft: 20,
-            // paddingRight: 20,
             boxSizing: "border-box",
             fontSize: 12,
             marginLeft: 30,
@@ -661,7 +552,6 @@ const TREESIDENOTE = ({ text }: { text: string | undefined }) => {
     )
 }
 
-
 export const ARTICLE = ({ children, registry, title, linkPath }: { children: React.ReactNode; registry?: React.MutableRefObject<Record<string, string[]>>; title: string; linkPath: string }) => {
     const [, forceUpdate] = React.useState({});
     React.useEffect(() => {
@@ -669,7 +559,6 @@ export const ARTICLE = ({ children, registry, title, linkPath }: { children: Rea
     }, [])
     return (
         <div style={{
-            // fontWeight: "lighter",
             display: "inline-flex",
             width: "100%",
             flexDirection: "column",
@@ -681,6 +570,8 @@ export const ARTICLE = ({ children, registry, title, linkPath }: { children: Rea
             color: "rgba(50,50,50,1)",
             fontWeight: 300,
             fontFamily: "Inter, sans-serif",
+            // a long web address or file name must not make the page wider than a small window
+            overflowWrap: "anywhere",
         }}>
             {/* dummy spaces for articles that are not wide enough */}
             <div style={{
@@ -702,7 +593,7 @@ export const ARTICLE = ({ children, registry, title, linkPath }: { children: Rea
                 }}>
                     {Object.keys(registry.current).map((titleH2: string) => {
                         return (
-                            <li>
+                            <li key={titleH2}>
                                 <HASHLINK text={titleH2} linkPath={linkPath}></HASHLINK>
                                 <ul style={{
                                     paddingLeft: 15,
@@ -710,7 +601,7 @@ export const ARTICLE = ({ children, registry, title, linkPath }: { children: Rea
                                 }}>
                                     {registry.current[titleH2].map((titleH3: string) => {
                                         return (
-                                            <li>
+                                            <li key={titleH3}>
                                                 <HASHLINK text={titleH3} linkPath={linkPath}></HASHLINK>
                                             </li>
                                         )
@@ -740,5 +631,4 @@ export const ARTICLE = ({ children, registry, title, linkPath }: { children: Rea
             </div>
         </div>
     )
-
 }

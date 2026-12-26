@@ -1,18 +1,16 @@
 import * as React from "react";
 import { BooleanButton } from "./BooleanButton";
 import { BaseWidgetSidebar } from "../BaseWidget/BaseWidgetSidebar";
+import { useSidebarUpdates } from "../BaseWidget/useSidebarUpdates";
 import { SidebarNumberInput } from "../../helperWidgets/SidebarComponents/SidebarNumberInput";
 import { SidebarCheckBox } from "../../helperWidgets/SidebarComponents/SidebarCheckBox";
 import { SidebarColor } from "../../helperWidgets/SidebarComponents/SidebarColor";
 import { SidebarStringChoices } from "../../helperWidgets/SidebarComponents/SidebarStringChoices";
 import { SidebarDiscreteStateItems } from "../../helperWidgets/SidebarComponents/SidebarDiscreteStateItems";
-import { Log } from "../../../common/Log";
-import { g_widgets1, calcSidebarWidth } from "../../global/GlobalVariables";
 import { SidebarStringInput } from "../../helperWidgets/SidebarComponents/SidebarStringInput";
 
 export class BooleanButtonSidebar extends BaseWidgetSidebar {
     _sidebarLEDBit;
-    _sidebarSlideButtonBoxWidth;
     _sidebarChoiceButtonUseChannelItems;
     _sidebarBooleanButtonUsePictures;
     _sidebarBooleanButtonShowLED;
@@ -24,13 +22,10 @@ export class BooleanButtonSidebar extends BaseWidgetSidebar {
     useItemColor: boolean = true;
     variableItems: boolean = false;
 
-    beingUpdatedItemIndex: number = -1;
-
     constructor(booleanButton: BooleanButton) {
         super(booleanButton);
         const text = this.getMainWidget().getText();
         this._sidebarLEDBit = new SidebarNumberInput(this, text, "bit", "Bit");
-        this._sidebarSlideButtonBoxWidth = new SidebarNumberInput(this, text, "boxWidth", "Box width");
         this._sidebarChoiceButtonUseChannelItems = new SidebarCheckBox(this, text, "useChannelItems", "Use channel items");
         this._sidebarBooleanButtonUsePictures = new SidebarCheckBox(this, text, "usePictures", "Use pictures");
         this._sidebarBooleanButtonShowLED = new SidebarCheckBox(this, text, "showLED", "Show LED");
@@ -44,10 +39,6 @@ export class BooleanButtonSidebar extends BaseWidgetSidebar {
         return this._sidebarLEDBit;
     };
 
-    getSidebarSlideButtonBoxWidth = () => {
-        return this._sidebarSlideButtonBoxWidth;
-    };
-
     getSidebarChoiceButtonUseChannelItems = () => {
         return this._sidebarChoiceButtonUseChannelItems;
     };
@@ -55,10 +46,6 @@ export class BooleanButtonSidebar extends BaseWidgetSidebar {
     getSidebarBooleanButtonUsePictures = () => {
         return this._sidebarBooleanButtonUsePictures;
     }
-
-    setBeingUpdatedItemIndex = (newIndex: number) => {
-        this.beingUpdatedItemIndex = newIndex;
-    };
 
     getSidebarBooleanButtonShowLED = () => {
         return this._sidebarBooleanButtonShowLED;
@@ -79,52 +66,14 @@ export class BooleanButtonSidebar extends BaseWidgetSidebar {
     getSidebarLEDMultiStateFallbackText = () => {
         return this._sidebarLEDMultiStateFallbackText;
     }
-    
+
     // ------------------------------------- elements --------------------------------------
-    // mockup definition to let TypeScript stop complaining
-    updateFromWidget = (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => { };
+    /** Defined by useSidebarUpdates(). */
+    updateFromWidget: BaseWidgetSidebar["updateFromWidget"] = () => { };
 
     // override
     _Element = (): React.JSX.Element => {
-        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous 
-        // calculation of window size, 
-        // check the window vertical scrollbar width one more time to have a correct sidebar width
-        const [sidebarWidthUpdater, setSidebarWidthUpdater] = React.useState<number>(calcSidebarWidth());
-        React.useEffect(() => {
-            if (sidebarWidthUpdater !== calcSidebarWidth()) {
-                setSidebarWidthUpdater(calcSidebarWidth());
-                g_widgets1.updateSidebar(true);
-            }
-        })
-
-        // defined in sidebar, invoked from main widget
-        const _updateFromWidget = React.useCallback(
-            (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => {
-                switch (propertyName) {
-                    case "left":
-                        this.getSidebarX().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "top":
-                        this.getSidebarY().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "width":
-                        this.getSidebarWidth().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "height":
-                        this.getSidebarHeight().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "select-a-file":
-                        // this.getSidebarBooleanButtonItems().getUpdateFromWidget()(propertyValue as string);
-                        break;
-
-                    default:
-                        Log.error("Unknown property from sidebar: ", propertyName);
-                }
-            },
-            []
-        );
-        // update every time
-        this.updateFromWidget = _updateFromWidget;
+        useSidebarUpdates(this);
 
         return (
             <div style={{ ...this.getStyle() }}
@@ -185,7 +134,6 @@ export class BooleanButtonSidebar extends BaseWidgetSidebar {
                     <b>Text</b>
                 </this._BlockTitle>
                 <this._BlockBody>
-                    {/* {this.getSidebarCheckBoxText().getElement()} */}
                     {this.getSidebarWrapWord().getElement()}
                     {this.getSidebarXAlign().getElement()}
                     {this.getSidebarYAlign().getElement()}

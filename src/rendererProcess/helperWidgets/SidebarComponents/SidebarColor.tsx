@@ -1,7 +1,6 @@
 import * as React from "react";
 import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
-import { g_widgets1 } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
 import { Collapsible } from "../ColorPicker/Collapsible";
 import { rgbaArrayToRgbaStr } from "../../../common/GlobalMethods";
@@ -10,6 +9,7 @@ export class SidebarColor extends SidebarComponent {
     private readonly _obj: Record<string, any>;
     private readonly _propertyName: string;
     private readonly _label: string;
+
     constructor(sidebar: BaseWidgetSidebar, obj: Record<string, any>, propertyName: string, label: string) {
         super(sidebar);
         this._obj = obj;
@@ -18,12 +18,11 @@ export class SidebarColor extends SidebarComponent {
     }
 
     _Element = () => {
-
         return (
             <Collapsible
                 rgbColorStr={this.getPropertyValue()}
-                updateFromSidebar={(_event: React.SyntheticEvent | null | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-                    this.updateWidget(_event, propertyValue);
+                updateFromSidebar={(event: React.SyntheticEvent | null | undefined, _propertyName: string, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
+                    this.updateWidget(event, propertyValue);
                 }}
                 title={this.getLabel()}
                 eventName={"border-color"}
@@ -46,7 +45,7 @@ export class SidebarColor extends SidebarComponent {
             return;
         }
 
-        const propertyValue  = rgbaArrayToRgbaStr(propertyValueNumArray as number[]);
+        const propertyValue = rgbaArrayToRgbaStr(propertyValueNumArray as number[]);
 
         const orig = this.getPropertyValue();
 
@@ -56,13 +55,7 @@ export class SidebarColor extends SidebarComponent {
             this.setPropertyValue(propertyValue);
         }
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-        g_flushWidgets();
+        commitSidebarEdit(this.getWidgetKey(), false);
     };
 
     getObj = () => {

@@ -1,10 +1,8 @@
 import { SidebarComponent } from "./SidebarComponent";
 import * as React from "react";
-// import { ChoiceButtonSidebar } from "../../widgets/ChoiceButton/ChoiceButtonSidebar";
-// import { LEDSidebar } from "../../widgets/LED/LEDSidebar";
 import { EmbeddedDisplay } from "../../widgets/EmbeddedDisplay/EmbeddedDisplay";
-import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../Root/Root";
+import { getBasePath } from "../../global/GlobalVariables";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarEmbeddedDisplayItem } from "./SidebarEmbeddedDisplayItem";
 import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
 import path from "path";
@@ -95,7 +93,7 @@ export class SidebarEmbeddedDisplayItems extends SidebarComponent {
 							position: "relative",
 						}}
 					>
-						{this.getMembers().map((member: SidebarEmbeddedDisplayItem, index: number) => {
+						{this.getMembers().map((member: SidebarEmbeddedDisplayItem) => {
 							return member.getElement();
 						})}
 					</div>
@@ -105,7 +103,6 @@ export class SidebarEmbeddedDisplayItems extends SidebarComponent {
 	};
 
 	_BlockTitle = this.getSidebar()._BlockTitle;
-	_BlockBody = this.getSidebar()._BlockBody;
 
 	updateWidgetAppendItem = (event: React.SyntheticEvent | null | undefined, isWebpage: boolean = false) => {
 		if (event) {
@@ -123,22 +120,15 @@ export class SidebarEmbeddedDisplayItems extends SidebarComponent {
 
         this.getMembers().push(new SidebarEmbeddedDisplayItem(this, newIndex));
 
-        // mainWidget.addEmbeddedDisplay(newIndex, isWebpage);
         mainWidget.selectTab(newIndex);
 
 		this._forceUpdate();
 
-		const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-		history.registerAction();
-
-		g_widgets1.addToForceUpdateWidgets(mainWidget.getWidgetKey());
-		g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-		g_flushWidgets();
+		commitSidebarEdit(mainWidget.getWidgetKey());
 	};
 
 	// no need to update widget from this sidebar component
-	updateWidget = (event: React.SyntheticEvent | null | undefined, propertyValue: string | number | boolean | number[] | string[] | undefined) => {};
+	updateWidget = () => { };
 
 	getMembers = () => {
 		return this._members;

@@ -9,8 +9,6 @@ import { PvaChannel } from "./PvaChannel";
 export class ChannelCreator {
     constructor(private readonly manager: ChannelsManager) {}
 
-    getChannelsManager = () => this.manager;
-
     createChannel = (name: string, widgetKey: string): RendererChannel | undefined => {
         const expanded = this.manager.expandName(name);
         const key = this.manager.keyFor(expanded);

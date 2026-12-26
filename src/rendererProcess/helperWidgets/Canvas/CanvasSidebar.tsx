@@ -1,5 +1,4 @@
 import * as React from "react";
-import { defaultFontSize, defaultFontFamily } from "../../../common/GlobalVariables";
 import { Collapsible } from "../ColorPicker/Collapsible";
 import { Canvas } from "./Canvas";
 import { SidebarCanvasScript } from "../SidebarComponents/SidebarCanvasScript";
@@ -8,8 +7,8 @@ import { g_widgets1, sidebarBorderWidth, calcSidebarWidth } from "../../global/G
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { g_flushWidgets } from "../Root/Root";
 import { ElementMacrosTable } from "../SharedElements/MacrosTable";
+import { sidebarFormStyle, SidebarBlockBody, SidebarHorizontalLine, sidebarInputStyle, SidebarSectionTitle } from "../SharedElements/SidebarBlocks";
 import { SidebarLargeInput } from "../../widgets/BaseWidget/SidebarLargeInput";
-
 
 export class CanvasSidebar {
     private _widgetKey: string;
@@ -17,8 +16,8 @@ export class CanvasSidebar {
     private _sidebarCanvasScript: SidebarCanvasScript;
     private _sidebarLargeInput: SidebarLargeInput;
 
-    // mock up definiton to silence TypeScript
-    updateFromWidget = (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean) => { };
+    // assigned inside _Element
+    updateFromWidget: (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean) => void = () => { };
 
     constructor(canvas: Canvas) {
         this._mainWidget = canvas;
@@ -27,14 +26,10 @@ export class CanvasSidebar {
         this._sidebarLargeInput = new SidebarLargeInput();
     }
 
-    getSidebarCanvasScript = () => {
-        return this._sidebarCanvasScript;
-    }
-
     // ---------------------- elements ------------------------
     private _Element = () => {
-        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous 
-        // calculation of window size, 
+        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous
+        // calculation of window size,
         // check the window vertical scrollbar width one more time to have a correct sidebar width
         const [sidebarWidthUpdater, setSidebarWidthUpdater] = React.useState<number>(calcSidebarWidth());
         React.useEffect(() => {
@@ -45,10 +40,10 @@ export class CanvasSidebar {
         })
 
         // for updating sidebar display
-        const [width, setWidth] = React.useState<number>(this._mainWidget.getStyle().width);
-        const [height, setHeight] = React.useState<number>(this._mainWidget.getStyle().height);
+        // the size fields hold the text while it is typed
+        const [width, setWidth] = React.useState<number | string>(this._mainWidget.getStyle().width);
+        const [height, setHeight] = React.useState<number | string>(this._mainWidget.getStyle().height);
         const [windowName, setWindowName] = React.useState<string>(this._mainWidget.getWindowName());
-        // const [macros, setMacros] = React.useState<[string, string][]>(this._mainWidget.getMacros());
         const [xGridSize, setXGridSize] = React.useState<number>(this._mainWidget.getXGridSize())
         const [yGridSize, setYGridSize] = React.useState<number>(this._mainWidget.getYGridSize())
         const [widgetEdgeSnapSize, setWidgetEdgeSnapSize] = React.useState<number>(this._mainWidget.getWidgetEdgeSnapSize())
@@ -57,7 +52,7 @@ export class CanvasSidebar {
 
         // defined in sidebar, invoked from main widget
         const _updateFromWidget = React.useCallback(
-            (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => {
+            (_event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => {
                 switch (propertyName) {
                     case "width":
                         setWidth(propertyValue as number);
@@ -82,10 +77,10 @@ export class CanvasSidebar {
             const newVal = event.target.value;
             switch (event.target.name) {
                 case "width":
-                    setWidth(parseInt(newVal));
+                    setWidth(newVal);
                     break;
                 case "height":
-                    setHeight(parseInt(newVal));
+                    setHeight(newVal);
                     break;
                 case "windowName":
                     setWindowName(newVal as string);
@@ -102,14 +97,7 @@ export class CanvasSidebar {
                 onMouseDown={this.handleMouseDown}
             >
                 <h3>Canvas</h3>
-                <div
-                    style={{
-                        marginTop: 2,
-                        marginBottom: 2,
-                    }}
-                >
-                    <b>Window</b>
-                </div>
+                <SidebarSectionTitle>Window</SidebarSectionTitle>
 
                 <div
                     style={{
@@ -122,7 +110,7 @@ export class CanvasSidebar {
                 >
                     <form
                         onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "windowName", windowName)}
-                        style={this._formStyle}
+                        style={sidebarFormStyle}
                     >
                         <this._ElementInputLabel
                             value={`${windowName}`}
@@ -133,12 +121,12 @@ export class CanvasSidebar {
                             Title:
                         </this._ElementInputLabel>
                         <input
-                            style={this._inputStyle}
+                            style={sidebarInputStyle}
                             type="text"
                             name="windowName"
                             value={windowName}
                             onChange={(event: React.ChangeEvent<HTMLInputElement>) => updateValue(event)}
-                            onBlur={(event) => {
+                            onBlur={() => {
                                 if (this._mainWidget.getWindowName() !== windowName) {
                                     setWindowName(this._mainWidget.getWindowName());
                                 }
@@ -148,16 +136,9 @@ export class CanvasSidebar {
                 </div>
 
 
-                <this._HorizontalLine />
+                <SidebarHorizontalLine />
 
-                <div
-                    style={{
-                        marginTop: 2,
-                        marginBottom: 2,
-                    }}
-                >
-                    <b>Position</b>
-                </div>
+                <SidebarSectionTitle>Position</SidebarSectionTitle>
                 {/* width and height */}
                 <div
                     style={{
@@ -169,78 +150,52 @@ export class CanvasSidebar {
                     }}
                 >
                     <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "width", width)}
-                        style={this._formStyle}
+                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "width", parseInt(`${width}`))}
+                        style={sidebarFormStyle}
                     >
                         <div>Width:</div>
                         <input
-                            style={this._inputStyle}
+                            style={sidebarInputStyle}
                             type="number"
                             name="width"
                             value={width}
                             onChange={(event: React.ChangeEvent<HTMLInputElement>) => updateValue(event)}
-                            onBlur={(event) => {
-                                if (parseInt(this._mainWidget.getStyle().width) !== width) {
-                                    setWidth(parseInt(this._mainWidget.getStyle().width));
-                                }
-                            }}
+                            onBlur={() => setWidth(this._mainWidget.getStyle().width)}
                         />
                     </form>
 
                     <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "height", height)}
-                        style={{
-                            display: "inline-flex",
-                            flexDirection: "row",
-                            justifyContent: "space-between",
-                            alignItems: "center",
-                            marginTop: 2,
-                            marginBottom: 2,
-                        }}
+                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "height", parseInt(`${height}`))}
+                        style={sidebarFormStyle}
                     >
                         <div>Height:</div>
                         <input
-                            style={this._inputStyle}
+                            style={sidebarInputStyle}
                             type="number"
                             name="height"
                             value={height}
                             onChange={(event: React.ChangeEvent<HTMLInputElement>) => updateValue(event)}
-                            onBlur={(event) => {
-                                if (parseInt(this._mainWidget.getStyle().height) !== height) {
-                                    setHeight(parseInt(this._mainWidget.getStyle().height));
-                                }
-                            }}
+                            onBlur={() => setHeight(this._mainWidget.getStyle().height)}
                         />
                     </form>
                 </div>
 
-                <this._HorizontalLine />
-                <div
-                    style={{
-                        marginTop: 2,
-                        marginBottom: 2,
-                    }}
-                >
-                    <b>Macros</b>
-                </div>
-                {/* macros */}
-                <this._Macros />
+                <SidebarHorizontalLine />
+                <SidebarSectionTitle>Macros</SidebarSectionTitle>
+                <ElementMacrosTable
+                    headlineName1={"Name"}
+                    headlineName2={"Value"}
+                    macrosData={this._mainWidget.getMacros().getArr()}
+                ></ElementMacrosTable>
 
-                <this._HorizontalLine />
+                <SidebarHorizontalLine />
 
-                <this._BlockBody>
+                <SidebarBlockBody>
                     {this.getSidebarCanvasScript().getElement()}
-                </this._BlockBody>{" "}
-                <this._HorizontalLine />
+                </SidebarBlockBody>{" "}
+                <SidebarHorizontalLine />
 
-                <div
-                    style={{
-                        marginTop: 2,
-                        marginBottom: 2,
-                    }}
-                >
-                    <b>Background</b>
-                </div>
+                <SidebarSectionTitle>Background</SidebarSectionTitle>
                 {/* background color */}
                 <Collapsible
                     rgbColorStr={this._mainWidget.getStyle().backgroundColor}
@@ -249,115 +204,15 @@ export class CanvasSidebar {
                     eventName={"background-color"}
                 />
 
-                <this._HorizontalLine />
-                <div
-                    style={{
-                        marginTop: 2,
-                        marginBottom: 2,
-                    }}
-                >
-                    <b>Grids</b>
-                </div>
+                <SidebarHorizontalLine />
+                <SidebarSectionTitle>Grids</SidebarSectionTitle>
 
-                {/* x grid size */}
-                <div
-                    style={{
-                        display: "inline-flex",
-                        flexDirection: "column",
-                        justifyContent: "center",
-                        marginTop: 2,
-                        marginBottom: 2,
-                    }}
-                >
-                    <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                            event.preventDefault()
-                            this._mainWidget.setXGridSize(xGridSize);
-
-                            const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                            history.registerAction();
-
-                            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                            g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-                            g_flushWidgets();
-
-                        }}
-                        style={this._formStyle}
-                    >
-                        <div>X size:</div>
-                        <input
-                            style={this._inputStyle}
-                            type="text"
-                            name="xGridSize"
-                            value={xGridSize}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                                const value = parseInt(event.target.value);
-                                if (!isNaN(value)) {
-                                    setXGridSize(parseInt(event.target.value));
-                                } else {
-                                    Log.error("X Grid Size is not a number, cannot change it");
-                                }
-                            }}
-                            onBlur={(event) => {
-                                if (this._mainWidget.getXGridSize() !== xGridSize) {
-                                    setXGridSize(this._mainWidget.getXGridSize());
-                                }
-                            }}
-                        />
-                    </form>
-                </div>
-                {/* y grid size */}
-                <div
-                    style={{
-                        display: "inline-flex",
-                        flexDirection: "column",
-                        justifyContent: "center",
-                        marginTop: 2,
-                        marginBottom: 2,
-                    }}
-                >
-                    <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                            event.preventDefault()
-                            this._mainWidget.setYGridSize(yGridSize);
-                            const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                            history.registerAction();
-                            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                            g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-                            g_flushWidgets();
-
-                        }}
-                        style={this._formStyle}
-                    >
-                        <div>Y size:</div>
-                        <input
-                            style={this._inputStyle}
-                            type="text"
-                            name="yGridSize"
-                            value={yGridSize}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                                const value = parseInt(event.target.value);
-                                if (!isNaN(value)) {
-                                    setYGridSize(parseInt(event.target.value));
-                                } else {
-                                    Log.error("Y Grid Size is not a number, cannot change it");
-                                }
-                            }}
-                            onBlur={(event) => {
-                                if (this._mainWidget.getYGridSize() !== yGridSize) {
-                                    setYGridSize(this._mainWidget.getYGridSize());
-                                }
-                            }}
-                        />
-                    </form>
-                </div>
+                {this.renderDistanceField("X size:", "xGridSize", xGridSize, setXGridSize, this._mainWidget.getXGridSize, this._mainWidget.setXGridSize)}
+                {this.renderDistanceField("Y size:", "yGridSize", yGridSize, setYGridSize, this._mainWidget.getYGridSize, this._mainWidget.setYGridSize)}
                 {/* grid color */}
                 <Collapsible
                     rgbColorStr={this._mainWidget.getGridColor()}
-                    updateFromSidebar={(_event: React.SyntheticEvent | null | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
-                        // this.updateWidget(event, propertyValue);
+                    updateFromSidebar={(_event: React.SyntheticEvent | null | undefined, _propertyName: string, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
                         const newVal = GlobalMethods.rgbaArrayToRgbaStr(propertyValue as number[]);
                         const oldVal = this._mainWidget.getGridColor();
                         if (newVal === oldVal) {
@@ -372,7 +227,6 @@ export class CanvasSidebar {
                         g_widgets1.addToForceUpdateWidgets("GroupSelection2");
 
                         g_flushWidgets();
-
                     }}
                     title={"Color"}
                     eventName={"grid-color"}
@@ -395,109 +249,46 @@ export class CanvasSidebar {
                             flexDirection: "row",
                             justifyContent: "space-between",
                             alignItems: "center",
-                            // marginTop: 2,
-                            // marginBottom: 2,
                         }}
                     >
                         <input
                             type="checkbox"
                             checked={showGrid}
-                            onChange={(event) => {
-                                // this.updateWidget(event, !invisibleInOperation);
+                            onChange={() => {
                                 this._mainWidget.setShowGrid(!showGrid);
-
-                                g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                                g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-                                g_flushWidgets();
-
-                                setShowGrid((prevVal: boolean) => {
-                                    return !prevVal;
-                                });
+                                this.registerAndFlush();
+                                setShowGrid(!showGrid);
                             }}
                         />
                     </form>
                 </div>
 
-                <this._HorizontalLine />
-                <div
-                    style={{
-                        marginTop: 2,
-                        marginBottom: 2,
-                    }}
-                >
-                    <b>Snap to widget edge</b>
-                </div>
+                <SidebarHorizontalLine />
+                <SidebarSectionTitle>Snap to widget edge</SidebarSectionTitle>
 
-                {/* widget edge snap */}
-                <div
-                    style={{
-                        display: "inline-flex",
-                        flexDirection: "column",
-                        justifyContent: "center",
-                        marginTop: 2,
-                        marginBottom: 2,
-                    }}
-                >
-                    <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                            event.preventDefault()
-                            this._mainWidget.setWidgetEdgeSnapSize(widgetEdgeSnapSize);
-                            const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-                            history.registerAction();
-                            g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-                            g_widgets1.addToForceUpdateWidgets("GroupSelection2");
-
-                            g_flushWidgets();
-
-                        }}
-                        style={this._formStyle}
-                    >
-                        <div>Distance:</div>
-                        <input
-                            style={this._inputStyle}
-                            type="text"
-                            name="widgetEdgeSnapSize"
-                            value={widgetEdgeSnapSize}
-                            onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
-                                const value = parseInt(event.target.value);
-                                if (!isNaN(value)) {
-                                    setWidgetEdgeSnapSize(parseInt(event.target.value));
-                                } else {
-                                    Log.error("Y Grid Size is not a number, cannot change it");
-                                }
-                            }}
-                            onBlur={(event) => {
-                                if (this._mainWidget.getYGridSize() !== yGridSize) {
-                                    setWidgetEdgeSnapSize(this._mainWidget.getWidgetEdgeSnapSize());
-                                }
-                            }}
-                        />
-                    </form>
-                </div>
+                {this.renderDistanceField("Distance:", "widgetEdgeSnapSize", widgetEdgeSnapSize, setWidgetEdgeSnapSize, this._mainWidget.getWidgetEdgeSnapSize, this._mainWidget.setWidgetEdgeSnapSize)}
                 {this.getSidebarWidgetsList().getElement()}
 
             </div >
         );
     };
 
-
-    _BlockTitle = ({ children }: any) => {
-        return (
-            <div
-                style={{
-                    marginTop: 2,
-                    marginBottom: 2,
-                    width: "100%",
-                }}
-            >
-                {children}
-            </div>
-        );
+    private registerAndFlush = () => {
+        g_widgets1.getRoot().getDisplayWindowClient().getActionHistory().registerAction();
+        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
+        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
+        g_flushWidgets();
     };
 
-
-
-    _BlockBody = ({ children }: any) => {
+    /** A field for the grid size or the snap distance. Enter stores the value, leaving the field restores the stored one. */
+    private renderDistanceField = (
+        label: string,
+        name: string,
+        value: number,
+        setValue: (newValue: number) => void,
+        getStoredValue: () => number,
+        store: (newValue: number) => void,
+    ) => {
         return (
             <div
                 style={{
@@ -506,11 +297,33 @@ export class CanvasSidebar {
                     justifyContent: "center",
                     marginTop: 2,
                     marginBottom: 2,
-                    width: "100%",
                 }}
             >
-                {" "}
-                {children}
+                <form
+                    onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
+                        event.preventDefault();
+                        store(value);
+                        this.registerAndFlush();
+                    }}
+                    style={sidebarFormStyle}
+                >
+                    <div>{label}</div>
+                    <input
+                        style={sidebarInputStyle}
+                        type="text"
+                        name={name}
+                        value={value}
+                        onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+                            const newValue = parseInt(event.target.value);
+                            if (!isNaN(newValue)) {
+                                setValue(newValue);
+                            } else {
+                                Log.error(`${label} ${event.target.value} is not a number, cannot change it`);
+                            }
+                        }}
+                        onBlur={() => setValue(getStoredValue())}
+                    />
+                </form>
             </div>
         );
     };
@@ -530,25 +343,6 @@ export class CanvasSidebar {
             </div>
         )
     }
-
-    private _Macros = () => {
-        return (
-            <ElementMacrosTable
-                headlineName1={"Name"}
-                headlineName2={"Value"}
-                macrosData={this._mainWidget.getMacros().getArr()}
-
-                addRowCallback={() => { }}
-                deleteRowCallback={(index: number) => { }}
-                modifyCellCallback={(rowIndex: number, columnIndex: number, value: string) => { }}
-            >
-            </ElementMacrosTable>
-        )
-    }
-
-    private _HorizontalLine = () => {
-        return <div>&nbsp;</div>;
-    };
 
     // ----------------------- mouse events --------------------
     /**
@@ -571,6 +365,7 @@ export class CanvasSidebar {
             )
         }
     }
+
     // ---------------------- getters -------------------------
 
     getWidgetKey = (): string => {
@@ -589,6 +384,11 @@ export class CanvasSidebar {
     ) => void) => {
         return this._mainWidget.updateFromSidebar;
     };
+
+    getSidebarCanvasScript = () => {
+        return this._sidebarCanvasScript;
+    }
+
     getSidebarWidgetsList = () => {
         return g_widgets1.getWidgetsSidebar().getSidebarWidgetsList();
     }
@@ -596,6 +396,7 @@ export class CanvasSidebar {
     getSidebarLargeInput = () => {
         return this._sidebarLargeInput;
     }
+
     // ---------------------- style ---------------------------
 
     private _style: Record<string, any> = {
@@ -608,7 +409,6 @@ export class CanvasSidebar {
         position: "fixed",
         // it is not a good practice to manaully assign a z-index to an element
         // but seems there is no other choices
-        // zIndex: CanvasSidebarZIndex,
         zIndex: 0,
         // box model
         top: 0,
@@ -616,7 +416,6 @@ export class CanvasSidebar {
         margin: 0,
         padding: sidebarBorderWidth,
         borderWidth: 0,
-        // width: sidebarWidth,
         width: 100, // replace by calcSidebarWidth()
         height: "100%",
         overflowX: "hidden",
@@ -630,134 +429,4 @@ export class CanvasSidebar {
         borderColor: "red",
         boxSizing: "border-box",
     };
-
-    private _inputStyle: Record<string, any> = {
-        width: "70%",
-        fontFamily: defaultFontFamily,
-        fontSize: defaultFontSize,
-    };
-
-    private _formStyle: Record<string, any> = {
-        display: "inline-flex",
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        marginTop: 2,
-        marginBottom: 2,
-    };
-
-    private _macroFormStyle: Record<string, any> = {
-        display: "inline-flex",
-        flexDirection: "row",
-        justifyContent: "space-between",
-        alignItems: "center",
-        marginTop: 2,
-        marginBottom: 2,
-        width: "95%",
-    };
-
-    private _macroLineStyle: Record<string, any> = {
-        display: "inline-flex",
-        position: "relative",
-        flexDirection: "Row",
-        width: "100%",
-        justifyContent: "space-between",
-        alignItems: "center",
-        marginTop: 2,
-        marginBottom: 2,
-    };
-
-    // _ElementMacroInput = ({ type, value, placeholder, onChange, onBlur }: any) => {
-    //     const refElement = React.useRef<any>(null);
-    //     return <input
-    //         ref={refElement}
-    //         type={type}
-    //         spellCheck={false}
-    //         placeholder={placeholder}
-    //         onChange={onChange}
-    //         value={value}
-    //         style={{
-    //             width: "100%",
-    //             padding: 0,
-    //             margin: 0,
-    //             border: 0,
-    //             outline: "none",
-    //             backgroundColor: "rgba(0, 0, 0, 0)",
-    //             cursor: "text",
-    //         }}
-    //         onFocus={() => {
-    //             if (refElement.current !== null) {
-    //                 refElement.current.style["color"] = "blue";
-    //             }
-    //         }}
-    //         onBlur={(event: any) => {
-    //             if (refElement.current !== null) {
-    //                 refElement.current.style["color"] = "rgba(0,0,0,1)";
-    //             }
-    //             onBlur(event);
-    //         }}
-    //     >
-    //     </input>
-    // }
-
-    // _ElementMacroTr = ({ index, children }: any) => {
-    //     return (
-    //         <tr
-    //             style={{
-    //                 backgroundColor: index % 2 === 1 ? "rgba(245, 245, 245, 0)" : "rgba(245, 245, 245, 1)",
-    //             }}
-    //         >
-    //             {children}
-    //         </tr>
-    //     )
-    // }
-
-    // _ElementMacroTd = ({ children, style }: any) => {
-    //     return (
-    //         <td
-    //             style={{
-    //                 padding: 0,
-    //                 margin: 0,
-    //                 ...style
-    //             }}
-    //         >
-    //             {children}
-    //         </td>
-    //     )
-    // }
-
-    // ElementButton = ({ children, onClick }: any) => {
-    //     const refElement = React.useRef<any>(null);
-    //     return (
-    //         <div
-    //             ref={refElement}
-    //             style={{
-    //                 width: 20,
-    //                 aspectRatio: "1/1",
-    //                 opacity: 0.3,
-    //                 display: "inline-flex",
-    //                 justifyContent: "center",
-    //                 alignItems: "center",
-    //                 cursor: "pointer",
-    //             }}
-    //             onMouseEnter={() => {
-    //                 if (refElement.current !== null) {
-    //                     refElement.current.style["opacity"] = 1;
-    //                 }
-    //             }}
-    //             onMouseLeave={() => {
-    //                 if (refElement.current !== null) {
-    //                     refElement.current.style["opacity"] = 0.3;
-    //                 }
-    //             }}
-    //             onClick={() => {
-    //                 onClick()
-    //             }}
-    //         >
-    //             {children}
-    //         </div>
-    //     )
-    // }
-
-
 }

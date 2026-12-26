@@ -2,14 +2,12 @@ import fs from "fs";
 import path from "path";
 import { Profile } from "./Profile";
 import { v4 as uuidv4, validate as uuidValidate } from "uuid";
-const fetch = (...args: any[]) => import("node-fetch").then(({ default: fetch }: any) => fetch(...(args as any)));
 import { Log } from "../../common/Log";
 import { FileReader } from "../file/FileReader";
 import { generateDefaultProfile, generateForAllProfilesProfile } from "../../common/ProfileCategoryGenerators";
 
 /**
- * Represents the profiles contained in the JSON-style file. If the file cannot be read/written, the profiles are always
- * manipulated in memory.
+ * Represents the profiles contained in the JSON-style file. If the file cannot be read, the profiles are only in memory.
  */
 export class Profiles {
     private _profiles: Record<string, Profile> = {};
@@ -19,6 +17,8 @@ export class Profiles {
     constructor(filePath: string, profilesJson: Record<string, any>) {
         this.updateProfiles(filePath, profilesJson);
     }
+
+    // --------------------- read file and serialize ---------------------
 
     updateProfiles = (filePath: string, profilesJson: Record<string, any>) => {
         this._filePath = filePath;
@@ -32,76 +32,88 @@ export class Profiles {
         }
     }
 
-
+    /**
+     * Read the profiles file, or create it if it does not exist. An existing file is never overwritten.
+     *
+     * @throws {Error<string>} when the file is not a valid profiles file, or it cannot be created. The profiles
+     * in memory are not changed then.
+     */
     createProfiles = (filePath: string) => {
         const profilesJson = Profiles.readProfilesJsonSync(filePath);
         if (profilesJson !== undefined) {
             this.updateProfiles(filePath, profilesJson);
-        } else {
-            // file does not exist
-            // test if file can be created 
-            try {
-                // (3)
-                fs.mkdirSync(path.dirname(filePath), { recursive: true });
-                fs.openSync(filePath, "wx");
-                this.updateProfiles(filePath, {});
-                this.save();
-            } catch (e) {
-                // (4)
-                // re-throw
-                throw new Error("File does not exist and cannot be created.");
-            }
+            return;
         }
+        const contents = JSON.stringify(new Profiles(filePath, {}).serialize(), null, 4);
+        try {
+            fs.mkdirSync(path.dirname(filePath), { recursive: true });
+            // "wx" fails if the file exists
+            fs.writeFileSync(filePath, contents, { flag: "wx" });
+        } catch (e) {
+            throw new Error(`Profiles file ${filePath} does not exist and cannot be created: ${e instanceof Error ? e.message : e}`);
+        }
+        this.updateProfiles(filePath, {});
     }
-
-
-    // --------------------- read file -----------------------------------
-
 
     /**
      * Read profiles file in synchronous manner. The profile is validated.
-     * 
-     * @returns the profiles json object if the file exists and is valid, otherwise `undefined`
+     *
+     * @returns the profiles json object, or `undefined` if the file does not exist
+     * @throws {Error<string>} when the file exists but it is not a valid profiles file. The message has the reason.
      */
     static readProfilesJsonSync = (filePath: string): Record<string, any> | undefined => {
-        // test if file exists
-        const fileExists = fs.existsSync(filePath);
-        if (fileExists) {
-            try {
-                // (1)
-                let profilesJson: Record<string, any> = FileReader.readJSONsync(filePath, false);
-                // throws an exception, re-throw below
-                Profiles.validateProfiles(profilesJson);
-                return profilesJson
-            } catch (e) {
-                // (2)
-                return undefined;
-            }
-        } else {
+        if (!fs.existsSync(filePath)) {
             return undefined;
         }
+        const profilesJson = FileReader.readJSONsync(filePath);
+        try {
+            Profiles.validateProfiles(profilesJson);
+        } catch (e) {
+            throw new Error(`${filePath} is not a valid profiles file: ${e instanceof Error ? e.message : e}`);
+        }
+        return profilesJson;
     };
 
-
     /**
-     * Save profiles <br>
-     *
-     * It must have a valid .filePath field, otherwise it will refuse to save.
-     * @throws {Error<string>} when the Profile is not associated with any file (in-memory) or 
-     * when there is an error saving file.
+     * Serialize the profiles. <br>
+     * 
+     * If a category or an entry of the default profile is not in a profile, add it.
      */
-    save = () => {
-        if (this.getFilePath() === "") {
-            const errMsg = "This Profiles is not associated with any file.";
-            throw new Error(errMsg);
-        } else {
-            try {
-                fs.writeFileSync(this.getFilePath(), JSON.stringify(this.serialize(), null, 4));
-            } catch (e) {
-                const errMsg = `Cannot save Profiles to ${this.getFilePath()}.`;
-                throw new Error(errMsg);
-            }
+    serialize = (): Record<string, Record<string, any>> => {
+        const profilesObj: Record<string, Record<string, any>> = {};
+        const defaultGeneralProfile = generateDefaultProfile();
+
+        // if the input JSON object does not have "For All Profiles" profile, add one in the beginning
+        if (Object.keys(this._profiles).includes("For All Profiles") === false) {
+            const forAllProfilesProfileObj = generateForAllProfilesProfile();
+            profilesObj["For All Profiles"] = forAllProfilesProfileObj;
         }
+
+        for (const profileName in this._profiles) {
+            const profile = this._profiles[profileName];
+            let profileObj = structuredClone(profile.getContents());
+
+            // do not merge "For All Profiles" with the default profile, it is not a real profile
+            if (profileName !== "For All Profiles") {
+                const defaultProfile = structuredClone(defaultGeneralProfile);
+                for (let categoryName of Object.keys(defaultProfile)) {
+                    const defaultCategoryContents = defaultProfile[categoryName];
+                    if (profileObj[categoryName] !== undefined) {
+                        profileObj[categoryName] = { ...defaultCategoryContents, ...profileObj[categoryName] };
+                    } else {
+                        if (categoryName === "About") {
+                            profileObj = { "About": defaultCategoryContents, ...profileObj };
+                        } else {
+                            profileObj[categoryName] = { ...defaultCategoryContents };
+                        }
+                    }
+                }
+            }
+            profilesObj[profileName] = profileObj;
+        }
+
+        // make a hard copy
+        return structuredClone(profilesObj);
     };
 
     // ------------------ validate JSON -----------------
@@ -206,27 +218,22 @@ export class Profiles {
                 if (typeof val !== "string") {
                     const errMsg = `Entry ${entryName}'s description is not a string.`;
                     Log.error('-1', errMsg);
-                    // throw new Error(errMsg);
                 }
             } else if (key === "type") {
                 const val = entry[key];
                 if (typeof val !== "string") {
                     const errMsg = `Entry ${entryName}'s type is not a string.`;
                     Log.error('-1', errMsg);
-                    // throw new Error(errMsg);
                 }
             } else if (key === "choices") {
                 const val = entry[key];
                 if (!Array.isArray(val)) {
                     const errMsg = `Entry ${entryName}'s choices is not a string array.`;
                     Log.error('-1', errMsg);
-                    // throw new Error(errMsg);
                 }
             } else {
                 const errMsg = `Entry ${entryName} should not have a ${key} property.`;
                 Log.error('-1', errMsg);
-                // no need to throw
-                // throw new Error(errMsg);
             }
         }
         if (!hasDescription) {
@@ -250,35 +257,38 @@ export class Profiles {
         }
     }
 
-    // ------------------ getters -----------------------
+    // ------------------ getters and setters -----------------------
 
     /**
      * Get the Profile object
      *
-     * @param {string} name Profile name. Returns `undefined` when  such profile does not exist.
+     * @param {string} name Profile name. Returns `undefined` when such profile does not exist.
      */
     getProfile = (name: string): Profile | undefined => {
         return this._profiles[name];
     };
 
-    getFirstProfile = (): Profile | undefined => {
-        const profileNames = Object.keys(this._profiles);
-        if (profileNames.length >= 2) {
-            // the first "profile" is 
-            return this._profiles[profileNames[1]];
-        } else {
-            return undefined;
-        }
+    getProfileNames = (): string[] => {
+        return Object.keys(this._profiles);
     };
 
+    /**
+     * Get the name of the first profile that can be selected. "For All Profiles" is only a set of common
+     * settings, and it is not always the first one in the file.
+     *
+     * @returns {string} empty string if there is no such profile
+     */
     getFirstProfileName = (): string => {
-        const profileNames = Object.keys(this._profiles);
-        if (profileNames.length >= 2) {
-            // the first "profile" is
-            return profileNames[1];
-        } else {
-            return "";
-        }
+        return this.getProfileNames().find(name => name !== "For All Profiles") ?? "";
+    };
+
+    /**
+     * Get the selected Profile object
+     *
+     * @returns {Profile | undefined} If selected profile does not exist or no profile is selected, returns `undefined`
+     */
+    getSelectedProfile = (): Profile | undefined => {
+        return this._profiles[this._selectedProfileName];
     };
 
     /**
@@ -298,28 +308,9 @@ export class Profiles {
         this._selectedProfileName = name;
     }
 
-    /**
-     * Get the selected Profile object
-     *
-     * @returns {Profile | undefined} If selected profile does not exist or no profile is selected, returns `undefined`
-     */
-    getSelectedProfile = (): Profile | undefined => {
-        return this._profiles[this._selectedProfileName];
-    };
-
-    /**
-     * Get the
-     */
-    getProfiles = (): Record<string, Profile> => {
-        return this._profiles;
-    };
-
-    /**
-     * get Profile names
-     */
-    getProfileNames = (): string[] => {
-        return Object.keys(this._profiles);
-    };
+    clearSelectedProfileName = () => {
+        this._selectedProfileName = "";
+    }
 
     getLogFile = () => {
         try {
@@ -334,56 +325,6 @@ export class Profiles {
             return "";
         }
     }
-
-    /**
-     * Serialize the profiles. <br>
-     * 
-     * If a default profile category is not in the current profile, add it.
-     */
-    serialize = (): Record<string, Record<string, any>> => {
-        const profilesObj: Record<string, Record<string, any>> = {};
-        const defaultGeneralProfile = generateDefaultProfile();
-
-
-        // if the input JSON object does not have "For All Profiles" profile, add one in the beginning
-        if (Object.keys(this._profiles).includes("For All Profiles") === false) {
-            const forAllProfilesProfileObj = generateForAllProfilesProfile();
-            profilesObj["For All Profiles"] = forAllProfilesProfileObj;
-        }
-
-
-        for (const profileName in this._profiles) {
-            const profile = this._profiles[profileName];
-            let profileObj = structuredClone(profile.getContents());
-
-            // special case: "For All Profiles" profile
-            if (profileName === "For All Profiles") {
-                // do not merge with default profile, it is not a real profile
-            } else {
-
-                let defaultProfile = structuredClone(defaultGeneralProfile);
-
-                // special one: only keep "About" and "SSH Configuration" categories
-                for (let categoryName of Object.keys(defaultProfile)) {
-                    const defaultCategoryContents = defaultProfile[categoryName];
-                    if (profileObj[categoryName] !== undefined) {
-                        profileObj[categoryName] = { ...defaultCategoryContents, ...profileObj[categoryName] };
-                    } else {
-                        if (categoryName === "About") {
-                            profileObj = { "About": defaultCategoryContents, ...profileObj };
-                        } else {
-                            profileObj[categoryName] = { ...defaultCategoryContents };
-                        }
-                    }
-                }
-            }
-            profilesObj[profileName] = profileObj;
-        }
-
-
-        // make a hard copy
-        return structuredClone(profilesObj);
-    };
 
     getFilePath = () => {
         return this._filePath;

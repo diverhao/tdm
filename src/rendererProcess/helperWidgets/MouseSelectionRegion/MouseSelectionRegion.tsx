@@ -1,24 +1,22 @@
 import * as React from "react";
-import { g_widgets1, calcSidebarWidth, getMouseEventClientX, getMouseEventClientY, getScrollLeft, getScrollTop, getWindowHorizontalScrollBarWidth } from "../../global/GlobalVariables";
+import { g_widgets1, calcSidebarWidth, getMouseEventClientX, getMouseEventClientY, getScrollLeft, getScrollTop, getWindowHorizontalScrollBarWidth, getWindowVerticalScrollBarWidth } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../Root/Root";
-import { TextUpdate } from "../../widgets/TextUpdate/TextUpdate";
-import { GroupSelection2 } from "../GroupSelection/GroupSelection2";
 import { BaseWidget } from "../../widgets/BaseWidget/BaseWidget";
+import { Group } from "../../widgets/Group/Group";
 import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { type_MouseSelectionRegion_tdl } from "../../../common/types/type_widget_tdl";
+import { calcRotatedSize } from "../../global/PlotHelpers";
 
 export class MouseSelectionRegion {
 	// level-1 properties in tdl
 	private _style: Record<string, any>;
 	private _widgetKey: string;
-	private _type: string;
 	// initial mouse pointer positions
 	private readonly _left0: number;
 	private readonly _top0: number;
 
 	constructor(widgetTdl: Record<string, any>) {
 		this._widgetKey = widgetTdl.widgetKey;
-		this._type = widgetTdl.type;
 		// copy
 		this._style = { ...widgetTdl.style };
 
@@ -34,6 +32,11 @@ export class MouseSelectionRegion {
 		window.addEventListener("mouseup", this._handleMouseUp);
 	};
 
+	stopListeners = () => {
+		window.removeEventListener("mousemove", this._handleMouseMove);
+		window.removeEventListener("mouseup", this._handleMouseUp);
+	};
+
 	// when mouse moves:
 	// (1) calculate the new "mouse selection region" dimension, and write them to this._style
 	//     the boundary of canvas is included
@@ -45,40 +48,30 @@ export class MouseSelectionRegion {
 			return;
 		}
 		// (1)
-		// let newX = Math.min(event.clientX, window.innerWidth - calcSidebarTotalWidth());
-		// let newY = Math.min(event.clientY, window.innerHeight);
-		let newX = Math.min(getMouseEventClientX(event), getScrollLeft() + window.innerWidth - calcSidebarWidth() - getWindowHorizontalScrollBarWidth());
-		let newY = Math.min(getMouseEventClientY(event), getScrollTop() + window.innerHeight);
-		let oldX = this._left0;
-		let oldY = this._top0;
-		let newWidth = Math.abs(newX - oldX);
-		let newHeight = Math.abs(newY - oldY);
-		let newLeft = Math.min(newX, oldX);
-		let newTop = Math.min(newY, oldY);
-		this._style.top = newTop;
-		this._style.left = newLeft;
-		this._style.width = newWidth;
-		this._style.height = newHeight;
+		const newX = Math.min(getMouseEventClientX(event), getScrollLeft() + window.innerWidth - calcSidebarWidth() - getWindowVerticalScrollBarWidth());
+		const newY = Math.min(getMouseEventClientY(event), getScrollTop() + window.innerHeight - getWindowHorizontalScrollBarWidth());
+		this._style.top = Math.min(newY, this._top0);
+		this._style.left = Math.min(newX, this._left0);
+		this._style.width = Math.abs(newX - this._left0);
+		this._style.height = Math.abs(newY - this._top0);
 
 		// (2)
 		g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
 		// (3)
-		this._updateSelection(true);
+		this._updateSelection();
 	};
 
 	// when mouse button up:
 	// (1) change window status to "editing"
-	// (2) remove window event listeners: mousemove and mouseup
-	// (3) remove the "mouse selection region" object in Widgets, and flush (so that the "mouse selection region" disappears)
+	// (2) remove the "mouse selection region" object in Widgets with its listeners, and flush (so that the "mouse selection region" disappears)
 	private _handleMouseUp = (event: MouseEvent) => {
 		event.preventDefault();
 		// (1)
-		g_widgets1.setRendererWindowStatus(rendererWindowState.editing);
+		// the display may have started to run while the mouse button was down
+		if (g_widgets1.getRendererWindowStatus() === rendererWindowState.selectingWidget) {
+			g_widgets1.setRendererWindowStatus(rendererWindowState.editing);
+		}
 		// (2)
-		window.removeEventListener("mousemove", this._handleMouseMove);
-		window.removeEventListener("mouseup", this._handleMouseUp);
-		// (3)
-		// g_widgets1.removeWidget(this.getWidgetKey(), false, true);
 		g_widgets1.removeMouseSelectionRegion();
 	};
 
@@ -97,12 +90,10 @@ export class MouseSelectionRegion {
 
 	// ----------------------- getters -----------------------------
 
-	getType = (): string => {
-		return this._type;
-	};
 	getStyle = (): Record<string, any> => {
 		return this._style;
 	};
+
 	getWidgetKey = (): string => {
 		return this._widgetKey;
 	};
@@ -132,114 +123,100 @@ export class MouseSelectionRegion {
 		return structuredClone(MouseSelectionRegion._defaultTdl);
 	};
 
-	// only one copy
-	getTdlCopy = (newKey: boolean = true): Record<string, any> => {
-		const result: Record<string, any> = {
-			type: this.getType(),
-			widgetKey: this.getWidgetKey(),
-			key: this.getWidgetKey(),
-			style: { ...this.getStyle() },
-		};
-		return result;
-	};
-
 	// ---------------------- helper methods -----------------------
 
-	private _updateSelection = (doFlush: boolean) => {
+	/** Whether the widget is completely inside this region. A rotated widget turns around its center. */
+	private _contains = (widget: BaseWidget): boolean => {
+		const region = this.getStyle();
+		const { left, top, width, height, transform } = widget.getStyle();
+		const [rotatedWidth, rotatedHeight] = calcRotatedSize(width, height, transform);
+		const rotatedLeft = left + (width - rotatedWidth) / 2;
+		const rotatedTop = top + (height - rotatedHeight) / 2;
+		return region.left < rotatedLeft && region.top < rotatedTop
+			&& region.left + region.width > rotatedLeft + rotatedWidth && region.top + region.height > rotatedTop + rotatedHeight;
+	};
+
+	/**
+	 * Select the widgets inside this region and deselect the others.
+	 *
+	 * Widgets in the same group (the outermost group counts) are selected only together.
+	 */
+	private _updateSelection = () => {
 		let selectionChanged = false;
-		const group = g_widgets1.getGroupSelection2();
-		const groupsInfo: Record<string, any> = {};
+		const groupedWidgets = new Map<string, BaseWidget[]>();
 
-		for (let [widgetKey1, widget1] of g_widgets1.getWidgets2()) {
-			// only select selectable widget, e.g. TextUpdate
-			//todo: provide a programtic way to determine special widgets
-			// const widgetType = widget1.getType();
-
-			if (!(widget1 instanceof BaseWidget)) {
+		for (const widget of g_widgets1.getWidgets2().values()) {
+			// a widget on a closed Group tab cannot be seen, it follows its Group
+			if (!(widget instanceof BaseWidget) || widget.isHidden()) {
 				continue;
-			} else if (widget1.getStyle()["visibility"] === "hidden") {
-                // a "hidden" widget is in a non-focused Group tab, 
-                // it should not be selectable by mouse moving or click
-                continue;
-            }
+			}
 
-			// widget boundary
-			// todo: more generic
-			const widget = widget1 as BaseWidget;
-			let widgetLeft = widget.getStyle().left;
-			let widgetTop = widget.getStyle().top;
-			let widgetRight = widgetLeft + widget.getStyle().width;
-			let widgetDown = widgetTop + widget.getStyle().height;
+			const topGroupName = widget.getTopGroupName();
+			if (topGroupName !== undefined) {
+				const members = groupedWidgets.get(topGroupName) ?? [];
+				members.push(widget);
+				groupedWidgets.set(topGroupName, members);
+				continue;
+			}
 
-			// "mouse selection region" boundary
-			let regionLeft = this._style.left;
-			let regionTop = this._style.top;
-			let regionRight = regionLeft + this._style.width;
-			let regionDown = regionTop + this._style.height;
-
-			const isInside = regionLeft < widgetLeft && regionTop < widgetTop && regionDown > widgetDown && regionRight > widgetRight;
-			const wasInside = widget.isSelected();
-
-			if (widget.isInGroup()) {
-				// if widget is in a group, topGroupName must be a string
-				const topGroupName = widget.getTopGroupName() as string;
-				if (groupsInfo[topGroupName] === undefined) {
-					groupsInfo[topGroupName] = {
-						totalCount: 0,
-						insideCount: 0,
-						// any widget in this group
-						memberName: widget.getWidgetKey(),
-					};
-				}
-				// add total count
-				groupsInfo[topGroupName].totalCount++;
-				// wiget is inside the selection region, but it may not be selected, depending on the group it is in
-				// count how many widgets inside the selection region
+			const isInside = this._contains(widget);
+			if (isInside !== widget.isSelected()) {
+				// do not flush, flush all widgets at the end
 				if (isInside) {
-					groupsInfo[topGroupName].insideCount++;
-				}
-			} else {
-				// if widget is not in a group
-				if (!wasInside && isInside) {
-					// do not flush, flush all widgets at the end
 					widget.selectOnMouseMove();
-					selectionChanged = true;
-				} else if (wasInside && !isInside) {
-					// do not flush, flush all wdigets at the end
-					widget.simpleDeselect(false);
-					selectionChanged = true;
 				} else {
-					// no change
-					continue;
+					widget.simpleDeselect(false);
 				}
+				selectionChanged = true;
 			}
 		}
 
-		// ------ group --------
-		for (const groupInfo of Object.values(groupsInfo)) {
-			// todo: more generic
-			const widget = g_widgets1.getWidget2(groupInfo.memberName);
-			if (widget instanceof BaseWidget) {
-				if (groupInfo.totalCount === groupInfo.insideCount && !widget.isSelected()) {
-					// select the whole group
-					widget.selectOnMouseMove();
-					selectionChanged = true;
-				}
-				if (groupInfo.totalCount !== groupInfo.insideCount && widget.isSelected()) {
-					// deselect the whole group
-                    // the widget must have been in a group
-					widget.simpleDeselectGroup(false);
-					selectionChanged = true;
-				}
+		for (const members of groupedWidgets.values()) {
+			const isInside = members.every(this._contains);
+			const isSelected = members[0].isSelected();
+			if (isInside && !isSelected) {
+				members[0].selectOnMouseMove();
+				selectionChanged = true;
+			} else if (!isInside && isSelected) {
+				members[0].simpleDeselectGroup(false);
+				selectionChanged = true;
 			}
 		}
 
 		if (selectionChanged) {
+			this._updateHiddenGroupMembers();
 			// do not flush yet, wait to the end
-            g_widgets1.updateSidebar(false);
+			g_widgets1.updateSidebar(false);
 		}
-		if (doFlush) {
-			g_flushWidgets();
+		g_flushWidgets();
+	};
+
+	/** The widgets on the closed tabs of a selected Group are selected too, otherwise they stay behind when it is moved. */
+	private _updateHiddenGroupMembers = () => {
+		const memberKeys = new Set<string>();
+		const selectedMemberKeys = new Set<string>();
+		for (const group of g_widgets1.getWidgets2().values()) {
+			if (!(group instanceof Group) || group.isHidden()) {
+				continue;
+			}
+			for (const widgetKey of group.getMemberKeys()) {
+				memberKeys.add(widgetKey);
+				// a Group inside another one can be selected alone
+				if (group.isSelected()) {
+					selectedMemberKeys.add(widgetKey);
+				}
+			}
+		}
+		for (const widgetKey of memberKeys) {
+			const member = g_widgets1.getBaseWidget(widgetKey);
+			if (!member?.isHidden()) {
+				continue;
+			}
+			if (selectedMemberKeys.has(widgetKey)) {
+				member.simpleSelect(false);
+			} else {
+				member.simpleDeselect(false);
+			}
 		}
 	};
 }

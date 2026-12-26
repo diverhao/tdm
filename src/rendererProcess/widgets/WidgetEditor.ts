@@ -1,13 +1,33 @@
 import { Log } from "../../common/Log";
+import { snapToGrid } from "../global/snapToGrid";
 import { g_flushWidgets } from "../helperWidgets/Root/Root";
 import { BaseWidget } from "./BaseWidget/BaseWidget";
+import { Group } from "./Group/Group";
 import type { WidgetsManager } from "./WidgetsManager";
 
 /**
  * Widget's z direction
  */
-export type type_zDirection = "forward" | "backward" | "front" | "back";
+type type_zDirection = "forward" | "backward" | "front" | "back";
 
+type type_direction = "left" | "center" | "right" | "top" | "middle" | "bottom";
+
+/** The line of a widget that is aligned or distributed: a fraction of the size away from the start. */
+type type_anchor = { start: "left" | "top"; size: "width" | "height"; fraction: 0 | 0.5 | 1 };
+
+const anchors: Record<type_direction, type_anchor> = {
+    left: { start: "left", size: "width", fraction: 0 },
+    center: { start: "left", size: "width", fraction: 0.5 },
+    right: { start: "left", size: "width", fraction: 1 },
+    top: { start: "top", size: "height", fraction: 0 },
+    middle: { start: "top", size: "height", fraction: 0.5 },
+    bottom: { start: "top", size: "height", fraction: 1 },
+};
+
+const getAnchorPosition = (widget: BaseWidget, { start, size, fraction }: type_anchor): number => {
+    const style = widget.getStyle();
+    return style[start] + style[size] * fraction;
+};
 
 /**
  * Apply selection, position, stacking-order, and sidebar edits for a display.
@@ -29,6 +49,42 @@ export class WidgetEditor {
         this._widgetsManager = widgetsManager;
     }
 
+    // --------------------------- selection ---------------------------
+
+    /**
+     * Return the keys currently stored in GroupSelection2.
+     *
+     * @returns A new array in selection-map order, empty when no widgets are selected.
+     * Changing the returned array does not change the selection.
+     */
+    getSelectedWidgetKeys = (): string[] => {
+        const group = this.getWidgetsManager().getGroupSelection2Widget();
+        return group.getWidgetKeys();
+    };
+
+    /**
+     * Select every base widget currently present in the manager's base-widget map.
+     *
+     * Each widget is selected without an individual flush; existing selections are
+     * preserved. Updates the sidebar, marks GroupSelection2 for redraw, and optionally
+     * flushes once after the batch. Does nothing outside editing mode. Structural widgets
+     * are excluded because they are stored outside the base-widget map.
+     *
+     * @param flush Whether to flush after updating selection and redraw marks.
+     */
+    selectAllWidgets = (flush: boolean) => {
+        // a running display has no selection
+        if (!this.getWidgetsManager().isEditing()) return;
+        for (let [, widget] of this.getWidgetsManager().getBaseWidgets()) {
+            widget?.simpleSelect(false);
+        }
+        this.getWidgetsManager().getWidgetsSidebar().updateSidebar(false);
+        // all widgets are in GroupSelection2, only need to update this widget
+        this.getWidgetsManager().markForRedraw("GroupSelection2");
+        if (flush) {
+            g_flushWidgets();
+        }
+    };
 
     /**
      * Deselect every widget currently held by GroupSelection2.
@@ -59,15 +115,7 @@ export class WidgetEditor {
         }
     };
 
-    /**
-     * Return the manager used by this editor.
-     *
-     * @returns The manager supplied to the constructor.
-     */
-    getWidgetsManager = (): WidgetsManager => {
-        return this._widgetsManager;
-    };
-
+    // ------------------ position and stacking order ------------------
 
     /**
      * Translate the requested base widgets by the same horizontal and vertical offsets.
@@ -93,7 +141,11 @@ export class WidgetEditor {
         this.getWidgetsManager().getWidgetsSidebar().updateSidebar(flush);
     };
 
-    // ----------------------- move widgets in z direction ----------------------------
+    moveSelectedWidgetsInZ = (direction: type_zDirection, flush: boolean) => {
+        if (this.moveWidgetsInZ(this.getSelectedWidgetKeys(), direction, flush)) {
+            this.getWidgetsManager().getRoot().getDisplayWindowClient().getActionHistory().registerAction();
+        }
+    };
 
     /**
      * Reorder the base map once, retaining undefined slots for selected widgets.
@@ -132,289 +184,108 @@ export class WidgetEditor {
         return true;
     };
 
-    /**
-     * Return the keys currently stored in GroupSelection2.
-     *
-     * @returns A new array in selection-map order, empty when no widgets are selected.
-     * Changing the returned array does not change the selection.
-     */
-    getSelectedWidgetKeys = (): string[] => {
-        const group = this.getWidgetsManager().getGroupSelection2Widget();
-        return group.getWidgetKeys();
-    };
+    // -------------------- arrange selected widgets --------------------
 
-
-    /**
-     * Select every base widget currently present in the manager's base-widget map.
-     *
-     * Each widget is selected without an individual flush; existing selections are
-     * preserved. Updates the sidebar while in editing mode, marks GroupSelection2
-     * for redraw, and optionally flushes once after the batch. Structural widgets
-     * are excluded because they are stored outside the base-widget map.
-     *
-     * @param flush Whether to flush after updating selection and redraw marks.
-     */
-    selectAllWidgets = (flush: boolean) => {
-        for (let [, widget] of this.getWidgetsManager().getBaseWidgets()) {
-            widget?.simpleSelect(false);
-        }
-        this.getWidgetsManager().getWidgetsSidebar().updateSidebar(false);
-        // all widgets are in GroupSelection2, only need to update this widget
-        this.getWidgetsManager().markForRedraw("GroupSelection2");
-        if (flush) {
-            g_flushWidgets();
-        }
-    };
-
-    moveSelectedWidgetsInZ = (direction: type_zDirection, flush: boolean) => {
-        if (this.moveWidgetsInZ(this.getSelectedWidgetKeys(), direction, flush)) {
-            this.getWidgetsManager().getRoot().getDisplayWindowClient().getActionHistory().registerAction();
-        }
-    };
-
-    // ----------------- arrange selected widgets --------------------
-
-
-    /**
-     *
-     */
-    distributeSelectedWidgets = (direction: "left" | "center" | "right" | "top" | "middle" | "bottom", doFlush: boolean) => {
-        const group = this.getWidgetsManager().getGroupSelection2Widget();
-        let centerMin = 10000;
-        let centerMax = -10000;
-        let leftMin = 10000;
-        let leftMax = -10000;
-        let rightMin = 10000;
-        let rightMax = -10000;
-        let topMin = 10000;
-        let topMax = -10000;
-        let middleMin = 10000;
-        let middleMax = -10000;
-        let bottomMin = 10000;
-        let bottomMax = -10000;
-
-        let count = 0;
-
-        for (const widget of [...group.getWidgets().values()]) {
-            const left = widget.getStyle()["left"];
-            const top = widget.getStyle()["top"];
-            const right = widget.getStyle()["left"] + widget.getStyle()["width"];
-            const bottom = widget.getStyle()["top"] + widget.getStyle()["height"];
-            const center = (left + right) / 2;
-            const middle = (top + bottom) / 2;
-            leftMin = Math.min(leftMin, left);
-            leftMax = Math.max(leftMax, left);
-            centerMin = Math.min(centerMin, center);
-            centerMax = Math.max(centerMax, center);
-            rightMin = Math.min(rightMin, right);
-            rightMax = Math.max(rightMax, right);
-            topMin = Math.min(topMin, top);
-            topMax = Math.max(topMax, top);
-            middleMin = Math.min(middleMin, middle);
-            middleMax = Math.max(middleMax, middle);
-            bottomMin = Math.min(bottomMin, bottom);
-            bottomMax = Math.max(bottomMax, bottom);
-            count++;
-        }
-
-        if (count < 3) {
+    /** Keep the first and the last widget and put the others between them at equal distances. */
+    distributeSelectedWidgets = (direction: type_direction, doFlush: boolean) => {
+        const widgets = this.getWidgetsToArrange();
+        if (widgets.length < 3) {
             Log.debug("Less than 3 widgets selected, no need to distribute.");
             return;
         }
-
-        const dLeft = (leftMax - leftMin) / (count - 1);
-        const dCenter = (centerMax - centerMin) / (count - 1);
-        const dRight = (rightMax - rightMin) / (count - 1);
-        const dTop = (topMax - topMin) / (count - 1);
-        const dMiddle = (middleMax - middleMin) / (count - 1);
-        const dBottom = (bottomMax - bottomMin) / (count - 1);
-
-        if (direction === "left") {
-            const sortedWidgets = [...group.getWidgets().values()].sort((a: BaseWidget, b: BaseWidget) => {
-                const leftA = a.getStyle()["left"];
-                const leftB = b.getStyle()["left"];
-                return leftA - leftB;
-            });
-            for (let ii = 0; ii < sortedWidgets.length; ii++) {
-                const widget = sortedWidgets[ii];
-                widget.getStyle()["left"] = leftMin + dLeft * ii;
-                this.getWidgetsManager().markForRedraw(widget.getWidgetKey());
-            }
-        } else if (direction === "center") {
-            const sortedWidgets = [...group.getWidgets().values()].sort((a: BaseWidget, b: BaseWidget) => {
-                const centerA = a.getStyle()["left"] + a.getStyle()["width"] / 2;
-                const centerB = b.getStyle()["left"] + b.getStyle()["width"] / 2;
-                return centerA - centerB;
-            });
-            for (let ii = 0; ii < sortedWidgets.length; ii++) {
-                const widget = sortedWidgets[ii];
-                widget.getStyle()["left"] = centerMin + dCenter * ii - widget.getStyle()["width"] / 2;
-                this.getWidgetsManager().markForRedraw(widget.getWidgetKey());
-            }
-        } else if (direction === "right") {
-            const sortedWidgets = [...group.getWidgets().values()].sort((a: BaseWidget, b: BaseWidget) => {
-                const rightA = a.getStyle()["left"] + a.getStyle()["width"];
-                const rightB = b.getStyle()["left"] + b.getStyle()["width"];
-                return rightA - rightB;
-            });
-            for (let ii = 0; ii < sortedWidgets.length; ii++) {
-                const widget = sortedWidgets[ii];
-                widget.getStyle()["left"] = rightMin + dRight * ii - widget.getStyle()["width"];
-                this.getWidgetsManager().markForRedraw(widget.getWidgetKey());
-            }
-        } else if (direction === "top") {
-            const sortedWidgets = [...group.getWidgets().values()].sort((a: BaseWidget, b: BaseWidget) => {
-                const topA = a.getStyle()["top"];
-                const topB = b.getStyle()["top"];
-                return topA - topB;
-            });
-            for (let ii = 0; ii < sortedWidgets.length; ii++) {
-                const widget = sortedWidgets[ii];
-                widget.getStyle()["top"] = topMin + dTop * ii;
-                this.getWidgetsManager().markForRedraw(widget.getWidgetKey());
-            }
-        } else if (direction === "middle") {
-            const sortedWidgets = [...group.getWidgets().values()].sort((a: BaseWidget, b: BaseWidget) => {
-                const middleA = a.getStyle()["top"] + a.getStyle()["height"] / 2;
-                const middleB = b.getStyle()["top"] + b.getStyle()["height"] / 2;
-                return middleA - middleB;
-            });
-            for (let ii = 0; ii < sortedWidgets.length; ii++) {
-                const widget = sortedWidgets[ii];
-                widget.getStyle()["top"] = middleMin + dMiddle * ii - widget.getStyle()["height"] / 2;
-                this.getWidgetsManager().markForRedraw(widget.getWidgetKey());
-            }
-        } else if (direction === "bottom") {
-            const sortedWidgets = [...group.getWidgets().values()].sort((a: BaseWidget, b: BaseWidget) => {
-                const bottomA = a.getStyle()["top"] + a.getStyle()["height"];
-                const bottomB = b.getStyle()["top"] + b.getStyle()["height"];
-                return bottomA - bottomB;
-            });
-            for (let ii = 0; ii < sortedWidgets.length; ii++) {
-                const widget = sortedWidgets[ii];
-                widget.getStyle()["top"] = bottomMin + dBottom * ii - widget.getStyle()["height"];
-                this.getWidgetsManager().markForRedraw(widget.getWidgetKey());
-            }
-        }
-
-        const history = this.getWidgetsManager().getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        group.calcAndSetSidebar(false);
-        this.getWidgetsManager().markForRedraw("GroupSelection2");
-        if (doFlush) {
-            g_flushWidgets();
-        }
+        const anchor = anchors[direction];
+        widgets.sort((a, b) => getAnchorPosition(a, anchor) - getAnchorPosition(b, anchor));
+        const first = getAnchorPosition(widgets[0], anchor);
+        const last = getAnchorPosition(widgets[widgets.length - 1], anchor);
+        const step = (last - first) / (widgets.length - 1);
+        widgets.forEach((widget, index) => this.moveAnchorTo(widget, anchor, first + step * index));
+        this.finishArranging(doFlush);
     };
 
-    alignSelectedWidgets = (direction: "left" | "center" | "right" | "top" | "middle" | "bottom", doFlush: boolean) => {
-        const group = this.getWidgetsManager().getGroupSelection2Widget();
-        let left0 = 10000;
-        let top0 = 10000;
-        let right0 = -10000;
-        let bottom0 = -10000;
-        let center0 = 0;
-        let middle0 = 0;
-
-        let count = 0;
-        // find dimensions
-        for (const widget of [...group.getWidgets().values()]) {
-            if (widget instanceof BaseWidget) {
-                const left = widget.getStyle()["left"];
-                const top = widget.getStyle()["top"];
-                const right = widget.getStyle()["left"] + widget.getStyle()["width"];
-                const bottom = widget.getStyle()["top"] + widget.getStyle()["height"];
-                const center = (left + right) / 2;
-                const middle = (top + bottom) / 2;
-                left0 = Math.min(left0, left);
-                top0 = Math.min(top0, top);
-                right0 = Math.max(right0, right);
-                bottom0 = Math.max(bottom0, bottom);
-                center0 = center0 + center;
-                middle0 = middle0 + middle;
-                count++;
-            }
-        }
-
-        if (count < 2) {
+    /** Align to the outermost edge, or to the average of the centers. */
+    alignSelectedWidgets = (direction: type_direction, doFlush: boolean) => {
+        const widgets = this.getWidgetsToArrange();
+        if (widgets.length < 2) {
             Log.debug("Less than 2 widgets selected, no need to align.");
             return;
         }
-
-        center0 = center0 / count;
-        middle0 = middle0 / count;
-        for (const widget of [...group.getWidgets().values()]) {
-            if (widget instanceof BaseWidget) {
-                if (direction === "left") {
-                    widget.getStyle()["left"] = left0;
-                } else if (direction === "center") {
-                    widget.getStyle()["left"] = center0 - widget.getStyle()["width"] / 2;
-                } else if (direction === "right") {
-                    widget.getStyle()["left"] = right0 - widget.getStyle()["width"];
-                } else if (direction === "top") {
-                    widget.getStyle()["top"] = top0;
-                } else if (direction === "middle") {
-                    widget.getStyle()["top"] = middle0 - widget.getStyle()["height"] / 2;
-                } else if (direction === "bottom") {
-                    widget.getStyle()["top"] = bottom0 - widget.getStyle()["height"];
-                }
-            }
-            this.getWidgetsManager().markForRedraw(widget.getWidgetKey());
+        const anchor = anchors[direction];
+        const positions = widgets.map(widget => getAnchorPosition(widget, anchor));
+        let position = positions.reduce((sum, value) => sum + value, 0) / positions.length;
+        if (anchor.fraction === 0) {
+            position = Math.min(...positions);
+        } else if (anchor.fraction === 1) {
+            position = Math.max(...positions);
         }
-        const history = this.getWidgetsManager().getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
-
-        group.calcAndSetSidebar(false);
-        this.getWidgetsManager().markForRedraw("GroupSelection2");
-        if (doFlush) {
-            g_flushWidgets();
-        }
+        widgets.forEach(widget => this.moveAnchorTo(widget, anchor, position));
+        this.finishArranging(doFlush);
     };
 
+    /** Give the widgets their average size, on the grid if there is one. */
     matchWidgetsSize = (direction: "width" | "height", doFlush: boolean) => {
-        const group = this.getWidgetsManager().getGroupSelection2Widget();
-
-        let width0 = 0;
-        let height0 = 0;
-
-        let count = 0;
-        for (const widget of [...group.getWidgets().values()]) {
-            if (widget instanceof BaseWidget) {
-                width0 = width0 + widget.getStyle()["width"];
-                height0 = height0 + widget.getStyle()["height"];
-                count++;
-            }
-        }
-
-        if (count < 2) {
-            Log.debug("Less than 3 widgets selected, no need to align.");
+        const widgets = this.getWidgetsToArrange();
+        if (widgets.length < 2) {
+            Log.debug("Less than 2 widgets selected, no need to match their size.");
             return;
         }
-
         const canvas = this.getWidgetsManager().getCanvasWidget();
-        const xGridSize = canvas.getXGridSize();
-        const yGridSize = canvas.getYGridSize();
-        width0 = Math.round(width0 / count / xGridSize) * xGridSize;
-        height0 = Math.round(height0 / count / yGridSize) * yGridSize;
-
-        for (const widget of [...group.getWidgets().values()]) {
-            if (widget instanceof BaseWidget) {
-                if (direction === "width") {
-                    widget.getStyle()["width"] = width0;
-                } else if (direction === "height") {
-                    widget.getStyle()["height"] = height0;
-                }
-            }
+        const gridSize = direction === "width" ? canvas.getXGridSize() : canvas.getYGridSize();
+        const average = widgets.reduce((sum, widget) => sum + widget.getStyle()[direction], 0) / widgets.length;
+        const size = Math.max(snapToGrid(average, gridSize), gridSize > 1.5 ? gridSize : 1);
+        for (const widget of widgets) {
+            widget.getStyle()[direction] = size;
             this.getWidgetsManager().markForRedraw(widget.getWidgetKey());
         }
-        const history = this.getWidgetsManager().getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
+        this.finishArranging(doFlush);
+    };
 
-        group.calcAndSetSidebar(false);
-        this.getWidgetsManager().markForRedraw("GroupSelection2");
+    /**
+     * The selected widgets without those on the tabs of a selected Group. A Group is arranged
+     * as one box: its widgets follow it, also the ones on closed tabs, and keep their layout.
+     */
+    private getWidgetsToArrange = (): BaseWidget[] => {
+        const selectedWidgets = [...this.getWidgetsManager().getGroupSelection2Widget().getWidgets().values()];
+        const memberKeys = new Set<string>();
+        for (const widget of selectedWidgets) {
+            // Groups on top of each other contain each other, the first one stays
+            if (widget instanceof Group && !memberKeys.has(widget.getWidgetKey())) {
+                widget.getMemberKeys().forEach(widgetKey => memberKeys.add(widgetKey));
+            }
+        }
+        return selectedWidgets.filter(widget => !memberKeys.has(widget.getWidgetKey()));
+    };
+
+    /** Put the anchor line of a widget (its left edge, its center ...) at a position, in whole pixels as with the mouse. */
+    private moveAnchorTo = (widget: BaseWidget, { start, size, fraction }: type_anchor, position: number) => {
+        const style = widget.getStyle();
+        const newStart = Math.round(position - style[size] * fraction);
+        const distance = newStart - style[start];
+        style[start] = newStart;
+        this.getWidgetsManager().markForRedraw(widget.getWidgetKey());
+        if (widget instanceof Group) {
+            const [dx, dy] = start === "left" ? [distance, 0] : [0, distance];
+            widget.getMemberKeys().forEach(widgetKey => this.getWidgetsManager().getBaseWidget(widgetKey)?.move(dx, dy, false));
+        }
+    };
+
+    private finishArranging = (doFlush: boolean) => {
+        const widgetsManager = this.getWidgetsManager();
+        widgetsManager.getRoot().getDisplayWindowClient().getActionHistory().registerAction();
+        widgetsManager.getGroupSelection2Widget().calcAndSetSidebar(false);
+        widgetsManager.markForRedraw("GroupSelection2");
         if (doFlush) {
             g_flushWidgets();
         }
     };
 
+    // ---------------------------- getters ----------------------------
+
+    /**
+     * Return the manager used by this editor.
+     *
+     * @returns The manager supplied to the constructor.
+     */
+    getWidgetsManager = (): WidgetsManager => {
+        return this._widgetsManager;
+    };
 }

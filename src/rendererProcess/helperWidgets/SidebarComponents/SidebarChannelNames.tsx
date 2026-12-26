@@ -1,41 +1,43 @@
 import * as React from "react";
-import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
-import { g_widgets1 } from "../../global/GlobalVariables";
-import { g_flushWidgets } from "../../helperWidgets/Root/Root";
+import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
+import { splitChannelNames } from "../../channel/splitChannelNames";
 import { PvTable } from "../../widgets/PvTable/PvTable";
+import { Log } from "../../../common/Log";
 
 /**
- * Represents the channel names component in sidebar. <br>
- * 
- * It is different from the SidebarChannelName. This one accepts multiple PV names, separated by commas.
+ * Represents the channel names component in the sidebar of the PV Table. <br>
  *
- * It provides: (1) the JSX element, (2) the method to udpate the widget from sidebar, and (3) the method to
- * update this sidebar component from widget.
+ * It is different from the SidebarChannelName. This one accepts multiple PV names, separated by commas.
  */
 export class SidebarChannelNames extends SidebarComponent {
-    constructor(sidebar: BaseWidgetSidebar) {
-        super(sidebar);
-    }
+    /**
+     * The names as typed, one for each row of the table
+     */
+    private getChannelNames = (): string[] => {
+        return (this.getMainWidget() as PvTable).getChannelNamesLevel5();
+    };
 
     _Element = () => {
-        const mainWidget = this.getMainWidget();
-        const [channelNamesStr, setChannelNamesStr] = React.useState<string>(
-            // `${mainWidget instanceof PvTable ? mainWidget.getChannelNamesRefined() : ""}`
-            `${(mainWidget as PvTable).getChannelNamesLevel0()}`
-        );
+        const [channelNamesStr, setChannelNamesStr] = React.useState<string>(`${this.getChannelNames()}`);
 
         return (
             <form
                 spellCheck={false}
-                onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.updateWidget(event, channelNamesStr)}
+                onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
+                    this.updateWidget(event, channelNamesStr);
+                    setChannelNamesStr(`${this.getChannelNames()}`);
+                }}
                 style={this.getFormStyle()}
             >
                 <this._ElementInputLabel
                     value={`${channelNamesStr}`}
                     setValue={setChannelNamesStr}
                     readableText={"Channel Names"}
-                    updater={(newValue: string) => this.updateWidget(undefined, newValue)}
+                    updater={(newValue: string) => {
+                        this.updateWidget(undefined, newValue);
+                        setChannelNamesStr(`${this.getChannelNames()}`);
+                    }}
                 >
                     Name:
                 </this._ElementInputLabel>
@@ -49,14 +51,8 @@ export class SidebarChannelNames extends SidebarComponent {
                         setChannelNamesStr(newVal);
                     }}
                     // must use enter to change the value
-                    onBlur={(event) => {
-                        const mainWidget = this.getMainWidget();
-                        // if (mainWidget instanceof PvTable) {
-                        const orig = `${(mainWidget as PvTable).getChannelNamesLevel0()}`;
-                        if (orig !== channelNamesStr) {
-                            setChannelNamesStr(orig);
-                        }
-                        // }
+                    onBlur={() => {
+                        setChannelNamesStr(`${this.getChannelNames()}`);
                     }}
                 />
             </form>
@@ -65,28 +61,27 @@ export class SidebarChannelNames extends SidebarComponent {
 
     updateWidget = (event: React.SyntheticEvent | null | undefined, propertyValue: number | string | number[] | string[] | boolean | undefined) => {
         event?.preventDefault();
-        const mainWidget = this.getMainWidget() as PvTable;
 
-        const newVal = propertyValue as string;
-        const newVals = newVal.split(",");
-        const newChannelNames: string[] = [];
-        for (let channelName of newVals) {
-            if (channelName.trim() !== "" && !channelName.includes(".")) {
-                newChannelNames.push(channelName.trim());
-            }
+        const oldChannelNames = this.getChannelNames();
+        // also when the table has empty rows, which are not in the new list
+        if (propertyValue === `${oldChannelNames}`) {
+            return;
         }
-        mainWidget.setChannelNamesLevel0(newChannelNames);
-        mainWidget.processChannelNames();
-        // mainWidget.setUnprocessedChannelNames(newChannelNames);
-        // mainWidget.setExpanedBaseChannelNames();
-        // mainWidget.expandAndExtractChannelNames();
 
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
+        const channelNames = splitChannelNames(`${propertyValue}`, /,/);
+        // the columns of the table show the record fields, so a new name has none
+        const isIgnored = (channelName: string) => channelName.includes(".") && !oldChannelNames.includes(channelName);
+        const ignoredChannelNames = channelNames.filter(isIgnored);
+        if (ignoredChannelNames.length > 0) {
+            Log.warn("Channel names with a dot cannot be added to the PV Table here, ignore", ignoredChannelNames.join(", "));
+        }
 
-        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
-        g_widgets1.addToForceUpdateWidgets("GroupSelection2");
+        const newChannelNames = channelNames.filter(channelName => !isIgnored(channelName));
+        if (newChannelNames.length === oldChannelNames.length && newChannelNames.every((channelName, index) => channelName === oldChannelNames[index])) {
+            return;
+        }
+        (this.getMainWidget() as PvTable).setChannelNames(newChannelNames);
 
-        g_flushWidgets();
+        commitSidebarEdit(this.getWidgetKey());
     };
 }

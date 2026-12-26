@@ -5,9 +5,18 @@
  */
 export type type_fileType = "tdl" | "db" | "data-viewer" | "text" | "media" | "script" | "file-converter" | "picture";
 
-export type type_filePermission = "read-write" | "read-only" | "no-access";
+export const isOfFileType = (value: unknown): value is type_fileType => typeof value === "string" && Object.hasOwn(fileDialogOptionsByType, value);
 
-export const isOfFileType = (value: unknown): value is type_fileType => typeof value === "string" && value in fileDialogOptionsByType;
+const FOREIGN_DISPLAY_EXTENSION = /\.(bob|plt|edl|stp)$/i;
+
+/**
+ * Whether the name is that of a Phoebus, EDM or StripTool file. TDM converts these files when it reads
+ * them and cannot write them, so a display that came from one must not be saved under its name.
+ */
+export const isForeignDisplayFile = (fileName: string) => FOREIGN_DISPLAY_EXTENSION.test(fileName);
+
+/** The same name with the extension of a TDL file. Other names are returned as they are. */
+export const replaceForeignDisplayExtension = (fileName: string) => fileName.replace(FOREIGN_DISPLAY_EXTENSION, ".tdl");
 
 /**
  * Maps each supported file type to its Electron open/save dialog settings.
@@ -20,7 +29,7 @@ export const isOfFileType = (value: unknown): value is type_fileType => typeof v
  */
 export const fileDialogOptionsByType: Record<type_fileType, { filters: { name: string, extensions: string[] }[], defaultFileName: string, defaultExtension: string, displayText: string }> = {
     "tdl": {
-        filters: [{ name: "tdl", extensions: ["tdl", "json", "bob", "edl", "stp"] }],
+        filters: [{ name: "tdl", extensions: ["tdl", "json", "bob", "plt", "edl", "stp"] }],
         defaultFileName: "untitled.tdl",
         defaultExtension: ".tdl",
         displayText: "Open TDL file", // open-dialog title
@@ -44,7 +53,7 @@ export const fileDialogOptionsByType: Record<type_fileType, { filters: { name: s
         displayText: "Open script file",
     },
     "file-converter": {
-        filters: [{ name: "script", extensions: ["edl", "bob"] }],
+        filters: [{ name: "display", extensions: ["edl", "bob", "plt", "stp"] }],
         defaultFileName: "data.edl",
         defaultExtension: ".edl",
         displayText: "Open file converter file",

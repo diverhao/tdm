@@ -18,7 +18,6 @@ export class MeterRule extends BaseWidgetRule {
 			"Border Color": "RuleBorderColor",
 			"Horizontal Align": "RuleXAlign",
 			"Vertical Align": "RuleYAlign",
-			// // // "Box Width": "RuleSlideButtonBoxWidth",
 			"Wrap Word": "RuleWrapWord",
 			"Show Unit": "RuleShowUnit",
             "Use Channel Limit": "RuleUsePvLimits",
@@ -27,29 +26,16 @@ export class MeterRule extends BaseWidgetRule {
             "Use Log Scale": "RuleUseLogScale",
             "Show Channel Value": "RuleShowPvValue",
             "Angle Range": "RuleMeterAngleRange",
-            // "Dial Color": "RuleMeterDialColor",
-            // "Dial Height [%]": "RuleMeterDialPercentage",
-            // "Dial Thickness": "RuleMeterDialThickness",
             "Pointer Color": "RuleMeterPointerColor",
             "Pointer Length [%]": "RuleMeterPointerLengthPercentage",
             "Pointer Thickness": "RuleMeterPointerThickness",
             "Label Position [%]": "RuleMeterLabelPositionPercentage",
-            // "Dial Font Color": "RuleMeterDialFontColor",
-            // "Dial Font Size": "RuleMeterDialFontSize",
-			// // "Highlight BG Color": "RuleHighlightBackgroundColor",
-			// // // "Use Channel Items": "RuleChoiceButtonUseChannelItems",
-			// // // // // "Selected BG Color": "RuleChoiceButtonSelectedBackgroundColor",
-			// // // // // "Unselected BG Color": "RuleChoiceButtonUnselectedBackgroundColor",
-			// // // // // // "Use Pictures": "RuleBooleanButtonUsePictures",
-			// // // // // // "Show LED": "RuleBooleanButtonShowLED",
-			// // // // // // Bit: "RuleLEDBit",
 			"Alarm Border": "RuleAlarmBorder",
-			// // // // // "Button BG Color": "RuleProgressBarBackgroundColor",
-			// // // // // // "Fallback Color": "RuleLEDFallbackColor",
 			"Invisible in Operation": "RuleInvisibleInOperation",
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));
+		this.removeRuleComponentTypes(["Use Log Scale"]);
 
 		this.renewRuleComponent(false);
 	}

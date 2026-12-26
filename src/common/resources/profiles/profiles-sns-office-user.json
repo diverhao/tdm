@@ -39,7 +39,7 @@
                 ]
             },
             "EPICS_CA_CONN_TMO": {
-                "DESCRIPTION": "If the client has not seen a beacon from EPICS IOC for EPICS_CA_CONN_TMO seconds, send an echo message.",
+                "DESCRIPTION": "The number of seconds the Channel Access client waits without receiving any data from an IOC before sending a TCP echo request to verify the connection. The connection is closed if there is no reply within 5 seconds. If it is not set, the times follow from EPICS_CA_BEACON_PERIOD: echo request after 16 seconds and disconnection after 31 seconds by default.",
                 "value": "DO NOT SET"
             },
             "EPICS_CA_BEACON_PERIOD": {
@@ -134,7 +134,7 @@
                 "value": "DO NOT SET"
             },
             "EPICS_CA_TCP_INACTIVE_TIMEOUT": {
-                "DESCRIPTION": "If the TCP connection has no data after this time interval, send an echo. It is similar to EPICS_CA_CONN_TMO. But the later one relies on beacon. Unit is second.",
+                "DESCRIPTION": "A TCP inactivity interval, in seconds. This setting is retained for compatibility but is not currently used by epics-tca. Use EPICS_CA_CONN_TMO to control when an inactive connection is checked.",
                 "value": "DO NOT SET"
             },
             "EPICS_CA_BEACON_TIMEOUT": {
@@ -147,7 +147,7 @@
             },
             "EPICS_CA_REPEATER_CLIENT_CHECK_TIME": {
                 "DESCRIPTION": "Used by CA repeater to periodically check if the registered clients are still alive. If not, release the resource. Unit is second.",
-                "value": "DO NO TUSE"
+                "value": "DO NOT SET"
             },
             "EPICS_CA_REPEATER_THREAD_CHECK_TIME": {
                 "DESCRIPTION": "Periodically check if the CA repeater is still alive. If not, (re)start the CA repeater. Unit is second.",

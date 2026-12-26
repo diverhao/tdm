@@ -1,8 +1,7 @@
 import * as React from "react";
 import { Repeater } from "./Repeater";
 import { BaseWidgetSidebar } from "../BaseWidget/BaseWidgetSidebar";
-import { Log } from "../../../common/Log";
-import { g_widgets1, calcSidebarWidth } from "../../global/GlobalVariables";
+import { useSidebarUpdates } from "../BaseWidget/useSidebarUpdates";
 import { SidebarRepeaterRowsConfig } from "../../helperWidgets/SidebarComponents/SidebarRepeaterRowsConfig"
 import { SidebarNumberInput } from "../../helperWidgets/SidebarComponents/SidebarNumberInput";
 
@@ -18,47 +17,21 @@ export class RepeaterSidebar extends BaseWidgetSidebar {
         this._sidebarRepeaterGap = new SidebarNumberInput(this, text, "gap", "Gap");
     }
 
+    getSidebarRepeaterRowsConfig = () => {
+        return this._sidebarRepeaterRowsConfig;
+    }
+
+    getSidebarRepeaterGap = () => {
+        return this._sidebarRepeaterGap;
+    }
 
     // ------------------------------------- elements --------------------------------------
-    // mockup definition to let TypeScript stop complaining
-    updateFromWidget = (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => { };
+    /** Defined by useSidebarUpdates(). */
+    updateFromWidget: BaseWidgetSidebar["updateFromWidget"] = () => { };
 
     _Element = (): React.JSX.Element => {
-        // when we move the widget out of vertical range, the sidebar width is not calculated correctly due to the asynchronous 
-        // calculation of window size, 
-        // check the window vertical scrollbar width one more time to have a correct sidebar width
-        const [sidebarWidthUpdater, setSidebarWidthUpdater] = React.useState<number>(calcSidebarWidth());
-        React.useEffect(() => {
-            if (sidebarWidthUpdater !== calcSidebarWidth()) {
-                setSidebarWidthUpdater(calcSidebarWidth());
-                g_widgets1.updateSidebar(true);
-            }
-        })
+        useSidebarUpdates(this);
 
-        // formally defined in main widget, actually defined in sidebar, invoked from main widget
-        const _updateFromWidget = React.useCallback(
-            (event: React.SyntheticEvent | undefined, propertyName: string, propertyValue: number | string | number[] | string[] | boolean): void => {
-                switch (propertyName) {
-                    case "left":
-                        this.getSidebarX().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "top":
-                        this.getSidebarY().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "width":
-                        this.getSidebarWidth().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    case "height":
-                        this.getSidebarHeight().getUpdateFromWidget()(propertyValue as number);
-                        break;
-                    default:
-                        Log.error("Unknown property from sidebar: ", propertyName);
-                }
-            },
-            []
-        );
-        // update every time
-        this.updateFromWidget = _updateFromWidget;
         return (
             <div style={{ ...this.getStyle() }}
                 onMouseDown={this.handleMouseDown}
@@ -73,19 +46,8 @@ export class RepeaterSidebar extends BaseWidgetSidebar {
                     {this.getSidebarY().getElement()}
                     {this.getSidebarWidth().getElement()}
                     {this.getSidebarHeight().getElement()}
-                    {/* {this.getSidebarAngle().getElement()} */}
                 </this._BlockBody>
                 <this._HorizontalLine />
-                {/* ---------------- channel -------------------------- */}
-                {/* <this._BlockTitle> */}
-                {/* <b>Channel</b> */}
-                {/* </this._BlockTitle> */}
-                {/* <this._BlockBody> */}
-                {/* {this.getSidebarChannelName().getElement()} */}
-                {/* {this.getSidebarShowUnit().getElement()} */}
-                {/* {this.getSidebarAlarmBorder().getElement()} */}
-                {/* </this._BlockBody> */}
-                {/* <this._HorizontalLine /> */}
                 {/* ---------------- background -------------------------- */}
                 <this._BlockTitle>
                     <b>Background</b>
@@ -95,30 +57,6 @@ export class RepeaterSidebar extends BaseWidgetSidebar {
                     {this.getSidebarBackgroundColor().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
-                {/* ---------------- text -------------------------- */}
-                {/* <this._BlockTitle> */}
-                    {/* <b>Text</b> */}
-                {/* </this._BlockTitle> */}
-                {/* <this._BlockBody> */}
-                    {/* color */}
-                    {/* {this.getSidebarTextColor().getElement()} */}
-                    {/* {this.getSidebarXAlign().getElement()} */}
-                    {/* {this.getSidebarYAlign().getElement()} */}
-                    {/* {this.getSidebarWrapWord().getElement()} */}
-                {/* </this._BlockBody> */}
-                {/* <this._HorizontalLine /> */}
-
-                {/* ----------------------- font --------------------------- */}
-                {/* <this._BlockTitle> */}
-                    {/* <b>Font</b> */}
-                {/* </this._BlockTitle> */}
-                {/* <this._BlockBody> */}
-                    {/* {this.getSidebarFontFamily().getElement()} */}
-                    {/* {this.getSidebarFontSize().getElement()} */}
-                    {/* {this.getSidebarFontStyle().getElement()} */}
-                    {/* {this.getSidebarFontWeight().getElement()} */}
-                {/* </this._BlockBody> */}
-                {/* <this._HorizontalLine /> */}
                 {/* ---------------------- rows ---------------------- */}
                 <this._BlockTitle>
                     <b>Rows</b>
@@ -128,7 +66,6 @@ export class RepeaterSidebar extends BaseWidgetSidebar {
                     {this.getSidebarRepeaterRowsConfig().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
-
 
                 {/* ---------------- border -------------------------- */}
                 <this._BlockTitle>
@@ -148,35 +85,4 @@ export class RepeaterSidebar extends BaseWidgetSidebar {
             </div>
         );
     };
-
-    // defined in super class
-    // getElement()
-    // _HorizontalLine()
-    // _BlockBody()
-    // _BlockTitle()
-
-    // ---------------------- getters --------------------------
-
-    // defined in super class
-    // getWidgetKey()
-    // getMainWidget()
-    // getUpdateFromSidebar()
-    // getStyle()
-    // getFormStyle()
-    // getInputStyle()
-
-    getSidebarRepeaterRowsConfig = () => {
-        return this._sidebarRepeaterRowsConfig;
-    }
-
-    getSidebarRepeaterGap = () => {
-        return this._sidebarRepeaterGap;
-    }
-
-    // ------------------------- style -------------------------
-
-    // defined in super class
-    // _style
-    // _inputStyle
-    // _formStyle
 }

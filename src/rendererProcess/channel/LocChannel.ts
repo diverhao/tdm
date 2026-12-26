@@ -1,12 +1,10 @@
 import { CA_ALARM_SEVRITY, CA_ALARM_STATUS, Channel_ACCESS_RIGHTS, ChannelProtocol } from "../../common/Epics";
-import type { type_IaValue, type_local_channel_data } from "../../common/Epics";
+import type { type_iaChannelInfo, type_IaValue, type_local_channel_data } from "../../common/Epics";
 import { EpicsDate } from "../../common/EpicsDate";
-import type { type_iaChannelInfo } from "../../common/GlobalVariables";
 import { Log } from "../../common/Log";
 import { ChannelState } from "../global/GlobalVariables";
 import type { ChannelsManager } from "./ChannelsManager";
 import { parseInternalInput } from "./parseInternalInput";
-import { IO_TYPE } from "./ReadWriteIos";
 
 /** An internal variable belonging to this display window. */
 export class LocChannel {
@@ -26,7 +24,7 @@ export class LocChannel {
     }
 
     getMeta(timeout = 0) {
-        return this.manager.request<boolean>(this, IO_TYPE.READ, timeout, (ipc, ioId) => {
+        return this.manager.request<boolean>(this, timeout, (ipc, ioId) => {
             ipc.sendFromRendererProcess("local-channel-get-meta", {
                 channelName: this.name, ioId, initialValue: this.value, enumChoices: this.enumChoices,
             });
@@ -34,7 +32,7 @@ export class LocChannel {
     }
 
     get(timeout = 1) {
-        return this.manager.request<type_local_channel_data>(this, IO_TYPE.READ, timeout, (ipc, ioId) => {
+        return this.manager.request<type_local_channel_data>(this, timeout, (ipc, ioId) => {
             ipc.sendFromRendererProcess("local-channel-get", { channelName: this.name, ioId });
         });
     }
@@ -42,11 +40,11 @@ export class LocChannel {
     async put(input: type_IaValue, process = false): Promise<boolean> {
         try {
             const value = !process && typeof input === "string" ? this.parseInput(input) : input;
-            return await this.manager.request<boolean>(this, IO_TYPE.WRITE, 1, (ipc, ioId) => {
+            return await this.manager.request<boolean>(this, 1, (ipc, ioId) => {
                 ipc.sendFromRendererProcess("local-channel-put", { channelName: this.name, ioId, value, process });
             }) ?? false;
         } catch (error) {
-            Log.error(error);
+            Log.error("Nothing was written to", this.name, String(error));
             return false;
         }
     }
@@ -86,25 +84,18 @@ export class LocChannel {
         return root.getDisplayWindowClient().allowPut() ? Channel_ACCESS_RIGHTS.READ_WRITE : Channel_ACCESS_RIGHTS.READ_ONLY;
     }
 
-    getDisplayWindowId() { return this.manager.getRoot().getDisplayWindowClient().getWindowId(); }
-    getChannelsManager() { return this.manager; }
     getChannelName() { return this.name; }
     getEnumChoices() { return this.enumChoices; }
-    setEnumChoices(choices: string[]) { this.enumChoices = choices; }
     getValue() { return this.value; }
-    setValue(value: type_IaValue) { this.value = value; }
     getTimeStamp() { return this.timeStamp; }
-    setTimeStamp(stamp: EpicsDate) { this.timeStamp = stamp; }
-    getState() { return this.state; }
     setState(state: ChannelState) { this.state = state; }
+    handleDisconnected() { this.state = ChannelState.NOT_CONNECTED; }
+    needsMetadata() { return !this.isConnected(); }
     isConnected() { return this.state === ChannelState.CONNECTED; }
-    isEnumType() { return this.enumChoices.length > 0; }
     getNumerOfStringsUsed() { return this.manager.getRoot().getWindowState().isEditing() ? 0 : this.enumChoices.length; }
     getAccessRightStr() { return Channel_ACCESS_RIGHTS[this.getAccessRight()]; }
 
     addWidgetKey(key: string) { this.widgetKeys.add(key); }
-    removeWidgetKey(key: string) { this.widgetKeys.delete(key); }
-    emptyWidgetKeys() { this.widgetKeys.clear(); }
     getWidgetKeys() { return this.widgetKeys; }
 
     getSeverity() { return CA_ALARM_SEVRITY.NO_ALARM; }
@@ -116,8 +107,6 @@ export class LocChannel {
     getPrecision() { return undefined; }
     getUpperDisplayLimit() { return undefined; }
     getLowerDisplayLimit() { return undefined; }
-    getUpperWarningLimit() { return undefined; }
-    getLowerWarningLimit() { return undefined; }
     getUpperCtrlLimit() { return undefined; }
     getLowerCtrlLimit() { return undefined; }
     getUpperAlarmLimit() { return undefined; }

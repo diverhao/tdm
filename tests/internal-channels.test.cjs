@@ -21,7 +21,7 @@ test("protocol, field path, enum and initializer syntax preserve identity", () =
     assert.deepEqual(parseIaChannelName('glb://station:state : ["A=B", "C:D"] = "C:D"'), {
         channelProtocol: ChannelProtocol.GLB, channelName: "station:state", enumChoices: ["A=B", "C:D"], value: 1,
     });
-    for (const invalid of ["", "unknown://X", "ca://A/B", "pva://A//B", "loc://", "loc://A = ",
+    for (const invalid of ["", "unknown://X", "pva://A//B", "loc://", "loc://A = ",
         "loc://A@window_1", 'glb://X:["a"] = 1', "loc://X = 1e999", 'loc://X = [1, "x"]']) {
         assert.equal(normalizeChannelName(invalid), undefined, invalid);
     }
@@ -178,7 +178,13 @@ test("scripts and widgets retain independent subscriptions and profile restricti
     const name = "glb://A";
     w.renderer.connectChannel(name + " = 2", "widget");
     await w.flush();
-    assert.ok(await w.server.monitor(name, "script"));
+    const values = [], last = Promise.withResolvers();
+    const script = { readyState: 1, bufferedAmount: 0, send(text) {
+        values.push(JSON.parse(text).dbrDataObj[name].value);
+        if (values.at(-1) === 9) last.resolve();
+    } };
+    const monitors = w.server.getScriptMonitors();
+    await monitors.monitor(script, name, name);
     shared.profile.disablePut = "YES";
     assert.equal(await w.renderer.put(name, 7), false);
     assert.equal(await w.server.put(name, 8), false);
@@ -187,9 +193,9 @@ test("scripts and widgets retain independent subscriptions and profile restricti
     w.renderer.destroyChannel(name, "widget");
     assert.equal(shared.agents.getChannelAgents().size, 1);
     assert.ok(await w.server.put(name, 9));
-    await w.flush();
-    assert.equal(w.replies.at(-1).newDbrData[name].at(-1).value, 9);
-    w.server.removeChannel(name, "script");
+    await last.promise;
+    assert.deepEqual(values, [2, 9]);
+    monitors.remove(script);
     assert.equal(shared.agents.getChannelAgents().size, 0);
 });
 

@@ -1,575 +1,268 @@
 import * as fs from "fs";
-// import parser from "xml2json";
 import path from "path";
 import { Profile } from "../profile/Profile";
-import { v4 as uuidv4 } from "uuid";
 import { BobPropertyConverter } from "./BobPropertyConverter";
+import { DbParser } from "./DbParser";
 import { EdlConverter } from "./EdlConverter";
-import * as os from "os";
+import { readRemoteText } from "./readRemoteText";
+import { expandSearchPath, isFileAllowed, requireFileAccess } from "./fileAccess";
+import { isRemotePath } from "../../common/GlobalMethods";
 import { Log } from "../../common/Log";
-import { MessagePort } from "worker_threads";
 import { StpConverter } from "./StpConverter";
-import xml2js from 'xml2js';
 import { type_tdl } from "../../common/GlobalVariables";
-import { type_dbd_field, type_dbd_menus, type_dbd_records, verifyDbdMenu, verifyDbdMenus, verifyDbdRecord, verifyDbdRecords } from "../../common/types/type_dbd";
+import { isForeignDisplayFile, replaceForeignDisplayExtension } from "../../common/types/type_Files";
 import { defaultCanvasTdl } from "../../common/types/type_widget_tdl";
-import { Dbd } from "../../common/Dbd";
 
+/** What the File Converter tells about one file */
+export type type_conversionReport = {
+    type: "one-file-conversion-started" | "one-file-conversion-finished",
+    srcFileName: string,
+    destFileName: string,
+    status: "converting" | "success" | "failed",
+    timeDurationMs?: number,
+    /** why it has failed */
+    reason?: string,
+};
+
+type type_reportConversion = (message: type_conversionReport) => void;
+
+const convertedFileTypes = [".edl", ".stp", ".bob", ".plt"];
+
+/**
+ * Finds, reads and converts the files of displays and databases.
+ *
+ * The files are read asynchronously: a network disk may need long for its answer, or never give one, and the main
+ * process must go on delivering the values of the PVs to the windows.
+ */
 export class FileReader {
-    static fetchWithTimeout = async (url: string, timeout: number = 10) => {
-        const controller = new AbortController();
-        const id = setTimeout(() => controller.abort(), timeout);
-        const response = await fetch(url, {
-            // ...options,
-            // signal: controller.signal,
-        });
-        clearTimeout(id);
-        return response.json();
+    // ------------------------- text and JSON files ------------------------------
+
+    /**
+     * Read a text file from the local disk or, for a http(s) address, from the network.
+     */
+    private static readText = async (filePath: string): Promise<string> => {
+        return isRemotePath(filePath) ? readRemoteText(filePath) : fs.promises.readFile(filePath, "utf-8");
+    };
+
+    private static parseJSON = (filePath: string, text: string): Record<string, any> => {
+        try {
+            return JSON.parse(text);
+        } catch (e) {
+            throw new Error(`${filePath} is not a valid JSON file: ${e instanceof Error ? e.message : e}`);
+        }
     };
 
     /**
-     * Read a JSON file from hard drive or network. <br>
+     * Read a JSON file from the local disk or, for a http(s) address, from the network.
      *
-     * First, it tries to read from local hard drive, then tries network, at last it will try to
-     * create the non-exist file with empty contents. If all these measures fail,
-     * throw an exception.
-     *
-     *
-     * @param {string} filePath
-     * @returns {Promise<Record<string, any>>} A Promise resolved to an object for JSON file.
-     * @throws {Error<string>} when the file cannot be found/read, and the file cannot be created.
+     * @throws when the file cannot be read or is not JSON. The message has the file name and the reason.
      */
-    static readJSON = async (filePath: string, readProfileJSON: boolean = false): Promise<Record<string, any>> => {
-        let fileContents: Record<string, any> = {};
-        // try hard drive
-        try {
-            fileContents = JSON.parse(fs.readFileSync(filePath).toString());
-            Log.debug(`Found file ${filePath} on hard drive`);
-            return fileContents;
-        } catch (e) {
-            Log.error("Cannot read profile file", filePath, "from local disk");
-            Log.error(e);
-        }
-
-        // try network
-        try {
-            fileContents = await this.fetchWithTimeout(filePath);
-            Log.debug(`Found file ${filePath} on network`);
-            return fileContents;
-        } catch (e) {
-            Log.error("Cannot read profile file", filePath, "at network", e);
-        }
-
-        if (readProfileJSON) {
-            // read file failed, copy the default profile
-            try {
-                Log.debug("Trying to create default file", filePath, "from", path.join(__dirname, "../../common/resources/tdls/profiles_default.json"));
-                fs.mkdirSync(path.dirname(filePath), { recursive: true });
-
-                fs.copyFileSync(path.join(__dirname, "../../common/resources/tdls/profiles_default.json"), filePath);
-                Log.debug("Created an empty file", filePath);
-                Log.debug("read this file");
-                fileContents = JSON.parse(fs.readFileSync(filePath).toString());
-                return fileContents;
-            } catch (e) {
-                Log.error(e);
-                throw new Error(`Cannot create empty file ${filePath}`);
-            }
-        } else {
-            throw new Error(`Cannot create empty file ${filePath}`);
-        }
+    static readJSON = async (filePath: string): Promise<Record<string, any>> => {
+        return this.parseJSON(filePath, await this.readText(filePath));
     };
 
-    static readJSONsync = (filePath: string, readProfileJSON: boolean = false): Record<string, any> => {
-        let fileContents: Record<string, any> = {};
-        // try hard drive
-        try {
-            fileContents = JSON.parse(fs.readFileSync(filePath).toString());
-            Log.debug(`Found file ${filePath} on hard drive`);
-            return fileContents;
-        } catch (e) {
-            Log.error("Cannot read profile file", filePath, "from local disk");
-            Log.error(e);
-        }
-
-        // try network
-        // try {
-        //     fileContents = await this.fetchWithTimeout(filePath);
-        //     Log.debug(`Found file ${filePath} on network`);
-        //     return fileContents;
-        // } catch (e) {
-        //     Log.error("Cannot read profile file", filePath, "at network", e);
-        // }
-
-        if (readProfileJSON) {
-            // read file failed, copy the default profile
-            try {
-                Log.debug("Trying to create default file", filePath, "from", path.join(__dirname, "../../common/resources/tdls/profiles_default.json"));
-                fs.mkdirSync(path.dirname(filePath), { recursive: true });
-
-                fs.copyFileSync(path.join(__dirname, "../../common/resources/tdls/profiles_default.json"), filePath);
-                Log.debug("Created an empty file", filePath);
-                Log.debug("read this file");
-                fileContents = JSON.parse(fs.readFileSync(filePath).toString());
-                return fileContents;
-            } catch (e) {
-                Log.error(e);
-                throw new Error(`Cannot create empty file ${filePath}`);
-            }
-        } else {
-            throw new Error(`Cannot create empty file ${filePath}`);
-        }
+    /**
+     * Read a JSON file from the local disk.
+     *
+     * @throws when the file cannot be read or is not JSON. The message has the file name and the reason.
+     */
+    static readJSONsync = (filePath: string): Record<string, any> => {
+        return this.parseJSON(filePath, fs.readFileSync(filePath, "utf-8"));
     };
 
-    static readDb = (fileName: string, profile?: Profile, currentTdlFolder?: string) => {
-        const fullFileName = this.resolveTdlFileName(fileName, profile, currentTdlFolder);
-        if (fullFileName === undefined) {
-            Log.debug("readTdlFile() cannot find file", fileName);
-            return undefined;
+    /**
+     * @param rootName the outermost element that the file must have
+     */
+    private static readXml = async (fullFileName: string, rootName: string): Promise<Record<string, any>> => {
+        this.requireLocalFile(fullFileName);
+        // only .bob and .plt files need the parser, so it is not loaded at start
+        const { Parser } = await import("xml2js");
+        const content = await fs.promises.readFile(fullFileName);
+        const encoding = /^<\?xml[^>]*\sencoding=["']([\w-]+)["']/.exec(content.toString("latin1", 0, 200))?.[1] ?? "utf-8";
+        const json = await new Parser().parseStringPromise(new TextDecoder(encoding).decode(content));
+        // it is null for an empty file
+        if (json?.[rootName] === undefined) {
+            throw new Error(`There is no <${rootName}> in this file.`);
         }
-
-        const leftParenthesis = uuidv4();
-        const rightParenthesis = uuidv4();
-
-        const dbFileContentsRaw = fs.readFileSync(fullFileName, {
-            encoding: "utf8",
-        });
-        return this.parseDb(dbFileContentsRaw);
-
-    }
-
-    static parseDb = (dbFileContentsRaw: string) => {
-        // const fullFileName = this.resolveTdlFileName(fileName, profile, currentTdlFolder);
-        // if (fullFileName === undefined) {
-        //     Log.debug("readTdlFile() cannot find file", fileName);
-        //     return undefined;
-        // }
-
-        const leftParenthesis = uuidv4();
-        const rightParenthesis = uuidv4();
-
-        // const dbFileContentsRaw = fs.readFileSync(fullFileName, {
-        //     encoding: "utf8",
-        // });
-
-        // remove comments, take care of ( and ) inside quotes
-        const dbFileContentsArray = dbFileContentsRaw.split("\n");
-        const dbFileContentsArray1: string[] = [];
-        for (let line of dbFileContentsArray) {
-            let insideQuote = false;
-            let jj = line.length;
-            let ii = 0;
-            while (true) {
-                const char = line[ii];
-                if (char === undefined) {
-                    break;
-                } else if (char === `"`) {
-                    insideQuote = !insideQuote;
-                } else if (char === "#") {
-                    if (!insideQuote) {
-                        break;
-                    }
-                } else if (char === ")") {
-                    if (insideQuote) {
-                        line = [line.substring(0, ii), rightParenthesis, line.substring(ii + 1)].join("");
-                    }
-                } else if (char === "(") {
-                    if (insideQuote) {
-                        line = [line.substring(0, ii), leftParenthesis, line.substring(ii + 1)].join("");
-                    }
-                }
-                ii++;
-            }
-            dbFileContentsArray1.push(line.substring(0, ii));
-        }
-
-        const dbFileContents = dbFileContentsArray1.join("\n");
-
-        let regRecord = /(record([^(]*)\(([^)]*),([^)]*)\)([\n\s\t]*)\{([\n\s\t]*)((((field|info)([^(]*)\(([^),]*),([^)]*)\)([\n\s\t]*))*)|([\n\s\t]*))\}([\n\s\t]*))/g;
-        let regRecordHeader = /record([^(]*)\(([^)]*),([^)]*)\)/g;
-        let regRecordBody = /(field([^(]*)\(([^),]*),([^)]*)\))|([\n\s\t]*)/g;
-
-        let records = dbFileContents.match(regRecord);
-        const result: Record<string, any>[] = [];
-
-        if (Array.isArray(records)) {
-            for (let record of records) {
-                const resultRecord: Record<string, any> = {};
-                const header = record.match(regRecordHeader);
-                const body = record.match(regRecordBody);
-                // parse header
-                if (header === null || header?.length !== 1) {
-                    Log.error("header wrong");
-                } else {
-                    const headerContent = header[0];
-                    const headerContentArray = headerContent
-                        .replace(/record([^(]*)\(/, "")
-                        .replaceAll(")", "")
-                        .replaceAll(`"`, "")
-                        .replaceAll(`\n`, "")
-                        .split(",");
-                    if (headerContentArray.length === 2) {
-                        let channelType = headerContentArray[0].trim().replaceAll(rightParenthesis, ")").replaceAll(leftParenthesis, "(");
-                        let channelName = headerContentArray[1].trim().replaceAll(rightParenthesis, ")").replaceAll(leftParenthesis, "(");
-                        resultRecord["RTYP"] = channelType;
-                        resultRecord["NAME"] = channelName;
-                    }
-                }
-                // parse body
-                if (Array.isArray(body)) {
-                    for (let field of body) {
-                        const fieldContentArray = field
-                            .replace(/field([^(]*)\(/, "")
-                            .replaceAll(")", "")
-                            .replaceAll(`"`, "")
-                            .replaceAll(`\n`, "")
-                            .split(",");
-                        if (fieldContentArray.length === 2) {
-                            const fieldName = fieldContentArray[0].trim().replaceAll(rightParenthesis, ")").replaceAll(leftParenthesis, "(");
-                            const fieldValue = fieldContentArray[1].trim().replaceAll(rightParenthesis, ")").replaceAll(leftParenthesis, "(");
-                            resultRecord[fieldName] = fieldValue;
-                        }
-                    }
-                } else {
-                    Log.error("record body wrong");
-                }
-                result.push(structuredClone(resultRecord));
-            }
-        }
-
-        return result;
+        return json;
     };
 
-    // ------------------------- tdl ------------------------------
+    // ------------------------- file names ------------------------------
 
     static tdlFileType = (tdlFileName: string): string => {
         const tdlFileNameArray = tdlFileName.split(".");
         return tdlFileNameArray[tdlFileNameArray.length - 1];
     };
 
-    // todo
-    // check if the tdl is legitimate
-    static verifyTdl = (tdl: Record<string, any>) => {
-        return true;
+    /**
+     * Some file types can only be read from the local disk.
+     *
+     * @throws when the file is at a web address
+     */
+    static requireLocalFile = (fullFileName: string) => {
+        if (isRemotePath(fullFileName)) {
+            throw new Error(`Cannot open ${fullFileName}: .${this.tdlFileType(fullFileName)} files are not supported at a web address`);
+        }
     };
 
-    static isRemotePath = (path: string): boolean => {
-        if (path.startsWith("http://") || path.startsWith("https://")) {
-            return true;
-        } else {
-            return false;
-        }
+    private static isExisting = async (fileName: string): Promise<boolean> => {
+        return fs.promises.access(fileName).then(() => true, () => false);
     };
 
     /**
-     * Obtain the absolute path of a tdl file name. <br>
+     * Obtain the complete name of a display or database file.
      *
-     * The tdl file name opened from ActionButton already resolved to absolute path. <br>
+     * A web address and the absolute path of an existing file stay as they are. Any other name belongs to
+     * `currentTdlFolder` if this is a web address, otherwise it is searched there first, then in the search paths of
+     * the profile.
      *
-     * If the path is an absolute path remote path, i.e. in format "http://..."  or "https://...", or  then return it
+     * @returns undefined if the file is not found
      */
-    static resolveTdlFileName = (tdlFileName: string, profile?: Profile, currentTdlFolder?: string) => {
+    static resolveTdlFileName = async (tdlFileName: string, profile?: Profile, currentTdlFolder?: string): Promise<string | undefined> => {
         // web location
-        if (this.isRemotePath(tdlFileName)) {
+        if (isRemotePath(tdlFileName)) {
             return tdlFileName;
         }
-        if (currentTdlFolder !== undefined) {
-            if (this.isRemotePath(currentTdlFolder) && !this.isRemotePath(tdlFileName)) {
-                return `${currentTdlFolder}/${tdlFileName}`;
-            }
+        if (currentTdlFolder !== undefined && isRemotePath(currentTdlFolder)) {
+            return `${currentTdlFolder}/${tdlFileName}`;
         }
 
         // local location
-        if (fs.existsSync(tdlFileName) && path.isAbsolute(tdlFileName)) {
+        if (path.isAbsolute(tdlFileName) && await this.isExisting(tdlFileName)) {
             return tdlFileName;
         }
 
-        // const selectedProfile = this.getMainProcess().getProfiles().getSelectedProfile();
-        let searchPaths: string[] = [];
-        if (profile !== undefined) {
-            let searchPathsTmp = profile.getSearchPaths();
-            if (searchPathsTmp !== undefined) {
-                searchPaths = searchPathsTmp;
-            }
-        }
-        if (currentTdlFolder !== undefined) {
-            searchPaths = [currentTdlFolder, ...searchPaths];
-        }
-        for (let searchPath of searchPaths) {
-            // replace $HOME or ${HOME} macro, it is the only macro used in TDM search paths in profile
-            searchPath = searchPath.replace("$HOME", os.homedir()).replace("${HOME}", os.homedir());
-            const fullPath = path.join(path.resolve(searchPath), tdlFileName);
-            if (fs.existsSync(fullPath)) {
+        const searchFolders = this.getSearchFolders(profile, currentTdlFolder);
+        for (const searchFolder of searchFolders) {
+            const fullPath = path.join(searchFolder, tdlFileName);
+            if (await this.isExisting(fullPath)) {
                 return fullPath;
             }
         }
-        Log.error("Cannot find tdl file", tdlFileName, "from", searchPaths);
+        Log.error("Cannot find tdl file", tdlFileName, "from", searchFolders);
         return undefined;
     };
 
-    // the tdl file is verified at this step
-    // (1) "abc.tdl"
-    // (2) "./abc.tdl"
-    // (3) "ABC/abc.tdl"
-    // (4) "/home/chief-oper/ABC/abc.tdl"
-    // (5) "https://ABC.com/abc.tdl"
-    // (6) "http://ABC.com/abc.tdl"
-    // (7) "ABC.com/abc.tdl"
+    private static getSearchFolders = (profile?: Profile, currentTdlFolder?: string): string[] => {
+        // a web server that was started in "/" does not search the whole disk for "./", see fileAccess.ts
+        const searchFolders = (profile?.getSearchPaths() ?? []).map(expandSearchPath).filter((folder) => isFileAllowed(folder, "read"));
+        return currentTdlFolder === undefined ? searchFolders : [expandSearchPath(currentTdlFolder), ...searchFolders];
+    };
+
+    /**
+     * Find a display or database file that a window has asked for, see resolveTdlFileName().
+     *
+     * @throws in web mode, when the visitors may not see this file. A file that is not found is also refused if it
+     *         was searched in a folder that they may not see, so that nobody can find out what is there.
+     */
+    static findFile = async (fileName: string, profile?: Profile, currentTdlFolder?: string): Promise<string | undefined> => {
+        const fullFileName = await this.resolveTdlFileName(fileName, profile, currentTdlFolder);
+        let searchedNames = [fullFileName ?? fileName];
+        if (fullFileName === undefined && !path.isAbsolute(fileName)) {
+            searchedNames = this.getSearchFolders(profile, currentTdlFolder).map((folder) => path.join(folder, fileName));
+        }
+        searchedNames.forEach((name) => requireFileAccess(name, "read", fileName));
+        return fullFileName;
+    };
+
+    // ------------------------- db ------------------------------
+
+    static readDb = async (fileName: string, profile?: Profile, currentTdlFolder?: string): Promise<Record<string, string>[] | undefined> => {
+        const fullFileName = await this.findFile(fileName, profile, currentTdlFolder);
+        if (fullFileName === undefined) {
+            Log.debug("readDb() cannot find file", fileName);
+            return undefined;
+        }
+        this.requireLocalFile(fullFileName);
+        return this.parseDb(await fs.promises.readFile(fullFileName, "utf-8"));
+    };
+
+    static parseDb = (dbFileContents: string): Record<string, string>[] => {
+        return new DbParser(dbFileContents).parse();
+    };
+
+    // ------------------------- displays ------------------------------
+
+    /**
+     * Check if the contents of a file is a display. All displays have a Canvas.
+     */
+    static verifyTdl = (tdl: unknown): tdl is type_tdl => {
+        if (typeof tdl !== "object" || tdl === null) {
+            return false;
+        }
+        const canvas = (tdl as { Canvas?: unknown }).Canvas;
+        return typeof canvas === "object" && canvas !== null;
+    };
+
+    /**
+     * Read a display file and convert it to a TDL if it has another format.
+     *
+     * @param tdlFileName a relative name, e.g. "abc.tdl" or "ABC/abc.bob", an absolute path, or a web address
+     * @param convertEdlSuffix whether the names of other displays in this file get the suffix .tdl
+     * @param openFileNames the files that are being read and that contain this one, for example as a template
+     *
+     * @returns undefined if the file is not found or it is not a display
+     */
     static readTdlFile = async (
         tdlFileName: string,
         profile?: Profile,
         currentTdlFolder?: string,
-        convertEdlSuffix: boolean = false
+        convertEdlSuffix: boolean = false,
+        openFileNames: string[] = [],
     ): Promise<{ tdl: type_tdl; fullTdlFileName: string } | undefined> => {
-        const fullTdlFileName = this.resolveTdlFileName(tdlFileName, profile, currentTdlFolder);
+        let fullTdlFileName: string | undefined = undefined;
+        try {
+            fullTdlFileName = await this.findFile(tdlFileName, profile, currentTdlFolder);
+        } catch (e) {
+            if (openFileNames.length === 0) {
+                throw e;
+            }
+            // the rest of the file that contains this one can be shown
+            Log.error("Skip a part of", openFileNames[openFileNames.length - 1], e);
+        }
         Log.debug("full tdl file name", fullTdlFileName);
         if (fullTdlFileName === undefined) {
             Log.error("readTdlFile() cannot find file", tdlFileName);
             return undefined;
         }
+        // a file that contains itself, directly or through other files, would be read for ever
+        const openFileName = isRemotePath(fullTdlFileName) ? new URL(fullTdlFileName).href : fullTdlFileName;
+        if (openFileNames.includes(openFileName)) {
+            Log.error(fullTdlFileName, "contains itself, it is not read again");
+            return undefined;
+        }
         const tdlFileType = this.tdlFileType(fullTdlFileName);
 
         let tdl: Record<string, any> = {};
-        if (tdlFileType === "tdl") {
+        if (tdlFileType === "tdl" || tdlFileType === "json") {
             tdl = await this.readJSON(fullTdlFileName);
         } else if (tdlFileType === "bob") {
-            const parser = new xml2js.Parser();
-            const bobContents = fs.readFileSync(fullTdlFileName, "utf-8");
-            const bobJson = await parser.parseStringPromise(bobContents);
-
-            // ! will be replaced, xml2json has some compatible issue
-            // ! let xmlJSON = JSON.parse(parser.toJson(xml));
-            await BobPropertyConverter.parseBob(bobJson["display"], tdl, fullTdlFileName, convertEdlSuffix);
+            const bobJson = await this.readXml(fullTdlFileName, "display");
+            await BobPropertyConverter.parseBob(bobJson["display"], tdl, fullTdlFileName, convertEdlSuffix, [...openFileNames, openFileName]);
         } else if (tdlFileType === "plt") {
-            const parser = new xml2js.Parser();
-            const pltContents = fs.readFileSync(fullTdlFileName, "utf-8");
-            const pltJson = await parser.parseStringPromise(pltContents);
-
-            // ! will be replaced, xml2json has some compatible issue
-            // ! let xmlJSON = JSON.parse(parser.toJson(xml));
+            const pltJson = await this.readXml(fullTdlFileName, "databrowser");
             await BobPropertyConverter.parsePlt(pltJson, tdl);
         } else if (tdlFileType === "edl") {
-            if (!this.isRemotePath(fullTdlFileName)) {
-                const edlContents = fs.readFileSync(fullTdlFileName, "utf-8");
-                const edlContentsLines = edlContents.split(/\r?\n/);
-                const edlJSON = EdlConverter.convertEdltoJSON(edlContentsLines, 0);
-                Log.debug("------------->", JSON.stringify(edlJSON, null, 4));
-                EdlConverter.parseEdl(edlJSON, tdl, false, fullTdlFileName, convertEdlSuffix);
-                Log.debug("------------>>", JSON.stringify(tdl, null, 4));
-            } else {
-                // ignore website certificate error
-                process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-                const response = await fetch(fullTdlFileName, {});
-                const edlContents = await response.text();
-                const edlContentsLines = edlContents.split(/\r?\n/);
-                const edlJSON = EdlConverter.convertEdltoJSON(edlContentsLines, 0);
-                EdlConverter.parseEdl(edlJSON, tdl, false, fullTdlFileName, convertEdlSuffix);
-            }
+            const edlContents = await this.readText(fullTdlFileName);
+            const edlJSON = EdlConverter.convertEdltoJSON(edlContents.split(/\r?\n/), 0);
+            EdlConverter.parseEdl(edlJSON, tdl, false, fullTdlFileName, convertEdlSuffix);
         } else if (tdlFileType === "stp") {
-            if (!this.isRemotePath(fullTdlFileName)) {
-                const stpContents = fs.readFileSync(fullTdlFileName, "utf-8");
-                const stpContentsLines = stpContents.split(/\r?\n/);
-                const stpJSON = StpConverter.convertStpToJSON(stpContentsLines);
-                Log.debug("------------->", JSON.stringify(stpJSON, null, 4));
-                StpConverter.parseStp(stpJSON, tdl);
-                // Log.debug(JSON.stringify(tdl, null, 4));
-            } else {
-                // ignore website certificate error
-                process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
-                const response = await fetch(fullTdlFileName, {});
-                const edlContents = await response.text();
-                const edlContentsLines = edlContents.split(/\r?\n/);
-                const edlJSON = EdlConverter.convertEdltoJSON(edlContentsLines, 0);
-                EdlConverter.parseEdl(edlJSON, tdl, false, fullTdlFileName, convertEdlSuffix);
-            }
+            const stpContents = await this.readText(fullTdlFileName);
+            const stpJSON = StpConverter.convertStpToJSON(stpContents.split(/\r?\n/));
+            StpConverter.parseStp(stpJSON, tdl);
         } else {
             Log.error("Unknow file type", tdlFileName);
             return undefined;
         }
 
-        if (this.verifyTdl(tdl)) {
-            // tdl object is legitimate at this point
-            return {
-                fullTdlFileName: fullTdlFileName,
-                tdl: tdl as type_tdl,
-            };
-        } else {
+        if (!this.verifyTdl(tdl)) {
+            Log.error(fullTdlFileName, "is not a display file, it has no Canvas");
             return undefined;
         }
-    };
-
-    static readEdlAndSaveTdl = async (
-        edlFileName: string,
-        destinationFolder: string | undefined = undefined,
-        profile: Profile | undefined = undefined,
-        convertEdlSuffix: boolean = false,
-        parentPort: MessagePort | null | undefined = undefined,
-    ) => {
-        Log.debug("Trying to read edl file", edlFileName);
-
-        const t0 = Date.now();
-        if (parentPort && destinationFolder && path.isAbsolute(edlFileName)) {
-            const destFileName = path.join(destinationFolder, path.basename(edlFileName)).replace(".edl", ".tdl").replace(".stp", ".tdl").replace(".bob", ".tdl").replace(".plt", ".tdl");
-            parentPort.postMessage({
-                type: "one-file-conversion-started",
-                srcFileName: edlFileName,
-                destFileName: destFileName,
-                status: "converting",
-                // timeDurationMs: t1 - t0, // ms
-                // numWidgetsOrig: 100, // number of widgets in edl file
-                // numWidgetsTdl: 100, // number of widgets in tdl file
-            })
-        }
-
-        const tdlResult = await this.readTdlFile(edlFileName, profile, undefined, convertEdlSuffix);
-        if (tdlResult === undefined) {
-
-            const t1 = Date.now();
-            if (parentPort && destinationFolder && path.isAbsolute(edlFileName)) {
-                const destFileName = path.join(destinationFolder, path.basename(edlFileName)).replace(".edl", ".tdl").replace(".stp", ".tdl").replace(".bob", ".tdl").replace(".plt", ".tdl");
-                parentPort.postMessage({
-                    type: "one-file-conversion-finished",
-                    srcFileName: edlFileName,
-                    destFileName: destFileName,
-                    status: "failed",
-                    timeDurationMs: t1 - t0, // ms
-                    numWidgetsOrig: 100, // number of widgets in edl file
-                    numWidgetsTdl: 100, // number of widgets in tdl file
-                })
-            }
-
-            return undefined;
-        } else {
-            const tdl = tdlResult["tdl"];
-            const fullTdlFileName = tdlResult["fullTdlFileName"];
-            let newFullTdlFileName = fullTdlFileName.replace(".edl", ".tdl").replace(".stp", ".tdl").replace(".bob", ".tdl").replace(".plt", ".tdl");
-            if (destinationFolder !== undefined) {
-                const fileName = path.basename(fullTdlFileName);
-                newFullTdlFileName = path.join(destinationFolder, fileName).replace(".edl", ".tdl").replace(".stp", ".tdl").replace(".bob", ".tdl").replace(".plt", ".tdl");
-            }
-            fs.writeFileSync(
-                newFullTdlFileName,
-                JSON.stringify(tdl, null, 4)
-                // , function (err) {
-                // 	if (err) {
-                // 	} else {
-                // 	}
-                // }
-            );
-
-            const t1 = Date.now();
-            if (parentPort && destinationFolder && path.isAbsolute(edlFileName)) {
-                const destFileName = path.join(destinationFolder, path.basename(edlFileName)).replace(".edl", ".tdl").replace(".stp", ".tdl").replace(".bob", ".tdl").replace(".plt", ".tdl");
-                parentPort.postMessage({
-                    type: "one-file-conversion-finished",
-                    srcFileName: edlFileName,
-                    destFileName: destFileName,
-                    status: "success",
-                    timeDurationMs: t1 - t0, // ms
-                    numWidgetsOrig: 100, // number of widgets in edl file
-                    numWidgetsTdl: 100, // number of widgets in tdl file
-                })
-            }
-            return tdlResult;
-        }
-    };
-
-    static readEdlFolderAndSaveTdls = async (
-        sourceFolder: string,
-        destinationFolder: string,
-        maxDepth: number = 100,
-        hashFile: string | undefined = undefined,
-        convertEdlSuffix: boolean = false,
-        parentPort: MessagePort | null | undefined = undefined,
-    ) => {
-        if (maxDepth === 0) {
-            return;
-        }
-
-        if (!fs.existsSync(destinationFolder)) {
-            // try to make the folder
-            fs.mkdirSync(destinationFolder);
-        }
-
-        // go through the source folder
-        const filesAndFolders = fs.readdirSync(sourceFolder, {
-            recursive: false,
-        });
-
-
-        for (let fileAndFolder of filesAndFolders) {
-            if (typeof fileAndFolder === "string") {
-                const fileAndFolderFullName = path.join(sourceFolder, fileAndFolder);
-                if (path.extname(fileAndFolder) === ".edl") {
-                    // edl file
-                    await this.readEdlAndSaveTdl(fileAndFolderFullName, destinationFolder, undefined, convertEdlSuffix, parentPort);
-                    const t1 = Date.now();
-                    if (parentPort) {
-                        const destFileName = path.join(destinationFolder, path.basename(fileAndFolderFullName)).replace(".edl", ".tdl");
-                    }
-                } else if (path.extname(fileAndFolder) === ".stp") {
-                    // stp file
-                    await this.readEdlAndSaveTdl(fileAndFolderFullName, destinationFolder, undefined, convertEdlSuffix, parentPort);
-                    const t1 = Date.now();
-                    if (parentPort) {
-                        const destFileName = path.join(destinationFolder, path.basename(fileAndFolderFullName)).replace(".stp", ".tdl");
-                    }
-                } else if (path.extname(fileAndFolder) === ".bob") {
-                    // stp file
-                    await this.readEdlAndSaveTdl(fileAndFolderFullName, destinationFolder, undefined, convertEdlSuffix, parentPort);
-                    const t1 = Date.now();
-                    if (parentPort) {
-                        const destFileName = path.join(destinationFolder, path.basename(fileAndFolderFullName)).replace(".bob", ".tdl");
-                    }
-                } else if (path.extname(fileAndFolder) === ".plt") {
-                    // stp file
-                    await this.readEdlAndSaveTdl(fileAndFolderFullName, destinationFolder, undefined, convertEdlSuffix, parentPort);
-                    const t1 = Date.now();
-                    if (parentPort) {
-                        const destFileName = path.join(destinationFolder, path.basename(fileAndFolderFullName)).replace(".plt", ".tdl");
-                    }
-                } else {
-                    let newFileAndFolderFullName = path.join(destinationFolder, fileAndFolder);
-                    if (fs.lstatSync(fileAndFolderFullName).isDirectory()) {
-                        // folder
-                        await this.readEdlFolderAndSaveTdls(
-                            fileAndFolderFullName,
-                            newFileAndFolderFullName,
-                            maxDepth - 1,
-                            hashFile,
-                            convertEdlSuffix,
-                            parentPort,
-                        );
-                    } else {
-                        // other types of files, copy them over if source and destination folders are different
-                        if (sourceFolder !== destinationFolder) {
-                            try {
-                                // do not quit
-                                fs.copyFileSync(fileAndFolderFullName, newFileAndFolderFullName);
-                            } catch (e) {
-                                Log.error(e);
-                            }
-                        } else {
-                            // do not copy
-                        }
-                    }
-                }
-            }
-        }
-    };
-
-    static readTdlFiles = async (tdlFileNames: string[], profile: Profile, currentTdlFolder?: string, convertEdlSuffix: boolean = false) => {
-        const result: { fullTdlFileName: string; tdl: type_tdl }[] = [];
-        for (let tdlFileName of tdlFileNames) {
-            this.readTdlFile(tdlFileName, profile, currentTdlFolder, convertEdlSuffix).then((tdlFileResult) => {
-                if (tdlFileResult !== undefined) {
-                    result.push(tdlFileResult);
-                } else {
-                    Log.error("Cannot read tdl file", tdlFileName);
-                }
-            });
-        }
-        return result;
+        return {
+            fullTdlFileName: fullTdlFileName,
+            tdl: tdl,
+        };
     };
 
     static getBlankWhiteTdl = () => {
@@ -580,311 +273,126 @@ export class FileReader {
         return result;
     };
 
-    static getBlankTransparentTdl = () => {
-        const result = this.getBlankWhiteTdl();
-        result["Canvas"]["style"]["backgroundColor"] = "rgba(0,0,0,0)";
-        return result;
+    // ------------------------- file converter ------------------------------
+
+    private static getConvertedFileName = (fileName: string, destinationFolder: string) => {
+        return path.join(destinationFolder, replaceForeignDisplayExtension(path.basename(fileName)));
     };
-    static getBlankRedTdl = () => {
-        const result = this.getBlankWhiteTdl();
-        result["Canvas"]["style"]["backgroundColor"] = "rgba(255,0,0,1)";
-        return result;
-    };
-
-    static writeJSON = (fileName: string, data: Record<string, any>) => {
-        fs.writeFile(fileName, JSON.stringify(data, null, 4), function (err) {
-            // if (err) {
-            // 	event.sender.send("error-message", err.toString());
-            // } else {
-            // 	event.sender.send("tdl-file-saved", dataFileName);
-            // }
-        });
-    };
-
-    // ------------------------ dbd ----------------------------
-
-    static leftParenthesis = uuidv4();
-    static rightParenthesis = uuidv4();
-    static leftBrace = uuidv4();
-    static rightBrace = uuidv4();
-
-    // read a dbd file and strip off its
-    static readDbdFileRemoveComments = (fullFileName: string) => {
-        const dbFileContentsRaw = fs.readFileSync(fullFileName, {
-            encoding: "utf8",
-        });
-
-        // remove comments, take care of ( and ) inside quotes
-        const dbFileContentsArray = dbFileContentsRaw.split("\n");
-        const dbFileContentsArray1: string[] = [];
-        for (let line of dbFileContentsArray) {
-            let insideQuote = false;
-            let ii = 0;
-            while (true) {
-                const char = line[ii];
-                if (char === undefined) {
-                    break;
-                } else if (char === `"`) {
-                    insideQuote = !insideQuote;
-                } else if (char === "#" || char === "%") {
-                    if (!insideQuote) {
-                        break;
-                    }
-                } else if (char === ")") {
-                    if (insideQuote) {
-                        line = [line.substring(0, ii), this.rightParenthesis, line.substring(ii + 1)].join("");
-                    }
-                } else if (char === "(") {
-                    if (insideQuote) {
-                        line = [line.substring(0, ii), this.leftParenthesis, line.substring(ii + 1)].join("");
-                    }
-                } else if (char === "{") {
-                    if (insideQuote) {
-                        line = [line.substring(0, ii), this.leftBrace, line.substring(ii + 1)].join("");
-                    }
-                } else if (char === "}") {
-                    if (insideQuote) {
-                        line = [line.substring(0, ii), this.rightBrace, line.substring(ii + 1)].join("");
-                    }
-                }
-                ii++;
-            }
-            dbFileContentsArray1.push(line.substring(0, ii));
-        }
-
-
-        const dbFileContents = dbFileContentsArray1.join("\n");
-        return dbFileContents;
-    };
-
-    // parse the body part of a recordtype(...){...}
-    static parseDbdRecordTypeBody = (recordTypeBody: string, fileName: string) => {
-        let regField =
-            /(((field([\b\n\t]*)\(([^(]*),([^(]*)\)([\t\n\s]*)\{([\t\n\s]*)((([a-zA-Z0-9]+)\(([^)]*)\)([\t\n\s]*))*)([\t\n\s]*)\})|(include([\t\s\n]*)\"([^"]*)\"))+)/g;
-
-        let regFieldHead = /field([\b\n\t]*)\(([^(]*),([^(]*)\)/g;
-        let regFieldBody = /\{([\t\n\s]*)((([a-zA-Z0-9]+)\(([^)]*)\)([\t\n\s]*))*)([\t\n\s]*)\}/g;
-        let regFieldBodyElement = /([a-zA-Z0-9]+)\(([^)]*)\)/g;
-
-        let fields = recordTypeBody.match(regField);
-        // const result: Record<string, any>[] = [];
-        const result: Record<string, type_dbd_field> = {};
-
-        if (Array.isArray(fields)) {
-            for (let field of fields) {
-                // include
-                if (field.trim().startsWith("include")) {
-                    let includeFileName = field.replace("include", "").replaceAll(`"`, "").trim();
-                    if (!path.isAbsolute(includeFileName)) {
-                        includeFileName = path.join(path.dirname(fileName), includeFileName);
-                    }
-                    const includeFileFields = this.readFieldsDbdFile(includeFileName);
-                    for (let [fieldName, fieldData] of Object.entries(includeFileFields)) {
-                        result[fieldName] = structuredClone(fieldData);
-                    }
-                } else {
-                    // field
-                    const resultField: type_dbd_field = { TYPE: "", NAME: "" };
-                    const header = field.match(regFieldHead);
-                    const body = field.match(regFieldBody);
-                    // parse header
-                    if (header === null || header?.length !== 1) {
-                        Log.error("header wrong 1", header);
-                    } else {
-                        const headerContent = header[0];
-                        const headerContentArray = headerContent
-                            .replace(/field([^(]*)\(/, "")
-                            .replaceAll(")", "")
-                            .replaceAll(`"`, "")
-                            .replaceAll(`\n`, "")
-                            .split(",");
-                        if (headerContentArray.length === 2) {
-                            let fieldName = headerContentArray[0]
-                                .trim()
-                                .replaceAll(this.rightParenthesis, ")")
-                                .replaceAll(this.leftParenthesis, "(")
-                                .replaceAll(this.leftBrace, "{")
-                                .replaceAll(this.rightBrace, "}");
-                            let fieldType = headerContentArray[1]
-                                .trim()
-                                .replaceAll(this.rightParenthesis, ")")
-                                .replaceAll(this.leftParenthesis, "(")
-                                .replaceAll(this.leftBrace, "{")
-                                .replaceAll(this.rightBrace, "}");
-                            resultField["TYPE"] = fieldType;
-                            resultField["NAME"] = fieldName;
-                        }
-                    }
-                    // parse body
-                    if (Array.isArray(body)) {
-                        if (body.length === 1) {
-                            const bodyElements = body[0].match(regFieldBodyElement);
-                            if (Array.isArray(bodyElements)) {
-                                for (let element of bodyElements) {
-                                    let name = element
-                                        .split("(")[0]
-                                        .replaceAll(this.rightParenthesis, ")")
-                                        .replaceAll(this.leftParenthesis, "(")
-                                        .replaceAll(this.leftBrace, "{")
-                                        .replaceAll(this.rightBrace, "}");
-                                    let value = element
-                                        .split("(")[1]
-                                        .replaceAll(this.rightParenthesis, ")")
-                                        .replaceAll(this.leftParenthesis, "(")
-                                        .replaceAll(this.leftBrace, "{")
-                                        .replaceAll(this.rightBrace, "}");
-                                    if (name !== undefined && value !== undefined) {
-                                        name = name.trim().replaceAll(")", "").replaceAll(`"`, "");
-                                        value = value.trim().replaceAll(")", "").replaceAll(`"`, "");
-                                        resultField[name] = value;
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        Log.error("record body wrong");
-                    }
-                    const resultFieldName = resultField["NAME"];
-                    result[resultFieldName] = structuredClone(resultField);
-                }
-            }
-        }
-
-        return result;
-    };
-
-    // parse a menu entry menu(...){choice(..., ...) choice(..., ...) ...}
-    static parseDbdMenu = (menuContents: string) => {
-        const regMenuHeader = /menu([\s\n\t]*)\(([\s\n\t]*)([a-z0-9A-Z]+)([\s\n\t]*)\)/g;
-        const regMenuChoice = /choice([\s\n\t]*)\(([\t\s\n]*)([^)]+),([\s\t\n]*)([^)]+)([\t\s\n]*)\)/g;
-        const menuHeaderArray = menuContents.match(regMenuHeader);
-        const menuChoiceArray = menuContents.match(regMenuChoice);
-        let name = "";
-        const result: Record<string, any> = {};
-        if (Array.isArray(menuHeaderArray)) {
-            if (menuHeaderArray.length === 1) {
-                name = menuHeaderArray[0].replace("menu", "").replaceAll("(", "").replaceAll(")", "");
-                result["name"] = name;
-            }
-        }
-        const choices: any[] = [];
-        if (Array.isArray(menuChoiceArray)) {
-            for (let choiceRaw of menuChoiceArray) {
-                const choiceArray = choiceRaw.trim().replaceAll("choice", "").replace("(", "").split(",");
-                const choiceName = choiceArray[0].trim();
-                choiceArray.splice(0, 1);
-                const choiceContent = choiceArray
-                    .join(",")
-                    .replaceAll(`"`, "")
-                    .replaceAll(")", "")
-                    .replaceAll(this.leftParenthesis, "(")
-                    .replaceAll(this.rightParenthesis, ")")
-                    .replaceAll(this.leftBrace, "{")
-                    .replaceAll(this.rightBrace, "}")
-                    .trim();
-                choices.push({
-                    choiceName: choiceName,
-                    choiceContent: choiceContent,
-                });
-            }
-        }
-        result["choices"] = choices;
-        return result;
-    };
-
-    // read a dbd file that only contains a list of fields(...){...}, basically it is dbCommon.dbd
-    static readFieldsDbdFile = (fileName: string) => {
-        const dbFileContents = this.readDbdFileRemoveComments(fileName).replaceAll("\n", " ");
-        return this.parseDbdRecordTypeBody(dbFileContents, fileName);
-    };
-
-    // read a *Record.dbd and menu*.dbd file, it may contain menu(...){...} and recordtype(...){...}
-    static readRecordTypeDbdFile = (fileName: string) => {
-        const result: { menus: Record<string, any>[]; recordTypes: Record<string, any>[] } = { menus: [], recordTypes: [] };
-        // the whole file as one string, comments removed
-        const dbFileContents = this.readDbdFileRemoveComments(fileName).replaceAll("\n", " ");
-        // a 2 and 1/2 feet long regex to find out all recordtype(...){...} entries in a .dbd file
-        const regRecordType =
-            /recordtype([^(]*)\(([^)]*)\)([\s\t\n]*)\{([\t\s\n]*)(((([\t\n\s]*)include([\t\s\n]*)\"([^"]*)\"([\t\n\s]*))|(([\t\n\s]*)field([\t\s\n]*)\(([^)]*),([^)]*)\)([\t\n\s]*)\{([\t\n\s]*)((([\t\n\s]*)([a-z0-9A-Z]+)([\t\n\s]*)\(([\t\n\s]*)([^)]*)([\t\n\s]*)\)([\t\n\s]*))*)([\t\n\s]*)\}([\t\n\s]*)))*)([\t\s\n]*)\}/g;
-        const regRecordTypeHeader = /recordtype([^(]*)\(([^)]*)\)/;
-        const regMenu =
-            /menu([\s\n\t]*)\(([\s\n\t]*)([a-z0-9A-Z]+)([\s\n\t]*)\)([\s\n\t]*)\{([\s\n\t]*)((([\t\s\n]*)choice([\s\n\t]*)\(([\t\s\n]*)([^)]+),([\s\t\n]*)([^)]+)([\t\s\n]*)\)([\t\s\n]*))*)([\s\n\t]*)\}/g;
-
-        // an array that contains all entries of recordtype(...){...}
-        const recordTypesArray = dbFileContents.match(regRecordType);
-        const menusArray = dbFileContents.match(regMenu);
-
-        if (Array.isArray(menusArray)) {
-            for (let menu of menusArray) {
-                const menuResult = this.parseDbdMenu(menu);
-                result["menus"].push(menuResult);
-            }
-        }
-
-        if (Array.isArray(recordTypesArray)) {
-            // parase each recordtype(...){...}
-            for (let recordType of recordTypesArray) {
-                const recordTypeResult: Record<string, any> = {};
-                const recordTypeHeaderArray = recordType.match(regRecordTypeHeader);
-                if (Array.isArray(recordTypeHeaderArray)) {
-                    // recordtype(...)
-                    const recordTypeHeader = recordTypeHeaderArray[0];
-                    // {...}
-                    const body = recordType.replace(recordTypeHeader, "");
-                    recordTypeResult["name"] = recordTypeHeader.replace("recordtype", "").replace("(", "").replace(")", "");
-                    // parse {field(...){...} field(...){...} ...}, return an array of objects
-                    recordTypeResult["fields"] = this.parseDbdRecordTypeBody(body, fileName);
-                    result["recordTypes"].push(recordTypeResult);
-                }
-            }
-        }
-        return result;
-    };
-
 
     /**
-     * Loads the bundled EPICS Base record-type and menu definitions.
+     * Convert an EDM, Phoebus or StripTool file and save it as a .tdl file.
      *
-     * The method scans the DBD resource directory, parses `*Record.dbd` and
-     * `menu*.dbd` files, validates every definition and the aggregated maps,
-     * and returns a `Dbd` instance containing entries keyed by name.
+     * @param destinationFolder by default the folder of the original file
      *
-     * @throws If a bundled definition does not match its runtime schema.
-     * @returns The validated record-type and menu definitions.
+     * @returns undefined if the file is not found or it is not a display, then nothing is saved
      */
-    static readAllDbdFiles = () => {
-        let recordTypes: type_dbd_records = {};
-        let menus: type_dbd_menus = {};
+    static readEdlAndSaveTdl = async (
+        edlFileName: string,
+        destinationFolder: string | undefined = undefined,
+        profile: Profile | undefined = undefined,
+        convertEdlSuffix: boolean = false,
+    ) => {
+        Log.debug("Trying to read edl file", edlFileName);
+        const tdlResult = await this.readTdlFile(edlFileName, profile, undefined, convertEdlSuffix);
+        if (tdlResult !== undefined) {
+            const { tdl, fullTdlFileName } = tdlResult;
+            const newFileName = this.getConvertedFileName(fullTdlFileName, destinationFolder ?? path.dirname(fullTdlFileName));
+            fs.writeFileSync(newFileName, JSON.stringify(tdl, null, 4));
+        }
+        return tdlResult;
+    };
 
-        // this folder contains *Record.dbd, dbCommon.dbd, and menu*.dbd from EPICS base 7.0.4.1
-        const dbdDir = path.join(__dirname, "../../common/resources/dbd/");
-        const fileNames = fs.readdirSync(dbdDir);
-        for (let fileNameRaw of fileNames) {
-            const fileName = path.join(dbdDir, fileNameRaw);
-            if (fileName.endsWith(".dbd")) {
-                // only read *Record.dbd and menu*.dbd
-                if (fileName.includes("Record") || path.basename(fileName).startsWith("menu")) {
-                    const result = FileReader.readRecordTypeDbdFile(fileName);
-                    for (let menu of result["menus"]) {
-                        const name = menu["name"];
-                        // just in case there is anything wrong
-                        verifyDbdMenu(menu);
-                        menus[name] = menu;
+    /**
+     * Convert one file for the File Converter. A problem is a part of the report, it does not stop the converter.
+     *
+     * @returns whether the new file is there
+     */
+    static convertFile = async (sourceFileName: string, destinationFolder: string, report: type_reportConversion): Promise<boolean> => {
+        const destFileName = this.getConvertedFileName(sourceFileName, destinationFolder);
+        report({ type: "one-file-conversion-started", srcFileName: sourceFileName, destFileName, status: "converting" });
+        const startTime = Date.now();
+        let reason: string | undefined = undefined;
+        try {
+            if (!isForeignDisplayFile(sourceFileName) || await this.readEdlAndSaveTdl(sourceFileName, destinationFolder, undefined, true) === undefined) {
+                reason = "It was not found, or it is not a display file that TDM can convert.";
+            }
+        } catch (e) {
+            Log.error("Cannot convert", sourceFileName, e);
+            reason = `${e}`;
+        }
+        this.reportResult(sourceFileName, destFileName, Date.now() - startTime, reason, report);
+        return reason === undefined;
+    };
+
+    private static reportResult = (srcFileName: string, destFileName: string, timeDurationMs: number, reason: string | undefined, report: type_reportConversion) => {
+        report({
+            type: "one-file-conversion-finished", srcFileName, destFileName, timeDurationMs,
+            status: reason === undefined ? "success" : "failed", reason,
+        });
+    };
+
+    /** Something that was not converted but should be in the destination folder, too */
+    private static reportProblem = (srcFileName: string, destFileName: string, error: unknown, report: type_reportConversion) => {
+        Log.error("Cannot copy", srcFileName, error);
+        report({ type: "one-file-conversion-started", srcFileName, destFileName, status: "converting" });
+        this.reportResult(srcFileName, destFileName, 0, `${error}`, report);
+    };
+
+    /**
+     * Convert the files in a folder for the File Converter, and copy the other files if the destination is another folder.
+     *
+     * @param maxDepth number of folder levels, 1 for the files in this folder only
+     * @param report gets the start and the result of each conversion, and what could not be copied
+     * @param skippedFolder the converted files may be saved in a folder of the source, they are not a part of it
+     */
+    static convertFolder = async (
+        sourceFolder: string,
+        destinationFolder: string,
+        maxDepth: number,
+        report: type_reportConversion,
+        skippedFolder: string = fs.realpathSync.native(destinationFolder),
+    ): Promise<void> => {
+        if (maxDepth === 0) {
+            return;
+        }
+
+        let entries: fs.Dirent[] = [];
+        // without links, and with the capital letters that the folder has on the disk
+        let realSourceFolder = "";
+        let isSameFolder = false;
+        try {
+            fs.mkdirSync(destinationFolder, { recursive: true });
+            entries = fs.readdirSync(sourceFolder, { withFileTypes: true });
+            realSourceFolder = fs.realpathSync.native(sourceFolder);
+            isSameFolder = realSourceFolder === fs.realpathSync.native(destinationFolder);
+        } catch (e) {
+            this.reportProblem(sourceFolder, destinationFolder, e, report);
+            return;
+        }
+
+        // a .tdl file in the source folder may have the name of a converted one
+        const convertedFileNames = new Set<string>();
+        for (const entry of entries) {
+            const sourceName = path.join(sourceFolder, entry.name);
+            const destinationName = path.join(destinationFolder, entry.name);
+            if (entry.isDirectory()) {
+                if (path.join(realSourceFolder, entry.name) !== skippedFolder) {
+                    await this.convertFolder(sourceName, destinationName, maxDepth - 1, report, skippedFolder);
+                }
+            } else if (convertedFileTypes.includes(path.extname(entry.name))) {
+                if (await this.convertFile(sourceName, destinationFolder, report)) {
+                    convertedFileNames.add(this.getConvertedFileName(sourceName, destinationFolder));
+                }
+            } else if (!isSameFolder && !convertedFileNames.has(destinationName)) {
+                try {
+                    if (entry.isSymbolicLink() && fs.statSync(sourceName).isDirectory()) {
+                        throw new Error("It is a link to a folder, the files in it are not converted.");
                     }
-                    for (let recordType of result["recordTypes"]) {
-                        const name = recordType["name"];
-                        // just in case there is anything wrong
-                        verifyDbdRecord(recordType);
-                        recordTypes[name] = recordType;
-                    }
+                    fs.copyFileSync(sourceName, destinationName);
+                } catch (e) {
+                    this.reportProblem(sourceName, destinationName, e, report);
                 }
             }
         }
-        // just in case there is anything wrong
-        verifyDbdMenus(menus);
-        verifyDbdRecords(recordTypes);
-        return new Dbd(recordTypes, menus);
     };
-
-
 }

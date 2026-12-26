@@ -1,8 +1,6 @@
 import type { ChannelsManager } from "./ChannelsManager";
 import { Channel_ACCESS_RIGHTS } from "../../common/Epics";
 import { CaChannel } from "./CaChannel";
-import { GlbChannel } from "./GlbChannel";
-import { LocChannel } from "./LocChannel";
 import { PvaChannel } from "./PvaChannel";
 
 /**
@@ -59,53 +57,10 @@ export class ChannelPropertyGetters {
     // Cached channel properties use normalized names, just like getChannel.
     // Missing channels return undefined; all other values come from the channel.
 
-    /**
-     * Return the channel value formatted for display.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @param raw Whether to use an enum's numeric index instead of its label; defaults to `false`.
-     * @returns The display value, or `undefined` if the channel is missing.
-     */
-    getValueForDisplay = (channelName: string, raw: boolean = false) => {
+    /** The channel, unless the name stands for its severity: this is a plain number, without the unit or the labels of the PV. */
+    private findValueChannel = (channelName: string) => {
         const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        if (this.getChannelsManager().isSeverityView(channelName, channel)) {
-            return this.getChannelsManager().getWidgetValue(channelName);
-        }
-        return channel.getValueForDisplay(raw);
-    }
-
-    /**
-     * Return the channel's alarm severity.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The alarm severity value, or `undefined` if the channel is missing.
-     */
-    getSeverity = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getSeverity();
-    }
-
-    /**
-     * Return the channel's alarm severity as text.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The alarm severity label, or `undefined` if the channel is missing.
-     */
-    getSeverityStr = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getSeverityStr();
+        return channel && this.getChannelsManager().isSeverityView(channelName, channel) ? undefined : channel;
     }
 
     /**
@@ -124,164 +79,18 @@ export class ChannelPropertyGetters {
     }
 
     /**
-     * Return the channel's alarm status as text.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The alarm status label, or `undefined` if the channel is missing.
-     */
-    getStatusStr = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getStatusStr();
-    }
-
-    /**
      * Return the channel's engineering units.
      *
      * @param channelName Normalized name used for the channel lookup.
-     * @returns The engineering-unit string, or `undefined` if the channel is missing.
+     * @returns The engineering-unit string, or `undefined` if the channel is missing or the name is a `.SEVR` one.
      */
     getUnit = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
+        const channel = this.findValueChannel(channelName);
         if (channel === undefined) {
             return undefined;
         }
 
         return channel.getUnit();
-    }
-
-    /**
-     * Return the channel's access rights as text.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The access-right label, or `undefined` if the channel is missing.
-     */
-    getAccessRightStr = (channelName: string) => {
-        const access = this.getAccessRight(channelName);
-        return access === undefined ? undefined : Channel_ACCESS_RIGHTS[access];
-    }
-
-    /**
-     * Return the upper display limit.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The upper display limit, or `undefined` if the channel is missing.
-     */
-    getUpperDisplayLimit = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getUpperDisplayLimit();
-    }
-
-    /**
-     * Return the lower display limit.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The lower display limit, or `undefined` if the channel is missing.
-     */
-    getLowerDisplayLimit = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getLowerDisplayLimit();
-    }
-
-    /**
-     * Return the upper warning threshold.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The upper warning limit, or `undefined` if the channel is missing.
-     */
-    getUpperWarningLimit = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getUpperWarningLimit();
-    }
-
-    /**
-     * Return the lower warning threshold.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The lower warning limit, or `undefined` if the channel is missing.
-     */
-    getLowerWarningLimit = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getLowerWarningLimit();
-    }
-
-    /**
-     * Return the upper control limit.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The upper control limit, or `undefined` if the channel is missing.
-     */
-    getUpperCtrlLimit = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getUpperCtrlLimit();
-    }
-
-    /**
-     * Return the lower control limit.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The lower control limit, or `undefined` if the channel is missing.
-     */
-    getLowerCtrlLimit = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getLowerCtrlLimit();
-    }
-
-    /**
-     * Return the upper alarm threshold.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The upper alarm limit, or `undefined` if the channel is missing.
-     */
-    getUpperAlarmLimit = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getUpperAlarmLimit();
-    }
-
-    /**
-     * Return the lower alarm threshold.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The lower alarm limit, or `undefined` if the channel is missing.
-     */
-    getLowerAlarmLimit = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getLowerAlarmLimit();
     }
 
     /**
@@ -303,10 +112,10 @@ export class ChannelPropertyGetters {
      * Return the channel's numeric display precision.
      *
      * @param channelName Normalized name used for the channel lookup.
-     * @returns The display precision, or `undefined` if the channel is missing.
+     * @returns The display precision, or `undefined` if the channel is missing or the name is a `.SEVR` one.
      */
     getPrecision = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
+        const channel = this.findValueChannel(channelName);
         if (channel === undefined) {
             return undefined;
         }
@@ -318,10 +127,10 @@ export class ChannelPropertyGetters {
      * Return the channel's enum choice labels.
      *
      * @param channelName Normalized name used for the channel lookup.
-     * @returns The enum labels, or `undefined` if the channel is missing.
+     * @returns The enum labels, or `undefined` if the channel is missing or the name is a `.SEVR` one.
      */
     getEnumChoices = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
+        const channel = this.findValueChannel(channelName);
         if (channel === undefined) {
             return undefined;
         }
@@ -333,10 +142,10 @@ export class ChannelPropertyGetters {
      * Return the number of enum labels reported by the channel.
      *
      * @param channelName Normalized name used for the channel lookup.
-     * @returns The enum label count, or `undefined` if the channel is missing.
+     * @returns The enum label count, or `undefined` if the channel is missing or the name is a `.SEVR` one.
      */
     getNumerOfStringsUsed = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
+        const channel = this.findValueChannel(channelName);
         if (channel === undefined) {
             return undefined;
         }
@@ -344,97 +153,7 @@ export class ChannelPropertyGetters {
         return channel.getNumerOfStringsUsed();
     }
 
-    /**
-     * Return the set of widget keys associated with the channel.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The channel's live, mutable widget-key set, or `undefined` if the channel is missing.
-     */
-    getWidgetKeys = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getWidgetKeys();
-    }
-
-    /**
-     * Return the name stored by the resolved channel.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The stored channel name, or `undefined` if the channel is missing.
-     */
-    getChannelName = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getChannelName();
-    }
-
-    /**
-     * Return the channel's connection state.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The connection state, or `undefined` if the channel is missing.
-     */
-    getState = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getState();
-    }
-
-    /**
-     * Return the channel's server address.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The server address supplied by the channel, or `undefined` if the channel is missing.
-     */
-    getServerAddr = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.getServerAddr();
-    }
-
-    /**
-     * Report whether the channel is connected.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The channel's connection flag, or `undefined` if the channel is missing.
-     */
-    isConnected = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (channel === undefined) {
-            return undefined;
-        }
-
-        return channel.isConnected();
-    }
-
     // CA-only cached properties. Other channel types return undefined.
-
-    /**
-     * Return the accumulated DBR data for a CA channel.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The live DBR data cache, or `undefined` if the channel is missing or is not a CA channel.
-     */
-    getDbrData = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof CaChannel)) {
-            return undefined;
-        }
-
-        return channel.getDbrData();
-    }
 
     /**
      * Return the native value element count for a CA channel.
@@ -500,53 +219,6 @@ export class ChannelPropertyGetters {
     }
 
     /**
-     * Return the field path requested by a PVA channel.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The channel's PV request, or `undefined` if the channel is missing or is not a PVA channel.
-     */
-    getPvRequest = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getPvRequest();
-    }
-
-    /**
-     * Return the value field path relative to a PVA channel's PV request.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The relative value field path, or `undefined` if the channel is missing or is not a PVA channel.
-     */
-    getValuePvRequest = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getValuePvRequest();
-    }
-
-    /**
-     * Return a PVA field's type relative to the channel's PV request.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @param subPvRequest Dot-separated path relative to the channel's PV request;
-     * defaults to `""` to select the existing request itself.
-     * @returns The delegated field type result, or `undefined` if the channel is missing or is not a PVA channel.
-     */
-    getPvaFieldType = (channelName: string, subPvRequest: string = "") => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getPvaFieldType(subPvRequest);
-    }
-
-    /**
      * Return a PVA field's data relative to the channel's PV request.
      *
      * @param channelName Normalized name used for the channel lookup.
@@ -561,128 +233,6 @@ export class ChannelPropertyGetters {
         }
 
         return channel.getPvaFieldData(subPvRequest);
-    }
-
-    /**
-     * Return the normative type reported by a PVA channel.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The channel's normative type, or `undefined` if the channel is missing or is not a PVA channel.
-     */
-    getNtType = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getNtType();
-    }
-
-    /**
-     * Return the severity configured for a PVA channel's lower alarm limit.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The lower alarm severity, or `undefined` if the channel is missing or is not a PVA channel.
-     */
-    getLowerAlarmSeverity = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getLowerAlarmSeverity();
-    }
-
-    /**
-     * Return the severity configured for a PVA channel's upper alarm limit.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The upper alarm severity, or `undefined` if the channel is missing or is not a PVA channel.
-     */
-    getUpperAlarmSeverity = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getUpperAlarmSeverity();
-    }
-
-    /**
-     * Return the severity configured for a PVA channel's lower warning limit.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The lower warning severity, or `undefined` if the channel is missing or is not a PVA channel.
-     */
-    getLowerWarningSeverity = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getLowerWarningSeverity();
-    }
-
-    /**
-     * Return the severity configured for a PVA channel's upper warning limit.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The upper warning severity, or `undefined` if the channel is missing or is not a PVA channel.
-     */
-    getUpperWarningSeverity = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getUpperWarningSeverity();
-    }
-
-    /**
-     * Return the value-alarm hysteresis for a PVA channel.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The alarm hysteresis, or `undefined` if the channel is missing or is not a PVA channel.
-     */
-    getHysteresis = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getHysteresis();
-    }
-
-    /**
-     * Return the timestamp user tag for a PVA channel.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The timestamp user tag, or `undefined` if the channel is missing or is not a PVA channel.
-     */
-    getTimeStampUserTag = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return undefined;
-        }
-
-        return channel.getTimeStampUserTag();
-    }
-
-    // The display ID is specific to internal channels.
-
-    /**
-     * Return the display window ID associated with a local or global channel.
-     *
-     * @param channelName Normalized name used for the channel lookup.
-     * @returns The channel's display window ID, or `undefined` if the channel is missing or uses an external protocol.
-     */
-    getDisplayWindowId = (channelName: string) => {
-        const channel = this.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof LocChannel || channel instanceof GlbChannel)) {
-            return undefined;
-        }
-
-        return channel.getDisplayWindowId();
     }
 
     /** Return the raw value, including enum indices and structured PVA values. */

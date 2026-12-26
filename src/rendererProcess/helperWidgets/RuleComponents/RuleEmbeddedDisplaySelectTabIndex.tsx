@@ -1,16 +1,11 @@
 import * as React from "react";
-import { BaseWidgetRule } from "../../widgets/BaseWidget/BaseWidgetRule";
 import { RuleComponent } from "./RuleComponent";
-import * as mathjs from "mathjs";
-import { g_widgets1 } from "../../global/GlobalVariables";
+import { lazyMathjs } from "../../lazy/lazyLibraries";
 import { EmbeddedDisplay } from "../../widgets/EmbeddedDisplay/EmbeddedDisplay";
-import {Log} from "../../../common/Log";
+import { Log } from "../../../common/Log";
+import { isNumericText } from "../../../common/Epics";
 
 export class RuleEmbeddedDisplaySelectTabIndex extends RuleComponent {
-	constructor(rule: BaseWidgetRule) {
-		super(rule);
-	}
-
 	getWidgetValue = () => {
 		return 0;
 	};
@@ -35,10 +30,8 @@ export class RuleEmbeddedDisplaySelectTabIndex extends RuleComponent {
 						setTab(event.target.value);
 					}}
 					// must use enter to change the value
-					onBlur={(event) => {
-						if (`${this.getRuleTdl()["propertyValue"]}` !== `${tab}`) {
-							setTab(`${this.getRuleTdl()["propertyValue"]}`);
-						}
+					onBlur={() => {
+						setTab(`${this.getRuleTdl()["propertyValue"]}`);
 					}}
 				/>
 			</form>
@@ -50,25 +43,17 @@ export class RuleEmbeddedDisplaySelectTabIndex extends RuleComponent {
 			event.preventDefault();
 		}
 
-		const oldValStr = `${this.getRule().getPropertyValue()}`;
-		const newValStr = `${propertyValue}`;
-
-		if (oldValStr === newValStr) {
-			return;
-		} else {
-			this.getRule().setPropertyValue(newValStr);
+		if (`${propertyValue}` !== `${this.getRule().getPropertyValue()}`) {
+			// it also stores the undo step, no need to flush widget
+			this.getRule().setPropertyValue(`${propertyValue}`);
 		}
-
-		// history
-		const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-		history.registerAction();
-
-		// no need to flush widget
 	};
 
-	evaluatePropertyValue = (input: string): { style?: undefined } => {
+	evaluatePropertyValue = (_input: string, expression: string): { style?: undefined } => {
 		const mainWidget = this.getRule().getRules().getMainWidget();
-		const tabIndex = mathjs.evaluate(input);
+		const result = lazyMathjs().evaluate(expression);
+		// a quoted "1" is a text and never equal to the index of the present tab, so the file would load with every redraw
+		const tabIndex = typeof result === "string" && isNumericText(result) ? Number(result) : result;
 		try {
 			(mainWidget as EmbeddedDisplay).selectTab(tabIndex);
 		} catch (e) {

@@ -1,20 +1,41 @@
-import * as GlobalMethods from "../../../common/GlobalMethods";
 import { ChannelBatch, ChannelSample } from "../../../common/Epics";
+import { PvaChannel } from "../../channel/PvaChannel";
+import type { RendererChannel } from "../../channel/ChannelsManager";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { Log } from "../../../common/Log";
 import { DataViewerPlot } from "./DataViewerPlot";
 import { type_DataViewer_yAxis } from "../../../common/types/type_widget_tdl";
 import { EpicsDate } from "../../../common/EpicsDate";
-import { binarySearchRange } from "../../global/PlotHelpers";
+import { mergeArchiveData } from "./traceData";
 
-/**
- * Helper class for data operations in DataViewerPlot.
- *
- * Handles: fetchArchiveData, mapDbrDataWitNewArchiveData, mapDbrDataWitNewData,
- * addOneDbrData, exportData, prepareExportData
- */
+/** The lines get a gap when nothing was added to them for this time [ms], for example while the computer was asleep. */
+const minPause = 3 * 60 * 1000;
+
+/** After a pause the samples that were sent before it arrive within this time [ms]. */
+const oldSamplesTime = 2000;
+
+/** The samples of the traces of a DataViewerPlot: live data, archived data and the export. See traceData.ts for how they are stored. */
 export class DataViewerPlotDataHelper {
     _plot: DataViewerPlot;
+
+    // Index of the first live point of each trace that has live samples. The points before it are archived samples.
+    private readonly _liveBegins = new WeakMap<type_DataViewer_yAxis, number>();
+
+    // The time range of the newest request that each trace has archived samples of
+    private readonly _archiveRequests = new WeakMap<type_DataViewer_yAxis, string>();
+
+    // The traces that end with a gap, because their PV is not connected, and the time when the gap began.
+    private readonly _gapStarts = new WeakMap<type_DataViewer_yAxis, number>();
+
+    // The time stamp of the newest sample of each PVA trace.
+    private readonly _pvaTimeStamps = new WeakMap<type_DataViewer_yAxis, Record<string, unknown>>();
+
+    // When the lines were extended or got samples last. Date.now() also counts the time while the computer is asleep,
+    // performance.now() does not.
+    private _lastUpdateTime = Infinity;
+
+    // The end of a pause, until the samples that were sent before it have arrived.
+    private _pauseEnd: number | undefined = undefined;
 
     constructor(plot: DataViewerPlot) {
         this._plot = plot;
@@ -24,21 +45,130 @@ export class DataViewerPlotDataHelper {
         return this._plot;
     };
 
-    // ---------------------- data -------------------------------
+    // ---------------------- ends of the lines -------------------------------
 
+    /** Forget all samples of a trace. */
+    clearData = (yAxis: type_DataViewer_yAxis) => {
+        yAxis["xData"] = [];
+        yAxis["yData"] = [];
+        this._liveBegins.delete(yAxis);
+        this._gapStarts.delete(yAxis);
+        this._pvaTimeStamps.delete(yAxis);
+    };
+
+    /** Let the last value of each trace reach the present time. */
+    extendLines = () => {
+        this.checkPause();
+        const now = Date.now();
+        for (const { xData } of this.getPlot().yAxes) {
+            if (xData.length > 1) {
+                xData[xData.length - 1] = now;
+            }
+        }
+    };
+
+    /**
+     * Nobody knows the values during a pause, so all lines get a gap. A clock that was set forward looks the same, there
+     * are no values for this time either. A constant PV sends no sample after the pause, its present value is read.
+     *
+     * @returns whether the traces can get new samples. The first ones after a pause can be from the time before it, they
+     * would draw a line over the whole pause.
+     */
+    private checkPause = (): boolean => {
+        const plot = this.getPlot();
+        const now = Date.now();
+        const pause = now - this._lastUpdateTime;
+        this._lastUpdateTime = now;
+        const isPause = pause > Math.max(minPause, 5 * plot.getMainWidget().calcUpdatePeriod());
+        if (isPause && plot.yAxes.some(({ xData }) => xData.length > 0)) {
+            plot.yAxes.forEach(this.beginGap);
+            this._pauseEnd = now;
+        } else if (this._pauseEnd !== undefined && Math.abs(now - this._pauseEnd) > oldSamplesTime) {
+            this._pauseEnd = undefined;
+            plot.yAxes.forEach(yAxis => void this.addPresentSample(yAxis));
+        }
+        return this._pauseEnd === undefined;
+    };
+
+    /**
+     * End the line of each trace whose PV is not connected. Its value is not known until the next sample, so that the
+     * trace gets the value NaN, which the plot shows as a gap.
+     */
+    beginGaps = () => {
+        const channelNames = this.getPlot().getChannelNames();
+        const channelsManager = g_widgets1.getChannelsManager();
+        this.getPlot().yAxes.forEach((yAxis, index) => {
+            if (!channelsManager.findChannel(channelNames[index])?.isConnected()) {
+                this.beginGap(yAxis);
+            }
+        });
+    };
+
+    private beginGap = (yAxis: type_DataViewer_yAxis) => {
+        const { xData, yData } = yAxis;
+        if (xData.length < 2 || this._gapStarts.has(yAxis)) {
+            return;
+        }
+        // the last point stays at its time as the end of the line
+        const time = xData[xData.length - 1];
+        xData.push(time, time);
+        yData.push(NaN, NaN);
+        this._gapStarts.set(yAxis, time);
+    };
+
+    /** Invoked when a PV of the plot was disconnected. Its value was known until now. */
+    handleChannelDisconnected = () => {
+        this.extendLines();
+        this.beginGaps();
+    };
+
+    /**
+     * Undo beginGap(). The trace ends again where the gap has begun.
+     *
+     * @returns whether there was a gap
+     */
+    private removeGap = (yAxis: type_DataViewer_yAxis): boolean => {
+        const hadGap = this._gapStarts.delete(yAxis);
+        if (hadGap) {
+            yAxis["xData"].splice(-2);
+            yAxis["yData"].splice(-2);
+        }
+        return hadGap;
+    };
+
+    /** Time and value of the newest sample of a trace. A gap at the end is not a sample. */
+    findLastSample = (yAxis: type_DataViewer_yAxis): [number, number] | undefined => {
+        const { xData, yData } = yAxis;
+        // the last point only extends the line, a gap has two more points
+        const index = xData.length - (this._gapStarts.has(yAxis) ? 4 : 2);
+        return index < 0 ? undefined : [xData[index], yData[index]];
+    };
+
+    // ---------------------- archived data -------------------------------
+
+    /**
+     * Ask for the archived data of the visible time range. A PV that is plotted more than once is asked for once.
+     */
     fetchArchiveData = () => {
         const plot = this.getPlot();
-        for (let ii = 0; ii < plot.getChannelNames().length; ii++) {
-            const channelName = plot.getChannelNames()[ii];
-            const timeMinOnPlot = plot.xAxis["valMin"];
-            const timeMaxOnPlot = plot.xAxis["valMax"];
-            const timeMinInData = plot.minLiveDataTime;
+        const startTime = plot.xAxis["valMin"];
+        const channelNames = plot.getChannelNames();
+
+        const endTimes = new Map<string, number>();
+        plot.yAxes.forEach((yAxis, index) => {
+            const channelName = channelNames[index];
+            if (!channelName) {
+                return;
+            }
             // the archive data must be earlier than the live data
-            const startTime = timeMinOnPlot;
-            const endTime = Math.min(timeMaxOnPlot, timeMinInData);
-            Log.info("requesting archive data from", new Date(startTime).toLocaleTimeString(), "to", new Date(endTime).toLocaleString());
+            const endTime = Math.min(plot.xAxis["valMax"], this.findFirstLiveTime(yAxis));
+            endTimes.set(channelName, Math.max(endTime, endTimes.get(channelName) ?? -Infinity));
+        });
+
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        for (const [channelName, endTime] of endTimes) {
             if (endTime > startTime) {
-                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+                Log.info("requesting archive data from", new Date(startTime).toLocaleString(), "to", new Date(endTime).toLocaleString());
                 displayWindowClient.getIpcManager().sendFromRendererProcess("request-archive-data", {
                     displayWindowId: displayWindowClient.getWindowId(),
                     widgetKey: plot.getMainWidget().getWidgetKey(),
@@ -50,6 +180,12 @@ export class DataViewerPlotDataHelper {
         }
     };
 
+    /** Time of the oldest live sample of a trace, or Infinity. It is not xData[0], which may be an archived sample. */
+    private findFirstLiveTime = (yAxis: type_DataViewer_yAxis): number => {
+        const liveBegin = this._liveBegins.get(yAxis);
+        return liveBegin === undefined ? Infinity : yAxis["xData"][liveBegin] ?? Infinity;
+    };
+
     mapDbrDataWitNewArchiveData = (data: {
         displayWindowId: string;
         widgetKey: string;
@@ -58,95 +194,69 @@ export class DataViewerPlotDataHelper {
         endTime: number;
         archiveData: [number[], number[]];
     }) => {
-        const plot = this.getPlot();
         if (g_widgets1.isEditing()) {
             return;
         }
-        if (plot.getChannelNames().includes(data["channelName"])) {
-            const ii = plot.getChannelNames().indexOf(data["channelName"]);
-            const yAxis = plot.yAxes[ii];
-            if (yAxis === undefined) {
+        const plot = this.getPlot();
+        const channelNames = plot.getChannelNames();
+        const [times, values] = data["archiveData"];
+        plot.yAxes.forEach((yAxis, index) => {
+            if (channelNames[index] !== data["channelName"]) {
                 return;
             }
-            const xData = yAxis["xData"];
-            const yData = yAxis["yData"];
-            const xDataNew = data["archiveData"][0];
-            const yDataNew = data["archiveData"][1];
-
-            const minNewDataTime = xDataNew[0];
-            const maxNewDataTime = xDataNew[xDataNew.length - 1];
-
-            // empty data
-            if (typeof minNewDataTime !== "number" || typeof maxNewDataTime !== "number") {
-                return;
+            const hadGap = this.removeGap(yAxis);
+            // live samples are exact, archived ones may be averages, so they never replace live samples
+            const firstLiveTime = this.findFirstLiveTime(yAxis);
+            const size = times.findIndex(time => time >= firstLiveTime);
+            this.limitArchivedData(yAxis, times.length, `${data["startTime"]} ${data["endTime"]}`);
+            const oldSize = yAxis["xData"].length;
+            const [xData, yData] = size === -1
+                ? mergeArchiveData(yAxis["xData"], yAxis["yData"], times, values)
+                : mergeArchiveData(yAxis["xData"], yAxis["yData"], times.slice(0, size), values.slice(0, size));
+            yAxis["xData"] = xData;
+            yAxis["yData"] = yData;
+            const liveBegin = this._liveBegins.get(yAxis);
+            if (liveBegin !== undefined && xData.length !== oldSize) {
+                // the live points are still the last ones, and the end of the archived line comes before the first one
+                this._liveBegins.set(yAxis, xData.length - oldSize + liveBegin - (liveBegin === 0 ? 1 : 0));
             }
-
-            let [leftIndex, rightIndex] = binarySearchRange(xData, minNewDataTime, maxNewDataTime);
-            Log.info("Obtained archive data, replace data from index", leftIndex, "to index", rightIndex);
-            // archive data is not within the range of existing data
-            if (leftIndex === -100 || rightIndex === -100) {
-                leftIndex = -2;
-                rightIndex = -1;
+            if (firstLiveTime === Infinity && xData.length > 0) {
+                // the last archived value was there until the end of the requested time
+                xData[xData.length - 1] = Math.max(xData[xData.length - 1], Math.min(data["endTime"], Date.now()));
             }
-
-            const originalStartX = xData[leftIndex - 1];
-            const originalStartY = yData[leftIndex - 1];
-            const originalEndX = xData[rightIndex + 1];
-            const originalEndY = yData[rightIndex + 1];
-
-            // archive data
-            const x1: number[] = [];
-            const y1: number[] = [];
-
-            // patch first point: (new time, old value)
-            if (originalStartY !== undefined) {
-                x1.push(xDataNew[0]); // new time
-                y1.push(originalStartY); // old value
-            } else {
-                // archive data is earlier than any existing data
-                // there is not old data to patch
-                x1.push(xDataNew[0]); // new time
-                y1.push(yDataNew[0]); // new value
+            if (hadGap) {
+                // it lasts until the next sample, also when the PV is connected again
+                this.beginGap(yAxis);
             }
+        });
+        this.beginGaps();
+    };
 
-            for (let ii = 0; ii < xDataNew.length - 1; ii++) {
-                // (new time, new value)
-                x1.push(xDataNew[ii]);
-                y1.push(yDataNew[ii]);
-                // (next new time, new value)
-                x1.push(xDataNew[ii + 1]);
-                y1.push(yDataNew[ii]);
+    /**
+     * The archived samples have as much room as the live ones. When there are more, only those of the newest request stay,
+     * which are the ones that the user looks at. Each archive sends its own reply to a request.
+     */
+    private limitArchivedData = (yAxis: type_DataViewer_yAxis, newSize: number, request: string) => {
+        const isNewRequest = this._archiveRequests.get(yAxis) !== request;
+        this._archiveRequests.set(yAxis, request);
+        const liveBegin = this._liveBegins.get(yAxis) ?? yAxis["xData"].length;
+        if (isNewRequest && liveBegin > 0 && liveBegin / 2 + newSize > yAxis["bufferSize"]) {
+            // also the first live point, it is the end of the archived line
+            yAxis["xData"].splice(0, liveBegin + 1);
+            yAxis["yData"].splice(0, liveBegin + 1);
+            if (this._liveBegins.has(yAxis)) {
+                this._liveBegins.set(yAxis, 0);
             }
-
-            // patch last point
-            if (originalEndY !== undefined) {
-                x1.push(xDataNew[xDataNew.length - 1]); // last time stamp in archive data
-                y1.push(yDataNew[yDataNew.length - 1]); //  last value in archive data
-                // the first point in the original data should be modified (patched)
-                yData[rightIndex + 1] = yDataNew[yDataNew.length - 1];
-            } else {
-                // exisiting data is empty
-                x1.push(xDataNew[xDataNew.length - 1]); // last time stamp in archive data
-                y1.push(yDataNew[yDataNew.length - 1]); //  last value in archive data
-                // the first point in the original data should be modified (patched)
-                yData[rightIndex + 1] = yDataNew[yDataNew.length - 1];
-            }
-
-            // remove the data that will be overriden by archive data
-            xData.splice(leftIndex, rightIndex - leftIndex + 1);
-            yData.splice(leftIndex, rightIndex - leftIndex + 1);
-
-            xData.splice(Math.max(leftIndex, 0), 0, ...x1);
-            yData.splice(Math.max(leftIndex, 0), 0, ...y1);
         }
     };
+
+    // ---------------------- live data -------------------------------
 
     /**
      * Invoked whenever there are new data received by the display window client. Usually comes every 0.1 second, or
      * whenever the GET result arrives.
      *
-     * This funciton does not update plot. The plot is updated periodically or in mouse/keyboard actions
-     *
+     * This function does not update plot. The plot is updated periodically or in mouse/keyboard actions
      */
     mapDbrDataWitNewData = (dbrDataList: ChannelBatch) => {
         const plot = this.getPlot();
@@ -154,40 +264,165 @@ export class DataViewerPlotDataHelper {
             return;
         }
 
-        const yAxes = plot.yAxes;
+        const channelsManager = g_widgets1.getChannelsManager();
+        const channelNames = plot.getChannelNames();
 
-        for (let ii = 0; ii < plot.getChannelNames().length; ii++) {
-            const channelName = plot.getChannelNames()[ii];
-
-            const key = g_widgets1.getChannelsManager().keyFor(channelName);
-            const data = key ? dbrDataList[key] : undefined;
-            if (data === undefined) {
-                continue;
+        plot.yAxes.forEach((yAxis, index) => {
+            const channelName = channelNames[index];
+            const key = channelName ? channelsManager.keyFor(channelName) : undefined;
+            const samples = key ? dbrDataList[key] : undefined;
+            const channel = key ? channelsManager.getChannel(key) : undefined;
+            if (samples === undefined || channel === undefined) {
+                return;
             }
 
-            const yAxis = yAxes[ii];
-            if (yAxis === undefined) {
-                continue;
-            }
+            this.addSamples(yAxis, channelName, channel, samples);
+        });
+    };
 
-            for (const sample of data) {
-                this.addOneDbrData(sample, yAxis);
-            }
+    /**
+     * Start an empty trace, or one that ends with a gap, with the present value of its PV. A PV that the window already
+     * monitors, for example for another widget, sends no sample to a new trace until it changes. A PV that is not
+     * connected yet is left alone, its first sample comes by itself.
+     */
+    addPresentSample = async (yAxis: type_DataViewer_yAxis) => {
+        const plot = this.getPlot();
+        const hasNoValue = () => yAxis["xData"].length === 0 || this._gapStarts.has(yAxis);
+        const findChannelName = () => plot.getChannelNames()[plot.yAxes.indexOf(yAxis)];
+        const channelName = findChannelName();
+        const channel = channelName ? g_widgets1.getChannelsManager().findChannel(channelName) : undefined;
+        if (!channel?.isConnected() || !hasNoValue()) {
+            return;
+        }
+        // the network can be slow when the computer has just woken up
+        const sample = await channel.get(30);
+        // meanwhile the trace can have a sample, or another PV
+        if (sample !== undefined && hasNoValue() && findChannelName() === channelName) {
+            this.addSamples(yAxis, channelName, channel, [sample]);
+        }
+    };
 
-            // remove data if exceeds buffer size
-            const bufferSize = yAxis["bufferSize"];
-            const xData = yAxis["xData"];
-            const yData = yAxis["yData"];
-            const overSize = xData.length - bufferSize * 2;
-            if (overSize > 0) {
-                xData.splice(0, overSize);
-                yData.splice(0, overSize);
+    private addSamples = (yAxis: type_DataViewer_yAxis, channelName: string, channel: RendererChannel, samples: ChannelSample[]) => {
+        if (!this.checkPause()) {
+            return;
+        }
+        for (const sample of samples) {
+            const value = this.calcPlotValue(sample, channelName, channel);
+            const timeStamp = channel instanceof PvaChannel
+                ? this.calcPvaTimeStamp(yAxis, channel, sample)
+                : value === undefined ? undefined : this.calcTimeStamp(sample);
+            if (value !== undefined && timeStamp !== undefined) {
+                // The PV can have got this value before it was disconnected. The new line still starts after the gap.
+                const isBeforeGap = timeStamp < (this._gapStarts.get(yAxis) ?? -Infinity);
+                this.addSample(yAxis, isBeforeGap ? Date.now() : timeStamp, value);
+                this._gapStarts.delete(yAxis);
             }
+        }
+
+        this.removeOldSamples(yAxis);
+    };
+
+    /**
+     * Keep only as many live samples as the buffer has room for. The archived ones before them stay. The time between is a
+     * gap, which grows with each sample that is removed. The archive can fill it.
+     */
+    private removeOldSamples = (yAxis: type_DataViewer_yAxis) => {
+        const { xData, yData, bufferSize } = yAxis;
+        const begin = this._liveBegins.get(yAxis) ?? 0;
+        // two points for each sample, see traceData.ts
+        const overSize = 2 * Math.floor((xData.length - begin) / 2 - bufferSize);
+        if (!(overSize > 0)) {
+            return;
+        }
+        if (begin === 0) {
+            xData.splice(0, overSize);
+            yData.splice(0, overSize);
+            return;
+        }
+        // The live part begins with a pair: the value before, which is NaN if there is a gap already, and the first live
+        // sample. The pair of the first sample that is kept is now the end of the gap. The newest sample always stays.
+        const end = Math.min(begin + overSize, xData.length - 3);
+        yData[end] = NaN;
+        if (Number.isNaN(yData[begin])) {
+            xData.splice(begin, end - begin);
+            yData.splice(begin, end - begin);
+        } else {
+            // the archived line ends at the first live sample
+            xData.splice(begin + 1, end - begin - 1, xData[begin]);
+            yData.splice(begin + 1, end - begin - 1, NaN);
+            this._liveBegins.set(yAxis, begin + 2);
         }
     };
 
     /**
-     * Add one dbr data to the x and y data.
+     * The number that a sample has on the plot, or undefined if it cannot be plotted.
+     */
+    private calcPlotValue = (sample: ChannelSample, channelName: string, channel: RendererChannel): number | undefined => {
+        if (typeof sample !== "object" || sample === null || !("value" in sample)) {
+            Log.debug("data is not valid", sample);
+            return undefined;
+        }
+        // "X.SEVR" has no monitor of its own, the severity comes with the samples of "X"
+        if (g_widgets1.getChannelsManager().isSeverityView(channelName, channel)) {
+            return "severity" in sample && typeof sample.severity === "number" ? sample.severity : undefined;
+        }
+        const raw = sample.value;
+        const value = raw && typeof raw === "object" && "index" in raw ? raw.index : raw;
+        if (typeof value === "boolean") {
+            return Number(value);
+        }
+        if (typeof value === "string" && channel instanceof PvaChannel) {
+            // a 64-bit integer that does not fit into a number comes as text
+            const typeIndex = channel.getPvaFieldType(channel.getValuePvRequest())?.typeIndex;
+            return typeIndex === "0x23" || typeIndex === "0x27" ? Number(value) : undefined;
+        }
+        return typeof value === "number" ? value : undefined;
+    };
+
+    /**
+     * Time of a PVA sample in ms since the UNIX epoch. It is called for each sample in their order: after the first
+     * update a server sends only the fields that it has set, so a part of the time stamp can be missing. If all of it is
+     * missing, the server does not tell the time, and the sample counts as new.
+     */
+    private calcPvaTimeStamp = (yAxis: type_DataViewer_yAxis, channel: PvaChannel, sample: ChannelSample): number => {
+        const update = typeof sample === "object" && sample !== null && "timeStamp" in sample ? sample.timeStamp : undefined;
+        if (typeof update !== "object" || update === null) {
+            return Date.now();
+        }
+        const stamp = { ...(this._pvaTimeStamps.get(yAxis) ?? channel.getPvaFieldData("timeStamp")), ...update };
+        this._pvaTimeStamps.set(yAxis, stamp);
+        const { secondsPastEpoch, nanoseconds } = stamp;
+        // sometimes the channel was never processed
+        return typeof secondsPastEpoch === "number" && secondsPastEpoch !== 0 && typeof nanoseconds === "number"
+            ? secondsPastEpoch * 1000 + nanoseconds * 1e-6 : Date.now();
+    };
+
+    /**
+     * Time of a sample in ms since the UNIX epoch, or undefined if it has no time stamp. For all protocols but PVA.
+     */
+    private calcTimeStamp = (sample: ChannelSample): number | undefined => {
+        if (typeof sample !== "object" || sample === null) {
+            return undefined;
+        }
+        const secondsSinceEpoch = "secondsSinceEpoch" in sample ? sample.secondsSinceEpoch : undefined;
+        const nanoSeconds = "nanoSeconds" in sample ? sample.nanoSeconds : undefined;
+        if (typeof secondsSinceEpoch !== "number" || typeof nanoSeconds !== "number") {
+            Log.info("new data does not have time stamp");
+            return undefined;
+        }
+
+        // sometimes the channel was never processed
+        if (secondsSinceEpoch === 0) {
+            Log.info("new data has 0 value time stamp", sample);
+            return Date.now();
+        }
+
+        // convert EPICS timestamp to UNIX timestamp
+        return EpicsDate.fromEpicsTimeMs(secondsSinceEpoch * 1000 + nanoSeconds * 1e-6).getUnixTimeMs();
+    };
+
+    /**
+     * Add one live sample to the x and y data.
      *
      * (1) remove patch point Z
      *
@@ -197,49 +432,25 @@ export class DataViewerPlotDataHelper {
      *
      * (4) add new patch point Z', this point has current time stamp, and new value
      */
-    addOneDbrData = (data: ChannelSample | undefined, yAxis: type_DataViewer_yAxis) => {
-        const plot = this.getPlot();
-        if (!(typeof data === "object" && "value" in data)) {
-            Log.debug("data is not valid", data);
-            return;
-        }
-
-        const raw = data.value;
-        const value = raw && typeof raw === "object" && "index" in raw ? raw.index : raw;
-        if (typeof value !== "number") return;
-
-        const stamp = "timeStamp" in data ? data.timeStamp : undefined;
-        const secondsSinceEpoch = stamp && typeof stamp === "object" && "secondsPastEpoch" in stamp
-            ? stamp.secondsPastEpoch : "secondsSinceEpoch" in data ? data.secondsSinceEpoch : undefined;
-        const nanoSeconds = stamp && typeof stamp === "object" && "nanoseconds" in stamp
-            ? stamp.nanoseconds : "nanoSeconds" in data ? data.nanoSeconds : undefined;
-        if (typeof secondsSinceEpoch !== "number" || typeof nanoSeconds !== "number") {
-            Log.info("new data does not have time stamp");
-            return;
-        }
-
-        // convert EPICS timestamp to UNIX timestamp
-        let timeStamp = secondsSinceEpoch * 1000 + nanoSeconds * 1e-6;
-        if (stamp === undefined) {
-            timeStamp = EpicsDate.fromEpicsTimeMs(timeStamp).getUnixTimeMs();
-        }
-
-        // sometimes the channel was never processed
-        if (secondsSinceEpoch === 0) {
-            Log.info("new data has 0 value time stamp", data);
-            timeStamp = Date.now();
-        }
-
-        if (timeStamp < plot.minLiveDataTime && plot.minLiveDataTime === Number.MAX_VALUE) {
-            plot.minLiveDataTime = timeStamp;
-        }
-
+    private addSample = (yAxis: type_DataViewer_yAxis, timeStamp: number, value: number) => {
         const xData = yAxis["xData"];
         const yData = yAxis["yData"];
+        if (!this._liveBegins.has(yAxis)) {
+            // instead of the last point, which only extends the line
+            this._liveBegins.set(yAxis, Math.max(xData.length - 1, 0));
+        }
 
         // (1)
         xData.pop();
         const oldValue = yData.pop();
+
+        // The first sample after a gap can have the time of the reconnect instead of its own. When the clock of the
+        // server is behind, the next one is older than that: the line begins with it, it must not go back over the gap.
+        const last = xData.length - 1;
+        if (xData[last] > timeStamp && Number.isNaN(yData[last - 1])) {
+            xData[last - 1] = timeStamp;
+            xData[last] = timeStamp;
+        }
 
         // (2)
         if (oldValue !== undefined) {
@@ -256,11 +467,11 @@ export class DataViewerPlotDataHelper {
         yData.push(value);
     };
 
+    // ---------------------- export -------------------------------
+
     exportData = () => {
-        const plot = this.getPlot();
         const result = this.prepareExportData();
 
-        const windowId = g_widgets1.getRoot().getDisplayWindowClient().getWindowId();
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
         const mainProcessMode = displayWindowClient.getMainProcessMode();
         if (mainProcessMode === "web") {
@@ -272,48 +483,40 @@ export class DataViewerPlotDataHelper {
             const applicationValue = [".json"];
             displayWindowClient.getDisplayWindowFile().downloadData(blob, suggestedName, description, applicationKey, applicationValue);
         } else {
-            g_widgets1
-                .getRoot()
-                .getDisplayWindowClient()
-                .getIpcManager()
-                .sendFromRendererProcess("save-data-to-file", {
-                    displayWindowId: windowId,
-                    data: result,
-                    fileName: "",
-                    preferredFileTypes: ["json"],
-                });
+            displayWindowClient.getIpcManager().sendFromRendererProcess("save-data-to-file", {
+                displayWindowId: displayWindowClient.getWindowId(),
+                data: result,
+                fileName: "",
+                preferredFileTypes: ["json"],
+            });
         }
     };
 
     prepareExportData = () => {
         const plot = this.getPlot();
-        const result: Record<string, Record<string, number[] | string[]>> = {};
-        const yAxes = plot.yAxes;
-        for (let ii = 0; ii < plot.getMainWidget().getChannelNames().length; ii++) {
-            const channelName = plot.getMainWidget().getChannelNames()[ii];
-            const yAxis = yAxes[ii];
-            if (yAxis === undefined) {
-                return;
-            }
+        const result: Record<string, { Time: string[], Data: (number | null)[] }> = {};
+        const channelNames = plot.getChannelNames();
+        plot.yAxes.forEach((yAxis, index) => {
             const x = yAxis["xData"];
             const y = yAxis["yData"];
             const processedX: string[] = [];
-            const processedY: number[] = [];
+            const processedY: (number | null)[] = [];
             // last data point is a patch, skip
             for (let jj = 0; jj < x.length - 1; jj++) {
                 const xVal = x[jj];
-                const xValNext = x[jj + 1];
                 const yVal = y[jj];
-                if (xVal !== xValNext) {            
+                // the first point of a pair is the end of the previous value
+                if (xVal !== x[jj + 1] || jj === x.length - 2) {
                     processedX.push(EpicsDate.fromUnixTimeMs(xVal).toString());
-                    processedY.push(yVal);
+                    // no value, for example since the PV was disconnected
+                    processedY.push(Number.isNaN(yVal) ? null : yVal);
                 }
             }
-            result[channelName] = {
+            result[channelNames[index]] = {
                 Time: processedX,
                 Data: processedY,
             };
-        }
+        });
         return result;
     };
 }

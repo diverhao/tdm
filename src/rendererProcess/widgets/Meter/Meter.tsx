@@ -6,12 +6,11 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { MeterRule } from "./MeterRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { Log } from "../../../common/Log";
 import { defaultMeterTdl, type_Meter_tdl } from "../../../common/types/type_widget_tdl";
-import { calcTicks } from "../../global/PlotHelpers";
+import { calcScaleFraction } from "../../global/PlotHelpers";
+import { MeterDialArc, MeterDialNumbers, MeterDialTicks } from "./MeterDial";
 
 export class Meter extends BaseWidget {
-
     _rules: BaseWidgetRules;
 
     readonly pi = 3.1415926;
@@ -29,15 +28,7 @@ export class Meter extends BaseWidget {
 
     // Body + sidebar
     _ElementRaw = () => {
-        this.setRulesStyle({});
-        this.setRulesText({});
-        const rulesValues = this.getRules()?.getValues();
-        if (rulesValues !== undefined) {
-            this.setRulesStyle(rulesValues["style"]);
-            this.setRulesText(rulesValues["text"]);
-        }
-        this.setAllStyle({ ...this.getStyle(), ...this.getRulesStyle() });
-        this.setAllText({ ...this.getText(), ...this.getRulesText() });
+        this.updateAllStyleAndText();
 
         // must do it for every widget
         g_widgets1.removeFromForceUpdateWidgets(this.getWidgetKey());
@@ -56,11 +47,9 @@ export class Meter extends BaseWidget {
         );
     };
 
-    // Text area and resizers
+    // Meter area and resizers
     _ElementBodyRaw = (): React.JSX.Element => {
         return (
-            // always update the div below no matter the TextUpdateBody is .memo or not
-            // TextUpdateResizer does not update if it is .memo
             <div style={this.getElementBodyRawStyle()}>
                 <this._ElementArea></this._ElementArea>
                 {this.showResizers() ? <this._ElementResizer /> : null}
@@ -68,10 +57,8 @@ export class Meter extends BaseWidget {
         );
     };
 
-    // only shows the text, all other style properties are held by upper level _ElementBodyRaw
     _ElementAreaRaw = ({ }: any): React.JSX.Element => {
         return (
-            // <div
             <div
                 style={{
                     display: "inline-flex",
@@ -80,7 +67,6 @@ export class Meter extends BaseWidget {
                     width: "100%",
                     height: "100%",
                     userSelect: "none",
-                    // overflow: "show",
                     whiteSpace: this.getAllText().wrapWord ? "normal" : "pre",
                     justifyContent: this.getAllText().horizontalAlign,
                     alignItems: this.getAllText().verticalAlign,
@@ -92,7 +78,6 @@ export class Meter extends BaseWidget {
                     color: this._getElementAreaRawTextStyle(),
                     backgroundColor: this.getAllText()["invisibleInOperation"] ? "rgba(0,0,0,0)" : this._getElementAreaRawBackgroundStyle(),
                 }}
-                // title={"tooltip"}
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
             >
@@ -105,22 +90,17 @@ export class Meter extends BaseWidget {
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
     _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
 
-    _ElementArc = ({ points }: any) => {
-        return (
-            <>
-                <path
-                    d={`M ${points[4]} ${points[5]} A ${points[2]} ${points[3]} 0 ${this.getAllText()["angleRange"] > 180 ? 1 : 0} 0 ${points[6]} ${points[7]
-                        }`}
-                    strokeWidth={this.getAllText()["dialThickness"]}
-                    stroke={this._getElementAreaRawDialStyle()}
-                    strokeLinecap={"butt"}
-                    fill="none"
-                ></path>
-            </>
-        );
-    };
-    _ElementPointer = ({ circle1, circle2 }: any) => {
-        const angle = this.calcPointerAngle();
+    /**
+     * @param angle direction of the pointer in radian
+     * @param circle1 center and radius of the pointer's thick end, in the center of the dial
+     * @param circle2 center and radius of the pointer's tip
+     */
+    _ElementPointer = ({ angle, circle1, circle2 }: { angle: number; circle1: [number, number, number]; circle2: [number, number, number] }) => {
+        const length = Math.hypot(circle2[0] - circle1[0], circle2[1] - circle1[1]);
+        if (length <= Math.abs(circle2[2] - circle1[2])) {
+            // the tip is inside the thick end
+            return null;
+        }
         const points = this.calcPointerTangentPoints(circle1, circle2);
         const arcBit = angle > this.pi / 2 && angle < (3 * this.pi) / 2 ? 0 : 1;
 
@@ -134,75 +114,15 @@ export class Meter extends BaseWidget {
         );
     };
 
-    _ElementTickBars = () => {
-        const [cX, cY, a, b, x1, y1, x2, y2] = this.calcArcXY();
-        const angles = this.calcTickAngles();
-        const pointerRelativeLength = 0.85;
-        const tickLength = (1 - pointerRelativeLength) / 2;
-
-        return (
-            <>
-                {angles.map((angle: number, index: number) => {
-                    const x1 = cX + a * Math.cos((angle * this.pi) / 180);
-                    const y1 = cY - b * Math.sin((angle * this.pi) / 180);
-                    const x2 = cX + (1 - tickLength) * a * Math.cos((angle * this.pi) / 180);
-                    const y2 = cY - (1 - tickLength) * b * Math.sin((angle * this.pi) / 180);
-                    return (
-                        <path
-                            key={index}
-                            d={`M ${x1} ${y1} L ${x2} ${y2}`}
-                            strokeWidth="2"
-                            // stroke={this.getAllText()["dialColor"]}
-                            stroke={this._getElementAreaRawDialStyle()}
-                            strokeLinecap={"butt"}
-                            fill="none"
-                        ></path>
-                    );
-                })}
-            </>
-        );
-    };
-
-    _ElementTickNumbers = () => {
-        const [cX, cY, a, b, x1, y1, x2, y2] = this.calcArcXY();
-        const angles = this.calcTickAngles();
-
-        return (
-            <>
-                {this.calcTickValues().map((value: number, index: number) => {
-                    const angle = angles[index];
-                    const x2 = cX + (this.getAllText()["labelPositionPercentage"] / 100) * a * Math.cos((angle * this.pi) / 180);
-                    const y2 = cY - (this.getAllText()["labelPositionPercentage"] / 100) * b * Math.sin((angle * this.pi) / 180);
-                    return (
-                        <div
-                            key={index}
-                            style={{
-                                position: "absolute",
-                                left: x2,
-                                top: y2,
-                                width: 0,
-                                height: 0,
-                                display: "inline-flex",
-                                justifyContent: "center",
-                                alignItems: "center",
-                                // fontFamily: this.getAllText()["dialFontFamily"],
-                                // fontSize: this.getAllText()["dialFontSize"],
-                                // fontStyle: this.getAllText()["dialFontStyle"],
-                                // fontWeight: this.getAllText()["dialFontWeight"],
-                                // color: this.getAllText()["dialFontColor"],
-                            }}
-                        >
-                            {value}
-                        </div>
-                    );
-                })}
-            </>
-        );
-    };
-
     _ElementMeter = () => {
-        const points = this.calcArcXY();
+        const allText = this.getAllText();
+        const [cX, cY, a, b, x1, y1, x2, y2] = this.calcArcXY();
         const angle = this.calcPointerAngle();
+        const pointerLength = allText["pointerLengthPercentage"] / 100;
+        const [minPvValue, maxPvValue] = this.calcPvLimits();
+        const angleRange = allText["angleRange"];
+        const numTickIntervals = allText["numTickIntervals"];
+        const dialColor = this._getElementAreaRawDialStyle();
 
         return (
             <div
@@ -239,21 +159,52 @@ export class Meter extends BaseWidget {
                         }}
                     >
                         {/* arc */}
-                        <this._ElementArc points={points}></this._ElementArc>
+                        <MeterDialArc
+                            a={a}
+                            b={b}
+                            x1={x1}
+                            y1={y1}
+                            x2={x2}
+                            y2={y2}
+                            angleRange={angleRange}
+                            thickness={allText["dialThickness"]}
+                            color={dialColor}
+                        />
                         {/* pointer */}
                         <this._ElementPointer
-                            circle1={[points[0], points[1], this.getAllText()["pointerThickness"]]}
+                            angle={angle}
+                            circle1={[cX, cY, allText["pointerThickness"]]}
                             circle2={[
-                                points[0] + (this.getAllText()["pointerLengthPercentage"] / 100) * points[2] * Math.cos(angle),
-                                points[1] - (this.getAllText()["pointerLengthPercentage"] / 100) * points[3] * Math.sin(angle),
-                                this.getAllText()["pointerThickness"] / 2,
+                                cX + pointerLength * a * Math.cos(angle),
+                                cY - pointerLength * b * Math.sin(angle),
+                                allText["pointerThickness"] / 2,
                             ]}
                         ></this._ElementPointer>
                         {/* ticks */}
-                        <this._ElementTickBars></this._ElementTickBars>
+                        <MeterDialTicks
+                            cX={cX}
+                            cY={cY}
+                            a={a}
+                            b={b}
+                            minPvValue={minPvValue}
+                            maxPvValue={maxPvValue}
+                            numTickIntervals={numTickIntervals}
+                            angleRange={angleRange}
+                            color={dialColor}
+                        />
                     </svg>
                     {/* labels */}
-                    <this._ElementTickNumbers></this._ElementTickNumbers>
+                    <MeterDialNumbers
+                        cX={cX}
+                        cY={cY}
+                        a={a}
+                        b={b}
+                        minPvValue={minPvValue}
+                        maxPvValue={maxPvValue}
+                        numTickIntervals={numTickIntervals}
+                        angleRange={angleRange}
+                        positionPercentage={allText["labelPositionPercentage"]}
+                    />
                 </div>
                 <div
                     style={{
@@ -267,26 +218,23 @@ export class Meter extends BaseWidget {
                     }}
                 >
                     {" "}
-                    {`${this.getAllText()["showPvValue"] ? this._getChannelValue() : ""} ${this.getAllText()["showUnit"] && this.getAllText()["showPvValue"] ? this._getChannelUnit() : ""
-                        }`}
+                    {`${allText["showPvValue"] ? this.getFormattedChannelValue() : ""} ${allText["showUnit"] && allText["showPvValue"] ? this._getChannelUnit() : ""}`}
                 </div>
             </div>
         );
     };
 
-    // defined in super class
-    // getElement()
-    // getSidebarElement()
-    // _ElementResizerRaw
-    // _ElementResizer
+    // ------------------ calculations -----------
 
-    // ------------------ element helper functions -----------
+    /**
+     * Center and half axes of the arc, and its right and left end
+     */
     calcArcXY = () => {
-        const angleRange = this.getAllText()["angleRange"];
+        // an arc whose ends are at the same point is not drawn
+        const angleRange = Math.min(this.getAllText()["angleRange"], 359.9);
         const w = this.getAllStyle()["width"];
         const h = (this.getAllStyle()["height"] * this.getAllText()["dialPercentage"]) / 100;
         const t = this.getAllText()["dialThickness"];
-        let result: number[] = [];
 
         if (angleRange > 180) {
             const theta = (((angleRange - 180) / 2) * this.pi) / 180;
@@ -304,7 +252,7 @@ export class Meter extends BaseWidget {
             const b = ry1;
             const cX = w / 2;
             const cY = ry0;
-            result = [cX, cY, a, b, x1, y1, x2, y2];
+            return [cX, cY, a, b, x1, y1, x2, y2];
         } else {
             const theta = (((180 - angleRange) / 2) * this.pi) / 180;
             const rx0 = w / 2 / (1 - Math.sin(theta) * Math.tan(theta / 2));
@@ -321,29 +269,23 @@ export class Meter extends BaseWidget {
             const b = ry1;
             const cX = w / 2;
             const cY = h;
-            result = [cX, cY, a, b, x1, y1, x2, y2];
+            return [cX, cY, a, b, x1, y1, x2, y2];
         }
-        return result;
     };
 
     /**
-     * Calcualte the angle for the current PV value, e.g. the angle of the pointer, if in editing mode, the angle is 90 degree
+     * Calculate the angle of the pointer for the current PV value, in radian. In editing mode the pointer is upright.
      */
     calcPointerAngle = () => {
         if (g_widgets1.isEditing()) {
             return (90 * this.pi) / 180;
         } else {
-            let value = this._getChannelValue(true);
+            const value = this._getChannelValue(true);
             if (typeof value === "number") {
                 const [minPvValue, maxPvValue] = this.calcPvLimits();
                 const maxValueAngle = (180 - this.getAllText()["angleRange"]) / 2;
                 const minValueAngle = 180 - maxValueAngle;
-                if (value > maxPvValue) {
-                    value = maxPvValue;
-                } else if (value < minPvValue) {
-                    value = minPvValue;
-                }
-                const angle = ((maxValueAngle - minValueAngle) / (maxPvValue - minPvValue)) * (value - minPvValue) + minValueAngle;
+                const angle = minValueAngle + (maxValueAngle - minValueAngle) * calcScaleFraction(value, minPvValue, maxPvValue);
                 return (angle * this.pi) / 180;
             } else {
                 return (90 * this.pi) / 180;
@@ -351,14 +293,10 @@ export class Meter extends BaseWidget {
         }
     };
 
-    calcPointerTangentPoints = (circle1: [number, number, number], circle2: [number, number, number]) => {
-        const x1 = circle1[0];
-        const y1 = circle1[1];
-        const r1 = circle1[2];
-        const x2 = circle2[0];
-        const y2 = circle2[1];
-        const r2 = circle2[2];
-
+    /**
+     * The points where the two lines that touch both circles of the pointer begin and end
+     */
+    calcPointerTangentPoints = ([x1, y1, r1]: [number, number, number], [x2, y2, r2]: [number, number, number]) => {
         const d0 = Math.abs(r1 - r2);
         const d1 = Math.sqrt(Math.pow(x1 - x2, 2) + Math.pow(y1 - y2, 2));
         const alpha = Math.atan((y2 - y1) / (x2 - x1));
@@ -384,78 +322,7 @@ export class Meter extends BaseWidget {
         ];
     };
 
-    calcTickValues1 = (): number[] => {
-        return [0, 1, 3, 4, 7, 10];
-    };
-
-    calcTickValues = () => {
-        const result: number[] = [];
-        const [valueMin, valueMax] = this.calcPvLimits();
-        // const dValue = (valueMax - valueMin) / this.getAllText()["numTickIntervals"];
-        // for (let ii = 0; ii <= this.getAllText()["numTickIntervals"]; ii++) {
-        //     result.push(valueMin + dValue * ii);
-        // }
-        // return result;
-        const numTickIntervals = this.getAllText()["numTickIntervals"] + 1;
-        return calcTicks(valueMin, valueMax, numTickIntervals + 1, {scale: "Linear"});
-    };
-
-
-    calcTickAngles = () => {
-        const values = this.calcTickValues();
-        const [minPvValue, maxPvValue] = this.calcPvLimits();
-        const minAngle = 90 - this.getAllText()["angleRange"] / 2;
-        const maxAngle = 90 + this.getAllText()["angleRange"] / 2;
-        const angles: number[] = [];
-        for (let ii = 0; ii < values.length; ii++) {
-            const value = values[ii];
-            const angle = minAngle + ((value - minPvValue) / (maxPvValue - minPvValue)) * (maxAngle - minAngle);
-            angles.push(180 - angle);
-        }
-        return angles;
-    };
-
-    // -------------------- helper functions ----------------
-
-    // defined in super class
-    // showSidebar()
-    // showResizers()
-    // _useMemoedElement()
-    // hasChannel()
-    // isInGroup()
-    // isSelected()
-    // _getElementAreaRawOutlineStyle()
-
-    // _getChannelValue = (raw: boolean = false) => {
-    // 	return this.getChannelValueForMonitorWidget(raw);
-    // };
-
-    // _getChannelValue = (raw: boolean = false) => {
-    // 	const channelValue = this.getChannelValueForMonitorWidget(raw);
-    // 	if (typeof channelValue === "number") {
-    // 		const scale = Math.max(this.getAllText()["scale"], 0);
-    // 		const format = this.getAllText()["format"];
-    // 		if (format === "decimal") {
-    // 			return channelValue.toFixed(scale);
-    // 		} else if (format === "default") {
-    // 			const channelName = this.getChannelNames()[0];
-    // 			const defaultScale = g_widgets1.getChannelsManager().getPrecision(channelName) ?? 0;
-    // 			if (defaultScale !== undefined) {
-    // 				return channelValue.toFixed(defaultScale);
-    // 			} else {
-    // 				return channelValue.toFixed(scale);
-    // 			}
-    // 		} else if (format === "exponential") {
-    // 			return channelValue.toExponential(scale);
-    // 		} else if (format === "hexadecimal") {
-    // 			return `0x${channelValue.toString(16)}`;
-    // 		} else {
-    // 			return channelValue;
-    // 		}
-    // 	} else {
-    // 		return channelValue;
-    // 	}
-    // };
+    // -------------------- channel ----------------
 
     _getChannelValue = (raw: boolean = false) => {
         const value = this._getFirstChannelValue(raw);
@@ -463,20 +330,6 @@ export class Meter extends BaseWidget {
             return "";
         } else {
             return value;
-        }
-    };
-
-
-    _getChannelSeverity = () => {
-        return this._getFirstChannelSeverity();
-    };
-
-    _getChannelUnit = () => {
-        const unit = this._getFirstChannelUnit();
-        if (unit === undefined) {
-            return "";
-        } else {
-            return unit;
         }
     };
 

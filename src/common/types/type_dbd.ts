@@ -115,15 +115,9 @@ export type type_dbd_records = Mutable<InferType<typeof type_dbd_records_schema>
 
 // ----------------------- menu -------------------------
 
-export const type_dbd_menu_choice_schema = {
-    choiceName: "string",
-    choiceContent: "string",
-} as const satisfies TypeSchema;
-
 /**
  * Describes one choice in an EPICS DBD menu. `choiceName` is the symbolic DBD
  * identifier, and `choiceContent` is its corresponding string value.
- * It contains the two string properties `choiceName` and `choiceContent`.
  *
  * @example
  * {
@@ -131,7 +125,10 @@ export const type_dbd_menu_choice_schema = {
  *     choiceContent: "IGNORE"
  * }
  */
-export type type_dbd_menu_choice = Mutable<InferType<typeof type_dbd_menu_choice_schema>>;
+export const type_dbd_menu_choice_schema = {
+    choiceName: "string",
+    choiceContent: "string",
+} as const satisfies TypeSchema;
 
 export const type_dbd_menu_schema = {
     name: "string",
@@ -140,7 +137,7 @@ export const type_dbd_menu_schema = {
 
 /**
  * Defines one EPICS DBD menu and its ordered choices. It contains a string
- * `name` and a `choices` array of `type_dbd_menu_choice` objects.
+ * `name` and a `choices` array of objects with `choiceName` and `choiceContent`.
  *
  * @example
  * {
@@ -217,24 +214,10 @@ const verifyWithDbdSchema = (value: unknown, schema: TypeSchema, label: string):
 };
 
 /**
- * Throws if `value` is not a valid EPICS record definition.
- */
-export function verifyDbdRecord(value: unknown): asserts value is type_dbd_record {
-    verifyWithDbdSchema(value, type_dbd_record_schema, "DBD record");
-}
-
-/**
  * Throws if `value` is not a dictionary of valid EPICS record definitions.
  */
 export function verifyDbdRecords(value: unknown): asserts value is type_dbd_records {
     verifyWithDbdSchema(value, type_dbd_records_schema, "DBD record definitions");
-}
-
-/**
- * Throws if `value` is not a valid EPICS menu definition.
- */
-export function verifyDbdMenu(value: unknown): asserts value is type_dbd_menu {
-    verifyWithDbdSchema(value, type_dbd_menu_schema, "DBD menu");
 }
 
 /**

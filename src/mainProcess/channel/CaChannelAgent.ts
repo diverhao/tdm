@@ -1,4 +1,4 @@
-import type { Channel } from "epics-tca";
+import { Channel_ACCESS_RIGHTS, type Channel } from "../epics-tca";
 import type { type_dbrData } from "../../common/Epics";
 import type { ChannelAgentsManager, ChannelListener } from "./ChannelAgentsManager";
 import type { EpicsConnection } from "./EpicsConnection";
@@ -16,7 +16,6 @@ export class CaChannelAgent {
     }
 
     getChannelName = () => this.name;
-    getBareChannelName = () => this.connection.name;
 
     attach(listener: ChannelListener) {
         this.windows.add(listener);
@@ -24,15 +23,29 @@ export class CaChannelAgent {
 
     detach(listener: ChannelListener) {
         this.monitor.unsubscribe(listener);
-        if (!this.windows.delete(listener) || this.windows.size) return;
+        if (!this.windows.delete(listener)) return;
+        this.connection.cancelRequests(listener);
+        if (this.windows.size) return;
         this.manager.removeChannelAgent(this);
         this.monitor.close();
         this.connection.release(this);
     }
 
+    /** End what this listener has requested without a time limit and what still waits for the PV. */
+    cancelUnlimitedRequests(listener: ChannelListener) {
+        this.connection.cancelUnlimitedRequests(listener);
+    }
+
     disconnected() {
+        this.monitor.disconnected();
         for (const listener of this.windows) listener.onDisconnect();
     }
+
+    accessRightChanged(accessRight: Channel_ACCESS_RIGHTS) {
+        for (const listener of this.windows) listener.onAccessRight(accessRight);
+    }
+
+    getPresentSample = () => this.monitor.getPresentSample();
 
     private requestedCount(channel: Channel) {
         // CA 4.13+ accepts zero to request the current element count (NORD).
@@ -49,8 +62,13 @@ export class CaChannelAgent {
         return data;
     }
 
-    async getMeta(timeout: number) {
-        const channel = await this.connection.connect(this, timeout);
+    /**
+     * A PV that must not be read is like a PV that is not found: the request waits until the permission is given.
+     *
+     * @param listener the request ends when this listener is detached
+     */
+    async getMeta(timeout: number, listener: ChannelListener) {
+        const channel = await this.connection.connect(this, timeout, true, listener);
         if (!channel) return undefined;
         const data = await channel.get(timeout || undefined, channel.getDbrType_CTRL(), this.requestedCount(channel));
         if (!data) return undefined;
@@ -62,16 +80,20 @@ export class CaChannelAgent {
         };
     }
 
-    async get(timeout: number) {
-        const channel = await this.connection.connect(this, timeout);
+    /** @param listener the request ends when this listener is detached */
+    async get(timeout: number, listener: ChannelListener) {
+        const channel = await this.connection.connect(this, timeout, false, listener);
         return channel && this.readSnapshot(channel, timeout);
     }
 
+    /** @returns whether the write was sent */
     async put(data: type_dbrData, timeout: number) {
         const channel = await this.connection.connect(this, timeout);
-        if (!channel) return false;
-        // With waitNotify=false the return value would only be a local I/O ID.
-        return (await channel.put(data.value, timeout || undefined, true)) === 1;
+        // The IOC does not answer a plain write, also when it refuses it.
+        if (!channel || (channel.getAccessRight() & Channel_ACCESS_RIGHTS.WRITE_ONLY) === 0) return false;
+        // An acknowledged write would wait until the record has finished, and the IOC would not even read a later
+        // request of any window, such as a STOP, before a second write to the same busy record can start.
+        return await channel.put(data.value) !== undefined;
     }
 
     private async readSnapshot(channel: Channel, timeout = 1) {
@@ -81,7 +103,7 @@ export class CaChannelAgent {
     }
 
     async createMonitor(listener: ChannelListener) {
-        const channel = await this.connection.connect(this, 0);
+        const channel = await this.connection.connect(this, 0, false, listener);
         if (!channel || !this.windows.has(listener)) return false;
         return this.monitor.subscribe(
             listener,

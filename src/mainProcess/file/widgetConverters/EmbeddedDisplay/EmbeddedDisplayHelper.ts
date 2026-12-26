@@ -2,7 +2,6 @@ import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
 import { BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import * as GlobalMethods from "../../../../common/GlobalMethods";
-import { rgbaArrayToRgbaStr, rgbaStrToRgbaArray } from "../../../../common/GlobalMethods";
 import { EdlConverter } from "../../EdlConverter";
 import { v4 as uuidv4 } from "uuid";
 import { defaultEmbeddedDisplayTdl, type_EmbeddedDisplay_display_tdl, type_EmbeddedDisplay_tdl } from "../../../../common/types/type_widget_tdl";
@@ -260,8 +259,8 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
         return tdl;
     };
 
-    static convertBobToTdl = (bobWidgetJson: Record<string, any>, type: "embedded" | "navtabs" | "webbrowser", convertBobSufffix: boolean = false): type_EmbeddedDisplay_tdl => {
-        Log.info("\n------------", `Parsing "embedded"`, "------------------\n");
+    static convertBobToTdl = (bobWidgetJson: Record<string, any>, type: "embedded" | "navtabs" | "webbrowser", convertBobSuffix: boolean = false): type_EmbeddedDisplay_tdl => {
+        Log.debug("\n------------", `Parsing "embedded"`, "------------------\n");
         const tdl = this.generateDefaultTdl();
         // all properties for this widget
         const propertyNames: string[] = [
@@ -275,7 +274,7 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
             "scripts", // not in tdm
             "rules",
             "class", // not in tdm
-            "visible", // not in tdm
+            "visible", // moves the widget, see BobRuleConverter
             "macros",
             "file",
             "resize",
@@ -284,12 +283,12 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
             "border_width",
             "border_color",
             // belows are only in "navtabs"
-            "direction", // not in tdm
-            "tab_width", // not in tdm
-            "tab_height", // not in tdm
-            "tab_spacing", // not in tdm
-            "selected_color", // not in tdm
-            "deselected_color", // not in tdm
+            "direction",
+            "tab_width",
+            "tab_height",
+            "tab_spacing",
+            "selected_color",
+            "deselected_color",
             "font",
             "active_tab", // not in tdm
             "tabs",
@@ -302,6 +301,13 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
         tdl["style"]["height"] = type === "webbrowser"? 600: 300;
         tdl["style"]["top"] = 0;
         tdl["style"]["left"] = 0;
+        tdl["style"]["borderColor"] = "rgba(0, 0, 0, 1)";
+        Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
+        const tabs = { isVertical: true, width: 100, height: 30, spacing: 2 };
+        if (type === "navtabs") {
+            tdl["text"]["tabSelectedColor"] = "rgba(236, 236, 236, 1)";
+            tdl["text"]["tabDefaultColor"] = "rgba(200, 200, 200, 1)";
+        }
         let tdlFileNames: string[] = [];
         let itemNames: string[] = [];
         let itemMacros: [string, string][][] = [];
@@ -311,11 +317,7 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
         for (const propertyName of propertyNames) {
             const propertyValue = bobWidgetJson[propertyName];
             if (propertyValue === undefined) {
-                if (propertyName === "widget") {
-                    Log.info(`There are one or more widgets inside "display"`);
-                } else {
-                    Log.info("Property", `"${propertyName}"`, "is not in bob file");
-                }
+                Log.debug("Property", `"${propertyName}"`, "is not in bob file");
                 continue;
             } else {
                 if (propertyName === "x") {
@@ -323,20 +325,13 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y") {
                     tdl["style"]["top"] = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "width") {
-                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue);
+                    tdl["style"]["width"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["width"]);
                 } else if (propertyName === "height") {
-                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "rules") {
-                    tdl["rules"] = BobPropertyConverter.convertBobRules(propertyValue);
+                    tdl["style"]["height"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["style"]["height"]);
                 } else if (propertyName === "macros") {
-                    itemMacros.push(BobPropertyConverter.convertBobMacros(propertyValue));
+                    itemMacros.push(BobPropertyConverter.convertBobMacros(propertyValue, convertBobSuffix));
                 } else if (propertyName === "file") {
-                    const fileName = (BobPropertyConverter.convertBobString(propertyValue));
-                    if (convertBobSufffix === true) {
-                        tdlFileNames.push(fileName.replaceAll(".bob", ".tdl").replaceAll(".plt", ".tdl"))
-                    } else {
-                        tdlFileNames.push(fileName);
-                    }
+                    tdlFileNames.push(BobPropertyConverter.convertBobFileName(propertyValue, convertBobSuffix));
                     itemNames.push("")
                 } else if (propertyName === "border_width") {
                     tdl["style"]["borderWidth"] = BobPropertyConverter.convertBobNum(propertyValue);
@@ -345,13 +340,21 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
                 } else if (propertyName === "resize") {
                     tdl["text"]["resize"] = BobPropertyConverter.convertBobEmbeddedDisplayResize(propertyValue);
                 } else if (propertyName === "font") {
-                    const font = BobPropertyConverter.convertBobFont(propertyValue);
-                    tdl["style"]["fontSize"] = font["fontSize"];
-                    tdl["style"]["fontWeight"] = font["fontWeight"];
-                    tdl["style"]["fontStyle"] = font["fontStyle"];
-                    tdl["style"]["fontFamily"] = font["fontFamily"];
+                    Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
+                } else if (propertyName === "direction") {
+                    tabs.isVertical = BobPropertyConverter.convertBobNum(propertyValue, 1) !== 0;
+                } else if (propertyName === "tab_width") {
+                    tabs.width = BobPropertyConverter.convertBobNum(propertyValue, tabs.width);
+                } else if (propertyName === "tab_height") {
+                    tabs.height = BobPropertyConverter.convertBobNum(propertyValue, tabs.height);
+                } else if (propertyName === "tab_spacing") {
+                    tabs.spacing = BobPropertyConverter.convertBobNum(propertyValue, tabs.spacing);
+                } else if (propertyName === "selected_color") {
+                    tdl["text"]["tabSelectedColor"] = BobPropertyConverter.convertBobColor(propertyValue);
+                } else if (propertyName === "deselected_color") {
+                    tdl["text"]["tabDefaultColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "tabs") {
-                    const tabsResult = BobPropertyConverter.convertBobNavTabsTabs(propertyValue);
+                    const tabsResult = BobPropertyConverter.convertBobNavTabsTabs(propertyValue, convertBobSuffix);
                     tdlFileNames = tabsResult["tdlFileNames"];
                     itemMacros = tabsResult["itemMacros"];
                     itemNames = tabsResult["itemNames"];
@@ -360,21 +363,45 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
                     itemIsWebpage.push(true);
                     itemNames.push("");
                 } else {
-                    Log.info("Skip property", `"${propertyName}"`);
+                    Log.debug("Skip property", `"${propertyName}"`);
                 }
             }
         }
 
         if (type === "navtabs") {
-            // in navtabs, the tabs are part of the width and height
-            tdl["style"]["top"] = tdl["style"]["top"] + 35;
-            tdl["style"]["height"] = tdl["style"]["height"] - 35;
-        } else if (type !== "embedded") {
+            this.placeNavigationTabs(tdl, tabs);
+        } else if (type === "webbrowser") {
             tdl["text"]["showTab"] = false;
+        } else if (!tdlFileNames[0]) {
+            // Phoebus shows nothing instead of a file
+            [tdlFileNames, itemNames, itemMacros] = [[], [], []];
+            tdl["style"]["backgroundColor"] = "rgba(255, 255, 255, 0)";
         }
 
         tdl["displays"] = this.legacyArraysToDisplays(tdlFileNames, itemNames, itemMacros, itemIsWebpage);
 
         return tdl;
+    };
+
+    /**
+     * In Phoebus the tabs and a frame around the content are inside of the widget, in TDM the tabs are outside of it.
+     */
+    private static placeNavigationTabs = (
+        tdl: type_EmbeddedDisplay_tdl,
+        tabs: { isVertical: boolean, width: number, height: number, spacing: number },
+    ) => {
+        const { style, text } = tdl;
+        const frame = 6;
+        // each tab in TDM has a margin of 3 and a padding of 4 pixels on all sides, which are not a part of its size
+        const padding = 4;
+        const margin = 3;
+        style["left"] = style["left"] + frame + (tabs.isVertical ? tabs.width : 0);
+        style["top"] = style["top"] + frame + (tabs.isVertical ? 0 : tabs.height);
+        style["width"] = Math.max(0, style["width"] - 2 * frame - (tabs.isVertical ? tabs.width : 0));
+        style["height"] = Math.max(0, style["height"] - 2 * frame - (tabs.isVertical ? 0 : tabs.height));
+        text["showTab"] = tabs.width > 0 && tabs.height > 0;
+        text["tabPosition"] = tabs.isVertical ? "left" : "top";
+        text["tabWidth"] = tabs.isVertical ? tabs.width : Math.max(1, tabs.width + tabs.spacing - 2 * (padding + margin));
+        text["tabHeight"] = Math.max(1, tabs.height + (tabs.isVertical ? tabs.spacing - 2 * margin : 0) - 2 * padding);
     };
 }

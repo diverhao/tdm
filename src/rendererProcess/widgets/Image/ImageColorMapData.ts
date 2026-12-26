@@ -1,8 +1,8 @@
 /**
- * Color map lookup tables and functions for the Image widget.
+ * Color maps for the Image widget.
  *
- * Each color map consists of a 256x3 flat array of RGB values and a
- * lookup function that maps a 0-255 value to an [R, G, B] triple.
+ * Each color map is a 256x3 flat array of RGB values. The pixels are colored
+ * with the table from `colorMapTable()`, the color bar with `colorMapGradient()`.
  *
  * The arrays were generated with matplotlib:
  * ```python
@@ -15,11 +15,7 @@
  * ```
  */
 
-export type ColorMapFunc = (value: number) => [number, number, number];
-
-
-
-export const jetColorMapArray: number[] = [
+const jetColorMapArray: number[] = [
     0, 0, 127,
     0, 0, 132,
     0, 0, 136,
@@ -278,29 +274,7 @@ export const jetColorMapArray: number[] = [
     127, 0, 0,
 ];
 
-export const jetColorMap: ColorMapFunc = (value: number) => {
-    // value is 0–255
-    // const fourValue = 4 * (value / 255);
-    // const r = Math.min(Math.max(Math.min(fourValue - 1.5, -fourValue + 4.5), 0), 1);
-    // const g = Math.min(Math.max(Math.min(fourValue - 0.5, -fourValue + 3.5), 0), 1);
-    // const b = Math.min(Math.max(Math.min(fourValue + 0.5, -fourValue + 2.5), 0), 1);
-    // return [
-    //     Math.round(r * 255),
-    //     Math.round(g * 255),
-    //     Math.round(b * 255)
-    // ];
-    const idx = Math.round(value) * 3;
-    return (
-        [
-            jetColorMapArray[idx],
-            jetColorMapArray[idx + 1],
-            jetColorMapArray[idx + 2],
-        ]
-    )
-
-}
-
-export const hotColorMapArray: number[] = [
+const hotColorMapArray: number[] = [
     10, 0, 0,
     13, 0, 0,
     15, 0, 0,
@@ -559,18 +533,7 @@ export const hotColorMapArray: number[] = [
     255, 255, 255,
 ];
 
-export const hotColorMap: ColorMapFunc = (value: number) => {
-    const idx = Math.floor(value) * 3;
-    return (
-        [
-            hotColorMapArray[idx],
-            hotColorMapArray[idx + 1],
-            hotColorMapArray[idx + 2],
-        ]
-    )
-}
-
-export const parulaColorMapArray: number[] = [
+const parulaColorMapArray: number[] = [
     255 * 0.2422, 255 * 0.1504, 0.6603 * 255,
     255 * 0.2444, 255 * 0.1534, 0.6728 * 255,
     255 * 0.2464, 255 * 0.1569, 0.6847 * 255,
@@ -828,18 +791,7 @@ export const parulaColorMapArray: number[] = [
     255 * 0.9749, 255 * 0.9782, 0.0872 * 255,
     255 * 0.9769, 255 * 0.9839, 0.0805 * 255];
 
-export const parulaColorMap: ColorMapFunc = (value: number) => {
-    const idx = Math.floor(value) * 3;
-    return (
-        [
-            parulaColorMapArray[idx],
-            parulaColorMapArray[idx + 1],
-            parulaColorMapArray[idx + 2],
-        ]
-    )
-}
-
-export const coolColorMapArray: number[] = [
+const coolColorMapArray: number[] = [
     0, 255, 255,
     1, 254, 255,
     2, 253, 255,
@@ -1098,18 +1050,7 @@ export const coolColorMapArray: number[] = [
     255, 0, 255,
 ];
 
-export const coolColorMap: ColorMapFunc = (value: number) => {
-    const idx = Math.floor(value) * 3;
-    return (
-        [
-            coolColorMapArray[idx],
-            coolColorMapArray[idx + 1],
-            coolColorMapArray[idx + 2],
-        ]
-    )
-}
-
-export const grayColorMapArray: number[] = [
+const grayColorMapArray: number[] = [
 
     0, 0, 0,
     1, 1, 1,
@@ -1369,20 +1310,7 @@ export const grayColorMapArray: number[] = [
     255, 255, 255,
 ]
 
-export const grayColorMap: ColorMapFunc = (value: number) => {
-    // value is 0–255
-    const idx = Math.floor(value) * 3;
-    return (
-        [
-            grayColorMapArray[idx],
-            grayColorMapArray[idx + 1],
-            grayColorMapArray[idx + 2],
-        ]
-    )
-}
-
-
-export const viridisColorMapArray: number[] = [
+const viridisColorMapArray: number[] = [
     68, 1, 84,
     68, 2, 85,
     68, 3, 87,
@@ -1640,18 +1568,7 @@ export const viridisColorMapArray: number[] = [
     250, 230, 34,
     253, 231, 36,
 ];
-
-export const viridisColorMap: ColorMapFunc = (value: number) => {
-    const idx = Math.round(value) * 3;
-    return (
-        [
-            viridisColorMapArray[idx],
-            viridisColorMapArray[idx + 1],
-            viridisColorMapArray[idx + 2],
-        ]
-    )
-}
-export const coolWarmColorMapArray: number[] = [
+const coolWarmColorMapArray: number[] = [
     58, 76, 192,
     59, 77, 193,
     60, 79, 195,
@@ -1910,19 +1827,7 @@ export const coolWarmColorMapArray: number[] = [
     179, 3, 38,
 ];
 
-
-export const coolWarmColorMap: ColorMapFunc = (value: number) => {
-    const idx = Math.round(value) * 3;
-    return (
-        [
-            coolWarmColorMapArray[idx],
-            coolWarmColorMapArray[idx + 1],
-            coolWarmColorMapArray[idx + 2],
-        ]
-    )
-}
-
-export const seimsicColorMapArray: number[] = [
+const seimsicColorMapArray: number[] = [
     0, 0, 76,
     0, 0, 79,
     0, 0, 82,
@@ -2180,19 +2085,7 @@ export const seimsicColorMapArray: number[] = [
     129, 0, 0,
     127, 0, 0,];
 
-export const seimsicColorMap: ColorMapFunc = (value: number) => {
-    const idx = Math.round(value) * 3;
-    return (
-        [
-            seimsicColorMapArray[idx],
-            seimsicColorMapArray[idx + 1],
-            seimsicColorMapArray[idx + 2],
-        ]
-    )
-}
-
-
-export const plasmaColorMapArray: number[] = [
+const plasmaColorMapArray: number[] = [
     12, 7, 134,
     16, 7, 135,
     19, 6, 137,
@@ -2450,18 +2343,7 @@ export const plasmaColorMapArray: number[] = [
     240, 246, 35,
     239, 248, 33,];
 
-export const plasmaColorMap: ColorMapFunc = (value: number) => {
-    const idx = Math.round(value) * 3;
-    return (
-        [
-            plasmaColorMapArray[idx],
-            plasmaColorMapArray[idx + 1],
-            plasmaColorMapArray[idx + 2],
-        ]
-    )
-}
-
-export const infernoColorMapArray: number[] = [
+const infernoColorMapArray: number[] = [
     0, 0, 3,
     0, 0, 4,
     0, 0, 6,
@@ -2719,20 +2601,7 @@ export const infernoColorMapArray: number[] = [
     250, 253, 160,
     252, 254, 164,];
 
-export const infernoColorMap: ColorMapFunc = (value: number) => {
-    const idx = Math.round(value) * 3;
-    return (
-        [
-            infernoColorMapArray[idx],
-            infernoColorMapArray[idx + 1],
-            infernoColorMapArray[idx + 2],
-        ]
-    )
-}
-
-
-
-export const magmaColorMapArray: number[] = [
+const magmaColorMapArray: number[] = [
     0, 0, 3,
     0, 0, 4,
     0, 0, 6,
@@ -2990,18 +2859,7 @@ export const magmaColorMapArray: number[] = [
     251, 250, 189,
     251, 252, 191,];
 
-export const magmaColorMap: ColorMapFunc = (value: number) => {
-    const idx = Math.round(value) * 3;
-    return (
-        [
-            magmaColorMapArray[idx],
-            magmaColorMapArray[idx + 1],
-            magmaColorMapArray[idx + 2],
-        ]
-    )
-}
-
-export const cividisColorMapArray: number[] = [
+const cividisColorMapArray: number[] = [
     0, 34, 77,
     0, 35, 79,
     0, 35, 80,
@@ -3260,18 +3118,7 @@ export const cividisColorMapArray: number[] = [
     253, 231, 55,
 ];
 
-export const cividisColorMap: ColorMapFunc = (value: number) => {
-    const idx = Math.round(value) * 3;
-    return (
-        [
-            cividisColorMapArray[idx],
-            cividisColorMapArray[idx + 1],
-            cividisColorMapArray[idx + 2],
-        ]
-    )
-}
-
-export const spectralColorMapArray: number[] = [
+const spectralColorMapArray: number[] = [
     158, 1, 66,
     160, 3, 66,
     162, 5, 67,
@@ -3529,19 +3376,7 @@ export const spectralColorMapArray: number[] = [
     92, 81, 163,
     94, 79, 162,];
 
-
-export const spectralColorMap: ColorMapFunc = (value: number) => {
-    const idx = Math.round(value) * 3;
-    return (
-        [
-            spectralColorMapArray[idx],
-            spectralColorMapArray[idx + 1],
-            spectralColorMapArray[idx + 2],
-        ]
-    )
-}
-
-export const nipySpectralColorMapArray: number[] = [
+const nipySpectralColorMapArray: number[] = [
     0, 0, 0,
     9, 0, 10,
     18, 0, 21,
@@ -3800,35 +3635,7 @@ export const nipySpectralColorMapArray: number[] = [
     204, 204, 204,
 ];
 
-export const nipySpectralColorMap: ColorMapFunc = (value: number) => {
-    const idx = Math.round(value) * 3;
-    return (
-        [
-            nipySpectralColorMapArray[idx],
-            nipySpectralColorMapArray[idx + 1],
-            nipySpectralColorMapArray[idx + 2],
-        ]
-    )
-}
-
-export const colorMapFunctions: Record<string, ColorMapFunc> = {
-    parula: parulaColorMap,
-    viridis: viridisColorMap,
-    gray: grayColorMap,
-    jet: jetColorMap,
-    seimsic: seimsicColorMap,
-    hot: hotColorMap,
-    cool: coolColorMap,
-    coolwarm: coolWarmColorMap,
-    plasma: plasmaColorMap,
-    inferno: infernoColorMap,
-    magma: magmaColorMap,
-    cividis: cividisColorMap,
-    spectral: spectralColorMap,
-    "nipy spectral": nipySpectralColorMap,
-}
-
-export const colorMapArrays: Record<string, number[]> = {
+const colorMapArrays: Record<string, number[]> = {
     parula: parulaColorMapArray,
     viridis: viridisColorMapArray,
     gray: grayColorMapArray,
@@ -3845,4 +3652,46 @@ export const colorMapArrays: Record<string, number[]> = {
     "nipy spectral": nipySpectralColorMapArray,
 }
 
+/** Names of all color maps, in the order in which they are offered to the user. */
+export const colorMapNames = Object.keys(colorMapArrays);
 
+const colorMapTables: Map<string, Uint32Array> = new Map();
+
+/**
+ * 256 opaque RGBA pixels for the levels 0 to 255. One 32-bit element holds the 4 bytes
+ * of a pixel in memory order, so it can be copied to an RGBA buffer in one step.
+ * An unknown name gives the gray color map.
+ */
+export const colorMapTable = (name: string): Uint32Array => {
+    let table = colorMapTables.get(name);
+    if (table === undefined) {
+        const colors = colorMapArrays[name] ?? grayColorMapArray;
+        const bytes = new Uint8Array(256 * 4);
+        for (let level = 0; level < 256; level++) {
+            bytes[level * 4] = colors[level * 3];
+            bytes[level * 4 + 1] = colors[level * 3 + 1];
+            bytes[level * 4 + 2] = colors[level * 3 + 2];
+            bytes[level * 4 + 3] = 255;
+        }
+        table = new Uint32Array(bytes.buffer);
+        colorMapTables.set(name, table);
+    }
+    return table;
+};
+
+const colorMapGradients: Map<string, string> = new Map();
+
+/** The color map as CSS background for the color bar, lowest level at the bottom. */
+export const colorMapGradient = (name: string): string => {
+    let gradient = colorMapGradients.get(name);
+    if (gradient === undefined) {
+        const colors = colorMapArrays[name] ?? grayColorMapArray;
+        const stops: string[] = [];
+        for (let i = 0; i < colors.length; i += 3) {
+            stops.push(`rgb(${colors[i]}, ${colors[i + 1]}, ${colors[i + 2]})`);
+        }
+        gradient = `linear-gradient(to top, ${stops.join(",")})`;
+        colorMapGradients.set(name, gradient);
+    }
+    return gradient;
+};
