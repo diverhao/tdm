@@ -23,7 +23,7 @@ function network(dbd) {
             const monitors = new Map();
             const listen = (path, callback) => {
                 const monitor = {
-                    getState: () => ChannelMonitor_STATES.SUBSCRIBED, getChannel: () => channel, getPvaData: () => structuredClone(pva), getPvaType: () => pvaType,
+                    getState: () => ChannelMonitor_STATES.SUBSCRIBED, getChannel: () => channel, getPvaData: () => structuredClone(pva), getPvaType: () => pvaType, getOverrunType: () => undefined,
                     destroyHard() { monitors.delete(path); },
                 };
                 monitors.set(path, () => callback(monitor));

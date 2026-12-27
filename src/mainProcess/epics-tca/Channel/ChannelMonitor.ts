@@ -45,6 +45,7 @@ export class ChannelMonitor {
     private readonly pvRequest: string;
     private pvaType: any = undefined;
     private pvaData: any = undefined;
+    private overrunType: any = undefined;
 
     /**
      * @param {string} pvRequest Only for PVA
@@ -338,7 +339,20 @@ export class ChannelMonitor {
         return this.pvaData;
     }
 
-    setPvaData(newData: any) {
+    /**
+     * @param overrunType the type of the fields for which the server has left out updates before this one
+     */
+    setPvaData(newData: any, overrunType?: any) {
         this.pvaData = newData;
+        this.overrunType = overrunType;
+    }
+
+    /**
+     * The client was too slow for the last update, and the server has joined it with others before it. This is the type of
+     * the fields that had changed more than once, undefined if there are none. Not every server tells this: one with PVXS
+     * never does.
+     */
+    getOverrunType() {
+        return this.overrunType;
     }
 }

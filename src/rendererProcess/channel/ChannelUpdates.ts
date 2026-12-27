@@ -16,14 +16,16 @@ type Reply = { channelName: string; ioId?: number };
  *
  * @param mapReplacedSample called while a channel holds a sample that the next one of the same batch replaces, for
  * widgets that show every sample
- * @param mapWidgetData called when the channels hold the last samples of a batch, with the channels that had more
- * samples than these
+ * @param mapMissingSamples called before the channel gets a sample if some are missing before it, for the same widgets
+ * @param mapWidgetData called when the channels hold the last samples of a batch. For the channels with missing samples:
+ * some are missing right before the samples with these indices
  */
 export function registerChannelUpdates(
     on: Register,
     current: () => ChannelsManager | undefined,
     mapReplacedSample: (key: string, channelName: string) => void,
-    mapWidgetData: (key: string, data: ChannelBatch, incomplete: string[]) => void,
+    mapMissingSamples: (key: string, channelName: string) => void,
+    mapWidgetData: (key: string, data: ChannelBatch, incomplete: Record<string, number[]>) => void,
     scheduleFrame: (callback: () => void) => void = callback => window.requestAnimationFrame(callback),
 ) {
     // Each metadata response arrives separately. Copying the entire widget
@@ -99,7 +101,7 @@ export function registerChannelUpdates(
         return true;
     }));
 
-    on("new-channel-data", ({ newDbrData, incomplete = [] }) => {
+    on("new-channel-data", ({ newDbrData, incomplete = {} }) => {
         const manager = current();
         if (!manager) return;
         const affected = new Map<string, ChannelBatch>();
@@ -108,20 +110,29 @@ export function registerChannelUpdates(
             if (!channel) continue;
             const wasConnected = channel.isConnected();
             let updated = false;
-            const beforeReplacement = () => {
-                if (!updated) return;
-                for (const key of channel.getWidgetKeys()) mapReplacedSample(key, name);
+            const beforeSample = (index: number) => {
+                const isAfterGap = incomplete[name]?.includes(index);
+                if (!updated && !isAfterGap) return;
+                for (const key of channel.getWidgetKeys()) {
+                    try {
+                        if (updated) mapReplacedSample(key, name);
+                        if (isAfterGap) mapMissingSamples(key, name);
+                    } catch (error) {
+                        // the other widgets and PVs must still be updated
+                        Log.error("Widget", key, "cannot handle the new data", error);
+                    }
+                }
             };
-            for (const data of samples) {
+            for (const [index, data] of samples.entries()) {
                 // the IPC schema does not look into the samples
                 if (channel instanceof CaChannel && verifyDbrData(data)) {
-                    beforeReplacement();
+                    beforeSample(index);
                     channel.handleMonitorResult(data);
                 } else if ((channel instanceof LocChannel || channel instanceof GlbChannel) && isInternalChannelData(data)) {
-                    beforeReplacement();
+                    beforeSample(index);
                     channel.handleMonitorResult(data.secondsSinceEpoch, data.nanoSeconds, data.enumChoices, data.value, data.isEmptyTextArray);
                 } else if (channel instanceof PvaChannel) {
-                    beforeReplacement();
+                    beforeSample(index);
                     channel.handlePvaGetResult(data);
                 } else {
                     Log.error("Ignored a wrong sample for", name);

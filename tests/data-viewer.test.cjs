@@ -20,7 +20,7 @@ function open(t, channelNames, yAxes, { now = Date.UTC(2025, 5, 1), text, ...opt
     if (options.mode !== editing) channels.connectAllChannels();
     t.after(() => display.root.dispose());
     const events = new Map(), frames = [];
-    registerChannelUpdates((name, handler) => events.set(name, handler), () => channels, () => {}, (key, ...data) => display.get(key).mapDbrDataWitNewData(...data), callback => frames.push(callback));
+    registerChannelUpdates((name, handler) => events.set(name, handler), () => channels, () => {}, () => {}, (key, ...data) => display.get(key).mapDbrDataWitNewData(...data), callback => frames.push(callback));
     return {
         ...display, viewer, plot, channels, now,
         monitored: () => [...channels.getChannels().keys()].sort(),
@@ -30,6 +30,10 @@ function open(t, channelNames, yAxes, { now = Date.UTC(2025, 5, 1), text, ...opt
         /** a CA monitor event */
         receive: (key, value, time, { incomplete, ...fields } = {}) => events.get("new-channel-data")({ newDbrData: {
             [key]: [{ value, severity: 0, secondsSinceEpoch: Math.floor(time / 1000) - EPICS_EPOCH, nanoSeconds: time % 1000 * 1e6, ...fields }],
+        }, incomplete }),
+        /** several of them in one message, as [value, time] */
+        receiveAll: (key, samples, incomplete) => events.get("new-channel-data")({ newDbrData: {
+            [key]: samples.map(([value, time]) => ({ value, severity: 0, secondsSinceEpoch: Math.floor(time / 1000) - EPICS_EPOCH, nanoSeconds: time % 1000 * 1e6 })),
         }, incomplete }),
         disconnect: key => events.get("channel-disconnected")({ channelName: key }),
         points: (index = 0) => plot.yAxes[index].xData.map((time, ii) => [time - now, plot.yAxes[index].yData[ii]]),
@@ -178,8 +182,8 @@ test("the line has a gap where samples got lost, and new samples alone do not dr
     receive("ca://B", 1, now);
     t.mock.timers.tick(3000);
     plot.getPlotDataHelper().extendLines();
-    receive("ca://B", 1, now + 3000, { incomplete: ["ca://A"] });
-    receive("ca://A", 1, now + 3000, { incomplete: ["ca://A"] });
+    receive("ca://B", 1, now + 3000, { incomplete: { "ca://A": [0] } });
+    receive("ca://A", 1, now + 3000, { incomplete: { "ca://A": [0] } });
     assert.deepEqual(points(0), [[0, 1], [0, 1], [0, NaN], [3000, NaN], [3000, 1], [3000, 1]]);
     assert.deepEqual(points(1), [[0, 1], [3000, 1], [3000, 1], [3000, 1]]);
     assert.equal(numFrames(), 0);
@@ -187,9 +191,19 @@ test("the line has a gap where samples got lost, and new samples alone do not dr
     // on a line that is always too slow, there is still something to see between the gaps
     for (const [time, value] of [[4000, 2], [5000, 3]]) {
         t.mock.timers.tick(1000);
-        receive("ca://A", value, now + time, { incomplete: ["ca://A"] });
+        receive("ca://A", value, now + time, { incomplete: { "ca://A": [0] } });
     }
     assert.deepEqual(points(0).slice(4), [[3000, 1], [4000, 1], [4000, 2], [4000, 2], [4000, NaN], [5000, NaN], [5000, 3], [5000, 3]]);
+});
+
+test("the gaps are at their places between the samples of one message", t => {
+    const { receiveAll, points, now } = open(t, ["ca://A"], [axis("ca://A")]);
+    t.mock.timers.tick(9000);
+    receiveAll("ca://A", [[1, now + 1000], [2, now + 2000], [7, now + 7000], [8, now + 7500], [9, now + 9000]], { "ca://A": [2, 4] });
+    assert.deepEqual(points(0), [
+        [1000, 1], [2000, 1], [2000, 2], [2000, 2], [2000, NaN], [7000, NaN],
+        [7000, 7], [7500, 7], [7500, 8], [7500, 8], [7500, NaN], [9000, NaN], [9000, 9], [9000, 9],
+    ]);
 });
 
 test("the line does not go back over the gap when the clock of the server is behind", t => {

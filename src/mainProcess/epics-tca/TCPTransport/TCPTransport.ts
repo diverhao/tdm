@@ -825,8 +825,8 @@ export class TCPTransport {
     }
 
     /**
-     * The message contains the numbers of the changed fields and their values. The list of overrun fields after that is not used,
-     * but a message without it is not complete.
+     * The message contains the numbers of the changed fields and their values, and after that the numbers of the fields that have
+     * changed several times since the last message, because the client was too slow.
      */
     private updatePvaMonitor(monitor: ChannelMonitor, message: Buffer, offset: number, endian: ENDIAN) {
         try {
@@ -835,8 +835,8 @@ export class TCPTransport {
             // use the monitor's type, not the channel's type
             const reducedType = reduceStructTypeWithBitSets(monitor.getPvaType(), changedBitSets);
             const data = decodeData(reducedType, message, dataOffset, endian);
-            decodeBitSets(message, getDecodingDataNewOffset(), endian);
-            monitor.setPvaData(data);
+            const overrunBitSets = decodeBitSets(message, getDecodingDataNewOffset(), endian);
+            monitor.setPvaData(data, overrunBitSets.length === 0 ? undefined : reduceStructTypeWithBitSets(monitor.getPvaType(), overrunBitSets));
         } catch (e) {
             if (monitor.getPromises().get("PVA_PROTO_CHANNEL_MONITOR") !== undefined) {
                 monitor.getPromises().reject("PVA_PROTO_CHANNEL_MONITOR", e);

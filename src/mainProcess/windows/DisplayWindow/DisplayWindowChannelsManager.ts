@@ -6,7 +6,7 @@ import { CaChannelAgent, type CaMetadata } from "../../channel/CaChannelAgent";
 import { PvaChannelAgent } from "../../channel/PvaChannelAgent";
 import type { DisplayWindowAgent } from "./DisplayWindowAgent";
 import { HeldPushButtons } from "./HeldPushButtons";
-import { SampleQueue } from "./SampleQueue";
+import { SampleQueue, splitBySize } from "./SampleQueue";
 import { ScriptMonitors } from "./ScriptMonitors";
 
 interface Binding {
@@ -43,14 +43,19 @@ export class DisplayWindowChannelsManager {
 
     constructor(private readonly window: DisplayWindowAgent) {
         this.queue = new SampleQueue({
-            isReady: () => window.getDisplayWindowIpc().isReadyForChannelData(),
+            isReady: () => window.getDisplayWindowIpc().isReadyForSamples(),
             isAway: () => window.getDisplayWindowIpc().getClient() === undefined,
             send: (newDbrData, incomplete) => {
                 for (const [channelName, metadata] of this.unsentMetadata) {
                     window.sendFromMainProcess("ca-get-meta-result", { channelName, ...metadata });
                 }
                 this.unsentMetadata.clear();
-                window.sendFromMainProcess("new-channel-data", incomplete.length === 0 ? { newDbrData } : { newDbrData, incomplete });
+                const gaps = Object.keys(incomplete).length === 0 ? {} : { incomplete };
+                // On a slow line to a browser the numbers must not wait for the images of the same moment.
+                const batches = window.getDisplayWindowIpc().isInBrowser() ? splitBySize(newDbrData) : [newDbrData];
+                for (const batch of batches) {
+                    window.sendFromMainProcess("new-channel-data", { newDbrData: batch, ...gaps });
+                }
             },
             getPresentSample: key => this.bindings.get(key)?.agent.getPresentSample(),
         });
@@ -86,9 +91,9 @@ export class DisplayWindowChannelsManager {
         // A PVA widget has nothing to show before its first sample, a CA widget has the value of the metadata reply.
         let isFirstValueAwaited = agent instanceof PvaChannelAgent;
         const listener: ChannelListener = {
-            onData: sample => {
+            onData: (sample, isAfterGap) => {
                 if (this.bindings.get(key) !== binding) return;
-                this.queue.add(key, sample);
+                this.queue.add(key, sample, isAfterGap);
                 if (isFirstValueAwaited) this.queue.flushSoon();
                 isFirstValueAwaited = false;
             },
@@ -105,6 +110,8 @@ export class DisplayWindowChannelsManager {
             onMetadata: metadata => {
                 if (this.bindings.get(key) !== binding) return;
                 if (this.window.getDisplayWindowIpc().isReadyForChannelData()) {
+                    // the older samples have the state names and units of before
+                    this.queue.flushBefore(key);
                     this.unsentMetadata.delete(key);
                     this.window.sendFromMainProcess("ca-get-meta-result", { channelName: key, ...metadata });
                 } else {
@@ -160,7 +167,7 @@ export class DisplayWindowChannelsManager {
             if (!(agent instanceof CaChannelAgent || agent instanceof PvaChannelAgent)) return agent.get();
             const sample = await agent.get(timeout, listener);
             // The older samples that still wait go first. After this one they would replace it in the window.
-            if (!(calcTime(agent.getPresentSample()) > calcTime(sample))) this.queue.flush();
+            if (!(calcTime(agent.getPresentSample()) > calcTime(sample))) this.queue.flushBefore(key);
             return sample;
         });
     }

@@ -26,7 +26,9 @@ class Pv {
             // of its samples, in ms since 1970. Without it each sample is one second later than the one before, in 1990 or 2023.
             time: undefined,
             // for PVA: a complete sample of another type, for example the image of a camera
-            structure: undefined, ...fields,
+            structure: undefined,
+            // for PVA: the type of the fields for which the server has left out updates before the next one
+            overrunType: undefined, ...fields,
         });
         this.isPva = key.startsWith("pva://");
     }
@@ -105,7 +107,7 @@ class Pv {
         const isReady = () => pv.online && pv.channel === channel;
         const listen = (callback, all = monitors, source = channel) => {
             if (!isReady()) return undefined;
-            const monitor = { getState: () => ChannelMonitor_STATES.SUBSCRIBED, getChannel: () => source, getPvaData: () => pv.sample(), getPvaType: () => pv.pvaType(), destroyHard: () => all.delete(monitor) };
+            const monitor = { getState: () => ChannelMonitor_STATES.SUBSCRIBED, getChannel: () => source, getPvaData: () => pv.sample(), getPvaType: () => pv.pvaType(), getOverrunType: () => pv.overrunType, destroyHard: () => all.delete(monitor) };
             all.set(monitor, () => callback(monitor));
             callback(monitor);
             return monitor;

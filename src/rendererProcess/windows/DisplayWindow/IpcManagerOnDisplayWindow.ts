@@ -334,7 +334,7 @@ export class IpcManagerOnDisplayWindow {
         on("show-about-tdm", this.handleShowAboutTdm);
 
         // channel data
-        registerChannelUpdates(on, () => g_widgets1?.getChannelsManager(), this.mapReplacedSample, this.mapWidgetData);
+        registerChannelUpdates(on, () => g_widgets1?.getChannelsManager(), this.mapReplacedSample, this.mapMissingSamples, this.mapWidgetData);
         on("new-archive-data", this.handleNewArchiveData);
 
         // one widget
@@ -770,7 +770,7 @@ export class IpcManagerOnDisplayWindow {
 
     // -------------------------- channel data --------------------------
 
-    private mapWidgetData = (widgetKey: string, batch: ChannelBatch, incomplete: string[]) => {
+    private mapWidgetData = (widgetKey: string, batch: ChannelBatch, incomplete: Record<string, number[]>) => {
         const widget = g_widgets1.getBaseWidget(widgetKey);
         if (widget instanceof DataViewer) {
             widget.mapDbrDataWitNewData(batch, incomplete);
@@ -788,6 +788,16 @@ export class IpcManagerOnDisplayWindow {
             widget.logSample(channelName);
         } else if (widget instanceof SeqGraph) {
             widget.mapReplacedSample(channelName);
+        } else if (widget instanceof Terminal) {
+            widget.mapDbrDataWitNewData([channelName]);
+        }
+    };
+
+    /** Samples that are missing before the next one: the server, TDM or the network was too slow. */
+    private mapMissingSamples = (widgetKey: string, channelName: string) => {
+        const widget = g_widgets1.getBaseWidget(widgetKey);
+        if (widget instanceof PvMonitor || widget instanceof Terminal) {
+            widget.mapMissingSamples(channelName);
         }
     };
 

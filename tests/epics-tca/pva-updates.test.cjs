@@ -158,3 +158,42 @@ test("PVA: a server that does not tell the type of a PV is asked again, its upda
     pva.onRequest = () => false;
     assert.ok((await agent.getMeta(0, listener)).pvaType.fields.value);
 });
+
+test("the fields for which the server has left out updates are known, and only a missing value counts", async t => {
+    // {value: double, alarm: {severity: int}, timeStamp: {seconds: int}}: the bits 1, 2 (3) and 4 (5)
+    const type = `80 00 03 ${name("value")} 43 ${name("alarm")} 80 00 01 ${name("severity")} 22 ${name("timeStamp")} 80 00 01 ${name("seconds")} 22`;
+    const server = await createServer(type, "01 01 000000000000f03f 00000000 01000000 00");
+    const context = await createContext(t, { pva: server });
+    const { agents } = createMain(context);
+    const samples = [];
+    const listener = { onData: ({ value }, isAfterGap) => samples.push([value, isAfterGap]), onDisconnect() {} };
+    const agent = agents.createChannelAgent("pva://A", "1");
+    agent.attach(listener);
+    void agent.createMonitor(listener);
+    await connect(t, context, "A", "pva");
+    await until("the first value", () => samples.length === 1);
+    // the value alone, the time stamp was changed more than once, the value was, everything was, nothing was
+    for (const update of ["01 02 0000000000000040 00", "01 22 0000000000000840 03000000 01 20", "01 22 0000000000001040 04000000 01 22",
+        "01 01 0000000000001440 00000000 05000000 01 01", "01 02 0000000000001840 00"]) server.update(update);
+    await until("the updates", () => samples.length === 6);
+    assert.deepEqual(samples, [[1, false], [2, false], [3, false], [4, true], [5, true], [6, false]]);
+});
+
+test("in a field of a group only a missing value counts, too", async t => {
+    // {temperature: {value: double, timeStamp: {seconds: int}}, other: int}: the bits 1, 2, 3 (4) and 5
+    const type = `80 00 02 ${name("temperature")} 80 00 02 ${name("value")} 43 ${name("timeStamp")} 80 00 01 ${name("seconds")} 22 ${name("other")} 22`;
+    const server = await createServer(type, "01 01 000000000000f03f 01000000 00000000 00");
+    const context = await createContext(t, { pva: server });
+    const { agents } = createMain(context);
+    const gaps = [];
+    const listener = { onData: (_, isAfterGap) => gaps.push(isAfterGap), onDisconnect() {} };
+    const agent = agents.createChannelAgent("pva://A/temperature", "1");
+    agent.attach(listener);
+    void agent.createMonitor(listener);
+    await connect(t, context, "A", "pva");
+    await until("the first value", () => gaps.length === 1);
+    // the time stamp was changed more than once, the value was, the whole field was, another field was
+    for (const overrun of ["01 10", "01 04", "01 02", "01 20"]) server.update(`01 04 0000000000000040 ${overrun}`);
+    await until("the updates", () => gaps.length === 5);
+    assert.deepEqual(gaps, [false, false, true, true, false]);
+});

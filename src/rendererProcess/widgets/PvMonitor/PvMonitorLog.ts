@@ -41,6 +41,11 @@ export class PvMonitorLog {
         }
     };
 
+    /** Add a line without a time stamp, for the reader. */
+    addNote = (contents: string) => {
+        this.add({ time: "", contents });
+    };
+
     /**
      * Remove the oldest lines that are too many, or whose texts need too much memory. The newest line always stays.
      *

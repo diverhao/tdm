@@ -13,8 +13,14 @@ const channelDataEvents: ReadonlySet<keyof IpcMainProcToDispWin> = new Set([
 /** Several large images. More than this means that the window or script does not read its messages. */
 const MAX_UNSENT_BYTES = 16 * 1024 * 1024;
 
-export const isReadyForData = (client: WebSocket | undefined): boolean => {
-    return client !== undefined && client.readyState === WebSocket.OPEN && client.bufferedAmount < MAX_UNSENT_BYTES;
+/**
+ * The line to a web browser can be slow, and everything arrives in its order. Behind some images a number would be many
+ * seconds old when it arrives, and look like a present one.
+ */
+const MAX_UNSENT_BYTES_TO_BROWSER = 256 * 1024;
+
+export const isReadyForData = (client: WebSocket | undefined, maxUnsentBytes = MAX_UNSENT_BYTES): boolean => {
+    return client !== undefined && client.readyState === WebSocket.OPEN && client.bufferedAmount < maxUnsentBytes;
 };
 
 export class DisplayWindowIpc {
@@ -52,6 +58,16 @@ export class DisplayWindowIpc {
      */
     isReadyForChannelData = (): boolean => {
         return isReadyForData(this.getClient());
+    };
+
+    /** The same for the samples of the PVs, of which only the present one counts when the line is slow. */
+    isReadyForSamples = (): boolean => {
+        return isReadyForData(this.getClient(), this.isInBrowser() ? MAX_UNSENT_BYTES_TO_BROWSER : MAX_UNSENT_BYTES);
+    };
+
+    /** Whether the page is in a web browser, perhaps on another computer. */
+    isInBrowser = (): boolean => {
+        return this.getDisplayWindowAgent().getWindowAgentsManager().getMainProcess().getMainProcessMode() === "web";
     };
 
     getDisplayWindowAgent = () => {

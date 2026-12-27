@@ -21,8 +21,11 @@ function createServer({ main }, id, send) {
         getWindowAgentsManager: () => ({ getMainProcess: () => main }),
         getId: () => id,
         getDisplayWindowChannelsManager: () => server,
-        getDisplayWindowIpc: () => ({ isReadyForChannelData: () => agent.isConnected, getClient: () => agent.client }),
+        getDisplayWindowIpc: () => ({ isReadyForChannelData: () => agent.isConnected, isReadyForSamples: () => agent.isConnected && !agent.isBusy, isInBrowser: () => agent.isInBrowser, getClient: () => agent.client }),
+        isInBrowser: false,
         isConnected: true,
+        // too much is on the way to it
+        isBusy: false,
         // the WebSocket of the page, for the tests that need it
         client: undefined,
         sendFromMainProcess(event, data) {
@@ -48,7 +51,7 @@ function createServer({ main }, id, send) {
 }
 
 function createDisplay(t, shared, id = "1-1", definitions = {}, macroPairs = []) {
-    const requests = [], replies = [], redraws = [], replaced = [], mapped = [], failures = [];
+    const requests = [], replies = [], redraws = [], replaced = [], missing = [], mapped = [], failures = [];
     const handlers = new Map();
     const macros = new Macros(macroPairs);
     const widgets = new Map(Object.entries(definitions).map(([key, names]) => [
@@ -86,7 +89,7 @@ function createDisplay(t, shared, id = "1-1", definitions = {}, macroPairs = [])
         assert.ok(!handlers.has(name), "duplicate reply " + name);
         handlers.set(name, callback);
     }, () => renderer, (key, name) => replaced.push({ key, name, value: renderer.getWidgetValue(name) }),
-        (key, batch) => mapped.push({ key, batch }), callback => frames.push(callback));
+        (key, name) => missing.push({ key, name, value: renderer.getWidgetValue(name) }), (key, batch) => mapped.push({ key, batch }), callback => frames.push(callback));
     const { server, dispatch, commands, agent } = createServer(shared, id, (event, data) => {
         replies.push({ event, ...data });
         assert.ok(handlers.has(event), "unhandled reply " + event);
@@ -104,7 +107,7 @@ function createDisplay(t, shared, id = "1-1", definitions = {}, macroPairs = [])
         await nextTurn();
         if (failures.length) throw failures[0];
     });
-    return { renderer, state, commands, dispatch, server, agent, handlers, requests, replies, redraws, replaced, mapped, flush };
+    return { renderer, state, commands, dispatch, server, agent, handlers, requests, replies, redraws, replaced, missing, mapped, flush };
 }
 
 module.exports = { createMain, createServer, createDisplay };

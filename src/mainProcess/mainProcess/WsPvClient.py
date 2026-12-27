@@ -104,6 +104,8 @@ class WsPvClient:
         for data in pending:
             self.sendData(data)
 
+    # A value has the field "incomplete": True if some values before it are missing, because the script, TDM or the
+    # network was too slow.
     def monitor(self, channelName, callback=""):
         if channelName in self.monitorChannels.keys():
             self.log("error", "There is already a monitor for " + channelName)

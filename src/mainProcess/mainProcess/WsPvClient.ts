@@ -157,6 +157,8 @@ export class WsPvClient {
     };
 
     // register MONITOR
+    // A value has the field "incomplete": true if some values before it are missing, because the script, TDM or the
+    // network was too slow.
     monitor = (channelName: string, callback: (dbrData: Record<string, any>) => void | undefined) => {
         // only the first monitor request is honored
         if (this.monitorChannels[channelName] !== undefined) {

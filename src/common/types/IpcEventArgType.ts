@@ -651,8 +651,8 @@ const IpcMainProcToDispWinSchema = {
     }),
     "new-channel-data": ipcObject({
         newDbrData: ipcBatch,
-        // the channels that had more samples than these, but the window could not receive them
-        incomplete: ipcOptional(ipcArray(ipcString())),
+        // for the channels with missing samples: some are missing right before the samples with these indices
+        incomplete: ipcOptional(ipcRecord(ipcArray(ipcNumber()))),
     }),
     "new-archive-data": ipcObject({
         displayWindowId: ipcString(),

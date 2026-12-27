@@ -202,8 +202,8 @@ export class DataViewer extends BaseWidget {
         super.processChannelNames(false);
     }
 
-    /** @param incomplete the channels that had more samples than these, which got lost on the way to this window */
-    mapDbrDataWitNewData = (newDbrData: ChannelBatch, incomplete?: string[]) => {
+    /** @param incomplete for the channels with missing samples: some are missing right before the samples with these indices */
+    mapDbrDataWitNewData = (newDbrData: ChannelBatch, incomplete?: Record<string, number[]>) => {
         this.getPlot().mapDbrDataWitNewData(newDbrData, incomplete);
     };
 

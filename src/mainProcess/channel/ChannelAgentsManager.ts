@@ -14,7 +14,8 @@ export type DisplayChannelAgent = CaChannelAgent | PvaChannelAgent | LocalChanne
 
 /** A window or a script. A sample is shared by all listeners, so nobody may change it. */
 export interface ChannelListener {
-    onData(data: ChannelSample): void;
+    /** @param isAfterGap the server has left out samples between the last one and this one */
+    onData(data: ChannelSample, isAfterGap?: boolean): void;
     onDisconnect(): void;
     /** The IOC changed the permissions of a connected CA channel. */
     onAccessRight(accessRight: number): void;

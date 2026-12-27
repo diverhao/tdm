@@ -37,7 +37,7 @@ function openLiveMonitor(channelName, text) {
     root.flushWidgets = () => { redraws++; monitor.logPresentValue(); };
     const ifMonitor = action => (key, data) => { if (key === "PvMonitor_1") action(data); };
     registerChannelUpdates((name, handler) => handlers.set(name, handler), () => channels,
-        ifMonitor(name => monitor.logSample(name)), ifMonitor(batch => monitor.mapDbrDataWitNewData(Object.keys(batch))),
+        ifMonitor(name => monitor.logSample(name)), ifMonitor(name => monitor.mapMissingSamples(name)), ifMonitor(batch => monitor.mapDbrDataWitNewData(Object.keys(batch))),
         callback => frames.push(callback));
     return {
         ...display, channels, redraws: () => redraws, lines: () => monitor.getLog().getLines(),

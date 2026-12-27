@@ -6,7 +6,7 @@ import type { ChannelListener, DisplayChannelAgent } from "../../channel/Channel
 import { PvaChannelAgent } from "../../channel/PvaChannelAgent";
 import type { DisplayWindowAgent } from "./DisplayWindowAgent";
 import { isReadyForData } from "./DisplayWindowIpc";
-import { SampleQueue } from "./SampleQueue";
+import { SampleQueue, splitBySize } from "./SampleQueue";
 
 interface Monitor {
     agent: DisplayChannelAgent;
@@ -43,7 +43,9 @@ export class ScriptMonitors {
         if (!agent) return;
         const listener: ChannelListener = {
             // a PVA server sends only the changed fields, a script cannot know the others
-            onData: sample => queue.add(key, agent instanceof PvaChannelAgent ? agent.getPresentSample() ?? sample : sample),
+            onData: (sample, isAfterGap) => {
+                queue.add(key, agent instanceof PvaChannelAgent ? agent.getPresentSample() ?? sample : sample, isAfterGap);
+            },
             onDisconnect: () => queue.finish(key),
             onAccessRight: () => {},
         };
@@ -88,20 +90,29 @@ export class ScriptMonitors {
         let connection = this.connections.get(client);
         if (!connection) {
             const monitors = new Map<string, Monitor>();
+            const reported = new Set<string>();
             const queue: SampleQueue = new SampleQueue({
                 isReady: () => isReadyForData(client),
                 getPresentSample: key => monitors.get(key)?.agent.getPresentSample(),
-                send: batch => {
-                    for (const [key, samples] of Object.entries(batch)) {
+                send: (batch, incomplete) => {
+                    // a large image can fill the connection, the numbers go before it
+                    for (const [key, samples] of splitBySize(batch).flatMap(part => Object.entries(part))) {
+                        const gaps = incomplete[key] ?? [];
                         if (!isReadyForData(client)) {
-                            // the large samples before this one have filled the connection
-                            queue.repeat(key);
+                            // the samples before this one have filled the connection
+                            queue.repeat(key, samples.length + gaps.length);
                             continue;
                         }
+                        if (gaps.length > 0 && !reported.has(key)) {
+                            reported.add(key);
+                            Log.warn("Some values of", key, "are missing in a script of display", this.window.getId(),
+                                "because it, TDM or the network is too slow. The next value has the mark \"incomplete\".");
+                        }
                         for (const channelName of monitors.get(key)?.names ?? []) {
-                            for (const sample of samples) {
+                            for (const [index, sample] of samples.entries()) {
                                 const fields = typeof sample === "object" && !Array.isArray(sample) ? sample : { value: sample };
-                                const dbrDataObj = { [channelName]: { ...fields, channelName } };
+                                const mark = gaps.includes(index) ? { incomplete: true } : {};
+                                const dbrDataObj = { [channelName]: { ...fields, channelName, ...mark } };
                                 client.send(stringifyChannelData({ command: "MONITOR", dbrDataObj }, { nonFinite: "null" }));
                             }
                         }

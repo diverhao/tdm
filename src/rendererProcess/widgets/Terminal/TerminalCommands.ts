@@ -327,17 +327,28 @@ export class TerminalCommands {
         },
     };
 
-    /** Print the new value of the channel that tcamonitor shows. */
-    printNewData = (channelNames: string[]) => {
-        if (this._ongoingCommand !== this.tcamonitor) {
-            return;
-        }
+    /** The channel that tcamonitor shows, if it is one of these. */
+    private findMonitoredName = (channelNames: string[]): string | undefined => {
         const channelName = this._terminal.getChannelNamesLevel0()[0];
-        const channels = g_widgets1.getChannelsManager();
-        if (!channelNames.includes(channels.keyFor(channelName) ?? "")) {
-            return;
+        const isMonitored = this._ongoingCommand === this.tcamonitor
+            && channelNames.includes(g_widgets1.getChannelsManager().keyFor(channelName) ?? "");
+        return isMonitored ? channelName : undefined;
+    };
+
+    /** Print the new value of the channel that tcamonitor shows. Called for each sample, while the channel holds it. */
+    printNewData = (channelNames: string[]) => {
+        const channelName = this.findMonitoredName(channelNames);
+        if (channelName !== undefined) {
+            this.printValue(channelName);
         }
-        this.printValue(channelName);
+    };
+
+    printMissingSamples = (name: string) => {
+        const channelName = this.findMonitoredName([name]);
+        if (channelName !== undefined) {
+            this.write(`${channelName}  some values are missing here\r\n`);
+            this._lineEditor.startInNewRow();
+        }
     };
 
     private printValue = (channelName: string) => {

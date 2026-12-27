@@ -16,7 +16,7 @@ async function updateByFields(n) {
     n.context.createChannel = async () => channel;
     let publish;
     channel.createMonitorPva = async (_, path, callback) => {
-        publish = data => callback({ getPvaData: () => data, getPvaType: channel.getPvaType });
+        publish = data => callback({ getPvaData: () => data, getPvaType: channel.getPvaType, getOverrunType: () => undefined });
         publish(structuredClone(channel.pva));
         return { getState: () => ChannelMonitor_STATES.SUBSCRIBED, destroyHard() {} };
     };
@@ -205,7 +205,7 @@ test("a window that could not receive all samples of a PV is told so", async t =
     w.server.flushNewChannelData();
     w.agent.isConnected = true;
     w.server.flushNewChannelData();
-    assert.deepEqual(batches(), [[[["ca://PV", [1]], ["ca://OTHER", [3]]], ["ca://PV"]]], "the other PV had only this sample");
+    assert.deepEqual(batches(), [[[["ca://PV", [1]], ["ca://OTHER", [3]]], { "ca://PV": [0] }]], "the other PV had only this sample");
     send(2);
     w.server.flushNewChannelData();
     assert.deepEqual(batches(), [[[["ca://PV", [2]]], undefined]]);

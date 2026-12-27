@@ -337,9 +337,9 @@ export class DataViewerPlotDataHelper {
      *
      * This function does not update plot. The plot is updated periodically or in mouse/keyboard actions
      *
-     * @param incomplete the channels that had more samples than these, which got lost on the way to this window
+     * @param incomplete for the channels with missing samples: some are missing right before the samples with these indices
      */
-    mapDbrDataWitNewData = (dbrDataList: ChannelBatch, incomplete: string[] = []) => {
+    mapDbrDataWitNewData = (dbrDataList: ChannelBatch, incomplete: Record<string, number[]> = {}) => {
         const plot = this.getPlot();
         if (g_widgets1.isEditing()) {
             return;
@@ -357,10 +357,13 @@ export class DataViewerPlotDataHelper {
                 return;
             }
 
-            if (incomplete.includes(key)) {
+            let start = 0;
+            for (const index of incomplete[key] ?? []) {
+                this.addSamples(yAxis, channelName, channel, samples.slice(start, index));
                 this.beginGapAfterLastSample(yAxis);
+                start = index;
             }
-            this.addSamples(yAxis, channelName, channel, samples);
+            this.addSamples(yAxis, channelName, channel, samples.slice(start));
         });
     };
 

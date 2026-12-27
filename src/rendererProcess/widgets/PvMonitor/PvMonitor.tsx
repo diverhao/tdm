@@ -80,12 +80,25 @@ export class PvMonitor extends BaseWidget {
         return value === undefined ? undefined : { time: `${channel.getTimeStamp()}`, contents: `${value}` };
     }
 
+    /** Undefined for the other PVs, they belong to the rules. */
+    private findLoggedName = (channelKey: string): string | undefined => {
+        const channels = g_widgets1.getChannelsManager();
+        return this.getLoggedNames().find(name => channels.keyFor(name) === channelKey);
+    }
+
+    /** Called before a sample if some are missing before it. */
+    mapMissingSamples = (channelKey: string) => {
+        const channelName = this.findLoggedName(channelKey);
+        if (channelName !== undefined) {
+            const isOneOfSeveral = this.getLoggedNames().length > 1;
+            this.getLog().addNote(`Some values ${isOneOfSeveral ? `of ${channelName} ` : ""}are missing here.`);
+        }
+    }
+
     /** Called for each sample, while the channel holds it. */
     logSample = (channelKey: string) => {
         try {
-            const channels = g_widgets1.getChannelsManager();
-            // the other PVs belong to the rules
-            const channelName = this.getLoggedNames().find(name => channels.keyFor(name) === channelKey);
+            const channelName = this.findLoggedName(channelKey);
             const line = channelName === undefined ? undefined : this.createLine(channelName);
             if (line !== undefined) {
                 this.getLog().append(line);

@@ -1,5 +1,5 @@
 import { PVA_STATUS_TYPE } from "../epics-tca";
-import type { type_pva_value as LibraryPvaValue } from "../epics-tca";
+import type { ChannelMonitor, type_pva_value as LibraryPvaValue } from "../epics-tca";
 import { Log } from "../../common/Log";
 import { mergePvaData } from "../../common/mergePvaData";
 import { canPutPvaField, pvaFieldType, pvaValueRequest } from "../../common/Epics";
@@ -92,6 +92,14 @@ export class PvaChannelAgent {
         return status === PVA_STATUS_TYPE.WARNING;
     }
 
+    /** Whether the server has left out values before this update. Another field alone, for example the time stamp, does not count. */
+    private hasLostValues(monitor: ChannelMonitor): boolean {
+        const overrunType = monitor.getOverrunType();
+        if (overrunType === undefined) return false;
+        const field = pvaFieldType(monitor.getPvaType(), this.pvRequest);
+        return pvaFieldType(overrunType, [this.pvRequest, pvaValueRequest(field)].filter(Boolean).join(".")) !== undefined;
+    }
+
     async createMonitor(listener: ChannelListener) {
         const channel = await this.connection.connect(this, 0, false, listener);
         if (!channel || !this.windows.has(listener)) return false;
@@ -106,7 +114,7 @@ export class PvaChannelAgent {
                 }
                 // After the first update the server sends only the changed fields.
                 const present = mergePvaData(monitor.getPvaType(), this.monitor.getPresentSample(), data);
-                this.monitor.publish(data, present as type_pva_value);
+                this.monitor.publish(data, present as type_pva_value, this.hasLostValues(monitor));
             }, onCreated),
         );
     }

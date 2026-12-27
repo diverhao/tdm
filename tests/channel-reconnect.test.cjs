@@ -325,7 +325,7 @@ test("a widget that fails and a hidden widget do not disturb the others", () => 
             flushWidgets: () => flushes++,
         }),
     };
-    registerChannelUpdates((name, callback) => handlers.set(name, callback), () => manager, () => {}, key => {
+    registerChannelUpdates((name, callback) => handlers.set(name, callback), () => manager, () => {}, () => {}, key => {
         mapped.push(key);
         if (key === "bad") throw new RangeError("Maximum call stack size exceeded");
     }, callback => frames.push(callback));

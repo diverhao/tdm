@@ -115,6 +115,11 @@ export class Terminal extends BaseWidget {
         this._commands.printNewData(channelNames);
     };
 
+    /** Called before a sample if some are missing before it. */
+    mapMissingSamples = (channelName: string) => {
+        this._commands.printMissingSamples(channelName);
+    };
+
     handleChannelDisconnected() {
         this._commands.printDisconnected();
     }

@@ -812,7 +812,7 @@ export class DataViewerPlot {
         this.getPlotDataHelper().mapDbrDataWitNewArchiveData(data);
     };
 
-    mapDbrDataWitNewData = (dbrDataList: ChannelBatch, incomplete?: string[]) => {
+    mapDbrDataWitNewData = (dbrDataList: ChannelBatch, incomplete?: Record<string, number[]>) => {
         this.getPlotDataHelper().mapDbrDataWitNewData(dbrDataList, incomplete);
     };
 

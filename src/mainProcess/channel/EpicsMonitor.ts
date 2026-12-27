@@ -107,11 +107,14 @@ export class EpicsMonitor {
         this.retry = { now, timer: setTimeout(now, delay * 1000) };
     }
 
-    /** @param present the sample together with what is still valid from the previous ones */
-    publish(sample: ChannelSample, present = sample) {
+    /**
+     * @param present the sample together with what is still valid from the previous ones
+     * @param isAfterGap the server has left out samples between the last one and this one
+     */
+    publish(sample: ChannelSample, present = sample, isAfterGap = false) {
         this.revision++;
         this.present = present;
-        for (const listener of this.listeners) listener.onData(sample);
+        for (const listener of this.listeners) listener.onData(sample, isAfterGap);
     }
 
     /** The PV may come back with other fields, and its first update has all of them. */
