@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openDisplay, widgetTdl, editing } = require("./support/renderer.cjs");
+const { openDisplay, widgetTdl, editing, operating } = require("./support/renderer.cjs");
+const { openPage } = require("./support/browser-page.cjs");
 const { strokeDasharray } = require("../dist/rendererProcess/widgets/strokeDasharray");
 const { PolylineSmoother } = require("../dist/rendererProcess/widgets/Polyline/PolylineSmoother");
 const { moveMapKeyBefore } = require("../dist/common/GlobalMethods");
@@ -24,6 +25,19 @@ test("an arc of a full turn or more is an almost closed circle in both direction
     }
     const [start, end] = arc(-360).calcPoints();
     assert.ok(Math.hypot(start[0] - end[0], start[1] - end[1]) > 0.1, "the browser draws nothing between equal points");
+});
+
+test("the arrows of an arc that is as thin as its line have a direction", () => {
+    const rotations = (width, height, angleStart, angleRange) => {
+        const { children } = open("Arc", { style: { width, height }, text: { angleStart, angleRange, lineWidth: 2, showArrowHead: true, showArrowTail: true } })._ElementArc().props;
+        return children.slice(1).map(({ props }) => Math.round(Number(/rotate\((.*)\)/.exec(props.transform)[1])));
+    };
+    assert.deepEqual(rotations(100, 100, 0, 90), [-90, -180]);
+    assert.deepEqual(rotations(200, 100, 45, 180), [-154, 26]);
+    assert.deepEqual(rotations(100, 2, 45, 90).map(Math.abs), [180, 180], "a flat one is a line to the left");
+    for (const [width, height] of [[100, 2], [2, 100], [100, 1], [1, 100], [2, 2]]) {
+        for (const range of [135, -90, 360]) assert.ok(rotations(width, height, 0, range).every(Number.isFinite), `${width} x ${height}, ${range}`);
+    }
 });
 
 test("a rectangle that is 1 px high shows its border, and the dashes fit the border", () => {
@@ -67,6 +81,31 @@ test("removing the last point of a polyline keeps the place of the widget", () =
     assert.deepEqual([line.getPointsRelativeX(), line.getPointsRelativeY()], [[0], [0]]);
 });
 
+test("a line in a file is as large as its points, unless the user gave it another size", () => {
+    const load = tdl => open("Polyline", tdl, editing);
+    const place = line => [["left", "top", "width", "height"].map(name => line.getStyle()[name]), line.calcPolylinePoints()];
+    const file = (width, height, pointsX, pointsY) => ({ style: { left: 10, top: 20, width, height, transform: "rotate(90deg)" }, pointsX, pointsY });
+    // files without the mark: the size in the style does not count, and a line that is only on the left has no width
+    for (const [tdl, size, points] of [
+        [file(100, 45, [0, 100], [0, 0]), [100, 5], [[0, 0], [100, 0]]],
+        [file(300, 1, [0, 100], [20, 50]), [100, 50], [[0, 20], [100, 50]]],
+        [file(5, 5, [-10, -20], [0, 5]), [5, 5], [[0, 0], [0, 5]]],
+    ]) {
+        const line = load(tdl);
+        assert.deepEqual(place(line), [[10, 20, ...size], points]);
+        assert.equal("keepSize" in line.getTdlCopy(false), false);
+    }
+    // the rotated line stays where it is when its new size is saved and opened
+    for (const [width, height] of [[100, 45], [100, 2], [250, 5]]) {
+        const line = load(file(100, 5, [0, 100], [0, 0]));
+        Object.assign(line.getStyle(), { width, height });
+        line.updateAllStyleAndText();
+        const { keepSize, style, pointsX, pointsY } = JSON.parse(JSON.stringify(line.getTdlCopy(false)));
+        assert.equal(keepSize, width === 250 ? undefined : true);
+        assert.deepEqual(place(load({ keepSize, style, pointsX, pointsY })), place(line));
+    }
+});
+
 test("a smooth line goes through all points, also in a widget without height", () => {
     const path = PolylineSmoother.smooth([0, 50, 100], [0, 0, 0]);
     assert.match(path, /^M 0,0 {2}C .* 50,0 C .* 100,0$/);
@@ -89,6 +128,43 @@ test("a table shows empty cells for missing data and copies the lines that still
     table.mouseRightButtonDownContextMenuActions["Copy selected data"]();
     await new Promise(setImmediate);
     assert.deepEqual(written, [["1 p true", " r "], ["1"]]);
+});
+
+test("a large PVA table draws only the rows around the view, at the place where the user is", t => {
+    const { root, get, setMode } = openDisplay([widgetTdl("Table", "Table_1", { channelNames: ["pva://t"] })]);
+    let rowCount = 3;
+    const row = index => index < 3000 ? [index, `n${index}`] : [index, undefined];
+    root.getChannelsManager().getPvaFieldData = () => {
+        const rows = Array.from({ length: rowCount }, (_, index) => row(index));
+        return { labels: ["number", "name"], value: { a: rows.map(([number]) => number), b: rows.map(([, name]) => name).filter(name => name) } };
+    };
+    const page = openPage(t, root.getElement());
+    const redraw = () => page.act(() => root.flushWidgets(["Table_1"]));
+    const has = text => page.all("div").some(node => node.childNodes.length === 1 && node.textContent === text);
+    assert.ok(has("n0") && has("n2") && page.has("name"));
+    const area = page.all("div").find(({ style }) => style.display === "grid");
+
+    // the rows below the view do not move it
+    area.scrollHeight = 3101 * 21;
+    rowCount = 3100;
+    redraw();
+    assert.equal(area.scrollTop, 0);
+    assert.ok(has("n0") && !has("n500"));
+    assert.ok(page.all("div").length < 600);
+    area.scrollTop = 2990 * 21;
+    page.act(() => page.send(area, "scroll"));
+    assert.ok(!has("n0") && has("n2990") && has("3005"));
+
+    const table = get("Table_1"), copy = table.mouseRightButtonDownContextMenuActions["Copy selected data"];
+    page.send(page.find("n2999"), "mousedown", { button: 0 });
+    page.send(page.find("3001"), "mousedown", { button: 0, shiftKey: true });
+    copy();
+    assert.deepEqual(JSON.parse(page.copied.at(-1)), ["2999 n2999", "3000 ", "3001 "]);
+
+    // after editing the table can show another PV
+    page.act(() => { setMode(editing); setMode(operating); });
+    copy();
+    assert.deepEqual(JSON.parse(page.copied.at(-1)), []);
 });
 
 test("copied widgets get new keys, and Groups and Repeaters point at the copies", () => {

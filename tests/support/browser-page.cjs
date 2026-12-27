@@ -79,6 +79,10 @@ class PageElement extends HTMLElement {
         return node;
     }
     remove() { this.parentNode?.removeChild(this); }
+    contains(node) {
+        while (node && node !== this) node = node.parentNode;
+        return node === this;
+    }
     addEventListener(type, listener, options) { this.listeners.push({ type, listener, capture: options === true || options?.capture === true }); }
     removeEventListener(type, listener) { this.listeners = this.listeners.filter(entry => entry.type !== type || entry.listener !== listener); }
     getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 }; }
@@ -157,11 +161,12 @@ function dispatch(target, type, properties = {}) {
             if (!isStopped) listener.call(node, event);
         }
     };
+    fire(type, event, "capture");
     for (const node of path.toReversed()) run(node, true);
     for (const node of path) run(node, false);
     if (!isStopped) {
         for (const { listener } of documentListeners.filter(entry => entry.type === type)) listener(event);
-        fire(type, event);
+        fire(type, event, "bubble");
     }
     return !event.defaultPrevented;
 }
@@ -208,7 +213,7 @@ function createPage(t, isDesktop = true) {
     for (const name of ["HTMLIFrameElement", "HTMLTextAreaElement", "SVGElement", "MouseEvent"]) globalThis[name] ??= class {};
     globalThis.getSelection ??= () => ({ rangeCount: 0, anchorNode: null, anchorOffset: 0, focusNode: null, focusOffset: 0, toString: () => "" });
     globalThis.addEventListener = (type, listener, options) => {
-        windowListeners.push([type, listener]);
+        windowListeners.push([type, listener, options]);
         addEventListener(type, listener, options);
     };
     Object.assign(document, {
@@ -245,7 +250,7 @@ function createPage(t, isDesktop = true) {
     });
     t.after(() => {
         for (const reactRoot of reactRoots) act(() => reactRoot.unmount());
-        for (const [type, listener] of windowListeners) globalThis.removeEventListener(type, listener);
+        for (const listener of windowListeners) globalThis.removeEventListener(...listener);
         globalThis.addEventListener = addEventListener;
         for (const name of Object.keys(document)) if (!(name in original)) delete document[name];
         Object.assign(document, original);

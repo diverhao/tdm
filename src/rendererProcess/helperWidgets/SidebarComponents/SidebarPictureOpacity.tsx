@@ -1,5 +1,6 @@
 import * as React from "react";
-import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
+import { getBasePath } from "../../global/GlobalVariables";
+import { useSliderDrag } from "../SharedElements/useSliderDrag";
 import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
 
@@ -12,9 +13,6 @@ const valueMax = 1;
  * Represents the picture opacity in the sidebar.
  */
 export class SidebarPictureOpacity extends SidebarComponent {
-	moving: boolean = false;
-	private _initialOpacity: number = 0;
-
 	_Element = () => {
 		// empty while there is no number in the input box
 		const [opacity, setOpacity] = React.useState<number | "">(parseFloat(this.getText()["opacity"]));
@@ -46,38 +44,12 @@ export class SidebarPictureOpacity extends SidebarComponent {
 			}
 		});
 
-		const handleMouseDown = (event: React.MouseEvent) => {
-			this._initialOpacity = this.getText()["opacity"];
-			const x = event.clientX;
+		const startDrag = useSliderDrag((x: number) => {
 			const [value, blockLeft] = calcParameters(x);
-			this.moving = true;
-			window.addEventListener("mousemove", handleMouseMoving);
-			window.addEventListener("mouseup", handleMouseUp);
 			setBlockLeft(blockLeft);
 			setOpacity(value);
 			this.updateWidget(undefined, value, false);
-		};
-
-		const handleMouseMoving = (event: MouseEvent) => {
-			if (this.moving) {
-				const x = event.clientX;
-				const [value, blockLeft] = calcParameters(x);
-				setBlockLeft(blockLeft);
-				setOpacity(value);
-				this.updateWidget(undefined, value, false);
-			}
-		};
-
-		const handleMouseUp = () => {
-			this.moving = false;
-			window.removeEventListener("mousemove", handleMouseMoving);
-			window.removeEventListener("mouseup", handleMouseUp);
-			// record history
-			if (this._initialOpacity !== this.getText()["opacity"]) {
-				const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-				history.registerAction();
-			}
-		};
+		});
 
 		return (
 			<div
@@ -125,7 +97,7 @@ export class SidebarPictureOpacity extends SidebarComponent {
 							justifyContent: "center",
 							alignItems: "center",
 						}}
-						onMouseDown={(event: React.MouseEvent) => handleMouseDown(event)}
+						onMouseDown={startDrag}
 					>
 						<div
 							style={{

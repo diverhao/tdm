@@ -1,16 +1,19 @@
 // The widgets of a display window without a browser: the display, its widgets, their rules and the undo history
 // are real, the page is a stand-in that draws nothing. PV values are set by the test.
 const listeners = new Map();
+/** Whether a listener with these options gets an event before the elements do. */
+const isCapture = options => options === true || options?.capture === true;
 const element = () => ({ style: {}, scrollLeft: 0, scrollTop: 0, remove() {}, appendChild() {}, removeChild() {}, setAttribute() {}, addEventListener() {}, removeEventListener() {} });
 globalThis.window = globalThis;
 Object.assign(globalThis, {
     location: new URL("http://localhost/DisplayWindow.html"),
     innerWidth: 800, innerHeight: 600,
     addEventListener: (name, listener, options) => {
-        listeners.set(name, [...listeners.get(name) ?? [], listener]);
-        options?.signal?.addEventListener("abort", () => globalThis.removeEventListener(name, listener));
+        listeners.set(name, [...listeners.get(name) ?? [], { listener, isCapture: isCapture(options) }]);
+        options?.signal?.addEventListener("abort", () => globalThis.removeEventListener(name, listener, options));
     },
-    removeEventListener: (name, listener) => listeners.set(name, (listeners.get(name) ?? []).filter(other => other !== listener)),
+    removeEventListener: (name, listener, options) => listeners.set(name, (listeners.get(name) ?? [])
+        .filter(other => other.listener !== listener || other.isCapture !== isCapture(options))),
     getComputedStyle: () => ({}),
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     FontFace: class { load() { return Promise.resolve(this); } },
@@ -38,8 +41,15 @@ const definitions = require("../../dist/common/types/type_widget_tdl");
 
 const { editing, operating } = rendererWindowState;
 
-/** Call the listeners that are registered on the window */
-const fire = (name, event = {}) => listeners.get(name)?.forEach(listener => listener({ preventDefault() {}, ...event }));
+/**
+ * Call the listeners that are registered on the window
+ *
+ * @param phase only those that get the event before the elements ("capture") or after them ("bubble"). They all get the
+ * same event object then.
+ */
+const fire = (name, event = {}, phase = undefined) => listeners.get(name)
+    ?.filter(entry => phase === undefined || entry.isCapture === (phase === "capture"))
+    .forEach(({ listener }) => listener(phase === undefined ? { preventDefault() {}, ...event } : event));
 const listenerCount = name => listeners.get(name)?.length ?? 0;
 
 /** A complete definition of a widget from the fields that matter. */
@@ -71,13 +81,15 @@ function openDisplay(widgets, { values = {}, mode = operating, canvas = {}, exte
         updateWindowTitle() {},
     });
     const ipcManager = {
-        getNewTdlUpdateId: () => 0, isConnected: () => true,
+        getNewTdlUpdateId: () => 0, isConnected: () => true, getWebSocketClient: () => undefined,
         sendFromRendererProcess: (event, data) => requests.push({ event, data }),
+        sendScriptAction: data => requests.push({ event: "window-attached-script", data }),
     };
     const channelNameHint = new ChannelNameHint();
     const client = Object.assign(Object.create(DisplayWindowClient.prototype), {
         getActionHistory: () => history, getIpcManager: () => ipcManager, getWindowId: () => "1-1", getIsUtilityWindow: () => false,
-        getTdlFileName: () => "", getContextMenu: () => ({ hideElement() {} }), getProfileEntry: () => undefined, allowPut: () => true,
+        getTdlFileName: () => "", getContextMenu: () => ({ hideElement() {} }), getPrompt: () => ({ removeConfirmation() {} }),
+        getSymbolGallery: () => ({ removeElement() {} }), getProfileEntry: () => undefined, allowPut: () => true,
         generateChannelLookupQuery: () => "", getMainProcessMode: () => "desktop", getChannelNameHint: () => channelNameHint,
     });
     const root = new Root(tdl, client, mode, true, new Macros(externalMacros));

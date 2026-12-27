@@ -5,6 +5,7 @@ import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ComboBoxSidebar } from "./ComboBoxSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
+import { writeChosenItem } from "../BaseWidget/writeChosenItem";
 import { ComboBoxRule } from "./ComboBoxRule";
 import { findListedStates } from "../BaseWidget/findListedStates";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
@@ -15,7 +16,7 @@ export class ComboBox extends BaseWidget {
 
     _itemNames: string[];
     _itemColors: string[];
-    _itemValues: number[];
+    _itemValues: (number | string)[];
 
     _rules: BaseWidgetRules;
 
@@ -171,7 +172,7 @@ export class ComboBox extends BaseWidget {
                             cursor: "inherit",
                         }}
                         onChange={(event) => {
-                            this.handleMouseClick(event);
+                            this.handleMouseClick(event, itemNames);
                         }}
                         value={`${itemIndex}`}
                     >
@@ -202,14 +203,11 @@ export class ComboBox extends BaseWidget {
 
     /**
      * write the value of the selected item
+     *
+     * @param itemNames the items of the menu that is on the screen
      */
-    handleMouseClick = (event: React.ChangeEvent<HTMLSelectElement>) => {
+    handleMouseClick = (event: React.ChangeEvent<HTMLSelectElement>, itemNames: string[]) => {
         event.preventDefault();
-
-        // do nothing during editing
-        if (g_widgets1.isEditing()) {
-            return;
-        }
 
         const index = parseInt((event.target as HTMLSelectElement).value);
         if (isNaN(index)) {
@@ -221,19 +219,7 @@ export class ComboBox extends BaseWidget {
             return;
         }
 
-        const itemValues = this.calcItemValues();
-        const itemValue = itemValues[index];
-        if (typeof itemValue !== "number") {
-            return;
-        }
-
-        const channelName = this.getChannelNames()[0];
-        if (Number.isNaN(itemValue)) {
-            // see findListedStates()
-            this.showWriteProblem(channelName, `it has no state "${this.calcItemTexts()[index]}"`);
-            return;
-        }
-        this.putChannelValue(channelName, itemValue);
+        writeChosenItem(this, index, itemNames[index]);
     };
 
     // -------------------------- tdl -------------------------------

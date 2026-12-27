@@ -76,6 +76,23 @@ class TcpEndpoint {
     }
 }
 
+/**
+ * TCP does not keep the borders of the messages: give the complete ones to the server, and keep the rest for the next data.
+ *
+ * @param sizeOf returns the size of the message that starts at this offset, or undefined if its header is not complete
+ */
+function receive(socket, sizeOf, onMessages) {
+    let rest = Buffer.alloc(0);
+    socket.on("data", data => {
+        rest = Buffer.concat([rest, data]);
+        let end = 0;
+        for (let size; (size = sizeOf(rest, end)) !== undefined && end + size <= rest.length;) end += size;
+        const complete = rest.subarray(0, end);
+        rest = rest.subarray(end);
+        onMessages(complete);
+    });
+}
+
 // ------------------------------ Channel Access ------------------------------
 
 const CA = {
@@ -98,6 +115,8 @@ function caTimeDouble(value, severity = 0) {
     payload.writeDoubleBE(value, 16);
     return payload;
 }
+
+const caSize = (data, offset) => offset + 16 <= data.length ? 16 + data.readUInt16BE(offset + 2) : undefined;
 
 function* caMessages(data) {
     for (let offset = 0; offset + 16 <= data.length;) {
@@ -128,7 +147,7 @@ class CaServer {
         this.udpPort = this.udp.address().port;
         this.tcp = new TcpEndpoint(socket => {
             if (this.onConnection(socket)) return;
-            socket.on("data", data => {
+            receive(socket, caSize, data => {
                 for (const request of caMessages(data)) {
                     this.requests.push(request);
                     if (!this.onRequest(request, socket)) this.reply(request, socket);
@@ -186,7 +205,18 @@ const PVA = {
 const statusOk = Buffer.from([0xff]);
 const statusError = text => Buffer.concat([Buffer.from([2]), pvaString(text), pvaString("")]);
 
-const pvaString = text => Buffer.concat([Buffer.from([text.length]), Buffer.from(text)]);
+/** The size is the number of bytes. From 254 on it takes four more bytes. */
+function pvaString(text) {
+    const bytes = Buffer.from(text);
+    return Buffer.concat([bytes.length < 254 ? Buffer.from([bytes.length]) : Buffer.concat([Buffer.from([254]), uint32(bytes.length)]), bytes]);
+}
+
+/** @returns the text at this offset, and the offset behind it */
+function readPvaString(data, offset) {
+    const isLong = data[offset] === 254, start = offset + (isLong ? 5 : 1);
+    const end = start + (isLong ? data.readUInt32LE(offset + 1) : data[offset]);
+    return { text: data.toString("utf8", start, end), end };
+}
 const uint16 = value => { const data = Buffer.alloc(2); data.writeUInt16LE(value); return data; };
 const uint32 = value => { const data = Buffer.alloc(4); data.writeUInt32LE(value); return data; };
 const float64 = value => { const data = Buffer.alloc(8); data.writeDoubleLE(value); return data; };
@@ -201,7 +231,7 @@ function pvaMessage(command, payload = Buffer.alloc(0), flags = 0x40) {
 
 /** Description of a structure, e.g. { value: "double", alarm: { severity: "int" } } */
 function pvaType(fields) {
-    const codes = { double: 0x43, int: 0x22, "double[]": 0x4b, string: 0x60, any: 0x82 };
+    const codes = { double: 0x43, int: 0x22, long: 0x23, "double[]": 0x4b, string: 0x60, any: 0x82 };
     const parts = [Buffer.from([0x80]), pvaString(""), Buffer.from([Object.keys(fields).length])];
     for (const [name, type] of Object.entries(fields)) {
         parts.push(pvaString(name), typeof type === "string" ? Buffer.from([codes[type]]) : pvaType(type));
@@ -217,6 +247,8 @@ function pvaSearchResponse(ids, port, { address = "0.0.0.0", mapped = true, foun
         Buffer.from([found]), uint16(ids.length), ...ids.map(uint32),
     ]));
 }
+
+const pvaSize = (data, offset) => offset + 8 <= data.length ? 8 + (data[offset + 2] & 1 ? 0 : data.readUInt32LE(offset + 4)) : undefined;
 
 function* pvaMessages(data) {
     for (let offset = 0; offset + 8 <= data.length;) {
@@ -244,7 +276,7 @@ class PvaServer {
         this.tcp = new TcpEndpoint(socket => {
             if (this.onConnection(socket)) return;
             this.greet(socket);
-            socket.on("data", data => {
+            receive(socket, pvaSize, data => {
                 for (const { control, command, payload } of pvaMessages(data)) {
                     if (control) continue;
                     const request = this.parse(command, Buffer.from(payload));
@@ -263,9 +295,9 @@ class PvaServer {
                 const ids = [];
                 while (offset < payload.length) {
                     ids.push(payload.readUInt32LE(offset));
-                    const size = payload[offset + 4];
-                    this.searches.push(payload.toString("utf8", offset + 5, offset + 5 + size));
-                    offset += 5 + size;
+                    const { text, end } = readPvaString(payload, offset + 4);
+                    this.searches.push(text);
+                    offset = end;
                 }
                 if (this.answerSearch) this.udp.send(pvaSearchResponse(ids, this.tcp.port), port, host);
             }
@@ -275,7 +307,7 @@ class PvaServer {
 
     parse(command, payload) {
         if (command === PVA.CREATE_CHANNEL) {
-            return { command, payload, cid: payload.readUInt32LE(2), name: payload.toString("utf8", 7, 7 + payload[6]) };
+            return { command, payload, cid: payload.readUInt32LE(2), name: readPvaString(payload, 6).text };
         }
         if (payload.length < 8) return { command, payload };
         return { command, payload, sid: payload.readUInt32LE(0), id: payload.readUInt32LE(4), subcommand: payload[8] };
@@ -292,6 +324,7 @@ class PvaServer {
         const { command, cid, sid, id, subcommand } = request;
         const send = (...payload) => socket.write(pvaMessage(command, Buffer.concat(payload)));
         if (command === PVA.VALIDATION) socket.write(pvaMessage(PVA.VALIDATED, statusOk));
+        else if (command === PVA.ECHO) send(request.payload);
         else if (command === PVA.CREATE_CHANNEL) send(uint32(cid), uint32(this.nextServerID++), statusOk);
         else if (command === PVA.DESTROY_CHANNEL) send(uint32(sid), uint32(id));
         else if (command === PVA.GET_FIELD) send(uint32(id), statusOk, pvaType(this.type));

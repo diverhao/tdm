@@ -138,12 +138,15 @@ export class TerminalFiles {
     /** Start in the folder of the display, or in the home folder if the display has no file. Invoked at each render. */
     initCurrentDir = async () => {
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        if (this._currentDir !== "" || this._isWaitingForHomeDir || displayWindowClient.getMainProcessMode() !== "desktop") {
+        if (this._currentDir !== "" || this._isWaitingForHomeDir) {
             return;
         }
         const tdlFileName = displayWindowClient.getTdlFileName();
         if (isAbsoluteFilePath(tdlFileName)) {
             this._currentDir = getParentFolder(tdlFileName);
+            return;
+        }
+        if (displayWindowClient.getMainProcessMode() !== "desktop") {
             return;
         }
         this._isWaitingForHomeDir = true;

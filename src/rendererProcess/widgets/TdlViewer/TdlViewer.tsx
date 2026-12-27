@@ -125,12 +125,15 @@ export class TdlViewer extends BaseWidget {
                             const tdlFileName = this.getText()["tdlFileName"];
                             const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
                             const externalMacros = this.getText()["externalMacros"];
+                            // a display without a file, for example a duplicate, opens with the contents shown here
+                            const isInFile = tdlFileName !== "";
                             displayWindowClient.getIpcManager().sendFromRendererProcess("open-tdl-file", {
+                                tdl: isInFile ? undefined : this.getText()["tdl"],
                                 tdlFileNames: [tdlFileName],
                                 mode: "operating",
                                 editable: true,
                                 macros: externalMacros,
-                                currentTdlFolder: "",
+                                currentTdlFolder: isInFile ? "" : this.getText()["tdlFolder"],
                                 windowId: displayWindowClient.getWindowId(),
                             })
                         }}
@@ -338,6 +341,7 @@ export class TdlViewer extends BaseWidget {
         result.text["tdl"] = utilityOptions["tdl"] as Record<string, any>;
         result.text["externalMacros"] = utilityOptions["externalMacros"];
         result.text["tdlFileName"] = utilityOptions["tdlFileName"];
+        result.text["tdlFolder"] = utilityOptions["tdlFolder"];
         result.text["scriptFileContents"] = utilityOptions["scriptFileContents"];
         result.text["scriptFullFileName"] = utilityOptions["scriptFullFileName"];
         return result;

@@ -1,6 +1,6 @@
 import type { type_phoebusFunction } from "../../common/phoebusFunctions";
 import {
-    addTerms, andTerms, chooseTerm, compareTerms, constantTerm, divideNumbers, functionTerm, multiplyTerms, negateNumber, notTerm,
+    addTerms, andTerms, chooseIfFinite, chooseTerm, compareTerms, constantTerm, divideNumbers, functionTerm, multiplyTerms, negateNumber, notTerm,
     numberPvTerm, orTerms, raiseTerm, type_comparison, type_term,
 } from "./bobTerms";
 import { getSeverityPvName } from "./getSeverityPvName";
@@ -63,7 +63,7 @@ export class BobFormulaParser {
             const operand = this.parseComparison();
             if (operator === "?") {
                 this.expect(":");
-                result = chooseTerm(result, operand, this.parseLogic());
+                result = chooseIfFinite(result, chooseTerm(result, operand, this.parseLogic()));
             } else {
                 // two terms give a boolean value here, not one of them
                 const isBoth = operator === "&&" || operator === "&";
@@ -133,9 +133,12 @@ export class BobFormulaParser {
         if (operands.length === 1) {
             if (name === "round") return phoebusTerm("roundHalfUp", first);
             if (sameFunctions.includes(name)) return functionTerm(name, "number", first);
+            if (name === "bitNOT") return phoebusTerm("bitXOR", first, constantTerm(-1));
+            if (name === "toDegrees") return multiplyTerms(first, constantTerm(180 / Math.PI));
+            if (name === "toRadians") return multiplyTerms(first, constantTerm(Math.PI / 180));
             if (partialFunctions.includes(name)) return phoebusTerm("realOrNaN", functionTerm(name, "number", first));
         }
-        if (operands.length >= 2 && ["min", "max"].includes(name.toLowerCase())) return functionTerm(name.toLowerCase(), "number", ...operands);
+        if (operands.length >= 2 && ["min", "max"].includes(name.toLowerCase())) return phoebusTerm(name.toLowerCase() === "min" ? "firstMin" : "firstMax", ...operands);
         if (operands.length === 2) {
             if (name === "pow") return raiseNumber(first, second);
             if (name === "atan2" || name === "hypot") return functionTerm(name, "number", first, second);

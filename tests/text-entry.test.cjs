@@ -14,7 +14,7 @@ function open(t, { channelNames = ["a"], text, rules = [], access = READ_WRITE, 
     const { root, get } = openDisplay([widgetTdl("TextEntry", "TextEntry_1", { channelNames, text, rules })], { values, mode });
     const channels = root.getChannelsManager();
     const writes = [];
-    channels.findChannel = name => name in values ? { isConnected: () => false } : undefined;
+    channels.findChannel = name => name in values ? { isConnected: () => true, getEnumChoices: () => [], parseInput: input => input } : undefined;
     channels.getAccessRight = () => access;
     channels.getPrecision = () => 2;
     channels.getUnit = () => unit;

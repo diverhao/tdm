@@ -103,6 +103,52 @@ test("the keys work on the selected text and place the cursor behind the change"
     assert.notEqual(calculator.getSidebar(), undefined);
 });
 
+/** The keys of a Calculator with an input box that has the focus. `readText` is the clipboard. */
+function openKeys(t, readText) {
+    const calculator = openDisplay([widgetTdl("Calculator", "Calculator_1")]).get("Calculator_1");
+    const input = { value: "", selectionStart: 0, selectionEnd: 0, blur() {}, setSelectionRange() {} };
+    const type = value => Object.assign(input, { value, selectionStart: value.length, selectionEnd: value.length });
+    const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { readText } } });
+    document.activeElement = input;
+    t.after(() => {
+        document.activeElement = null;
+        Object.defineProperty(globalThis, "navigator", originalNavigator);
+    });
+    const context = { inputElementRef: { current: input }, setHistoryLine() {}, setInputLine: type };
+    const press = label => calculator.keyRows.flat().find(key => key.label === label).onClick(context);
+    return { input, type, press };
+}
+
+test("FWD goes back to the result or to the text that was not finished", t => {
+    const { input, type, press } = openKeys(t);
+    const lineAfter = (...labels) => { labels.forEach(press); return input.value; };
+    type("1+2");
+    assert.equal(lineAfter("=", "BACK"), "1+2");
+    assert.equal(lineAfter("FWD"), "3");
+    type("4+4");
+    assert.equal(lineAfter("="), "8");
+    type("5+");
+    assert.deepEqual([lineAfter("BACK"), lineAfter("BACK"), lineAfter("BACK")], ["4+4", "1+2", "1+2"]);
+    assert.deepEqual([lineAfter("FWD"), lineAfter("FWD"), lineAfter("FWD")], ["4+4", "5+", "5+"]);
+    assert.equal(lineAfter("BACK", "AC", "FWD"), "", "a cleared line stays empty");
+});
+
+test("a late answer of the clipboard does not change what was typed since then", async t => {
+    const answers = [];
+    const { input, type, press } = openKeys(t, () => new Promise(resolve => answers.push(resolve)));
+    type("1+");
+    const late = press("PASTE");
+    type("45");
+    answers[0]("7");
+    await late;
+    assert.equal(input.value, "45");
+    const next = press("PASTE");
+    answers[1]("7");
+    await next;
+    assert.equal(input.value, "457");
+});
+
 test("a refused clipboard is not an unhandled error", async (t) => {
     const { get } = openDisplay([widgetTdl("Calculator", "Calculator_1")]);
     const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");

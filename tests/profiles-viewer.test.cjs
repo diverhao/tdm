@@ -35,6 +35,8 @@ test("the plot takes the size of its area at once", t => {
         widgetTdl("DataViewer", "DataViewer_1", { style: { width: 666, height: 333 }, channelNames: ["loc://lastSecondCount"] }),
     ]);
     t.after(() => root.dispose());
+    const client = root.getDisplayWindowClient();
+    client.getIsUtilityWindow = () => true;
     const plot = get("DataViewer_1").getPlot();
     const area = { offsetWidth: 0, offsetHeight: 0 };
     t.mock.method(document, "getElementById", id => id === "DataViewerWrapper" ? area : null);
@@ -44,6 +46,20 @@ test("the plot takes the size of its area at once", t => {
     get("ProfilesViewer_1").resizeDataViewer();
     assert.deepEqual([plot.getPlotWidth() - width, plot.getPlotHeight() - height], [1000, 117]);
     assert.equal(plot.yAxes[0].ticksInfo.xLength, plot.getPlotWidth());
+
+    // the plots of an ordinary display do not belong to the Profiles Viewer beside them
+    client.getIsUtilityWindow = () => false;
+    Object.assign(area, { offsetWidth: 800, offsetHeight: 400 });
+    get("ProfilesViewer_1").resizeDataViewer();
+    assert.deepEqual([get("DataViewer_1").getTdlCopy().style.width, get("DataViewer_1").getTdlCopy().style.height], [1666, 450]);
+});
+
+test("a Profiles Viewer in a display file shows its pages without the information of TDM", t => {
+    const { page, load } = openWindow(t);
+    load([widgetTdl("ProfilesViewer", "ProfilesViewer_1")]);
+    assert.ok(page.has("Log file is not set in setting file."));
+    page.click("EPICS Network Statistics");
+    assert.ok(page.has("Filter TCP hosts:"));
 });
 
 /** The window with the profiles and the runtime information of TDM */
@@ -119,4 +135,13 @@ test("the channels of the EPICS statistics can be filtered, and they open in a P
     page.click(page.all("img", page.around("channels", "tr"))[0]);
     page.type(page.inputOf("Filter TCP hosts:"), "10.0");
     assert.equal(names(), "volt1 temp VOLT2");
+    assert.ok(page.has("10.0.0.1:5064") && !page.has("Unresolved channels"));
+
+    // the list is drawn again only when it is shown, with the present channels
+    const reply = channels => receive("epics-stats-reply", { widgetKey: "ProfilesViewer_1", epicsStats: { udp: {}, tcp: { "10.0.0.1:5064:CA": { channels } } } });
+    page.click("Profiles");
+    reply(["nobody"]);
+    assert.ok(page.all("td").some(({ textContent }) => textContent === "volt1"));
+    page.click("EPICS Network Statistics");
+    assert.equal(names(), "nobody");
 });

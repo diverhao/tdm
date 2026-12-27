@@ -6,6 +6,7 @@
 //     node tests/long-run/start.cjs --hours 10 --out ~/long-run
 //     node tests/long-run/report.cjs ~/long-run
 //
+// The exit code is 1 if there was a fault, or if TDM has ended before the time was over.
 // It needs softIocPVX of PVXS, as "npm run test:epics" does: set PVXS_BIN to its folder.
 const { spawn } = require("node:child_process");
 const { createSocket } = require("node:dgram");
@@ -35,7 +36,6 @@ const { values: options } = parseArgs({ options: {
 const second = 1000, minute = 60 * second, hour = 60 * minute;
 const duration = Number(options.hours) * hour;
 const out = resolve(options.out);
-mkdirSync(out, { recursive: true });
 
 const startTime = Date.now();
 const log = (kind, data) => {
@@ -43,8 +43,12 @@ const log = (kind, data) => {
     appendFileSync(join(out, "log.jsonl"), JSON.stringify(entry) + "\n");
     if (kind === "fault" || kind === "event") console.log(new Date().toISOString().slice(11, 19), kind, JSON.stringify(data).slice(0, 400));
 };
-/** Something that must not happen */
-const fault = (what, details = {}) => log("fault", { what, ...details });
+/** Something that must not happen. The run goes on, and has failed at its end. */
+let faults = 0;
+const fault = (what, details = {}) => {
+    faults++;
+    log("fault", { what, ...details });
+};
 
 /** The same numbers each time */
 const random = (state => () => {
@@ -70,6 +74,20 @@ class Locks {
     }
 }
 
+/** Do something with all of them, also when it fails for one. Then the first error is thrown at the end. */
+async function forAll(list, work) {
+    const results = await Promise.allSettled(list.map(work));
+    const failed = results.find(({ status }) => status === "rejected");
+    if (failed !== undefined) throw failed.reason;
+    return results.map(({ value }) => value);
+}
+
+/** Does this text show the value of a record? No text is not a zero. */
+function isShown(text, value) {
+    const toNumber = text => ({ Off: 0, On: 1 })[text] ?? Number(text);
+    return text !== undefined && text.trim() !== "" && (text === value || toNumber(text) === toNumber(value));
+}
+
 /** A value of a PV that is connected, not the name of the PV */
 const isValue = text => /^-?\d+(\.\d+)?( mm| cm)?$|^(Off|Ramping|On|Trip|Closed|Open)$/.test(text ?? "");
 
@@ -79,6 +97,8 @@ class LongRun {
     /** The windows that stay open: { name, id, display } */
     windows = [];
     isEnding = false;
+    /** How often the graphics process was killed, and nobody has told it yet */
+    graphicsLosses = 0;
     everything = ["iocs", "write", "edit", "navigate", "churn-1", "churn-2", "measure", "connection"];
 
     async start() {
@@ -91,7 +111,7 @@ class LongRun {
         this.iocs = ["A", "B", "C"].map((name, i) => new Ioc(name, { program, folder, ports: { ...ports, ca: free[4 + i * 3], pva: free[5 + i * 3], search: free[6 + i * 3] } }));
         await Promise.all(this.iocs.map(ioc => ioc.start()));
         this.createDisplays(displayFolder, await this.camera.start());
-        this.tdm = new Tdm(folder, line => log("problem", { line }));
+        this.tdm = new Tdm(folder, this.handleProblem);
         this.tdm.writeProfile({ iocs: [0, 1, 2].map(i => ({ ca: free[4 + i * 3], pva: free[5 + i * 3], search: free[6 + i * 3] })), ports, displayFolder });
         await this.tdm.start({ attachPort: free[2], scriptPort: free[3], seconds: (duration + hour) / second });
         const main = await this.tdm.page("0");
@@ -105,6 +125,13 @@ class LongRun {
         await this.tdm.until("the start of the profile", () => main.run(() => document.body.innerText.includes("Create new display")));
         await this.openWindows();
     }
+
+    handleProblem = line => {
+        log("problem", { line });
+        if (!line.includes("[fatal]")) return;
+        if (this.graphicsLosses > 0 && line.includes("the process GPU is gone")) this.graphicsLosses--;
+        else fault("a fatal error", { line });
+    };
 
     findIocProgram() {
         const arch = process.env.EPICS_HOST_ARCH || { darwin: { arm64: "darwin-aarch64", x64: "darwin-x86" }, linux: { arm64: "linux-aarch64", x64: "linux-x86_64" } }[process.platform]?.[process.arch] || "";
@@ -163,28 +190,29 @@ class LongRun {
 
     /** @returns the texts of a display that are not the expected ones */
     findWrongTexts(display, texts, sequences) {
-        return display.checks.flatMap(({ place, ioc, record }) => {
+        return display.checks.flatMap(({ place, ioc, record, convert = text => text }) => {
             const { seq, generation } = sequences[ioc];
-            const expected = expectedText(record, seq, generation), shown = texts[place];
+            const expected = convert(expectedText(record, seq, generation)), shown = texts[place];
             return shown === expected ? [] : [{ pv: `${ioc}:${record}`, expected, shown: shown ?? "nothing" }];
         });
     }
 
     /** Stop the counters. All values are known then. */
     async stopCounters() {
-        await Promise.all(this.iocs.map(ioc => ioc.write("RUN", 0)));
+        await forAll(this.iocs, ioc => ioc.write("RUN", 0));
         await delay(slowestScan + 600);
-        this.sequences = Object.fromEntries(await Promise.all(this.iocs.map(async ioc => [ioc.name, { seq: Number(await ioc.read("SEQ")), generation: ioc.generation }])));
+        this.sequences = Object.fromEntries(await forAll(this.iocs, async ioc => [ioc.name, { seq: Number(await ioc.read("SEQ")), generation: ioc.generation }]));
     }
 
-    startCounters = () => Promise.all(this.iocs.map(ioc => ioc.write("RUN", 1)));
+    startCounters = () => forAll(this.iocs, ioc => ioc.write("RUN", 1));
 
     /** All displays must show the right values, and look like the same display in a new window. */
-    checkValues = window => this.locks.use(["iocs", "write", "edit", "navigate"], async () => {
-        await this.stopCounters();
+    checkValues = window => this.locks.use(["iocs", "write", "edit", "navigate", "connection"], async () => {
         try {
+            await this.stopCounters();
             const windows = this.windows.filter(({ display }) => display?.checks.length > 0);
-            const results = await Promise.all(windows.map(async ({ name, id, display }) => {
+            // the counters stand still until the last page is read
+            const results = await forAll(windows, async ({ name, id, display }) => {
                 const page = await this.tdm.page(id);
                 const start = performance.now();
                 let wrong = [], late = 0;
@@ -195,30 +223,46 @@ class LongRun {
                 } while (wrong.length > 0 && late < 5000);
                 if (wrong.length > 0) fault("wrong values", { window: name, display: display.name, count: wrong.length, of: display.checks.length, examples: wrong.slice(0, 5) });
                 return { checked: display.checks.length, wrong: wrong.length, late };
-            }));
+            });
             log("check", { windows: results.length, checked: sum(results, "checked"), wrong: sum(results, "wrong"), late: Math.round(Math.max(...results.map(({ late }) => late))) });
             await this.compareWithNewWindow(window);
         } finally {
-            await this.startCounters();
+            await this.startCounters().catch(error => fault("the counters of the IOCs do not run again", { error: error.message }));
         }
     });
 
     /** @param wanted name of a window, or the next one if there is none */
     async compareWithNewWindow(wanted) {
-        const list = this.windows.filter(({ display }) => this.steady.includes(display) && display.checks.length > 0);
+        // a second copy of the display with the script would start the script again, and hide that the first one has stopped
+        const list = this.windows.filter(({ name, display }) => this.steady.includes(display) && display.checks.length > 0 && name !== "scripted");
         const { name, id, display } = wanted === undefined ? list[this._compared = ((this._compared ?? -1) + 1) % list.length] : this.find(wanted);
-        const { window } = await this.tdm.open(display.file, { macros: [["COPY", "1"]] });
-        try {
+        await this.useWindow(await this.tdm.open(display.file, { macros: [["COPY", "1"]] }), async window => {
             const page = await this.tdm.page(window.id);
             await this.tdm.until(`the values of a new ${name}`, async () => this.findWrongTexts(display, await page.texts(), this.sequences).length === 0, 10000);
-            await delay(500);
             const file = join(out, `${name}-${Math.round((Date.now() - startTime) / second)}`);
-            const result = await this.tdm.call("compare", { ids: [id, window.id], file, ignore: display.name.startsWith("plots") ? [[490, 510, 970, 200], [490, 710, 480, 130]] : [] });
-            log("compare", { name, ...result });
+            const ignore = display.name.startsWith("plots") ? [[490, 510, 970, 200], [490, 710, 480, 130]] : [];
+            // The values stand still. A busy computer draws them later than they are in the page.
+            const start = performance.now();
+            let result, isLast;
+            do {
+                await delay(500);
+                isLast = performance.now() - start > 5000;
+                result = await this.tdm.call("compare", { ids: [id, window.id], ignore, ...(isLast ? { file } : {}) });
+            } while (!isLast && (result.different < 0 || result.different > 8));
+            log("compare", { name, ...result, late: Math.round(performance.now() - start) });
             // another digit changes more
             if (result.different < 0 || result.different > 8) fault("a window that is open for long looks different from a new one", { name, ...result, file });
+        });
+    }
+
+    /** Do something with a window that was just opened, and close it, also after an error. */
+    async useWindow({ window }, work) {
+        try {
+            await work(window);
         } finally {
-            await this.tdm.close(window.id);
+            await this.tdm.close(window.id).catch(error => {
+                if (this.tdm.isRunning) fault("a window does not close", { id: window.id, error: error.message });
+            });
         }
     }
 
@@ -230,7 +274,7 @@ class LongRun {
         do {
             const lists = await Promise.all(windows.map(async ({ name, id, display }) => {
                 const texts = await (await this.tdm.page(id)).texts();
-                return display.checks.filter(({ place, ioc }) => iocs.some(({ name }) => name === ioc) && isValue(texts[place]) !== areThere)
+                return display.checks.filter(({ place, ioc, isLocal }) => !isLocal && iocs.some(({ name }) => name === ioc) && isValue(texts[place]) !== areThere)
                     .map(({ place, ioc, record }) => ({ window: name, pv: `${ioc}:${record}`, shown: texts[place] ?? "nothing" }));
             }));
             bad = lists.flat();
@@ -241,45 +285,58 @@ class LongRun {
 
     // ------------------------- outages -------------------------
 
-    async outage(name, iocs, { cut, restore, down, limit }) {
+    async outage(name, iocs, { cut, down, limit }) {
         // the user writes to the first one
         await this.locks.use(iocs.includes(this.iocs[0]) ? ["iocs", "write"] : ["iocs"], async () => {
-            for (const ioc of iocs) ioc.upSince = Infinity;
-            await Promise.all(iocs.map(cut));
-            const gone = await this.waitForValues(iocs, false, limit);
-            if (gone.bad.length > 0) fault("a display shows values of an IOC that is away", { outage: name, count: gone.bad.length, examples: gone.bad.slice(0, 5) });
-            await delay(down);
-            await Promise.all(iocs.map(restore));
-            const back = await this.waitForValues(iocs, true, 90 * second);
-            if (back.bad.length > 0) fault("PVs do not come back", { outage: name, count: back.bad.length, examples: back.bad.slice(0, 5) });
-            for (const ioc of iocs) ioc.upSince = Date.now();
-            log("outage", { name, iocs: iocs.map(({ name }) => name).join(""), noticed: gone.seconds, back: back.seconds });
+            for (const ioc of iocs) {
+                if (ioc.hasEnded) fault("an IOC has ended by itself", { ioc: ioc.name, ...ioc.ending });
+                ioc.upSince = Infinity;
+            }
+            let gone;
+            try {
+                await forAll(iocs, cut);
+                gone = await this.waitForValues(iocs, false, limit);
+                if (gone.bad.length > 0) fault("a display shows values of an IOC that is away", { outage: name, count: gone.bad.length, examples: gone.bad.slice(0, 5) });
+                await delay(down);
+            } finally {
+                await forAll(iocs, ioc => ioc.restore());
+                const back = await this.waitForValues(iocs, true, 90 * second);
+                if (back.bad.length > 0) fault("PVs do not come back", { outage: name, count: back.bad.length, examples: back.bad.slice(0, 5) });
+                for (const ioc of iocs) ioc.upSince = Date.now();
+                log("outage", { name, iocs: iocs.map(({ name }) => name).join(""), noticed: gone?.seconds, back: back.seconds });
+            }
         });
     }
 
-    killIoc = (iocs = [this.iocs[1]]) => this.outage("restart", iocs, { cut: ioc => ioc.kill(), restore: ioc => ioc.start(), down: random() * 30 * second, limit: 5 * second });
-    freezeIoc = () => this.outage("frozen", [this.iocs[2]], { cut: ioc => ioc.freeze(), restore: ioc => ioc.resume(), down: random() * 20 * second, limit: 60 * second });
+    killIoc = (iocs = [this.iocs[1]]) => this.outage("restart", iocs, { cut: ioc => ioc.kill(), down: random() * 30 * second, limit: 5 * second });
+    freezeIoc = () => this.outage("frozen", [this.iocs[2]], { cut: async ioc => ioc.freeze(), down: random() * 20 * second, limit: 60 * second });
 
-    /** The page of a window loses its connection to the main process. */
+    /** The page of a window loses its connection to the main process, and looks for it again. Its user waits until it is there. */
     async breakConnection() {
         const { name, id } = pick(this.windows);
-        await this.tdm.call("disconnect", { id });
-        log("disconnect", { name });
+        const user = { setpoints: ["write"], edited: ["edit"], linked: ["navigate"] }[name] ?? [];
+        await this.locks.use(["connection", ...user], async () => {
+            await this.tdm.call("disconnect", { id });
+            const start = performance.now();
+            await this.tdm.until(`the new connection of ${name}`, () => this.tdm.call("isConnected", { id }), minute);
+            log("disconnect", { name, seconds: Math.round((performance.now() - start) / 100) / 10 });
+        });
     }
 
     /** All windows that show the camera must get its stream again. */
     async restartCamera() {
-        const before = this.camera.viewers;
         const isClean = random() < 0.5;
         const start = performance.now();
         this.camera.restart(isClean);
-        // the old connections are closed first
-        await delay(second);
-        const windows = this.windows.filter(({ name }) => name.startsWith("plots")).length;
-        while (this.camera.viewers < windows && performance.now() - start < 30 * second) await delay(100);
-        const seconds = Math.round((performance.now() - start) / 100) / 10;
-        log("camera", { isClean, before, after: this.camera.viewers, seconds });
-        if (this.camera.viewers < windows) fault("a camera picture does not come back", { isClean, viewers: this.camera.viewers, windows });
+        let missing = this.windows.filter(({ name }) => name.startsWith("plots"));
+        const hasPicture = async ({ name, id }) => this.camera.isWatched(name) && await (await this.tdm.page(id)).hasVideo();
+        do {
+            await delay(100);
+            const results = await forAll(missing, hasPicture);
+            missing = missing.filter((_, i) => !results[i]);
+        } while (missing.length > 0 && performance.now() - start < 30 * second);
+        log("camera", { isClean, seconds: Math.round((performance.now() - start) / 100) / 10 });
+        if (missing.length > 0) fault("a camera picture does not come back", { isClean, windows: missing.map(({ name }) => name) });
     }
 
     /** The graphics process crashes twice, then all plots must be there again. */
@@ -287,6 +344,7 @@ class LongRun {
         await this.locks.use(["measure"], async () => {
             for (const wait of [20 * second, 5 * second]) {
                 const { processes } = await this.tdm.call("metrics");
+                this.graphicsLosses++;
                 process.kill(processes.find(({ type }) => type === "GPU").pid, "SIGKILL");
                 await delay(wait);
             }
@@ -315,42 +373,48 @@ class LongRun {
             const channelNames = Array.from({ length: 5 }, () => `LR:A:N${Math.floor(random() * 1500)}`);
             // two windows of the same type cannot be told from each other
             const type = pick(worker === "churn-1" ? ["Probe", "PvTable", "DataViewer", "ChannelGraph"] : ["Calculator", "TextEditor", "FileBrowser", "Help", "SeqGraph", "PvMonitor"]);
-            const { window, milliseconds } = await this.tdm.openUtility(type, { channelNames, fileName: "", path: this.tdm.home });
-            log("open", { name: type, milliseconds: Math.round(milliseconds) });
-            await delay(1000 * random());
-            await this.tdm.close(window.id);
+            const opened = await this.tdm.openUtility(type, { channelNames, fileName: "", path: this.tdm.home });
+            log("open", { name: type, milliseconds: Math.round(opened.milliseconds) });
+            await this.useWindow(opened, () => delay(1000 * random()));
             return;
         }
         if (kind < 0.5 && this.extra.length > 0) {
             const file = pick(this.extra);
-            const { window, milliseconds } = await this.tdm.open(file, { macros }).catch(error => {
+            const opened = await this.tdm.open(file, { macros }).catch(error => {
                 // TDM has its reason in its log if this is not a display
                 this.extra = this.extra.filter(name => name !== file);
                 log("event", { what: "a file did not open", file, error: error.message });
-                return {};
             });
-            if (window === undefined) return;
-            log("open", { name: "extra", file, milliseconds: Math.round(milliseconds) });
-            await delay(1000 * random());
-            await this.tdm.close(window.id);
+            if (opened === undefined) return;
+            log("open", { name: "extra", file, milliseconds: Math.round(opened.milliseconds) });
+            await this.useWindow(opened, () => delay(1000 * random()));
             return;
         }
         const display = pick(this.churned);
-        const { window, milliseconds } = await this.tdm.open(display.file, { macros });
-        const page = await this.tdm.page(window.id);
-        const values = await this.waitForDisplay(page, display, start);
-        log("open", { name: display.name, milliseconds: Math.round(milliseconds), values });
-        if (random() < 0.2) {
-            await this.tdm.call("command", { id: window.id, command: "edit-display" });
-            await delay(300);
-            await this.tdm.call("command", { id: window.id, command: "execute-display" });
-            await this.waitForDisplay(page, display, start);
-        } else if (random() < 0.2) {
-            await this.tdm.call("command", { id: window.id, command: "reload-display" });
-            await this.waitForDisplay(page, display, start);
-        }
-        await this.tdm.close(window.id);
+        const opened = await this.tdm.open(display.file, { macros });
+        await this.useWindow(opened, async ({ id }) => {
+            const page = await this.tdm.page(id);
+            const values = await this.waitForDisplay(page, display, start);
+            log("open", { name: display.name, milliseconds: Math.round(opened.milliseconds), values });
+            if (random() < 0.2) {
+                await this.tdm.call("command", { id, command: "edit-display" });
+                await this.waitForEditing(page, display);
+                await this.tdm.call("command", { id, command: "execute-display" });
+                await this.waitForDisplay(page, display, start);
+            } else if (random() < 0.2) {
+                await page.mark();
+                await this.tdm.call("command", { id, command: "reload-display" });
+                await this.tdm.until("the display that was read again", page.isRenewed);
+                await this.waitForDisplay(page, display, start);
+            }
+        });
     }
+
+    /** While a display is edited, its texts are not the values. */
+    waitForEditing = (page, display) => this.tdm.until("the editing mode", async () => {
+        const texts = await page.texts();
+        return display.checks.every(({ place }) => texts[place] !== undefined && !isValue(texts[place]));
+    });
 
     /** @returns milliseconds until all PVs of the running IOCs have a value */
     async waitForDisplay(page, display, startOfWork) {
@@ -383,20 +447,32 @@ class LongRun {
         const start = Date.now();
         const { id, display } = this.find("edited");
         const page = await this.tdm.page(id);
-        const command = async (command, wait = 200) => {
-            await this.tdm.call("command", { id, command });
-            await delay(wait);
-        };
-        await command("edit-display", 500);
+        const command = command => this.tdm.call("command", { id, command });
+        /** All texts are so many pixels to the right of their place, or none of them is there. */
+        const waitForPlaces = (description, distance) => this.tdm.until(description, async () => {
+            const texts = await page.texts();
+            const count = display.checks.filter(({ place }) => {
+                const [left, top] = place.split(",").map(Number);
+                return texts[`${left + (distance ?? 0)},${top}`] !== undefined;
+            }).length;
+            return count === (distance === undefined ? 0 : display.checks.length);
+        });
+        await command("edit-display");
+        await this.waitForEditing(page, display);
         await command("select-all-widgets");
+        // the page has selected them when it has drawn its next picture
+        await delay(200);
+        await page.frameTime();
         if (random() < 0.5) {
             await page.focus();
             await page.key("ArrowRight");
-            await delay(300);
+            await waitForPlaces("the widgets to move", 1);
         } else {
             await command("delete-widgets");
+            await waitForPlaces("the widgets to go");
         }
-        await command("undo", 500);
+        await command("undo");
+        await waitForPlaces("the widgets to come back", 0);
         await command("execute-display");
         await this.waitForDisplay(page, display, start);
     }
@@ -413,11 +489,13 @@ class LongRun {
         const before = await ioc.read(record);
         const start = performance.now();
         if (["TextEntry", "Spinner"].includes(type)) {
-            const text = record.startsWith("SO") ? `text ${Math.floor(random() * 1e6)}` : String(Math.floor(random() * 100));
+            const number = Math.floor(random() * 100);
+            // another value than now, else nobody sees whether it was written
+            const text = record.startsWith("SO") ? `text ${Math.floor(random() * 1e6)}` : String(number === Number(before) ? (number + 1) % 100 : number);
             await page.click(x - 20, y, { count: 3 });
             await page.type(text);
             await page.key("Enter");
-            isRight = value => record.startsWith("SO") ? value === text : Number(value) === Number(text);
+            isRight = value => isShown(value, text);
         } else {
             // the text of these two does not react to the mouse
             const start = await page.run(() => document.querySelector('#root input[type="checkbox"]').getBoundingClientRect().x);
@@ -437,8 +515,7 @@ class LongRun {
         const written = await wait("a written value does not reach the IOC", () => ioc.read(record), isRight);
         if (written === undefined) return;
         const value = await ioc.read(record);
-        const states = { Off: "0", On: "1" };
-        const visible = await wait("a display does not show a written value", shown, text => text === value || Number(states[text] ?? text) === Number(states[value] ?? value));
+        const visible = await wait("a display does not show a written value", shown, text => isShown(text, value));
         log("write", { type, record, written, visible });
     }
 
@@ -512,8 +589,9 @@ class LongRun {
             this.repeat("restart of all IOCs", rare, () => this.killIoc(this.iocs), { first: rare * 0.6 }),
             ...(duration < 6 * minute ? [] : [this.repeat("sleep", rare, this.sleep, { first: rare * 0.8 })]),
             this.repeat("camera", 7 * minute, () => this.locks.use(["connection", "iocs"], () => this.restartCamera()), { first: 4 * minute }),
-            this.repeat("graphics", rare, () => this.loseGraphics(), { first: rare * 0.3 }),
-            this.repeat("lost connection", 90 * second, () => this.locks.use(["connection"], () => this.breakConnection())),
+            // after some more crashes in a short time, Chromium goes on without WebGL
+            this.repeat("graphics", Math.max(rare, 15 * minute), () => this.loseGraphics(), { first: rare * 0.3 }),
+            this.repeat("lost connection", 90 * second, () => this.breakConnection()),
             ...["churn-1", "churn-2"].map(worker => this.repeat(worker, second, () => this.locks.use([worker], () => this.churn(worker)))),
             this.repeat("link", 5 * second, () => this.locks.use(["navigate"], () => this.navigate())),
             this.repeat("edit", 30 * second, () => this.locks.use(["edit"], () => this.edit())),
@@ -564,6 +642,11 @@ async function freePorts(count) {
 }
 
 async function startAll() {
+    if (existsSync(join(out, "log.jsonl"))) {
+        console.error(`${out} has the log of another run. Use another folder with --out.`);
+        process.exit(1);
+    }
+    mkdirSync(out, { recursive: true });
     const run = new LongRun();
     // the computer stays awake for as long as this program runs
     if (process.platform === "darwin") spawn("/usr/bin/caffeinate", ["-i", "-w", String(process.pid)], { stdio: "ignore" }).unref();
@@ -575,7 +658,8 @@ async function startAll() {
     log("problems", { kinds: Object.fromEntries([...run.tdm.problems].sort((a, b) => b[1] - a[1])) });
 }
 
-startAll().then(() => process.exit(0), error => {
-    fault("the long run has failed", { error: error.stack });
-    process.exit(1);
-});
+if (require.main === module) {
+    startAll().catch(error => fault("the long run has failed", { error: error.stack })).then(() => process.exit(faults === 0 ? 0 : 1));
+}
+
+module.exports = { LongRun, startAll, isShown };

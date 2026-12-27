@@ -67,12 +67,16 @@ const calcTicksLinear = (
         return [valMin, valMax];
     }
 
-    // The ticks are multiples of the step. A tick on a limit may be off by a rounding error.
-    const first = Math.ceil(valMin / step - 1e-14 * Math.abs(valMin / step));
-    const last = Math.floor(valMax / step + 1e-14 * Math.abs(valMax / step));
+    // The ticks are multiples of the step. A tick on a limit may be off by a rounding error, but not by a part of the
+    // step that can be seen: far away from 0 such an error is larger than the step.
+    const first = Math.ceil(valMin / step - Math.min(1e-14 * Math.abs(valMin / step), 0.01));
+    const last = Math.floor(valMax / step + Math.min(1e-14 * Math.abs(valMax / step), 0.01));
     const result: number[] = [];
     for (let ii = 0; ii <= last - first; ii++) {
-        result.push(parseFloat(((first + ii) * step).toFixed(fixedDigit)));
+        const tickValue = parseFloat(((first + ii) * step).toFixed(fixedDigit));
+        if (tickValue !== result[result.length - 1]) {
+            result.push(tickValue);
+        }
     }
 
     // nobody can read a value between two numbers when there is only one
@@ -177,7 +181,7 @@ const calcDecadeTicks = (valMin: number, valMax: number, factors: number[], step
         }
         for (const factor of factors) {
             const tickValue = parseFloat(`${factor}e${ii}`);
-            if (tickValue >= valMin * (1 - 1e-9) && tickValue <= valMax * (1 + 1e-9)) {
+            if (tickValue >= valMin * (1 - 1e-9) && tickValue <= valMax * (1 + 1e-9) && tickValue < Infinity) {
                 result.push(tickValue);
             }
         }
@@ -192,8 +196,24 @@ const calcDecadeTicks = (valMin: number, valMax: number, factors: number[], step
  */
 export const calcLog10Limits = (min: number, max: number): [number, number] => {
     const larger = Math.max(min, max) > 0 ? Math.max(min, max) : 10;
-    const smallest = larger >= 10 ? 1 : larger / 1000;
+    // there is no smaller number than MIN_VALUE above 0
+    const smallest = larger >= 10 ? 1 : Math.max(larger / 1000, Number.MIN_VALUE);
     return [min > 0 ? min : smallest, max > 0 ? max : min > 0 ? smallest : larger];
+};
+
+/**
+ * The limits that a plot axis needs to show a constant value, or when both limits in the settings are the same: some
+ * space on both sides of it. Other limits stay as they are.
+ */
+export const separateEqualLimits = (min: number, max: number, scale: "Linear" | "Log10"): [number, number] => {
+    if (min !== max) {
+        return [min, max];
+    }
+    if (scale === "Log10") {
+        return [min / 10 ** 0.05, max * 10 ** 0.05];
+    }
+    const margin = Math.abs(min) * 0.1;
+    return margin > 0 ? [min - margin, max + margin] : [-1, 1];
 };
 
 /**
@@ -230,9 +250,12 @@ export const calcScaleFraction = (value: number, min: number, max: number, scale
             return min <= max ? 0 : 1;
         }
         const [shownMin, shownMax] = calcLog10Limits(min, max);
-        value = Math.log10(value);
-        min = Math.log10(shownMin);
-        max = Math.log10(shownMax);
+        // the logarithms of nearly equal limits may be the same number, and there the scale is linear anyway
+        if (Math.abs(shownMax - shownMin) > 1e-6 * shownMin) {
+            value = Math.log10(value);
+            min = Math.log10(shownMin);
+            max = Math.log10(shownMax);
+        }
     }
     const fraction = (value - min) / (max - min);
     return Number.isNaN(fraction) ? 0 : Math.min(Math.max(fraction, 0), 1);

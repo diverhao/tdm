@@ -90,6 +90,128 @@ test("the profiles file is opened or saved under another name from the menu", t 
     ]);
 });
 
+const closeQuestion = "main-window-will-be-closed-user-select";
+const opened = (profiles, profilesFileName) => ["after-main-window-gui-created", {
+    profiles: { ...forAll(""), ...profiles }, profilesFileName, envDefault: {}, envOs: {}, logFileName: "", site: "",
+}];
+
+test("closing the window asks about changes that could not be saved", t => {
+    const { page, take, receive } = open(t, { ...forAll(""), Ops: profile });
+    const close = () => {
+        receive("window-will-be-closed", {});
+        return take(closeQuestion)[0]?.select;
+    };
+    assert.equal(close(), "don't save");
+    page.click("+");
+    assert.equal(take("save-profiles")[0].filePath1, "/profiles.json");
+    receive("log-file-name", { logFileName: "", profilesFileName: "/profiles.json" });
+    assert.equal(close(), "don't save");
+
+    // the user cancels the file dialog
+    page.click("+");
+    take();
+    assert.equal(close(), undefined);
+    assert.ok(page.text().includes("Save changes to the profiles before closing?"));
+    page.click("Save");
+    const [{ select, modifiedProfiles, filePath1 }] = take(closeQuestion);
+    assert.deepEqual([select, Object.keys(modifiedProfiles).length, filePath1], ["save", 4, "/profiles.json"]);
+    receive("log-file-name", { logFileName: "", profilesFileName: "/other.json" });
+    assert.equal(close(), "don't save");
+
+    // a profile that runs uses the changes, the user did not want to save them
+    page.click("+");
+    receive("after-profile-selected", { profileName: "Ops" });
+    assert.equal(close(), "don't save");
+});
+
+test("after a profile was saved the closing window asks again only for newer changes", t => {
+    const { page, take, receive, choose, client } = open(t, { ...forAll(""), Ops: profile });
+    choose("Ops", "Edit");
+    const site = () => client.getProfileEditPage().getLocalProfile().About.Site;
+    const save = value => {
+        site().value = value;
+        receive("window-will-be-closed", {});
+        assert.ok(page.text().includes("Save changes to this profile before closing?"));
+        page.click("Save");
+        return take(closeQuestion)[0].modifiedProfiles;
+    };
+    const saved = () => {
+        receive("log-file-name", { logFileName: "", profilesFileName: "/new.json" });
+        receive("window-will-be-closed", {});
+    };
+    page.type(page.all("input").find(({ value }) => value === "Ops"), "Operation");
+    assert.equal(save("first").Operation.About.Site.value, "first");
+    // the user goes on while the file dialog is open
+    site().value = "second";
+    saved();
+    assert.deepEqual(take(closeQuestion), []);
+    page.click("Save");
+    assert.deepEqual(take(closeQuestion).map(({ modifiedProfiles }) => [Object.keys(modifiedProfiles), modifiedProfiles.Operation.About.Site.value]),
+        [[["For All Profiles", "Operation"], "second"]]);
+    saved();
+    assert.deepEqual(take(closeQuestion), [{ select: "don't save" }]);
+
+    // the file dialog is cancelled, and the changes are discarded
+    save("third");
+    page.click("Discard changes");
+    page.choose(page.menusWith("Save profiles as")[0], "Save profiles as");
+    assert.equal(take("save-profiles-as")[0].modifiedProfiles.Operation.About.Site.value, "second");
+    saved();
+    assert.equal(client.getProfiles().Operation.About.Site.value, "second");
+});
+
+test("a profiles file that is read slowly does not take away the profile that is being edited", t => {
+    const { page, take, names, receive, choose, client } = open(t, { ...forAll(""), Ops: profile });
+    // without changes the editor closes, the other file may not have this profile
+    choose("Ops", "Edit");
+    receive(...opened({ Night: profile }, "/b.json"));
+    assert.deepEqual([names(), page.text().includes("/b.json")], [["Night"], true]);
+
+    choose("Night", "Edit");
+    client.getProfileEditPage().getLocalProfile().About.Site.value = "new";
+    receive(...opened({ Other: profile }, "/c.json"));
+    assert.ok(page.has("Discard changes"));
+    page.click("Save and return");
+    const [{ filePath1, modifiedProfiles }] = take("save-profiles");
+    assert.deepEqual([filePath1, modifiedProfiles.Night.About.Site.value], ["/b.json", "new"]);
+    assert.deepEqual([names(), client.getProfilesFileName()], [["Other"], "/c.json"]);
+
+    // the window closes while the other file waits
+    choose("Other", "Edit");
+    client.getProfileEditPage().getLocalProfile().About.Site.value = "new";
+    receive(...opened({ Ops: profile }, "/d.json"));
+    receive("window-will-be-closed", {});
+    page.click("Save");
+    assert.equal(take(closeQuestion)[0].filePath1, "/c.json");
+    receive("log-file-name", { logFileName: "", profilesFileName: "/d.json" });
+    receive("window-will-be-closed", {});
+    assert.deepEqual(take(closeQuestion), [{ select: "don't save" }]);
+});
+
+for (const button of ["Save and return", "Discard changes"]) {
+    test(`a profile that is started from outside waits for "${button}" in the editor`, t => {
+        const { page, take, receive, choose, client } = open(t, { ...forAll(""), Ops: profile });
+        choose("Ops", "Edit");
+        client.getProfileEditPage().getLocalProfile().About.Site.value = "new";
+        // a file was opened from the file manager, the profile runs already
+        receive("after-profile-selected", { profileName: "Ops" });
+        assert.ok(page.has(button) && !page.has("Exit"));
+        page.click(button);
+        assert.equal(take("save-profiles").length, button === "Save and return" ? 1 : 0);
+        assert.ok(page.has("Exit"));
+    });
+}
+
+test("a profile that is started from outside closes an editor without changes, and is shown only once", t => {
+    const { page, receive, choose, client } = open(t, { ...forAll(""), Ops: profile });
+    choose("Ops", "Edit");
+    receive("after-profile-selected", { profileName: "Ops" });
+    assert.ok(page.has("Exit"));
+    const runPage = client.getProfileRunPage();
+    receive("after-profile-selected", { profileName: "Ops" });
+    assert.equal(client.getProfileRunPage(), runPage);
+});
+
 test("in web mode the profiles cannot be chosen or changed", t => {
     const { page, take } = open(t, { ...forAll(""), Ops: profile }, { isDesktop: false });
     page.click("Ops");
@@ -112,6 +234,14 @@ test("the pictures of the open windows are shown under the buttons, and they wor
     assert.equal(page.has("Vacuum"), false);
     point(pictures()[0], "mouseover");
     assert.ok(page.has("Vacuum"), "a new picture keeps the names");
+    receive("new-thumbnail", { data: { "1-1": { image: "data:new", windowName: "Valve", tdlFileName: "/w.tdl" } } });
+    assert.ok(page.has("Valve") && page.has("/w.tdl") && !page.has("Vacuum"), "the window shows another display");
+    receive("new-thumbnail", { data: { "1-3": { image: "data:3", windowName: "Magnet", tdlFileName: "/m.tdl" } } });
+    point(pictures()[0], "mouseout");
+    point(pictures()[2], "mouseover");
+    assert.ok(page.has("Magnet"));
+    receive("new-thumbnail", { data: { "1-3": null } });
+    assert.equal(page.has("Magnet"), false, "the window is closed");
     page.click(pictures()[0]);
     assert.deepEqual(take(), [{ event: "focus-window", data: { displayWindowId: "1-1" } }]);
     page.click(pictures()[1], { button: 1 });

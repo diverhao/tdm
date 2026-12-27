@@ -22,6 +22,19 @@ test("states that are not in the file do not come back", () => {
     }
 });
 
+test("a state without a color keeps its name and value, and has the fallback color", () => {
+    const [names, values, fallbackColor] = [["A", "B", "C"], [0, 1, 2], "rgba(1,1,1,1)"];
+    for (const type of ["TextSymbol", "LEDMultiState"]) {
+        for (const itemColors of [[red, red], []]) {
+            const tdl = widgetTdl(type, `${type}_1`, { channelNames: ["a"], text: { fallbackColor, useChannelItems: false }, itemNames: names, itemValues: values, itemColors });
+            const widget = openDisplay([tdl], { values: { a: 2 } }).get(`${type}_1`);
+            assert.deepEqual([widget.calcItemText(), widget.calcItemColor()], ["C", fallbackColor], type);
+            const saved = widget.getTdlCopy();
+            assert.deepEqual([saved.itemNames, saved.itemValues, saved.itemColors], [names, values, [...itemColors, ...Array(3 - itemColors.length).fill(fallbackColor)]], type);
+        }
+    }
+});
+
 test("widgets with two states complete a shorter list", () => {
     const { get } = openDisplay([
         widgetTdl("LED", "LED_1", { itemNames: ["OFF"], itemColors: [red], itemValues: [5] }),

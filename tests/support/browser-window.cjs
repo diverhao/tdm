@@ -34,7 +34,7 @@ function connect(t, isDesktop, verify, createClient) {
     globalThis.WebSocket = Socket;
     t.after(() => { globalThis.WebSocket = WebSocket; });
     globalThis.history ??= { replaceState() {} };
-    for (const name of ["resizeTo", "focus"]) globalThis[name] ??= () => {};
+    for (const name of ["resizeTo", "focus", "dispatchEvent"]) globalThis[name] ??= () => {};
     for (const name of ["ResizeObserver", "MutationObserver"]) globalThis[name] ??= class { observe() {} disconnect() {} };
     const client = createClient();
     Log.setLogLevel(type_log_levels.fatal);

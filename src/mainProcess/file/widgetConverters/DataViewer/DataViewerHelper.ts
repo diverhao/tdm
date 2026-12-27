@@ -38,7 +38,7 @@ export class DataViewerHelper extends BaseWidgetHelper {
             "Strip.Time.Timespan",           // 3600, ignore
             "Strip.Time.NumSamples",         // 7200,                      -> yAxes[ii]["bufferSize"]
             "Strip.Time.SampleInterval",     // 2.000000, ignore
-            "Strip.Time.RefreshInterval",    // 2.000000, ignore
+            "Strip.Time.RefreshInterval",    // 2.000000                   -> text["updatePeriod"]
             "Strip.Color.Background",        // 65535     65535     65535  -> style["backgroundColor"]
             "Strip.Color.Foreground",        // 0         0         0      -> style["color"]
             "Strip.Color.Grid",              // 48891     48891     48891  -> ignore
@@ -162,6 +162,11 @@ export class DataViewerHelper extends BaseWidgetHelper {
                 if (propertyName === "Strip.Time.NumSamples") {
                     if (!isNaN(parseInt(propertyValue))) {
                         bufferSize = parseInt(propertyValue);
+                    }
+                } else if (propertyName === "Strip.Time.RefreshInterval") {
+                    const seconds = parseFloat(propertyValue);
+                    if (seconds > 0) {
+                        tdl["text"]["updatePeriod"] = seconds;
                     }
                 } else if (propertyName === "Strip.Color.Background") {
                     tdl["style"]["backgroundColor"] = this.convertStpColor(propertyValue) ?? tdl["style"]["backgroundColor"];
@@ -336,7 +341,7 @@ export class DataViewerHelper extends BaseWidgetHelper {
                     bobYAxes = BobPropertyConverter.convertBobStripchartYAxes(propertyValue);
                 } else if (propertyName === "file") {
                     // read the file for DataBrowser
-                    const fileName = BobPropertyConverter.convertBobString(propertyValue);
+                    const fileName = BobPropertyConverter.convertBobNameToRead(propertyValue);
                     const currentFolder = path.dirname(fullTdlFileName);
                     const childTdlData = await FileReader.readTdlFile(fileName, undefined, currentFolder, false, openFileNames);
                     const dataViewerWidgetTdl = Object.values(childTdlData?.["tdl"] ?? {})
@@ -433,6 +438,10 @@ export class DataViewerHelper extends BaseWidgetHelper {
                     bobAxes = BobPropertyConverter.convertBobDataBrowserAxes(propertyValue);
                 } else if (propertyName === "pvlist") {
                     bobPvs = BobPropertyConverter.convertBobDataBrowserPvlist(propertyValue);
+                    // the traces of a DataViewer cannot be calculated
+                    for (const { display_name, name } of propertyValue[0]?.["formula"] ?? []) {
+                        BobPropertyConverter.reportMissing(`trace "${BobPropertyConverter.convertBobString(display_name ?? name)}" with a formula in a data browser`);
+                    }
                 } else {
                     Log.debug("Skip property", `"${propertyName}"`);
                 }

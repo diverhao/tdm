@@ -1,9 +1,9 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdirSync, mkdtempSync, promises, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
 const { homedir, tmpdir } = require("node:os");
 const { join, relative } = require("node:path");
-const { startTdm, until, built } = require("./support/tdm.cjs");
+const { startTdm, until, electron, built } = require("./support/tdm.cjs");
 const { isPathInside } = built("common/isPathInside");
 const { FileReader } = built("mainProcess/file/FileReader");
 const { setFileAccessLimit } = built("mainProcess/file/fileAccess");
@@ -32,7 +32,7 @@ function createBrowser(t, { mode = "desktop", bookmarks } = {}) {
     });
     const ids = { displayWindowId: "1-1", widgetKey: "FileBrowser_1" };
     return {
-        folder, errors,
+        folder, errors, browser, sent,
         read: async folderPath => {
             await browser.readFolder({ ...ids, folderPath });
             return sent.pop();
@@ -74,6 +74,35 @@ test("a folder with a broken link can be listed", async t => {
     const failed = await read(missing);
     assert.deepEqual([failed.success, failed.folderPath, failed.folderContent], [false, missing, []]);
     assert.equal(errors.length, 1);
+});
+
+test("only the last request to read a folder gets a reply", async t => {
+    const { folder, browser, sent, errors } = createBrowser(t);
+    const { readdir } = promises;
+    let finishFirst;
+    const read = (widgetKey, folderPath) => browser.readFolder({ displayWindowId: "1-1", widgetKey, folderPath });
+    t.mock.method(promises, "readdir", async path => {
+        await new Promise(resolve => { finishFirst = resolve; });
+        return readdir(path);
+    }, { times: 1 });
+    writeFileSync(join(folder, "a.tdl"), "");
+    const first = read("FileBrowser_1", folder);
+    await read("FileBrowser_1", folder);
+    await read("FileBrowser_2", folder);
+    rmSync(join(folder, "a.tdl"));
+    finishFirst();
+    await first;
+    assert.deepEqual(sent.map(({ widgetKey, folderContent }) => [widgetKey, folderContent.length]), [["FileBrowser_1", 1], ["FileBrowser_2", 1]]);
+    assert.deepEqual(errors, []);
+});
+
+test("a renamed file does not take the place of a link, also if the target of this link is away", t => {
+    const { folder, command, errors } = createBrowser(t);
+    writeFileSync(join(folder, "a.tdl"), "");
+    symlinkSync("/no/such/target", join(folder, "alias.tdl"));
+    assert.equal(command("change-item-name", { folder, oldName: "a.tdl", newName: "alias.tdl" }).success, false);
+    assert.deepEqual(readdirSync(folder), ["a.tdl", "alias.tdl"]);
+    assert.match(errors[0].join(), /already exists/);
 });
 
 test("the home folder, '..' and a relative folder are resolved", async t => {
@@ -165,6 +194,48 @@ test("the preview shows the file that was selected last", async t => {
     await until("the message", () => page.events("dialog-show-message-box").length === 1);
     select(files[0]);
     await until("the next picture", () => page.events("fetch-thumbnail-reply").length === 4);
+    assert.equal(tdm.windows.previewDisplayWindowAgent, preview, "a damaged file does not cost a new window");
+
+    // it is not reported when the user has already selected another file
+    let failReading;
+    const { readTdlFile } = FileReader;
+    const reading = t.mock.method(FileReader, "readTdlFile", (name, ...args) => name === files[1]
+        ? new Promise((_, reject) => { failReading = () => reject(new Error("no such file")); }) : readTdlFile(name, ...args));
+    select(files[1]);
+    await until("the file", () => failReading);
+    select(files[0]);
+    await until("the next selection", () => tdm.windows.getTdlPreviewer()._waitingRequests.size === 1);
+    failReading();
+    await until("the picture", () => page.events("fetch-thumbnail-reply").length === 5);
+    assert.equal(page.events("dialog-show-message-box").length, 1);
+    reading.mock.restore();
+});
+
+test("a preview window that never gets ready is replaced for the next request", async t => {
+    const tdm = await startTdm(t);
+    const display = await tdm.open("/browser.tdl");
+    const { page } = display.getBrowserWindow();
+    const tdlFileName = join(tdm.folder, "a.tdl");
+    writeFileSync(tdlFileName, JSON.stringify(FileReader.getBlankWhiteTdl()));
+    await tdm.preloaded();
+    const { load } = electron.BrowserWindow;
+    t.after(() => { electron.BrowserWindow.load = load; });
+    electron.BrowserWindow.load = async (window, url) => {
+        await load(window, url);
+        window.page.rendersAtOnce = false;
+    };
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const turns = async isReady => { for (let i = 0; i < 5000 && !isReady(); i++) await new Promise(setImmediate); assert.ok(isReady()); };
+    const select = () => page.send("fetch-thumbnail", { displayWindowId: display.getId(), widgetKey: "FileBrowser_1", tdlFileName });
+    select();
+    await turns(() => tdm.windows.previewDisplayWindowAgent?.getBrowserWindow()?.page?.events("new-tdl").length > 0);
+    const first = tdm.windows.previewDisplayWindowAgent;
+    t.mock.timers.tick(10000);
+    await turns(() => page.events("dialog-show-message-box").length === 1);
+    assert.equal(tdm.windows.getAgent(first.getId()), undefined);
+    electron.BrowserWindow.load = load;
+    select();
+    await turns(() => page.events("fetch-thumbnail-reply").length === 1);
 });
 
 test("a preview window that hangs does not stop the next request", async t => {
@@ -185,16 +256,31 @@ test("a preview window that hangs does not stop the next request", async t => {
     });
     const previewer = new TdlPreviewer({
         getMainProcess: () => ({ getProfiles: () => ({ getSelectedProfile: () => undefined }) }),
-        createPreviewDisplayWindow: async () => preview, getAgent: () => requester,
+        createPreviewDisplayWindow: async () => preview, getAgent: id => id === "1-1" ? requester : undefined,
     });
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const request = widgetKey => previewer.requestPreview({ displayWindowId: "1-1", widgetKey, tdlFileName });
     const finished = request("FileBrowser_1");
     request("FileBrowser_2");
     request("FileBrowser_3");
-    await until("the first request to time out", () => { t.mock.timers.tick(renders.length < 3 ? 10000 : 0); return errors.length === 1; });
-    await until("the second request to time out", () => { t.mock.timers.tick(pictures.length < 2 ? 10000 : 0); return errors.length === 2; });
+    // its window is closed before it is its turn
+    previewer.requestPreview({ displayWindowId: "1-2", widgetKey: "FileBrowser_4", tdlFileName });
+    // the time must not go on when the next request is reading its file
+    await until("the first request to time out", () => { t.mock.timers.tick(renders.length === 2 && errors.length === 0 ? 10000 : 0); return errors.length === 1; });
+    await until("the second request to time out", () => { t.mock.timers.tick(pictures.length === 1 && errors.length === 1 ? 10000 : 0); return errors.length === 2; });
     await finished;
     assert.deepEqual(errors, ["Error: The preview did not finish in 10 s.", "Error: The picture did not finish in 10 s."]);
     assert.deepEqual(images, ["data:"]);
+
+    // a network disk does not answer
+    const { readTdlFile } = FileReader;
+    let numReads = 0;
+    t.mock.method(FileReader, "readTdlFile", (...args) => ++numReads === 1 ? never : readTdlFile(...args));
+    renders.push(true);
+    pictures.push("data:2");
+    const next = request("FileBrowser_1");
+    request("FileBrowser_2");
+    t.mock.timers.tick(10000);
+    await next;
+    assert.deepEqual([errors[2], images], ["Error: Reading the file did not finish in 10 s.", ["data:", "data:2"]]);
 });

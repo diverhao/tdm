@@ -58,8 +58,8 @@ export type type_macros_tdl = type_macro_tdl[];
 // `phoebus: true` marks a display (Canvas) or a widget (text) that was converted from a .bob file, where TDM has to
 // react as Phoebus does instead of as its own displays do. It is not there for all others. There is no editor for it.
 //
-// `disabled: true` marks a control of a local PV that can never be operated in the .bob file. The name of another PV gets
-// brackets instead, which make it a calculation.
+// `disabled: true` marks a control of a local PV that only shows its value: it can never be operated in the .bob file, or
+// TDM would write something else than Phoebus. The name of another PV gets brackets instead, which make it a calculation.
 
 // ======================== Canvas Schema ========================
 
@@ -559,6 +559,8 @@ export const type_Polyline_tdl_schema = {
     rules: type_rules_tdl_schema,
     pointsX: "number[]",
     pointsY: "number[]",
+    // true if the size in the style counts, otherwise the widget is as large as its line
+    keepSize: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export type type_Polyline_tdl = Mutable<InferType<typeof type_Polyline_tdl_schema>>;
@@ -614,6 +616,7 @@ export const defaultPolylineTdl: type_Polyline_tdl = {
     rules: [],
     pointsX: [],
     pointsY: [],
+    keepSize: undefined,
 };
 
 // ======================== Rectangle TDL Schema ========================
@@ -1095,7 +1098,12 @@ export const type_Spinner_text_tdl_schema = {
     confirmOnWriteUsePassword: "boolean",
     confirmOnWritePassword: "string",
     highlightBackgroundColor: ["string", "undefined"],
+    phoebus: ["boolean", "undefined"],
     disabled: ["boolean", "undefined"],
+    // only with the mark of Phoebus: no value beyond these limits is written
+    minPvValue: ["number", "undefined"],
+    maxPvValue: ["number", "undefined"],
+    usePvLimits: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_Spinner_tdl_schema = {
@@ -1154,7 +1162,11 @@ export const defaultSpinnerTdl: type_Spinner_tdl = {
         confirmOnWriteUsePassword: false,
         confirmOnWritePassword: "",
         highlightBackgroundColor: undefined,
+        phoebus: undefined,
         disabled: undefined,
+        minPvValue: undefined,
+        maxPvValue: undefined,
+        usePvLimits: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -1498,6 +1510,7 @@ export const type_Symbol_text_tdl_schema = {
     alarmBorder: "boolean",
     alarmBackground: "boolean",
     alarmLevel: "string",
+    phoebus: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_Symbol_tdl_schema = {
@@ -1554,6 +1567,7 @@ export const defaultSymbolTdl: type_Symbol_tdl = {
         alarmBorder: true,
         alarmBackground: false,
         alarmLevel: "MINOR",
+        phoebus: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -1580,6 +1594,7 @@ export const type_TextSymbol_text_tdl_schema = {
     useChannelItems: "boolean",
     fallbackColor: "string",
     fallbackText: "string",
+    phoebus: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_TextSymbol_tdl_schema = {
@@ -1640,6 +1655,7 @@ export const defaultTextSymbolTdl: type_TextSymbol_tdl = {
         useChannelItems: false,
         fallbackColor: "rgba(255,0,255,0)",
         fallbackText: "",
+        phoebus: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -1900,6 +1916,7 @@ export const type_ScaledSlider_text_tdl_schema = {
     alarmFill: "boolean",
     alarmBackground: "boolean",
     alarmLevel: "string",
+    phoebus: ["boolean", "undefined"],
     disabled: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
@@ -1962,6 +1979,7 @@ export const defaultScaledSliderTdl: type_ScaledSlider_tdl = {
         alarmFill: false,
         alarmBackground: false,
         alarmLevel: "MINOR",
+        phoebus: undefined,
         disabled: undefined,
     },
     channelNames: [],
@@ -2384,7 +2402,7 @@ export const type_ComboBox_tdl_schema = {
     rules: type_rules_tdl_schema,
     itemNames: "string[]",
     itemColors: "string[]",
-    itemValues: "number[]",
+    itemValues: { arrayOf: ["number", "string"] },
 } as const satisfies TypeSchema;
 
 export type type_ComboBox_tdl = Mutable<InferType<typeof type_ComboBox_tdl_schema>>;

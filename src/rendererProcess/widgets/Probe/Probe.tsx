@@ -4,7 +4,8 @@ import { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE, channelPrefixes, ChannelProtoc
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { copyText } from "../../global/copyText";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
-import { BaseWidget } from "../BaseWidget/BaseWidget";
+import { BaseWidget, textWithoutValue } from "../BaseWidget/BaseWidget";
+import { isPvLink } from "../ChannelGraph/channelLinks";
 import { ProbeSidebar } from "./ProbeSidebar";
 import { useChannelNameHint } from "../../helperWidgets/ChannelNameHint/useChannelNameHint";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
@@ -50,6 +51,7 @@ export class Probe extends BaseWidget {
     private probeGeneration = 0;
     /** readRecordType() waits until the PV is connected */
     private waitsForPv = false;
+    private readonly _metaRequests = new Map<RendererChannel, Promise<boolean | undefined>>();
 
     _Table: Table;
     _Line: ({ children, additionalStyle, lineIndex, selectable }: any) => React.JSX.Element;
@@ -704,7 +706,8 @@ export class Probe extends BaseWidget {
         isDefault: boolean,
         accessRight: Channel_ACCESS_RIGHTS,
     }) => {
-        const { name, channelName, index, menu, isLink, isFullText } = field;
+        const { name, channelName, index, isLink, isFullText } = field;
+        const menu = this.getMenuChoices(field);
         const valueElementRef = React.useRef<HTMLInputElement>(null);
         // the text in the input while the user works on it
         const [typedText, setTypedText] = React.useState<string | undefined>(undefined);
@@ -723,8 +726,8 @@ export class Probe extends BaseWidget {
                 }}>
                     <div
                         onClick={() => {
-                            if (isLink && typeof value === "string" && value !== "") {
-                                g_widgets1.getUtilityWindows().openProbeWindow([], value.split(" ")[0]);
+                            if (isLink && typeof value === "string") {
+                                this.probeLink(value);
                             }
                         }}
                     >
@@ -807,7 +810,7 @@ export class Probe extends BaseWidget {
                             onChange={(event) => {
                                 // do not change the selection until the new data arrives
                                 event.preventDefault();
-                                void g_widgets1.getChannelsManager().put(channelName, event.target.value);
+                                this.putInput(channelName, event.target.value);
                             }}
                             // use "value={...}", do not use "select=true/false" in <option/>
                             value={valueText}
@@ -933,6 +936,17 @@ export class Probe extends BaseWidget {
         }
     };
 
+    /** Wait until a PV is connected. One request is enough, however often the user probes a PV that is away. */
+    private requestMeta = (channel: RendererChannel) => {
+        const pendingRequest = this._metaRequests.get(channel);
+        if (pendingRequest !== undefined) {
+            return pendingRequest;
+        }
+        const request = channel.getMeta().finally(() => this._metaRequests.delete(channel));
+        this._metaRequests.set(channel, request);
+        return request;
+    }
+
     /** Read the record type as soon as the PV is connected, and show the fields of this type. */
     private readRecordType = async (channel: RendererChannel) => {
         const generation = ++this.probeGeneration;
@@ -947,7 +961,7 @@ export class Probe extends BaseWidget {
         this.waitsForPv = true;
         while (!channel.isConnected()) {
             // the request has no time limit, but it fails when the window loses its connection to the main process
-            if (!await channel.getMeta() && !isOutdated()) {
+            if (!await this.requestMeta(channel) && !isOutdated()) {
                 await new Promise(resolve => setTimeout(resolve, CONNECTION_RETRY_DELAY * 1000));
             }
             if (isOutdated()) return;
@@ -1040,21 +1054,27 @@ export class Probe extends BaseWidget {
             if (!channel) return;
             const value = channel.getValue();
             const type = channels.getValueType(channelNameLevel4);
+            // a .SEVR name shares the channel of the PV, whose unit, limits and size do not belong to the severity
+            const isSeverity = channels.isSeverityView(channelNameLevel4, channel);
+            const ofValue = (text: unknown) => isSeverity ? "" : `${text}`;
 
-            this.getBasicInfoData()["Value"] = `${this.getChannelValueForMonitorWidget()}`;
-            this.getBasicInfoData()["Value count"] = `${channels.getValueCount(channelNameLevel4) ?? (Array.isArray(value) ? value.length : 1)}`;
+            // also for a formula: all that is shown here belongs to its first PV
+            this.getBasicInfoData()["Value"] = `${channels.getWidgetValue(channelNameLevel4) ?? textWithoutValue(channelNameLevel4)}`;
+            this.getBasicInfoData()["Value count"] = isSeverity ? "1" : `${channels.getValueCount(channelNameLevel4) ?? (Array.isArray(value) ? value.length : 1)}`;
             this.getBasicInfoData()["Severity"] = `${channel.getSeverityStr()}`;
             this.getBasicInfoData()["Alarm status"] = `${channel.getStatusStr()}`;
-            this.getBasicInfoData()["Access right"] = `${channel.getAccessRightStr()}`;
-            this.getBasicInfoData()["Unit"] = `${channel.getUnit()}`;
-            this.getBasicInfoData()["DBR type"] = `${type === undefined ? "" : Channel_DBR_TYPE[type]}`;
-            this.getBasicInfoData()["Precision"] = `${channel.getPrecision() ?? 0}`;
-            this.getBasicInfoData()["Alarm upper limit"] = `${channel.getUpperAlarmLimit()}`;
-            this.getBasicInfoData()["Alarm lower limit"] = `${channel.getLowerAlarmLimit()}`;
-            this.getBasicInfoData()["Display lower limit"] = `${channel.getLowerDisplayLimit()}`;
-            this.getBasicInfoData()["Display upper limit"] = `${channel.getUpperDisplayLimit()}`;
-            this.getBasicInfoData()["Control upper limit"] = `${channel.getUpperCtrlLimit()}`;
-            this.getBasicInfoData()["Control lower limit"] = `${channel.getLowerCtrlLimit()}`;
+            this.getBasicInfoData()["Access right"] = isSeverity
+                ? Channel_ACCESS_RIGHTS[channels.getAccessRight(channelNameLevel4) ?? Channel_ACCESS_RIGHTS.NOT_AVAILABLE]
+                : `${channel.getAccessRightStr()}`;
+            this.getBasicInfoData()["Unit"] = ofValue(channel.getUnit());
+            this.getBasicInfoData()["DBR type"] = ofValue(type === undefined ? "" : Channel_DBR_TYPE[type]);
+            this.getBasicInfoData()["Precision"] = ofValue(channel.getPrecision() ?? 0);
+            this.getBasicInfoData()["Alarm upper limit"] = ofValue(channel.getUpperAlarmLimit());
+            this.getBasicInfoData()["Alarm lower limit"] = ofValue(channel.getLowerAlarmLimit());
+            this.getBasicInfoData()["Display lower limit"] = ofValue(channel.getLowerDisplayLimit());
+            this.getBasicInfoData()["Display upper limit"] = ofValue(channel.getUpperDisplayLimit());
+            this.getBasicInfoData()["Control upper limit"] = ofValue(channel.getUpperCtrlLimit());
+            this.getBasicInfoData()["Control lower limit"] = ofValue(channel.getLowerCtrlLimit());
             this.getBasicInfoData()["Time"] = `${channel.getTimeStamp()}`;
             this.getBasicInfoData()["Server address"] = `${channel.getServerAddr()}`;
         } catch (e) {
@@ -1068,17 +1088,32 @@ export class Probe extends BaseWidget {
 
     // ------------------------ record and its fields ------------------------
 
-    /** Ask the record to process. */
+    /** Ask the record to process. The user is told if this is not possible. */
     private processRecord = async () => {
-        const baseChannelName = this.getChannelNames()[0]?.split(".")[0];
-        if (!baseChannelName) {
+        const name = this.getChannelNames()[0];
+        if (!name) {
             return;
         }
-        const channelName = baseChannelName + ".PROC";
-        const problem = await g_widgets1.getChannelsManager().writeOnce(channelName, 1, this.getWidgetKey());
-        if (problem !== undefined) {
-            Log.error(`Cannot process ${channelName}:`, problem);
+        const channels = g_widgets1.getChannelsManager();
+        const prefix = /^\w+:\/\//.exec(name)?.[0] ?? "";
+        let recordName = name.slice(prefix.length).split(".")[0];
+        if (channels.getProtocol(name) === ChannelProtocol.PVA) {
+            // the way to a part of the PVA structure, as in pva://abc/display/units
+            recordName = recordName.split("/")[0];
         }
+        const channelName = `${prefix}${recordName}.PROC`;
+        await this.reportWrite(channelName, channels.writeOnce(channelName, 1, this.getWidgetKey()));
+    }
+
+    /** Open another Probe for the PV of a link field. Constants and hardware addresses have none. */
+    private probeLink = (link: string) => {
+        if (!isPvLink(link)) {
+            return;
+        }
+        const name = link.trim().split(" ")[0];
+        // the fields come over CA, and so do the links of the record, whatever the default protocol is
+        const isCa = name.includes("://") || g_widgets1.getChannelsManager().getProtocol(name) === ChannelProtocol.CA;
+        g_widgets1.getUtilityWindows().openProbeWindow([], isCa ? name : channelPrefixes[ChannelProtocol.CA] + name);
     }
 
     getDbd = () => {
@@ -1109,6 +1144,19 @@ export class Probe extends BaseWidget {
             return decodeText(value as number[]);
         }
         return getMenuText(field.menu, value);
+    }
+
+    /**
+     * The choices of a menu field, as the IOC reports them: it can have its own ones, for example for SCAN. It sends only
+     * the first 16, the others come from the definition of the record type.
+     */
+    private getMenuChoices = (field: type_recordField): string[] => {
+        if (field.menu.length === 0) {
+            return field.menu;
+        }
+        const channels = g_widgets1.getChannelsManager();
+        const choices = channels.getEnumChoices(field.channelName)?.slice(0, channels.getNumerOfStringsUsed(field.channelName)) ?? [];
+        return choices.length === 0 ? field.menu : choices.length < 16 ? choices : [...choices, ...field.menu.slice(16)];
     }
 
     private isDefaultValue = (field: type_recordField, value: string | number | string[] | number[]): boolean => {
@@ -1170,14 +1218,24 @@ export class Probe extends BaseWidget {
         if (!rtyp || !recordName || (/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i).test(rtyp)) {
             return undefined;
         }
+        // the profile has no definition of this record type
+        if (this._recordFields.length === 0) {
+            return undefined;
+        }
         const fields: type_recordFieldValue[] = [];
+        const missingFields: string[] = [];
         for (const field of this._recordFields) {
             const value = this.getFieldValue(field);
-            if (field.name !== "NAME" && value !== undefined) {
+            if (field.name === "NAME") {
+                continue;
+            }
+            if (value === undefined) {
+                missingFields.push(field.name);
+            } else {
                 fields.push({ name: field.name, value, defaultValue: field.defaultValue, isDefault: this.isDefaultValue(field, value) });
             }
         }
-        return createRecordDefinition(rtyp, recordName, fields, shortVersion);
+        return createRecordDefinition(rtyp, recordName, fields, shortVersion, missingFields);
     }
 
     // --------------------------------- tdl ---------------------------------

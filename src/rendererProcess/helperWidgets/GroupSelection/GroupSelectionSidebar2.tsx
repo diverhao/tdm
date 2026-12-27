@@ -4,6 +4,7 @@ import { defaultFontSize, defaultFontFamily } from "../../../common/GlobalVariab
 import { g_widgets1, sidebarBorderWidth, calcSidebarWidth } from "../../global/GlobalVariables";
 import { Log } from "../../../common/Log";
 import { g_flushWidgets } from "../Root/Root";
+import { parseNumberField } from "../SharedElements/parseNumberField";
 import { sidebarFormStyle, SidebarBlockBody, SidebarHorizontalLine, SidebarSectionTitle } from "../SharedElements/SidebarBlocks";
 
 export class GroupSelectionSidebar2 {
@@ -94,7 +95,7 @@ export class GroupSelectionSidebar2 {
     ) => {
         return (
             <form
-                onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, name, parseInt(`${value}`))}
+                onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, name, Math.trunc(parseNumberField(`${value}`)))}
                 style={sidebarFormStyle}
             >
                 <div>{label}</div>

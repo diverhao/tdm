@@ -5,8 +5,9 @@ const { join } = require("node:path");
 const { counts } = require("./records.cjs");
 
 /**
- * @typedef {{ name: string, file: string, checks: { place: string, ioc: string, record: string }[] }} Display
- * place is "left,top" of a Text Update as it is in the style of its element
+ * @typedef {{ name: string, file: string, checks: { place: string, ioc: string, record: string, convert?: (text: string) => string, isLocal?: boolean }[] }} Display
+ * place is "left,top" of a Text Update as it is in the style of its element. It shows the text of the record, or what
+ * convert() makes of it. A local PV keeps its value when the IOC is away.
  */
 
 class DisplayWriter {
@@ -144,7 +145,7 @@ class DisplayWriter {
     /**
      * Plots, a picture, and widgets that keep a history
      *
-     * @param camera address of a camera
+     * @param camera returns the address of the camera for a display
      */
     plots(name, seed, camera) {
         const checks = [];
@@ -162,7 +163,7 @@ class DisplayWriter {
                 yAxes: [0, 1, 2, 3].map(() => ({ ...structuredClone(this.definitions.defaultDataViewerYAxis), valMax: 100 })),
             }),
             this.widget("PvMonitor", [980, 510, 480, 200], { pvs: [this.pv(ioc(0), "N0", 0)] }),
-            this.widget("Media", [980, 715, 150, 110], { text: { fileName: camera } }),
+            this.widget("Media", [980, 715, 150, 110], { text: { fileName: camera(name) } }),
         ];
         for (let i = 0; i < 16; i++) {
             const place = [i * 90, 840, 88, 16], record = `N${i * 3 + seed}`;
@@ -220,11 +221,18 @@ class DisplayWriter {
                 client.put("LR:${ioc}:AO30", value);
             });
         `);
+        const withoutUnit = text => text.replace(/ .*/, "");
+        const checks = [
+            { place: "10,10", ioc, record: "N3", convert: withoutUnit },
+            { place: "10,40", ioc, record: "N3", convert: text => (2 * parseFloat(text)).toFixed(2), isLocal: true },
+            // the record has the number of the script
+            { place: "10,70", ioc, record: "N3", convert: withoutUnit },
+        ];
         return this.save(name, [
             this.widget("TextUpdate", [10, 10, 150, 20], { pvs: [`LR:${ioc}:N3`], text: { showUnit: false } }),
             this.widget("TextUpdate", [10, 40, 150, 20], { pvs: ["loc://double"], text: { format: "decimal", scale: 2 } }),
             this.widget("TextUpdate", [10, 70, 150, 20], { pvs: [`LR:${ioc}:AO30`], text: { showUnit: false } }),
-        ], { script });
+        ], { checks, script });
     }
 }
 

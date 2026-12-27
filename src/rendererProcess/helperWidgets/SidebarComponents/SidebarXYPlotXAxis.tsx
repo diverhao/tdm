@@ -38,8 +38,12 @@ export class SidebarXYPlotXAxis extends SidebarComponent {
     addTrace = () => {
         const sidebar = this.getSidebar() as XYPlotSidebar;
         const yIndex = sidebar.getYAxes().length;
-        // the x and the y channel
-        this.getMainWidget().getChannelNamesLevel0().push("", "");
+        // the x and the y channel, a file that was written by hand may have less or more than two for each trace
+        const channelNames = this.getMainWidget().getChannelNamesLevel0();
+        while (channelNames.length < 2 * yIndex) {
+            channelNames.push("");
+        }
+        channelNames.splice(2 * yIndex, 0, "", "");
         this.getPlot().yAxes.push(this.getPlot().generateDefaultYAxis(yIndex));
         this.getPlot().initRuntimeData();
         sidebar.getYAxes().push(new SidebarXYPlotYAxis(sidebar.getSidebarXYPlotYAxes(), yIndex));

@@ -19,13 +19,26 @@ export class SeqAwaitedValues {
         this._hasValue = hasValue;
     }
 
-    /** The program writes a PV that sends its new values to the program. */
-    add = (channelName: string, value: type_IaValue) => {
-        const awaited = this.get(channelName);
-        // there is no update if the value stays the same
-        if (awaited !== undefined || !this._hasValue(channelName, value)) {
-            this._values.set(channelName, { value, numUpdates: (awaited?.numUpdates ?? 0) + 1, until: performance.now() + maxTimeForNewValue });
+    /**
+     * The program writes a PV that sends its new values to the program.
+     *
+     * @returns a function to call if the write was refused, then the next update has another reason
+     */
+    add = (channelName: string, value: type_IaValue): (() => void) => {
+        let awaited = this.get(channelName);
+        if (awaited === undefined) {
+            // there is no update if the value stays the same
+            if (this._hasValue(channelName, value)) {
+                return () => { };
+            }
+            awaited = { value, numUpdates: 0, until: 0 };
+            this._values.set(channelName, awaited);
         }
+        const present = awaited;
+        present.value = value;
+        present.numUpdates++;
+        present.until = performance.now() + maxTimeForNewValue;
+        return () => { present.numUpdates--; };
     }
 
     /**
@@ -38,14 +51,16 @@ export class SeqAwaitedValues {
         if (awaited === undefined) {
             return false;
         }
-        if (hasNewValue) {
+        // an alarm that comes without a new value has another reason
+        const isOwn = hasNewValue && awaited.numUpdates > 0;
+        if (isOwn) {
             awaited.numUpdates--;
         }
         // several writes can come back as one update, and a PV can change the value that is written to it
-        if (awaited.numUpdates === 0 || this._hasValue(channelName, awaited.value)) {
+        if (awaited.numUpdates <= 0 || this._hasValue(channelName, awaited.value)) {
             this._values.delete(channelName);
         }
-        return true;
+        return isOwn;
     }
 
     /** The time when all values have come back at the latest, 0 if none is awaited. */

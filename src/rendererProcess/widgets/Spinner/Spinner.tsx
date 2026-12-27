@@ -4,10 +4,13 @@ import { isEnterKey } from "../../helperWidgets/SharedElements/isEnterKey";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
+import { isPhoebusWidget } from "../BaseWidget/phoebusState";
 import { SpinnerSidebar } from "./SpinnerSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { calcTextAlign } from "../calcTextAlign";
 import { canWriteNow } from "../canWriteNow";
+import { findStepStart } from "../findStepStart";
+import { canEditDraft, editDraft, findShownValue, startDraft, submitDraft, type type_valueDraft } from "../valueDraft";
 import { SpinnerRule } from "./SpinnerRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { Channel_ACCESS_RIGHTS } from "../../../common/Epics";
@@ -21,6 +24,8 @@ export class Spinner extends BaseWidget {
 
     // repeats the step while the mouse button is held on an arrow
     private readonly _holdRepeat = new HoldRepeat(this.mouseDownDelay, () => canWriteNow(this));
+    // the arrow key that is held must be pressed again
+    private _isKeyStopped: boolean = false;
 
     _rules: BaseWidgetRules;
 
@@ -36,6 +41,17 @@ export class Spinner extends BaseWidget {
     jobsAsEditingModeBegins() {
         super.jobsAsEditingModeBegins();
         this.showSettings = false;
+    }
+
+    /** The PV may come back with another value, a held arrow must not change that one. */
+    handleChannelDisconnected() {
+        if (!this._hasFirstChannelValue()) {
+            this.stopSteps();
+        }
+    }
+
+    handleWriteProblem() {
+        this.stopSteps();
     }
 
     // ------------------------------- elements -------------------------------
@@ -196,26 +212,16 @@ export class Spinner extends BaseWidget {
     };
 
     _ValueInputForm = ({ valueRaw }: { valueRaw: string }) => {
-        const [value, setValue] = React.useState(valueRaw);
-        const isFocused = React.useRef<boolean>(false);
+        // undefined when the input box follows the channel value
+        const [draft, setDraft] = React.useState<type_valueDraft | undefined>(undefined);
+        const shownValue = findShownValue(this);
         const keyRef = React.useRef<HTMLInputElement>(null);
-
-        React.useEffect(() => {
-            setValue((oldValue: string) => {
-                if (isFocused.current) {
-                    return oldValue;
-                } else {
-                    return valueRaw;
-                }
-            });
-        }, [valueRaw]);
 
         const handleSubmit = (event: React.KeyboardEvent<HTMLInputElement>) => {
             event.currentTarget.blur();
-            if (this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.WRITE_ONLY) {
-                return;
+            if (draft !== undefined) {
+                submitDraft(this, draft, this.keepInLimits);
             }
-            this.putChannelValue(this.getChannelNames()[0], value);
         };
 
         // press escape key to blur input box
@@ -256,11 +262,7 @@ export class Spinner extends BaseWidget {
                     onMouseOver={(event) => {
                         event.preventDefault();
                         if (!g_widgets1.isEditing()) {
-                            if (this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.WRITE_ONLY) {
-                                (event.target as HTMLElement).style["cursor"] = "not-allowed";
-                            } else {
-                                (event.target as HTMLElement).style["cursor"] = "text";
-                            }
+                            (event.target as HTMLElement).style["cursor"] = canEditDraft(this) ? "text" : "not-allowed";
                         } else {
                             (event.target as HTMLElement).style["cursor"] = "default";
                         }
@@ -271,27 +273,27 @@ export class Spinner extends BaseWidget {
                     }}
                     type="text"
                     name="value"
-                    value={value}
+                    value={draft?.text ?? valueRaw}
                     onKeyDown={(event) => {
                         if (isEnterKey(event)) {
                             handleSubmit(event);
                         }
                     }}
                     onFocus={(event) => {
-                        isFocused.current = true;
+                        setDraft(startDraft(this, valueRaw, shownValue));
                         keyRef.current?.select();
                         event.target.style["backgroundColor"] = this.getAllText().highlightBackgroundColor;
                     }}
                     onChange={(event) => {
                         event.preventDefault();
-                        if (this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.WRITE_ONLY) {
+                        if (!canEditDraft(this)) {
                             return;
                         }
-                        setValue(event.target.value);
+                        // the first key can come before the box is drawn with the focus
+                        setDraft(editDraft(this, draft ?? startDraft(this, valueRaw, shownValue), event.target.value));
                     }}
                     onBlur={(event) => {
-                        isFocused.current = false;
-                        setValue(valueRaw);
+                        setDraft(undefined);
                         event.target.style["backgroundColor"] = `rgba(0,0,0,0)`;
                     }}
                 />
@@ -319,10 +321,11 @@ export class Spinner extends BaseWidget {
             return;
         }
         // each write asks for a confirmation, so a held key counts once
-        if (event.repeat && this.getAllText()["confirmOnWrite"] === true) {
+        if (event.repeat && (this._isKeyStopped || this.getAllText()["confirmOnWrite"] === true)) {
             return;
         }
-        this.changeChannelValue(event.key === "ArrowUp" ? "positive" : "negative");
+        this._isKeyStopped = false;
+        this.changeChannelValue(event.key === "ArrowUp" ? "positive" : "negative", event.repeat);
     };
 
     handleMouseDownOnArrow = (event: React.MouseEvent<HTMLDivElement>, direction: "positive" | "negative") => {
@@ -334,22 +337,56 @@ export class Spinner extends BaseWidget {
             // each write asks for a confirmation, so a held button counts once
             this.changeChannelValue(direction);
         } else {
-            this._holdRepeat.start(() => this.changeChannelValue(direction));
+            this._holdRepeat.start((isRepeat) => this.changeChannelValue(direction, isRepeat));
         }
     };
 
-    changeChannelValue = (direction: "positive" | "negative") => {
+    /** End the steps of a held key or mouse button. */
+    private stopSteps = () => {
+        this._holdRepeat.stop();
+        this._isKeyStopped = true;
+    };
+
+    changeChannelValue = (direction: "positive" | "negative", isRepeat: boolean = false) => {
         const channelName = this.getChannelNames()[0];
         const channelValue = g_widgets1.getChannelsManager().getWidgetValue(channelName); // do not use raw = true option, enum value should not be expanded
         const stepSize = this.getAllText()["stepSize"];
         if (typeof channelValue !== "number" || typeof stepSize !== "number") {
             // a held arrow must not go on by itself when a lost PV comes back
-            this._holdRepeat.stop();
+            this.stopSteps();
             return;
         }
-        const targetValue = direction === "positive" ? channelValue + stepSize : channelValue - stepSize;
-        if (Number.isFinite(targetValue)) {
-            this.putChannelValue(channelName, targetValue);
+        const start = findStepStart(channelName, channelValue, isRepeat);
+        if (start === undefined) {
+            return;
+        }
+        const targetValue = direction === "positive" ? start + stepSize : start - stepSize;
+        if (targetValue === start || !Number.isFinite(targetValue)) {
+            // nothing changes with a step size of 0
+            this.stopSteps();
+            return;
+        }
+        this.putChannelValue(channelName, this.keepInLimits(targetValue));
+    };
+
+    /** A Spinner from a .bob file writes its limit instead of a number beyond it, as in Phoebus. */
+    private keepInLimits = (value: string | number): string | number => {
+        if (!isPhoebusWidget(this)) {
+            return value;
+        }
+        const [low, high] = this.calcPvLimits();
+        const number = typeof value === "number" ? value : this.readNumber(value);
+        return number === undefined || (number >= low && number <= high) ? value : number < low ? low : high;
+    };
+
+    /** The number that the PV would get from this text. Undefined if this is not a number, the text is refused then. */
+    private readNumber = (text: string): number | undefined => {
+        try {
+            const channel = g_widgets1.getChannelsManager().findChannel(this.getChannelNames()[0]);
+            const input = channel?.parseInput(text, { isHexadecimal: this.getAllText()["format"] === "hexadecimal" });
+            return typeof input === "number" ? input : undefined;
+        } catch {
+            return undefined;
         }
     };
 
@@ -372,9 +409,13 @@ export class Spinner extends BaseWidget {
     /**
      * Apply what the user edited in the settings. The PV is written only if its value was edited.
      */
-    applySettings = ({ value, stepSize }: type_StepSettingsInput) => {
+    applySettings = ({ value, stepSize, problem }: type_StepSettingsInput) => {
+        if (problem !== undefined) {
+            this.showWriteProblem(this.getChannelNames()[0], problem);
+            return;
+        }
         if (value !== undefined && canWriteNow(this, Channel_ACCESS_RIGHTS.WRITE_ONLY)) {
-            this.putChannelValue(this.getChannelNames()[0], value);
+            this.putChannelValue(this.getChannelNames()[0], this.keepInLimits(value));
         }
         if (stepSize !== undefined) {
             this.getText()["stepSize"] = stepSize;

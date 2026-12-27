@@ -8,7 +8,10 @@ const PERIOD = 100;
 interface Receiver {
     /** Samples that are sent while this is false would be lost, or would pile up in the memory. */
     isReady(): boolean;
-    send(batch: ChannelBatch): void;
+    /** Its connection is lost. It calls repeat() when it is back, so it is not asked again and again until then. */
+    isAway?(): boolean;
+    /** @param incomplete the PVs that had more samples than these since the last batch */
+    send(batch: ChannelBatch, incomplete: string[]): void;
     getPresentSample(key: string): ChannelSample | undefined;
 }
 
@@ -17,6 +20,8 @@ export class SampleQueue {
     private samples: ChannelBatch = {};
     /** Only the present sample of these is sent, because the receiver was not ready for all of them. */
     private readonly outdated = new Set<string>();
+    /** How many samples of a PV were not sent, because the receiver was not ready. */
+    private readonly numUnsent = new Map<string, number>();
     private timer?: NodeJS.Timeout;
     private immediate?: NodeJS.Immediate;
 
@@ -36,6 +41,13 @@ export class SampleQueue {
     remove(key: string) {
         delete this.samples[key];
         this.outdated.delete(key);
+        this.numUnsent.delete(key);
+    }
+
+    /** This PV is lost. The samples that arrived before still count, for example on a plot. */
+    finish(key: string) {
+        if (this.samples[key] !== undefined) this.flush();
+        this.remove(key);
     }
 
     /** There is no timer while nothing changes. All queues send at the same time, so the computer wakes up once. */
@@ -53,18 +65,26 @@ export class SampleQueue {
         const batch = this.samples;
         this.samples = {};
         if (!this.receiver.isReady()) {
-            for (const key of Object.keys(batch)) this.outdated.add(key);
-            if (this.outdated.size) this.schedule();
+            for (const [key, samples] of Object.entries(batch)) {
+                this.outdated.add(key);
+                this.numUnsent.set(key, (this.numUnsent.get(key) ?? 0) + samples.length);
+            }
+            if (this.outdated.size && !this.receiver.isAway?.()) this.schedule();
             return;
         }
+        const incomplete: string[] = [];
         for (const key of this.outdated) {
             const sample = this.receiver.getPresentSample(key);
-            if (sample !== undefined) batch[key] = [sample];
+            if (sample === undefined) continue;
+            // the last one of them is the present sample
+            if ((this.numUnsent.get(key) ?? 0) + (batch[key]?.length ?? 0) > 1) incomplete.push(key);
+            batch[key] = [sample];
         }
         this.outdated.clear();
+        this.numUnsent.clear();
         if (Object.keys(batch).length === 0) return;
         try {
-            this.receiver.send(batch);
+            this.receiver.send(batch, incomplete);
         } catch (error) {
             Log.error("Cannot send channel data", error);
         }

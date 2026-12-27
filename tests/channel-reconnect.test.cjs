@@ -78,6 +78,79 @@ test("a PVA channel reads its type again and drops the fields of the old structu
     assert.deepEqual(n.writes.map(write => write.value), [4]);
 });
 
+test("while the server or the page comes back, nothing is written with the old type or the old states", async t => {
+    const ioc = createIoc({
+        "ca://PV": { type: "LONG", value: 5, units: "mm" }, "pva://PV": { type: "LONG", value: 5 }, "ca://STATE": { type: "ENUM", value: 0, labels: ["Closed", "Open"] },
+    });
+    const w = createDisplay(t, ioc);
+    const c = w.renderer;
+    const names = ["ca://PV", "pva://PV", "ca://STATE"];
+    for (const name of names) c.connectChannel(name, "a");
+    await settle(w);
+    const pages = [
+        () => { for (const name of names) ioc.disconnect(name); },
+        () => { w.agent.isConnected = false; },
+    ];
+    const [types, labels] = [["DOUBLE", "LONG"], [["Open", "Closed"], ["Closed", "Open"]]];
+    for (const [index, goAway] of pages.entries()) {
+        goAway();
+        // the new values arrive, the metadata is still on its way
+        const held = [];
+        const send = c.getIpc().sendFromRendererProcess;
+        const ipc = c.getIpc;
+        c.getIpc = () => ({ sendFromRendererProcess: (event, data) => event.endsWith("get-meta") ? held.push([event, data]) : send(event, data) });
+        for (const name of names.slice(0, 2)) ioc.reconnect(name, { type: types[index], value: 2.5 });
+        ioc.reconnect("ca://STATE", { labels: labels[index] });
+        if (!w.agent.isConnected) {
+            w.agent.isConnected = true;
+            c.handleIpcReconnected();
+            w.server.resendAfterReconnect();
+        }
+        await settle(w);
+        assert.deepEqual(names.map(name => c.getWidgetValue(name) !== undefined), [true, true, true]);
+        ioc.writes.length = 0;
+        for (const [name, input] of [["ca://PV", "3.75"], ["pva://PV", "3.75"], ["ca://STATE", 1]]) {
+            assert.equal(await c.put(name, input), false, name);
+            assert.match(c.findInputProblem(name, input), /being read again/);
+        }
+        assert.deepEqual(ioc.writes, []);
+        c.getIpc = ipc;
+        assert.equal(held.length, 3);
+        for (const [event, data] of held) send(event, data);
+        await settle(w);
+        for (const [name, input] of [["ca://PV", "3.75"], ["pva://PV", "3.75"], ["ca://STATE", "Open"]]) assert.equal(await c.put(name, input), true, name);
+        assert.deepEqual(ioc.writes.map(write => write.at(-1)), index === 0 ? [3.75, 3.75, 0] : [3, 3, 1]);
+    }
+});
+
+test("a PVA server that restarts with another structure while the page is away leaves nothing of the old one", async t => {
+    const n = network();
+    const w = createDisplay(t, n);
+    const c = w.renderer;
+    const name = "pva://PV";
+    c.connectChannel(name, "a");
+    await w.flush();
+    const { pva, monitors, destroySoftCallback } = n.connections.get(name);
+    w.agent.isConnected = false;
+    // the page does not get this message
+    const handler = w.handlers.get("channel-disconnected");
+    w.handlers.set("channel-disconnected", () => {});
+    destroySoftCallback();
+    w.handlers.set("channel-disconnected", handler);
+    for (const field of Object.keys(pva)) delete pva[field];
+    pva.value = 10;
+    const type = { fields: { value: { typeIndex: "0x43" } } };
+    Object.assign(n.connections.get(name), { fetchPvaType: async () => type, getPvaType: () => type });
+    monitors.get("")();
+    w.agent.isConnected = true;
+    c.handleIpcReconnected();
+    w.server.resendAfterReconnect();
+    await settle(w);
+    assert.deepEqual(c.getPvaData(name), { value: 10 });
+    assert.equal(c.getUnit(name), "");
+    assert.equal(c.getWidgetSeverity(name), ChannelSeverity.NO_ALARM);
+});
+
 test("a PVA channel without its first sample does not look like a good value", async t => {
     const w = createDisplay(t, network());
     const c = w.renderer;
@@ -237,7 +310,9 @@ test("a widget that fails and a hidden widget do not disturb the others", () => 
     const handlers = new Map(), marked = [], mapped = [], frames = [];
     const channel = { getWidgetKeys: () => ["bad", "hidden", "good"] };
     Object.setPrototypeOf(channel, require("../dist/rendererProcess/channel/PvaChannel").PvaChannel.prototype);
-    Object.assign(channel, { handlePvaGetResult() {}, isConnected: () => true, needsMetadata: () => false });
+    Object.assign(channel, {
+        handlePvaGetResult() {}, isConnected: () => true, needsMetadata: () => false, getValuePvRequest: () => "value", getPvaFieldData: (_, data) => data,
+    });
     let flushes = 0;
     const manager = {
         getChannel: () => channel,

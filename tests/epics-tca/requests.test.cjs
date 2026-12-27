@@ -206,6 +206,56 @@ test("CA: a monitor adapts to the type and size of the record after the IOC is r
     assert.equal(channel.getMonitors()[0], monitor);
 });
 
+test("CA: the size that is asked for depends on the version of the server that has the PV", async t => {
+    const ca = await new CaServer().start();
+    const context = await createContext(t, { ca });
+    // the reply to the search has another version, for example of a name server
+    let version = 12;
+    ca.onRequest = ({ command, cid }, socket) => {
+        if (command === CA.VERSION) socket.write(caMessage(CA.VERSION, { count: version }));
+        else if (command === CA.CREATE_CHAN) ca.create(cid, socket, { type: 6, count: 8 });
+        else return false;
+        return true;
+    };
+    const channel = await connect(t, context, "A", "ca");
+    assert.equal(channel.getServerCaMinorVersion(), 12);
+    await channel.createMonitor(undefined, undefined, DBR_TIME_DOUBLE, 8);
+    await channel.createMonitor(undefined, undefined, DBR_TIME_DOUBLE, 3);
+    const counts = () => ca.requested(CA.EVENT_ADD).slice(-2).map(({ count }) => count);
+    assert.deepEqual(counts(), [8, 3]);
+    for (const [nextVersion, expected] of [[13, [0, 3]], [12, [8, 3]]]) {
+        version = nextVersion;
+        const subscriptions = ca.requested(CA.EVENT_ADD).length;
+        t.mock.timers.tick(6000);
+        ca.tcp.drop();
+        await tickUntil(t, "not subscribed again", () => ca.requested(CA.EVENT_ADD).length === subscriptions + 2);
+        assert.deepEqual(counts(), expected);
+    }
+});
+
+test("writes are refused while a server does not read the earlier ones", async t => {
+    const ca = await new CaServer().start(), pva = await new PvaServer().start();
+    const context = await createContext(t, { ca, pva });
+    const channel = await connect(t, context, "A", "ca"), pvaChannel = await connect(t, context, "A", "pva");
+    const count = 1000000;
+    channel.setValueCount(count);
+    for (const socket of ca.tcp.connections) {
+        socket.removeAllListeners("data");
+        socket.pause();
+    }
+    const values = Array(count).fill(1);
+    let sent = 0;
+    while (sent < 10 && await channel.put(values) !== undefined) sent++;
+    assert.ok(sent >= 2 && sent < 10, sent + " writes");
+    for (const socket of ca.tcp.connections) socket.resume();
+    await until("the writes stay refused", () => !channel.getTcpTransport().isCongested());
+    assert.notEqual(await channel.put(2), undefined);
+
+    t.mock.method(pvaChannel.getTcpTransport(), "isCongested", () => true);
+    assert.equal((await pvaChannel.putPva("value", [1], 1)).type, tca.PVA_STATUS_TYPE.ERROR);
+    assert.equal(pva.requested(PVA.PUT).length, 0);
+});
+
 test("PVA: GET and PUT operations are released on the server", async t => {
     const pva = await new PvaServer().start();
     const context = await createContext(t, { pva });
@@ -249,6 +299,60 @@ test("PVA: a value is written with the type that the server sends for this opera
     assert.equal((await channel.putPva("value", [7])).type, tca.PVA_STATUS_TYPE.OKOK);
     const { payload } = pva.requested(PVA.PUT).at(-1);
     assert.equal(payload.subarray(9).toString("hex"), "0102" + "07000000");
+});
+
+test("PVA: the values of quick writes are sent in the order of the writes, and none after its time limit", async t => {
+    const pva = await new PvaServer().start();
+    const context = await createContext(t, { pva });
+    const channel = await connect(t, context, "A", "pva");
+    const held = [];
+    // the types arrive when the test wants it, and the writes are never finished
+    pva.onRequest = (request, socket) => {
+        if (request.command !== PVA.PUT) return false;
+        if (request.subcommand === 8) held.push(() => pva.reply(request, socket));
+        return true;
+    };
+    const values = () => pva.requested(PVA.PUT).filter(({ subcommand }) => subcommand === 0).map(({ payload }) => payload.readDoubleLE(11));
+    const press = channel.putPva("value", [1], 1), release = channel.putPva("value", [0], 1);
+    await until("no requests", () => held.length === 2);
+    held[1]();
+    await settle();
+    assert.deepEqual(values(), []);
+    held[0]();
+    await until("nothing is written", () => values().length === 2);
+    assert.deepEqual(values(), [1, 0]);
+    t.mock.timers.tick(1100);
+    for (const { type } of await Promise.all([press, release])) assert.equal(type, tca.PVA_STATUS_TYPE.ERROR);
+
+    const late = channel.putPva("value", [5], 1, 0.5), next = channel.putPva("value", [6], 1);
+    await until("no requests", () => held.length === 4);
+    held[3]();
+    await settle();
+    t.mock.timers.tick(600);
+    assert.equal((await late).type, tca.PVA_STATUS_TYPE.ERROR);
+    await until("the next one waits for ever", () => values().length === 3);
+    held[2]();
+    await settle();
+    assert.deepEqual(values(), [1, 0, 6]);
+    t.mock.timers.tick(1100);
+    await next;
+});
+
+test("PVA: a number that is not exact is not written to a 64-bit integer, also inside of a structure", async t => {
+    const pva = await new PvaServer().start();
+    pva.type = { value: "double", settings: { counter: "long" } };
+    const context = await createContext(t, { pva });
+    const channel = await connect(t, context, "A", "pva");
+    const written = () => pva.requested(PVA.PUT).filter(({ subcommand }) => subcommand === 0).length;
+    pva.type = { settings: { counter: "long" } };
+    assert.equal((await channel.putPva("settings", [{ counter: 2 ** 53 }])).type, tca.PVA_STATUS_TYPE.ERROR);
+    // the record was a double when the channel was connected
+    pva.type = { value: "long" };
+    assert.equal((await channel.putPva("value", [2 ** 53])).type, tca.PVA_STATUS_TYPE.ERROR);
+    assert.equal(written(), 0);
+    assert.equal((await channel.putPva("value", [2n ** 53n + 1n])).type, tca.PVA_STATUS_TYPE.OKOK);
+    assert.equal((await channel.putPva("value", [-(2 ** 53) + 1])).type, tca.PVA_STATUS_TYPE.OKOK);
+    assert.equal(written(), 2);
 });
 
 test("PVA: after a reconnect the type is new, and a field monitor asks for the same field", async t => {
@@ -307,7 +411,11 @@ test("PVA: a subscription that the server refuses leaves nothing behind", async 
     const channel = await connect(t, context, "A", "pva");
     // a server may close the connection for all channels when it is asked for an unknown field
     assert.equal(await channel.createMonitorPva(undefined, "nothing.of.this"), undefined);
+    assert.equal(await channel.createMonitorPva(undefined, "toString"), undefined);
+    // a server waits for the acknowledgments of a pipeline before it sends a value
+    assert.equal(await channel.createMonitorPva(undefined, "record[pipeline=true,queueSize=4]field(value)"), undefined);
     assert.equal(pva.requested(PVA.MONITOR).length, 0);
+    (await channel.createMonitorPva(undefined, "record[pipeline=false,queueSize=4]field(value)")).destroyHard();
 
     pva.onRequest = ({ command, id }, socket) => {
         if (command !== PVA.MONITOR) return false;
@@ -317,6 +425,49 @@ test("PVA: a subscription that the server refuses leaves nothing behind", async 
     assert.equal(await channel.createMonitorPva(undefined, "value"), undefined);
     assert.equal(channel.getMonitors().length, 0);
     assert.equal(channel.getTcpTransport().getMonitor(pva.requested(PVA.MONITOR).at(-1).id), undefined);
+});
+
+test("PVA: a monitor can be closed while it waits for its first value", async t => {
+    const pva = await new PvaServer().start();
+    const context = await createContext(t, { pva });
+    const channel = await connect(t, context, "A", "pva");
+    pva.onRequest = ({ command }) => command === PVA.MONITOR;
+    let monitor;
+    const creating = channel.createMonitorPva(undefined, "value", undefined, created => { monitor = created; });
+    monitor.destroyHard();
+    assert.equal(await creating, undefined);
+    assert.equal(channel.getMonitors().length, 0);
+    await until("not cancelled", () => pva.requested(PVA.DESTROY_REQUEST).length === 1);
+});
+
+test("a subscription that the server refuses after a restart is requested again", async t => {
+    const ca = await new CaServer().start(), pva = await new PvaServer().start();
+    const context = await createContext(t, { ca, pva });
+    const channels = [await connect(t, context, "A", "ca"), await connect(t, context, "A", "pva")];
+    const monitors = [await channels[0].createMonitor(), await channels[1].createMonitorPva()];
+    const states = () => monitors.map(monitor => monitor.getStateStr());
+    assert.deepEqual(states(), ["SUBSCRIBED", "SUBSCRIBED"]);
+    let refusals = 0;
+    ca.onRequest = ({ command, type, count, cid, id }, socket) => {
+        if (command !== CA.EVENT_ADD) return false;
+        refusals++;
+        socket.write(caMessage(CA.ERROR, { cid: channels[0].getChannelClientID(), id: ECA_TOLARGE, payload: caMessage(command, { type, count, cid, id }) }));
+        return true;
+    };
+    pva.onRequest = ({ command, id }, socket) => {
+        if (command !== PVA.MONITOR) return false;
+        refusals++;
+        socket.write(pvaMessage(PVA.MONITOR, Buffer.concat([uint32(id), Buffer.from([8]), statusError("starting")])));
+        return true;
+    };
+    ca.tcp.drop();
+    pva.tcp.drop();
+    await tickUntil(t, "not refused", () => refusals === 2);
+    await settle();
+    assert.deepEqual(states(), ["FAILED", "FAILED"]);
+    ca.onRequest = pva.onRequest = () => false;
+    await tickUntil(t, "not subscribed again", () => states().every(state => state === "SUBSCRIBED"), 11);
+    for (const channel of channels) assert.equal(channel.getStateStr(), "CREATED");
 });
 
 test("PVA: a subscription that is interrupted by a lost connection is resumed", async t => {

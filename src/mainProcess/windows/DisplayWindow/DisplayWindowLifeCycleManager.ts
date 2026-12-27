@@ -1,6 +1,6 @@
-import { BrowserWindow, Menu, MenuItem, app, dialog } from "electron";
+import { BrowserWindow, Menu, MenuItem, app } from "electron";
 import * as path from "path";
-import * as url from "url";
+import { pathToFileURL } from "url";
 import { WebSocket } from "ws";
 import { IpcDispWinToMainProc } from "../../../common/types/IpcEventArgType";
 import { DisplayWindowAgent } from "./DisplayWindowAgent";
@@ -9,6 +9,7 @@ import { Log } from "../../../common/Log";
 import { type_tdl } from "../../../common/GlobalVariables";
 import { hideOraclePassword } from "../../profile/hideOraclePassword";
 import { withTimeLimit } from "../../global/withTimeLimit";
+import { askToDiscardChanges } from "../askToDiscardChanges";
 import { getWebPreferences, getWindowIcon } from "../windowOptions";
 import { createWebPageWindow } from "./createWebPageWindow";
 
@@ -146,7 +147,8 @@ export class DisplayWindowLifeCycleManager {
     private createBrowserWindowInDesktopMode = async (options: any = {}) => {
         const displayWindowAgent = this.getDisplayWindowAgent();
         let title = displayWindowAgent.getTdl().Canvas?.windowName;
-        if (title === undefined || title.trim() === "") {
+        // the file may be written by hand
+        if (typeof title !== "string" || title.trim() === "") {
             if (displayWindowAgent.getTdlFileName().trim() !== "") {
                 title = displayWindowAgent.getTdlFileName();
             } else {
@@ -223,25 +225,35 @@ export class DisplayWindowLifeCycleManager {
         const hostname = "127.0.0.1";
 
         try {
-            await window.loadURL(
-                url.format({
-                    pathname: path.join(__dirname, "DisplayWindow.html"),
-                    protocol: "file:",
-                    slashes: true,
-                    query: {
-                        ipcServerPort: `${ipcServerPort}`,
-                        displayWindowId: `${displayWindowAgent.getId()}`,
-                        hostname: `${hostname}`,
-                    },
-                })
-            );
+            const url = pathToFileURL(path.join(__dirname, "DisplayWindow.html"));
+            url.searchParams.set("ipcServerPort", `${ipcServerPort}`);
+            url.searchParams.set("displayWindowId", displayWindowAgent.getId());
+            url.searchParams.set("hostname", hostname);
+            await window.loadURL(url.href);
         } catch (e) {
             // a window that is closed while it is loading reports an error, too
             if (this._closeState !== "closing") {
                 Log.error(e);
+                this.discardHiddenWindow(`${e}`);
             }
         }
     };
+
+    /**
+     * The page of this window cannot be loaded. Nobody can close a hidden window, and it may already have got the display
+     * of a user.
+     */
+    private discardHiddenWindow = (reason: string) => {
+        if (!this.isHiddenWindow()) {
+            return;
+        }
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        const windowAgentsManager = displayWindowAgent.getWindowAgentsManager();
+        if (windowAgentsManager.isRegularWindow(displayWindowAgent)) {
+            windowAgentsManager.getMainWindowAgent()?.showError([`Failed to open file ${displayWindowAgent.getTdlFileName()}`], [reason]);
+        }
+        this.destroyBrowserWindow();
+    }
 
     private createBrowserWindowInWebMode = async (options: any = {}) => {
         const displayWindowAgent = this.getDisplayWindowAgent();
@@ -366,10 +378,12 @@ export class DisplayWindowLifeCycleManager {
     }
 
     /**
-     * The page has a new connection. Send the TDL again if it was on its way when the old one was lost.
+     * The page has a new connection. Send the TDL again if it was on its way when the old one was lost. The profile was
+     * sent just before the first TDL, so it may be lost, too.
      */
     resendPendingTdl = () => {
         if (this._newTdlRenderedResolve !== undefined && !this.getDisplayWindowAgent().isModified()) {
+            this.sendBasicDisplayWindowInfo();
             this.sendNewTdl();
         }
     }
@@ -474,9 +488,12 @@ export class DisplayWindowLifeCycleManager {
     }
 
     private askPage = async () => {
-        this._askedClient = this.getOpenClient();
+        const askedClient = this.getOpenClient();
+        this._askedClient = askedClient;
         this.getDisplayWindowAgent().sendFromMainProcess("window-will-be-closed", {});
-        if (await this.isPageResponding() === false && this._closeState === "asking") {
+        const isResponding = await this.isPageResponding();
+        // a page that got a new connection was asked again
+        if (!isResponding && this._closeState === "asking" && this._askedClient === askedClient) {
             this.closeWithoutPage();
         }
     }
@@ -507,37 +524,25 @@ export class DisplayWindowLifeCycleManager {
         }
         if (this.mayHaveUnsavedChanges()) {
             this._isNativeQuestionOpen = true;
-            try {
-                const { response } = await dialog.showMessageBox(browserWindow, {
-                    type: "warning",
-                    message: "This window does not respond.",
-                    detail: "Changes that are not saved will be lost if you close it.",
-                    buttons: ["Don't Save", "Cancel"],
-                    defaultId: 1,
-                    cancelId: 1,
-                });
-                if (response !== 0) {
-                    this.cancelClose();
-                    return;
-                }
-            } catch (e) {
-                Log.error(e);
+            const isDiscarded = await askToDiscardChanges(browserWindow);
+            this._isNativeQuestionOpen = false;
+            if (!isDiscarded) {
                 this.cancelClose();
                 return;
-            } finally {
-                this._isNativeQuestionOpen = false;
             }
         }
         this.destroyBrowserWindow();
     }
 
     /**
-     * The main process only knows about the changes in the display itself, not in these two utility windows.
+     * The main process only knows about the changes in the display itself, not in these two utility windows. Without a
+     * connection the page cannot report the first change either.
      */
     private mayHaveUnsavedChanges = (): boolean => {
         const displayWindowAgent = this.getDisplayWindowAgent();
         const utilityType = displayWindowAgent.getUtilityType();
-        return displayWindowAgent.isModified() || utilityType === "TextEditor" || utilityType === "DataViewer";
+        return displayWindowAgent.isModified() || utilityType === "TextEditor" || utilityType === "DataViewer"
+            || (this.getOpenClient() === undefined && displayWindowAgent.isEditable() && !displayWindowAgent.isUtilityWindow());
     }
 
     private cancelClose = () => {
@@ -620,6 +625,7 @@ export class DisplayWindowLifeCycleManager {
         }
 
         if (select === "save") {
+            const updateId = this._tdlUpdateId;
             const { status, reason, fileName, question } = await this.saveBeforeClosing(data);
             if (question !== undefined) {
                 // the page asks the user once more, and answers again
@@ -633,16 +639,35 @@ export class DisplayWindowLifeCycleManager {
                 }
                 return;
             }
+            if (data.saveId !== undefined) {
+                // another display that came into this window in the meantime keeps its own file name
+                if (updateId === this._tdlUpdateId) {
+                    this.reportSaved(data, fileName, data.saveId);
+                }
+                this.askPage();
+                return;
+            }
         }
         this.closeBrowserWindow();
     };
 
+    /** The page learns what is saved, so that it can tell whether there are newer changes. */
+    private reportSaved = (
+        { dataType, widgetKey, fileContent, fileName: oldFileName }: IpcDispWinToMainProc["window-will-be-closed-user-select"], fileName: string, saveId: number,
+    ) => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        if (dataType === "text") {
+            displayWindowAgent.getDisplayWindowTextEditor().sendSaved(widgetKey, fileName, fileName !== oldFileName, saveId);
+        } else {
+            displayWindowAgent.getDisplayWindowFile().handleTdlSaved(fileName, JSON.parse(fileContent), saveId);
+        }
+    };
+
     private saveBeforeClosing = async (
-        { widgetKey, fileName, fileContent, dataType, overwrite }: IpcDispWinToMainProc["window-will-be-closed-user-select"]
+        { widgetKey, fileName, fileContent, dataType, encoding, overwrite }: IpcDispWinToMainProc["window-will-be-closed-user-select"]
     ): Promise<type_saveFileResult> => {
         try {
-            const encoding = this.getDisplayWindowAgent().getDisplayWindowTextEditor().getEncodingForSaving(widgetKey, fileContent);
-            return await this.getDisplayWindowAgent().getDisplayWindowFile().saveFile(fileName, fileContent, dataType, encoding, overwrite);
+            return await this.getDisplayWindowAgent().getDisplayWindowFile().saveFile(fileName, fileContent, dataType, encoding, overwrite, widgetKey);
         } catch (e) {
             Log.error(e);
             return { status: false, fileName, reason: `Failed to save file ${fileName}: ${e}` };
@@ -692,6 +717,11 @@ export class DisplayWindowLifeCycleManager {
     };
 
     // ------------------- getters and setters -------------------
+
+    /** The number of the latest TDL that was sent to the page */
+    getTdlUpdateId = () => {
+        return this._tdlUpdateId;
+    };
 
     /**
      * true from the moment the window is asked to close, until the user cancels it

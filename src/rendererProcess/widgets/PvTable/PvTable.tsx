@@ -8,8 +8,8 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { PvTableSidebar } from "./PvTableSidebar";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
-import { ChannelSeverity, stringifyChannelData } from "../../../common/Epics";
-import { PvTableRows, type type_PvTableRow } from "./PvTableRows";
+import { Channel_ACCESS_RIGHTS, channelPrefixes, ChannelSeverity, stringifyChannelData } from "../../../common/Epics";
+import { PvTableRows, type type_PvTableNames, type type_PvTableRow } from "./PvTableRows";
 import { PvTableSettings } from "./PvTableSettings";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { useChannelNameHint } from "../../helperWidgets/ChannelNameHint/useChannelNameHint";
@@ -19,7 +19,10 @@ import { AlarmOutlineStyle } from "../BaseWidget/BaseWidget";
 import { ElementDropDownMenu } from "../../helperWidgets/SharedElements/DropDownMenu";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
 import { defaultPvTableTdl, type_PvTable_tdl } from "../../../common/types/type_widget_tdl";
+import { Log } from "../../../common/Log";
 import { Macros } from "../../../common/Macros";
+
+const readOnlyProblem = "the PV is read-only";
 
 /** The table has these columns before the first field column: selected, name, set value, snapshot value. */
 const NUM_FIXED_COLUMNS = 4;
@@ -799,18 +802,60 @@ export class PvTable extends BaseWidget {
         this.forceUpdateTable();
     }
 
-    private restoreSnapshot = () => {
-        for (const { channelName, value } of this.getRows().getSnapshot(this.createNameExpander())) {
-            void g_widgets1.getChannelsManager().put(channelName, value);
-        }
+    /** Write the saved values of the checked lines. One message tells which of them could not be written. */
+    private restoreSnapshot = async () => {
+        const snapshot = this.getRows().getSnapshot(this.createNameExpander());
         // a value whose line shows another PV now is gone
         this.forceUpdateTable();
+
+        const failed = (await Promise.all(snapshot.map(async ({ channelName, value }) => {
+            const problem = this.findRestoreProblem(channelName, value) ?? await g_widgets1.getChannelsManager().write(channelName, value);
+            return problem === undefined ? [] : [{ channelName, problem }];
+        }))).flat();
+        // the display can be replaced or edited in the meantime
+        if (failed.length === 0 || g_widgets1.isEditing() || g_widgets1.getBaseWidget(this.getWidgetKey()) !== this) {
+            return;
+        }
+        const problems = failed.map(({ channelName, problem }) => `${channelName}: ${problem}`);
+        // New lines are checked, also those that only show a read-only PV. They need a message only if nothing was written.
+        if (failed.length < snapshot.length && failed.every(({ problem }) => problem === readOnlyProblem)) {
+            Log.warn("Not restored:", problems.join(", "));
+            return;
+        }
+        g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().handleDialogShowMessageBox({
+            info: {
+                messageType: "error",
+                humanReadableMessages: [`Failed to restore ${problems.length} of ${snapshot.length} values.`],
+                rawMessages: problems,
+            },
+        });
     }
 
-    /** The function that fills the present macros into the name of a line. */
-    private createNameExpander = () => {
+    /** Why a saved number must not be written to a PV: its server came back with another kind of value, or it is read-only. */
+    private findRestoreProblem = (channelName: string, value: number): string | undefined => {
+        const channels = g_widgets1.getChannelsManager();
+        const accessRight = channels.getAccessRight(channelName);
+        if (accessRight === Channel_ACCESS_RIGHTS.READ_ONLY || accessRight === Channel_ACCESS_RIGHTS.NO_ACCESS) {
+            return readOnlyProblem;
+        }
+        if (typeof channels.getWidgetValue(channelName, true) === "string") {
+            return "its value is a text now";
+        }
+        return channels.findArrayProblem(channelName, value);
+    }
+
+    /** Fills the present macros into the names of the lines. */
+    private createNameExpander = (): type_PvTableNames => {
         const macros = this.getAllMacros();
-        return (name: string) => BaseWidget.channelNameLevel0to4(name, macros);
+        const channels = g_widgets1.getChannelsManager();
+        return {
+            expandName: name => BaseWidget.channelNameLevel0to4(name, macros),
+            addProtocol: channelName => {
+                const name = channelName.trim();
+                const prefix = channelPrefixes[channels.getProtocol(name)];
+                return name.startsWith(prefix) ? name : prefix + name;
+            },
+        };
     }
 
     private copyAllData = () => {
@@ -835,12 +880,13 @@ export class PvTable extends BaseWidget {
         const channelNames = this.getChannelNamesLevel0();
         channelNames.length = 0;
         const fieldNames = this.getFieldlNames().filter(name => name.trim() !== "" && !FIELDS_WITHOUT_CHANNEL.includes(name));
+        const { expandName } = this.createNameExpander();
         for (const channelName of this.getChannelNamesLevel5()) {
             if (channelName.trim() === "") {
                 continue;
             }
-            // a name with a field, such as val1.VAL, has no other fields
-            if (!channelName.includes(".")) {
+            // a name with a field, such as val1.VAL, has no other fields. The field can also be in a macro.
+            if (!channelName.includes(".") && !expandName(channelName).includes(".")) {
                 for (const fieldName of fieldNames) {
                     channelNames.push(`${channelName}.${fieldName}`);
                 }

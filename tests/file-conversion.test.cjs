@@ -106,6 +106,26 @@ test("the reason tells what is wrong with a file", async t => {
     assert.match(reasons.lost, /ENOENT/);
 });
 
+test("the user learns what TDM does not have in the converted files", async t => {
+    const { root, convert } = await openConverter(t);
+    const widget = (type, name, content = "") => `<widget type="${type}" version="2.0.0"><name>${name}</name>${content}</widget>`;
+    const display = content => `<display version="2.0.0">${content}</display>`;
+    const src = write(join(root, "src"), {
+        "a.bob": bob("A"),
+        "b.bob": display(widget("table", "T") + widget("label", "L") + widget("group", "G", widget("knob", "K"))),
+        "c.bob": display(widget("embedded", "E", "<file>a.bob</file><group_name>Readouts</group_name>")),
+        "d.plt": "<databrowser><pvlist><pv><name>Y</name></pv><formula><name>Scaled</name></formula></pvlist></databrowser>",
+    });
+    const { status, box, results } = await convert(src, write(join(root, "dest"), {}));
+    assert.deepEqual([status, box.messageType, results.map(([, , status]) => status)], ["success", "info", Array(4).fill("success")]);
+    assert.deepEqual(box.humanReadableMessages.map(text => text.replace(`${src}/`, "")), [
+        "All files converted, but TDM does not have everything in 3 of 4 files:",
+        'b.bob: widget table "T"; widget knob "K"',
+        'c.bob: group_name "Readouts" of widget embedded "E", it shows the whole file',
+        'd.plt: trace "Scaled" with a formula in a data browser',
+    ]);
+});
+
 test("only the end of a file name is changed, whatever the folders are called", async t => {
     const { root, convert } = await openConverter(t);
     const src = write(join(root, "x.bob.old"), { "a.bob.bob": bob("A"), "group.bob": { "b.bob": bob("B") } });

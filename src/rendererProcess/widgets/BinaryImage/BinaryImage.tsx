@@ -85,9 +85,10 @@ export class BinaryImage extends BaseWidget {
 
         let src = `${getBasePath()}/webpack/resources/webpages/trend.svg`;
         if (!g_widgets1.isEditing()) {
+            const value = this._hasFirstChannelValue() ? this._getChannelValue(true) : "";
+            const isNumber = typeof (Array.isArray(value) ? value[0] : value) === "number";
             // an array without elements also gives an empty text
-            const value = this._hasFirstChannelValue() ? `${this._getChannelValue()}` : "";
-            if (value === "") {
+            if (isNumber || `${value}` === "") {
                 // the browser would show a broken picture
                 return null;
             }

@@ -37,6 +37,22 @@ export class WindowModeController {
         return false;
     };
 
+    /**
+     * The rows and saved values of a PV Table and the PV of a Probe or PV Monitor can be changed while the display runs,
+     * and they are saved with it. They get an undo step of their own when the display is edited again, otherwise they
+     * would be lost when the first edit is undone.
+     */
+    private registerOperatorChanges = () => {
+        const history = this.getRoot().getDisplayWindowClient().getActionHistory();
+        for (const [widgetKey, widget] of this.getRoot().getWidgetsManager().getWidgetsForSave()) {
+            if (widget instanceof BaseWidget && ["PvTable", "Probe", "PvMonitor"].includes(widget.getType())
+                && history.isWidgetChanged(widgetKey, widget.getTdlCopy(false))) {
+                history.registerAction();
+                return;
+            }
+        }
+    };
+
     setMode = async (mode: DisplayMode, flush: boolean, releaseChannels: boolean) => {
         const root = this.getRoot();
         const widgets = root.getWidgetsManager();
@@ -51,6 +67,9 @@ export class WindowModeController {
         widgets.removeMouseSelectionRegion();
         widgets.deselectAllWidgets(false);
         widgets.getCanvasWidget().registerResize();
+        if (mode === rendererWindowState.editing && !state.isEditing()) {
+            this.registerOperatorChanges();
+        }
         if (releaseChannels) {
             root.getChannelsManager().destroyAllChannels();
         }

@@ -5,6 +5,7 @@ import { g_widgets1 } from "../../global/GlobalVariables";
 import { AlarmColor, BaseWidget } from "../BaseWidget/BaseWidget";
 import { ChoiceButtonSidebar } from "./ChoiceButtonSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
+import { writeChosenItem } from "../BaseWidget/writeChosenItem";
 import { ChoiceButtonRule } from "./ChoiceButtonRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { calcButtonOutline } from "../calcButtonOutline";
@@ -102,6 +103,10 @@ export class ChoiceButton extends BaseWidget {
 
         const itemNames = this.calcItemTexts();
         const flexDirection = direction === "horizontal" ? "row" : "column";
+        // the same for all items
+        const selectedIndex = this.calcItemIndex();
+        const width = this.calcItemWidth();
+        const height = this.calcItemHeight();
 
         return (
             <div
@@ -124,6 +129,9 @@ export class ChoiceButton extends BaseWidget {
                             key={`${name}-${index}`}
                             name={name}
                             index={index}
+                            isSelected={index === selectedIndex}
+                            width={width}
+                            height={height}
                         ></this._ElementChoiceButtonItem>
                     );
                 })}
@@ -131,14 +139,12 @@ export class ChoiceButton extends BaseWidget {
         );
     };
 
-    _ElementChoiceButtonItem = ({ name, index }: any) => {
-        const isSelected = this.calcIsSelected(index);
+    _ElementChoiceButtonItem = ({ name, index, isSelected, width, height }: {
+        name: string, index: number, isSelected: boolean, width: number, height: number,
+    }) => {
         const itemMarginWidth = 1;
 
         const outline = calcButtonOutline(this.getAllText()["appearance"]);
-        // a negative size would be ignored, the item would then be as large as its text
-        const width = Math.max(this.calcItemWidth(), 0);
-        const height = Math.max(this.calcItemHeight(), 0);
         const allStyle = this.getAllStyle();
         const allText = this.getAllText();
         const styleColor = allStyle["color"];
@@ -174,11 +180,12 @@ export class ChoiceButton extends BaseWidget {
                     whiteSpace: whiteSpace,
                     outline: outline,
                     ...threeDButtonStyle, // width and height are changed below
-                    width: width,
-                    height: height,
+                    // a negative size would be ignored, the item would then be as large as its text
+                    width: Math.max(width, 0),
+                    height: Math.max(height, 0),
                 }}
                 onClick={(event) => {
-                    this.handleMouseClick(event, index);
+                    this.handleMouseClick(event, index, name);
                 }}
             >
                 {name}
@@ -211,40 +218,18 @@ export class ChoiceButton extends BaseWidget {
     /**
      * write the value of the clicked item
      */
-    handleMouseClick = (event: React.MouseEvent<HTMLElement>, index: number) => {
+    handleMouseClick = (event: React.MouseEvent<HTMLElement>, index: number, name: string) => {
         event.preventDefault();
         // left button only
         if (event.button !== 0) {
-            return;
-        }
-        // do nothing during editing
-        if (g_widgets1.isEditing()) {
             return;
         }
         // write permission
         if (this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.READ_WRITE) {
             return;
         }
-
-        const itemValues = this.calcItemValues();
-        const itemValue = itemValues[index];
-        if (typeof itemValue !== "number") {
-            return;
-        }
-
-        const channelName = this.getChannelNames()[0];
-        if (Number.isNaN(itemValue)) {
-            // see findListedStates()
-            this.showWriteProblem(channelName, `it has no state "${this.calcItemTexts()[index]}"`);
-            return;
-        }
-        this.putChannelValue(channelName, itemValue);
+        writeChosenItem(this, index, name);
     };
-
-    calcIsSelected = (index: number) => {
-        const selectedIndex = this.calcItemIndex();
-        return index === selectedIndex;
-    }
 
     calcItemWidth = () => {
         const itemNames = this.calcItemTexts();

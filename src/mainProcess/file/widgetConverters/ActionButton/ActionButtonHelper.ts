@@ -438,7 +438,7 @@ export class ActionButtonHelper extends BaseWidgetHelper {
             }
         }
 
-        if (BobPropertyConverter.isBobDisabled(bobWidgetJson)) {
+        if (BobPropertyConverter.isNeverEnabled(bobWidgetJson)) {
             tdl["actions"] = [];
         }
         const { execute_as_one, hook_all } = bobWidgetJson["actions"]?.[0]?.["$"] ?? {};

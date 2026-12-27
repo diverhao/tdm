@@ -231,6 +231,26 @@ async function testSettings(display) {
     assert.deepEqual(display.problems, []);
 }
 
+/** A title with a macro is edited as it is in the file. */
+async function testTitle(display) {
+    await display.load([viewer(["A"], [{}], { text: { updatePeriod: 0.1, title: "$(SYS) current" } })], { canvas, macros: [["SYS", "Ring"]] });
+    const field = async () => (await display.find("[id=DataViewer] input"))[0];
+    const { x, y, width, height, value } = await field();
+    assert.equal(value, "Ring current");
+    await display.click(x + width / 2, y + height / 2);
+    await display.until("the macro", async () => (await field()).value === "$(SYS) current");
+    await display.key("End");
+    await display.type(" 1");
+    await display.type("2");
+    // a redraw of the plot does not disturb it
+    await delay(300);
+    assert.equal((await field()).value, "$(SYS) current 12");
+    await display.run("document.activeElement.blur()");
+    await display.until("the value of the macro", async () => (await field()).value === "Ring current 12");
+    assert.equal((await display.tdl()).DataViewer_1.text.title, "$(SYS) current 12");
+    assert.deepEqual(display.problems, []);
+}
+
 /** The Profiles Viewer moves its plot into another part of the page. */
 async function testToolWindow(display) {
     const utilityOptions = {
@@ -267,6 +287,7 @@ runWithElectron("Data Viewer", async () => {
     await testMouse(display);
     await testAxisKinds(display);
     await testSettings(display);
+    await testTitle(display);
     await testToolWindow(display);
     await testScrolling(display);
     display.close();

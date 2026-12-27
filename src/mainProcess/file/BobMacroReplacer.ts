@@ -1,12 +1,30 @@
-import { findClosingBracket } from "../../common/Macros";
+import { findClosingBracket, Macros } from "../../common/Macros";
+import type { type_macros_tdl } from "../../common/types/type_widget_tdl";
 
 type type_json = Record<string, any>;
 
-/** What is known for a text: the macros around it, the PV of its widget, and whether it is the value of a macro of the display */
-type type_scope = { macros: Map<string, string>; pvName?: string; isDisplayMacro?: boolean };
+/** What is known for a text: the macros around it, its widget, and whether it is the value of a macro of the display */
+type type_scope = { macros: Map<string, string>; pvName?: string; widgetJson?: type_json; isDisplayMacro?: boolean };
 
 /** Parts of a widget that have macros for another display: the action of a button, a navigation tab, a template instance */
 const displayOpeners = ["action", "tab", "instance"];
+
+/**
+ * Properties that TDM keeps as a number or as true and false, so the converter needs their value. In texts and PV names
+ * a macro stays until the display is open.
+ */
+const settingNames = new Set([
+    "x", "y", "width", "height", "visible", "enabled", "transparent", "border_alarm_sensitive", "border_width", "line_width", "line_style",
+    "corner_width", "corner_height", "horizontal", "horizontal_alignment", "vertical_alignment", "rotation", "rotation_step", "wrap_words", "wrap_count", "gap",
+    "bit", "startBit", "numBits", "bitReverse", "square", "mode", "show_led", "show_confirm_dialog", "items_from_pv", "labels_from_pv",
+    "format", "precision", "show_units", "minimum", "maximum", "limits_from_pv", "increment", "major_tick_step_hint",
+    "show_scale", "scale_visible", "log_scale", "show_value", "show_index", "opacity", "stretch_image", "preserve_ratio",
+    "start_angle", "total_angle", "arrows", "arrow_length",
+    "direction", "tab_width", "tab_height", "tab_spacing", "grid_visible", "grid_step_x", "grid_step_y",
+]);
+
+/** Widgets with a file that is read while the display is converted */
+const fileReaders = ["template", "databrowser"];
 
 /**
  * Fills in the macros of Phoebus that TDM does not have.
@@ -18,19 +36,26 @@ const displayOpeners = ["action", "tab", "instance"];
  */
 export class BobMacroReplacer {
     private readonly displayMacroNames: Set<string>;
+    /** As in Phoebus, the macros of the display win over the ones from outside, and can use the ones before them. */
+    private readonly displayMacros = new Map<string, string>();
 
-    private constructor(private readonly displayJson: type_json) {
-        this.displayMacroNames = new Set(this.getMacros(displayJson).map(([name]) => name));
+    private constructor(private readonly displayJson: type_json, private readonly outerMacros?: Macros) {
+        const macros = this.getMacros(displayJson);
+        this.displayMacroNames = new Set(macros.map(([name]) => name));
+        for (const [name, value] of macros) {
+            this.displayMacros.set(name, this.replaceInText(value, { macros: this.displayMacros, isDisplayMacro: true }));
+        }
     }
 
     /**
      * @param displayJson the content of a .bob file
+     * @param outerMacros the macros that the display is opened with, undefined if they are not known
      *
-     * @returns the same display, only its own macros and unknown ones are still in the texts
+     * @returns the same display, only its own macros and unknown ones are still in the texts, and unknown ones in the settings
      */
-    static replaceIn = (displayJson: type_json): type_json => {
-        const replacer = new BobMacroReplacer(displayJson);
-        const result = Object.fromEntries(Object.entries(displayJson).map(([name, value]) => [name, replacer.replaceInValue(name, value, { macros: new Map() })]));
+    static replaceIn = (displayJson: type_json, outerMacros?: type_macros_tdl): type_json => {
+        const replacer = new BobMacroReplacer(displayJson, outerMacros === undefined ? undefined : new Macros(outerMacros, true));
+        const result = Object.fromEntries(Object.entries(displayJson).map(([name, value]) => [name, replacer.replaceInProperty(name, value, { macros: new Map() })]));
         const macros = replacer.getMacros(displayJson).map(([name, value]) => [name, [replacer.replaceInText(value, { macros: new Map(), isDisplayMacro: true })]]);
         return { ...result, macros: [Object.fromEntries(macros)] };
     };
@@ -55,6 +80,22 @@ export class BobMacroReplacer {
             // the attributes of the element, and a setting of old files
             .filter(([name]) => name !== "$" && name !== "include_parent_macros")
             .map(([name, values]) => [name, this.textOf(values)]);
+    };
+
+    private replaceInProperty = (name: string, value: any, scope: type_scope): any => {
+        const result = this.replaceInValue(name, value, scope);
+        const isSetting = settingNames.has(name);
+        if (!isSetting && !(name === "file" && fileReaders.includes(scope.widgetJson?.["$"]?.["type"]))) {
+            return result;
+        }
+        const ownResult = this.replaceInValue(name, result, { macros: this.displayMacros });
+        const ownText = this.textOf(ownResult);
+        if (this.outerMacros === undefined || !ownText.includes("$")) {
+            return ownResult;
+        }
+        const text = this.outerMacros.apply(ownText);
+        // as in Phoebus, a setting has its default if there is no such macro
+        return [isSetting && text.includes("$") ? "" : text];
     };
 
     private replaceInValue = (name: string, value: any, scope: type_scope): any => {
@@ -82,8 +123,8 @@ export class BobMacroReplacer {
             return widgetJson;
         }
         const macros = this.addMacros(widgetJson, outerScope.macros);
-        const scope = { macros, pvName: this.replaceInText(this.textOf(widgetJson["pv_name"]), { macros }) };
-        const result = Object.fromEntries(Object.entries(widgetJson).map(([name, value]) => [name, this.replaceInValue(name, value, scope)]));
+        const scope = { macros, widgetJson, pvName: this.replaceInText(this.textOf(widgetJson["pv_name"]), { macros }) };
+        const result = Object.fromEntries(Object.entries(widgetJson).map(([name, value]) => [name, this.replaceInProperty(name, value, scope)]));
         return this.setMacros(result, macros);
     };
 
@@ -114,7 +155,8 @@ export class BobMacroReplacer {
         if (!text.includes("$")) {
             return text;
         }
-        const start = text.search(/\$[({]/);
+        // "\$(P)" is the text "$(P)", Macros.apply() removes the backslash when the display is open
+        const start = text.search(/(?<!\\)\$[({]/);
         const end = start === -1 ? -1 : findClosingBracket(text, start + 1);
         if (end === -1) {
             return text;
@@ -128,7 +170,7 @@ export class BobMacroReplacer {
         return text.slice(0, start) + value + this.replaceInText(text.slice(end + 1), scope);
     };
 
-    private getValue = (name: string, { macros, pvName }: type_scope): string | undefined => {
+    private getValue = (name: string, { macros, pvName, widgetJson }: type_scope): string | undefined => {
         if (macros.has(name)) {
             return macros.get(name);
         } else if (name === "DID") {
@@ -139,6 +181,10 @@ export class BobMacroReplacer {
         } else if (name === "pv_name" && pvName && !this.displayMacroNames.has(name)) {
             // Phoebus takes a property of the widget if there is no such macro
             return pvName;
+        } else if (["name", "text"].includes(name) && !this.displayMacroNames.has(name)) {
+            // the same, but a macro from outside can have such a name
+            const property = this.textOf(widgetJson?.[name]);
+            return /^[^$(){}]+$/.test(property) ? `$(${name}=${property})` : undefined;
         }
         return undefined;
     };

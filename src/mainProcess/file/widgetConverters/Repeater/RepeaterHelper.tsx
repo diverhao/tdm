@@ -82,7 +82,7 @@ export class RepeaterHelper extends BaseWidgetHelper {
                 } else if (propertyName === "file") {
                     fileName = BobPropertyConverter.convertBobFileName(propertyValue, convertBobSuffix);
                     const currentFolder = path.dirname(fullTdlFileName);
-                    const templateFile = await FileReader.readTdlFile(BobPropertyConverter.convertBobFileName(propertyValue, false), undefined, currentFolder, convertBobSuffix, openFileNames);
+                    const templateFile = await FileReader.readTdlFile(BobPropertyConverter.convertBobNameToRead(propertyValue), undefined, currentFolder, convertBobSuffix, openFileNames);
                     templateTdl = templateFile?.["tdl"];
                 } else {
                     Log.debug("Skip property", `"${propertyName}"`);
@@ -108,7 +108,8 @@ export class RepeaterHelper extends BaseWidgetHelper {
         const lineGap = templateHeight + gap - lineHeight;
         // and a rule for the vertical position would put the widgets of all rows at the same height
         const hasPositionRule = templateWidgetTdls.some(({ rules }) => rules.some((rule: { propertyName: string }) => rule.propertyName === "Y"));
-        const isLine = !hasPositionRule && templateWidgetTdls.every(({ style }) => style["top"] === lineTop) && lineGap >= 0 && lineGap <= maxLineGap;
+        // with a macro from outside the rows can have another template when the display is open
+        const isLine = !fileName.includes("$") && !hasPositionRule && templateWidgetTdls.every(({ style }) => style["top"] === lineTop) && lineGap >= 0 && lineGap <= maxLineGap;
 
         if (columns.length === 1 && isLine) {
             const templateMacros: [string, string][] = Canvas["macros"] ?? [];

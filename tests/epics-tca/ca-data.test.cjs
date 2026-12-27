@@ -90,3 +90,11 @@ test("a payload that is too short or has an unknown type is refused", () => {
     assert.throws(() => decode("0000000000000000", T.DBR_CLASS_NAME));
     assert.throws(() => decode("00000000", T.DBR_LONG));
 });
+
+test("an error of a CA server that is not known keeps its number", () => {
+    const { ECA } = tca;
+    assert.equal(ECA.decode(368).name, "ECA_NORDACCESS");
+    const { name, severity } = ECA.decode(0x1ed);
+    assert.match(name, /0x1ed/);
+    assert.equal(severity, "5");
+});

@@ -18,6 +18,10 @@ type type_DialogShowInputBoxInfo = IpcMainProcToDispWin["dialog-show-input-box"]
 const PDF_TIME_LIMIT_MS = 30000;
 const THUMBNAIL_INTERVAL_MS = 5000;
 const THUMBNAIL_SIZE = 100;
+/** A thumbnail that takes longer is lost, for example because the graphics process hangs. */
+const THUMBNAIL_TIME_LIMIT_MS = 60000;
+/** The process list does not wait longer for a thumbnail. */
+const PROCESS_INFO_TIME_LIMIT_MS = 2000;
 
 export class DisplayWindowUtilities {
 
@@ -26,6 +30,8 @@ export class DisplayWindowUtilities {
     private _takeThumbnailInterval: NodeJS.Timeout | undefined = undefined;
     private _thumbnail = "";
     private _thumbnailTime = 0;
+    // when the picture was requested that the graphics process has not delivered yet, on the clock of performance.now()
+    private _thumbnailRequestTime: number | undefined = undefined;
 
     constructor(displayWindowAgent: DisplayWindowAgent) {
         this._displayWindowAgent = displayWindowAgent;
@@ -167,7 +173,8 @@ export class DisplayWindowUtilities {
         const errorMessage = `Failed saving screenshot to folder ${saveFolder}`;
         return this.withScreenshot(errorMessage, image => {
             const imageFileName = path.join(saveFolder, "TDM-screenshot-" + getCurrentDateTimeStr(true) + ".png");
-            this.writeBinaryFile(imageFileName, image.toPNG(), errorMessage);
+            // the name is the time, a file that exists already is another picture
+            this.writeBinaryFile(imageFileName, image.toPNG(), errorMessage, "wx");
         });
     };
 
@@ -228,6 +235,9 @@ export class DisplayWindowUtilities {
         }
         try {
             fs.accessSync(folder, fs.constants.W_OK);
+            if (!fs.statSync(folder).isDirectory()) {
+                throw new Error(`${folder} is not a folder`);
+            }
             return folder;
         } catch (e) {
             Log.error(`Cannot use the ${entryName}`, e);
@@ -235,8 +245,8 @@ export class DisplayWindowUtilities {
         }
     };
 
-    private writeBinaryFile = (fileName: string, contents: Buffer, errorMessage: string) => {
-        fs.writeFile(fileName, contents as Uint8Array, (err) => {
+    private writeBinaryFile = (fileName: string, contents: Buffer, errorMessage: string, flag: "w" | "wx" = "w") => {
+        fs.writeFile(fileName, contents as Uint8Array, { flag }, (err) => {
             if (err) {
                 this.showError([errorMessage], [err.toString()]);
             } else {
@@ -287,9 +297,22 @@ export class DisplayWindowUtilities {
     };
 
     takeThumbnail = async (windowName: string | undefined = undefined, tdlFileName: string | undefined = undefined) => {
+        const requestTime = performance.now();
+        if (this._thumbnailRequestTime !== undefined && requestTime - this._thumbnailRequestTime < THUMBNAIL_TIME_LIMIT_MS) {
+            // a graphics process that hangs must not get more and more requests
+            return;
+        }
+        this._thumbnailRequestTime = requestTime;
         const displayWindowAgent = this.getDisplayWindowAgent();
+        const lifeCycleManager = displayWindowAgent.getDisplayWindowLifeCycleManager();
+        const updateId = lifeCycleManager.getTdlUpdateId();
         const image = await this.captureImage(THUMBNAIL_SIZE);
-        if (image !== undefined && displayWindowAgent.getDisplayWindowLifeCycleManager().isReadyToClose() === false) {
+        if (this._thumbnailRequestTime === requestTime) {
+            this._thumbnailRequestTime = undefined;
+        }
+        // the window may be closed by now, or show another display
+        const isOutdated = displayWindowAgent.getBrowserWindow() === undefined || updateId !== lifeCycleManager.getTdlUpdateId();
+        if (image !== undefined && !isOutdated && lifeCycleManager.isReadyToClose() === false) {
             this._thumbnailTime = Date.now();
             this.updateThumbnail(image, windowName, tdlFileName);
         }
@@ -308,14 +331,14 @@ export class DisplayWindowUtilities {
         }
         try {
             let image: Electron.NativeImage = await browserWindow.webContents.capturePage();
-            const { width, height } = image.getSize();
-
             if (displayWindowAgent.hiddenWindow === true) {
                 // the preview window is in editing mode, cut off the sidebar
+                const { width, height } = image.getSize();
                 const { scaleFactor } = screen.getDisplayMatching(browserWindow.getBounds());
                 image = image.crop({ x: 0, y: 0, width: width - 200 * scaleFactor, height: height });
             }
 
+            const { width, height } = image.getSize();
             if (height > maxSize || width > maxSize) {
                 image = image.resize(height > width ? { height: maxSize } : { width: maxSize });
             }
@@ -354,7 +377,8 @@ export class DisplayWindowUtilities {
     getProcessInfo = async (withThumbnail: boolean, pid: number, usage: type_processUsage): Promise<type_process_info> => {
         const displayWindowAgent = this.getDisplayWindowAgent();
         if (withThumbnail && this.isOnScreen() && Date.now() - this._thumbnailTime > THUMBNAIL_INTERVAL_MS) {
-            await this.takeThumbnail();
+            // otherwise the list shows the last picture
+            await withTimeLimit(this.takeThumbnail(), PROCESS_INFO_TIME_LIMIT_MS, "The thumbnail").catch((e) => Log.error(e));
         }
         const visible = displayWindowAgent.getWindowAgentsManager().isRegularWindow(displayWindowAgent) ? "Yes" : "No";
         const attachedScript = displayWindowAgent.getDisplayWindowAttachedScript();

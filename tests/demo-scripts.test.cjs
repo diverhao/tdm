@@ -14,3 +14,12 @@ test("the demo scripts find the Python client", () => {
         assert.ok(existsSync(join(folder, added[1], "WsPvClient.py")), `${name}: ${added[1]}`);
     }
 });
+
+test("the files that the demo displays refer to exist", () => {
+    const folder = join(__dirname, "../dist/test/tdmDemo");
+    for (const name of readdirSync(folder).filter(name => name.endsWith(".tdl"))) {
+        for (const [, file] of readFileSync(join(folder, name), "utf8").matchAll(/"(\.\.?\/[^"]+)"/g)) {
+            assert.ok(existsSync(join(folder, file)), `${name}: ${file}`);
+        }
+    }
+});

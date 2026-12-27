@@ -4,18 +4,28 @@ import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { getCurrentTdlFolder } from "../BaseWidget/currentTdlFolder";
+import { calcSymbolIndex, isPhoebusWidget } from "../BaseWidget/phoebusState";
 import { SymbolRule } from "./SymbolRule";
 import { SymbolSidebar } from "./SymbolSidebar";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { isAbsoluteFilePath, joinFilePath, toFileAddress } from "../../../common/filePath";
 import { type_Symbol_tdl, defaultSymbolTdl } from "../../../common/types/type_widget_tdl";
 
+/** The size of the pictures from the server that a widget keeps [characters]. A rule can name a new one for each value of a PV. */
+const maxServerPicturesSize = 50 * 1024 * 1024;
+
+/** A file that could not be read is asked for again after this time [ms], when its state comes back. */
+const readAgainTime = 60 * 1000;
+
 export class Symbol extends BaseWidget {
     _rules: BaseWidgetRules;
     _itemNames: string[];
     _itemValues: number[];
-    // web mode: the pictures read from the server by their full file names, "" for a file that cannot be read
-    private readonly _serverPictures = new Map<string, string>();
+    // web mode: the pictures read from the server by their full file names, and when they came [ms]. The content is ""
+    // for a file that cannot be read.
+    private readonly _serverPictures = new Map<string, { content: string, time: number }>();
+    // web mode: the pictures that are on their way
+    private readonly _requestedPictures = new Set<string>();
 
     constructor(widgetTdl: type_Symbol_tdl) {
         super(widgetTdl);
@@ -101,10 +111,13 @@ export class Symbol extends BaseWidget {
         // find the corresponding image for current PV value
         let { index, value, fileName } = this.calcFileName();
         const fallbackFileNameRaw = allText["fileName"]; // unresolved fallback file name
+        const isPhoebus = isPhoebusWidget(this);
+        // Phoebus has the fallback image only for the numbers above the last state, and no image for those below 0
+        const hasNoImage = isPhoebus && index < 0 && value !== undefined && value < 0;
         if (index < 0) {
             // cannot find the corresponding index
             // show the fallback image
-            fileName = this.resolveFileName(fallbackFileNameRaw);
+            fileName = hasNoImage ? "" : this.resolveFileName(fallbackFileNameRaw);
         }
 
         const truncateString = (str: string, length: number = 3) => {
@@ -121,13 +134,18 @@ export class Symbol extends BaseWidget {
         }, [fileName])
 
         const isServerFile = this.isServerFile(fileName);
-        const serverPicture = this._serverPictures.get(fileName);
-        if (isServerFile && serverPicture === undefined) {
+        if (isServerFile && !this._serverPictures.has(fileName)) {
             // it comes in a moment
             return null;
         }
+        const pictureSource = this.getPictureSource(fileName);
 
-        if (imageError || (isServerFile && serverPicture === "")) {
+        if (isPhoebus && index >= 0 && fileName === "") {
+            // a state without a file name shows nothing
+            return null;
+        }
+
+        if (imageError || hasNoImage || (isServerFile && pictureSource === "")) {
             // if cannot find the image (regular image or fallback image), show a simple SVG
             return (
                 <svg
@@ -154,7 +172,7 @@ export class Symbol extends BaseWidget {
         } else {
             return (
                 <img
-                    src={isServerFile ? serverPicture : toFileAddress(fileName)}
+                    src={pictureSource}
                     style={{
                         width: "100%",
                         height: "100%",
@@ -180,7 +198,9 @@ export class Symbol extends BaseWidget {
      * if the file name is a URI type image (e.g., data:image/...), or an address on a web server, return directly.
      * if the file name is relative, it is expanded with respect to the tdl file location.
      */
-    resolveFileName = (fileName: string): string => {
+    resolveFileName = (rawFileName: string): string => {
+        // it can have macros
+        const fileName = rawFileName.includes("$") ? this.getAllMacros().apply(rawFileName) : rawFileName;
         if (GlobalMethods.isDataUri(fileName) || GlobalMethods.isRemotePath(fileName)) {
             return fileName;
         }
@@ -199,11 +219,24 @@ export class Symbol extends BaseWidget {
             && g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web";
     }
 
+    /** Address of a picture for the browser, "" if the server has not sent it. */
+    getPictureSource = (fileName: string): string => {
+        return this.isServerFile(fileName) ? this._serverPictures.get(fileName)?.content ?? "" : toFileAddress(fileName);
+    }
+
     /** Web mode: ask for a picture when it is needed for the first time, the reply comes to setServerPicture(). */
     private fetchServerPicture = (fileName: string) => {
-        if (!this.isServerFile(fileName) || this._serverPictures.has(fileName)) {
+        const picture = this._serverPictures.get(fileName);
+        if (picture !== undefined) {
+            // the picture that is shown is the last one to be dropped
+            this._serverPictures.delete(fileName);
+            this._serverPictures.set(fileName, picture);
+        }
+        const isKnown = picture !== undefined && (picture.content !== "" || Date.now() - picture.time < readAgainTime);
+        if (!this.isServerFile(fileName) || isKnown || this._requestedPictures.has(fileName)) {
             return;
         }
+        this._requestedPictures.add(fileName);
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
         displayWindowClient.getIpcManager().sendFromRendererProcess("get-media-content", {
             fullFileName: fileName,
@@ -213,7 +246,27 @@ export class Symbol extends BaseWidget {
     }
 
     setServerPicture = (fileName: string, content: string) => {
-        this._serverPictures.set(fileName, content);
+        const pictures = this._serverPictures;
+        this._requestedPictures.delete(fileName);
+        // the oldest one is the first
+        pictures.delete(fileName);
+        pictures.set(fileName, { content, time: Date.now() });
+        let size = 0;
+        pictures.forEach((picture) => { size += picture.content.length; });
+        for (const [oldFileName, picture] of pictures) {
+            if (size <= maxServerPicturesSize || oldFileName === fileName) {
+                break;
+            }
+            size -= picture.content.length;
+            pictures.delete(oldFileName);
+        }
+    }
+
+    /** The replies to the requests that are still on their way got lost. */
+    handleIpcReconnected = () => {
+        const fileNames = [...this._requestedPictures];
+        this._requestedPictures.clear();
+        fileNames.forEach(this.fetchServerPicture);
     }
 
     /**
@@ -228,7 +281,8 @@ export class Symbol extends BaseWidget {
     calcFileName = (): { index: number, value: number | undefined, fileName: string } => {
         const isEditing = g_widgets1.isEditing();
         const channelValue = isEditing ? undefined : this._getChannelValue(true);
-        const value = typeof channelValue === "number" ? channelValue : undefined;
+        const isPhoebus = isPhoebusWidget(this);
+        const value = isPhoebus ? calcSymbolIndex(channelValue) : typeof channelValue === "number" ? channelValue : undefined;
         let index = 0;
         if (value !== undefined) {
             index = this.getItemValues().indexOf(value);
@@ -239,7 +293,7 @@ export class Symbol extends BaseWidget {
         if (itemName === undefined) {
             return { index: -1, value: value, fileName: "" };
         }
-        return { index: index, value: value, fileName: this.resolveFileName(itemName) };
+        return { index: index, value: value, fileName: isPhoebus && itemName === "" ? "" : this.resolveFileName(itemName) };
     };
 
     handleSelectAFile = (options: Record<string, any>, fileName: string) => {

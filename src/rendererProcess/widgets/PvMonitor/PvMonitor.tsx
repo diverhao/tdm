@@ -57,9 +57,16 @@ export class PvMonitor extends BaseWidget {
         }
     }
 
-    /** The last sample of the PV as a line of the log, undefined if there is none. */
-    private createLine = (): type_PvMonitorLine | undefined => {
-        const channelName = this.getChannelNames()[0];
+    /** The PV whose samples are logged. For a formula these are all its PVs, each sample gives a new result. */
+    private getLoggedNames = (): string[] => {
+        return this.getFormulaPvNames() ?? this.getChannelNames().slice(0, 1);
+    }
+
+    /**
+     * The last sample of a PV as a line of the log, undefined if there is none. For a formula the line has its result
+     * and the time of the sample.
+     */
+    private createLine = (channelName: string): type_PvMonitorLine | undefined => {
         const channels = g_widgets1.getChannelsManager();
         const channel = channels.findChannel(channelName);
         if (!channel?.isConnected()
@@ -67,15 +74,19 @@ export class PvMonitor extends BaseWidget {
             || (channel.protocol === ChannelProtocol.PVA && channel.hasNoSample())) {
             return undefined;
         }
-        const value = channels.isSeverityView(channelName, channel) ? channel.getSeverityStr() : channels.getWidgetValue(channelName);
+        const value = this.getFormulaPvNames() === undefined
+            ? (channels.isSeverityView(channelName, channel) ? channel.getSeverityStr() : channels.getWidgetValue(channelName))
+            : (this._hasFirstChannelValue() ? this._getFirstChannelValue() : undefined);
         return value === undefined ? undefined : { time: `${channel.getTimeStamp()}`, contents: `${value}` };
     }
 
     /** Called for each sample, while the channel holds it. */
     logSample = (channelKey: string) => {
         try {
-            // a formula can have more PVs
-            const line = channelKey === g_widgets1.getChannelsManager().keyFor(this.getChannelNames()[0]) ? this.createLine() : undefined;
+            const channels = g_widgets1.getChannelsManager();
+            // the other PVs belong to the rules
+            const channelName = this.getLoggedNames().find(name => channels.keyFor(name) === channelKey);
+            const line = channelName === undefined ? undefined : this.createLine(channelName);
             if (line !== undefined) {
                 this.getLog().append(line);
             }
@@ -93,7 +104,8 @@ export class PvMonitor extends BaseWidget {
     /** If the window already monitors the PV for another widget, no sample comes for this log until the PV changes. */
     private logPresentValue = () => {
         try {
-            const line = this.getLog().getLines().length === 0 ? this.createLine() : undefined;
+            const [channelName] = this.getLoggedNames();
+            const line = this.getLog().getLines().length === 0 && channelName !== undefined ? this.createLine(channelName) : undefined;
             if (line !== undefined) {
                 this.getLog().start(line);
             }
@@ -114,11 +126,8 @@ export class PvMonitor extends BaseWidget {
         this.getChannelNamesLevel0().splice(0, Infinity, channelName);
         this.processChannelNames();
 
-        // a formula without PV names has no channel
-        const newChannelName = this.getChannelNamesLevel3()[0];
-        if (newChannelName !== undefined) {
-            channels.connectChannel(newChannelName, this.getWidgetKey());
-        }
+        // a formula can have more than one PV, or none
+        channels.connectAllChannels([this.getWidgetKey()]);
         this.redraw();
     }
 

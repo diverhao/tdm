@@ -43,8 +43,10 @@ async function open(widgets, options) {
         const { currentTdlFolder, ...request } = sent("read-embedded-display-tdl").at(-1);
         display.get("EmbeddedDisplay_e").loadDisplayFromTdl({ ...request, fullTdlFileName: `/a/${request.tdlFileName}`, tdl });
     };
+    /** All widgets of a type, as they are after they were drawn */
+    const drawn = type => all(type).map(widget => { widget.updateAllStyleAndText(); return widget; });
     const click = (index = 0) => all("ActionButton").forEach(widget => widget.executeAction(index));
-    return { ...display, manager, channels, writes, all, sent, load, click, connected: () => [...channels.getChannels().keys()] };
+    return { ...display, manager, channels, writes, all, drawn, sent, load, click, connected: () => [...channels.getChannels().keys()] };
 }
 
 const file = (widgets, canvas = {}) => Object.fromEntries([
@@ -290,4 +292,73 @@ test("macro values are filled in with the other macros first and never with them
     const original = new Macros([["A", "$(B)"]]);
     original.expandValues(new Macros([["B", "b"]]));
     assert.deepEqual(original.getArr(), [["A", "$(B)"]]);
+});
+
+test("a macro of the caller also wins inside of the caller's other macros", async () => {
+    const widgets = () => [entry("1", "$(P):x"), button("1", [action.write("${P}:x")])];
+    for (const order of [macros => macros, macros => macros.toReversed()]) {
+        const caller = order([["Q", "X"], ["P", "$(Q)1"]]), own = [["Q", "QUARK"]];
+        assertOnlyPvs(await open(widgets(), { canvas: { macros: own }, externalMacros: caller }), ["ca://X1:x"]);
+        const display = await open([embedded([tab("inner.tdl", caller)])], { canvas: { macros: own } });
+        display.load(file(widgets(), { macros: own }));
+        assertOnlyPvs(display, ["ca://X1:x"]);
+        const inRow = [entry("1", "$(P):x", inside), button("1", [action.write("${P}:x")], inside)];
+        assertOnlyPvs(await open([repeater(["TextEntry_1", "ActionButton_1"], [caller]), ...inRow], { canvas: { macros: own } }), ["ca://X1:x"]);
+    }
+});
+
+test("both notations of a macro that extends the outer one mean the same PV", async () => {
+    const inner = [["P", "$(P)1"]], outer = { externalMacros: [["P", "SYS"]] };
+    for (const [read, write] of [["$(P):x", "${P}:x"], ["${P}:x", "$(P):x"]]) {
+        const widgets = [entry("1", read, inside), button("1", [action.write(write)], inside)];
+        const display = await open([embedded([tab("inner.tdl", inner)])], outer);
+        display.load(file(widgets));
+        assertOnlyPvs(display, ["ca://SYS1:x"]);
+        assertOnlyPvs(await open([repeater(["TextEntry_1", "ActionButton_1"], [inner]), ...widgets], outer), ["ca://SYS1:x"]);
+    }
+});
+
+test("a display that a row opens gets the macros of the row, and nothing is added twice", async () => {
+    for (const useParentMacros of [false, true]) {
+        for (const [macros, device] of [[[], "CALLER1"], [[["P", "$(P)2"]], "CALLER12"]]) {
+            const display = await open([repeater(["TextEntry_1", "ActionButton_1"], [[["P", "$(P)1"]]]),
+                entry("1", "$(P):x", inside), button("1", [action.open("$(P).tdl", macros, useParentMacros)], inside)], called);
+            assert.deepEqual(display.connected(), ["ca://CALLER1:x"]);
+            display.click();
+            const [request] = display.sent("open-tdl-file");
+            assert.deepEqual(request.tdlFileNames, [`${device}.tdl`]);
+            assertOnlyPvs(await open([entry("1", "$(P):x"), button("1", [action.write("$(P):x")])], { externalMacros: request.macros }), [`ca://${device}:x`]);
+        }
+    }
+});
+
+test("the rows of a Repeater inside of another one have their own macros", async () => {
+    const box = (key, top, height, widgetKeys, widgetsMacros) => widgetTdl("Repeater", `Repeater_${key}`, { style: { left: 0, top, width: 100, height }, widgetKeys, widgetsMacros });
+    const style = { left: 10, top: 20, width: 10, height: 10 };
+    const text = widgetTdl("Label", "Label_1", { style, text: { text: "$(S)-$(ID)" } });
+    const inner = [entry("1", "$(ID):SP", { style, rules: [{ id: "1", boolExpression: "[$(ID):STATE] == 1", propertyName: "X", propertyValue: "5" }] }),
+        button("1", [action.write("$(ID):SP")], { style, text: { text: "$(ID)" } }), text];
+    const innerKeys = ["TextEntry_1", "ActionButton_1", "Label_1"];
+    const outer = box("o", 0, 100, ["Repeater_i", ...innerKeys], [[["ID", "OUTER"], ["S", "A"]], [["ID", "OUTER"], ["S", "B"]]]);
+    const inside = box("i", 10, 50, innerKeys, [[["ID", "INNER1"]], [["ID", "INNER2"]]]);
+    for (const widgets of [[outer, inside, ...inner], [...inner, inside, outer]]) {
+        const display = await open(widgets);
+        const names = ["INNER1", "INNER2"];
+        assert.deepEqual(display.connected().sort(), names.flatMap(name => [`ca://${name}:SP`, `ca://${name}:STATE`]).sort());
+        display.click();
+        assert.deepEqual(display.writes.map(([name]) => name).sort(), ["ca://INNER1:SP", "ca://INNER1:SP", "ca://INNER2:SP", "ca://INNER2:SP"]);
+        assert.deepEqual(display.drawn("Label").map(widget => widget.getTextText()).sort(), ["A-INNER1", "A-INNER2", "B-INNER1", "B-INNER2"]);
+        await display.root.getWindowModeController().setMode(editing, false, true);
+        assert.equal(display.get("Label_1").getTdlCopy(false).text.text, "$(S)-$(ID)");
+    }
+});
+
+test("the name of a picture has the macros of its display and its row", async () => {
+    const media = widgetTdl("Media", "Media_1", { ...inside, text: { fileName: "image-$(P).$(EXT)" } });
+    const symbol = widgetTdl("Symbol", "Symbol_1", { ...inside, itemNames: ["$(P)-0.png"], itemValues: [0], text: { fileName: "$(P).png" } });
+    const outer = { externalMacros: [["EXT", "png"], ["P", "9"]] };
+    const display = await open([repeater(["Media_1", "Symbol_1"], [[["P", "1"]], [["P", "2"]]]), media, symbol], outer);
+    assert.deepEqual(display.drawn("Media").map(widget => widget.getFileName()), ["image-1.png", "image-2.png"]);
+    assert.deepEqual(display.all("Symbol").map(widget => widget.resolveFileName("$(P)-0.png")), ["/a/1-0.png", "/a/2-0.png"]);
+    assert.equal(display.all("Media")[0].getTdlCopy(false).text.fileName, "image-$(P).$(EXT)");
 });

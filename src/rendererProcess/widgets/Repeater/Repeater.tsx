@@ -123,8 +123,8 @@ export class Repeater extends BaseWidget {
 
     // --------------------- GUI related --------------------------
 
-    _handleMouseUpOnResizer(event: globalThis.MouseEvent) {
-        super._handleMouseUpOnResizer(event);
+    protected finishResizing() {
+        super.finishResizing();
         this._updateCoverage();
     }
 
@@ -334,6 +334,8 @@ export class Repeater extends BaseWidget {
             if (templateWidget instanceof BaseWidget) {
                 this.getTemplateWidgets().push(templateWidget);
                 g_widgets1.getBaseWidgets().set(templateWidgetKey, undefined);
+                // nothing draws it, so the mark would stay until the window is closed
+                g_widgets1.removeFromForceUpdateWidgets(templateWidgetKey);
                 // get tdl copy for these template widgets
                 templateWidgetTdls.push(templateWidget.getTdlCopy(false));
             }
@@ -352,20 +354,26 @@ export class Repeater extends BaseWidget {
         const dH = overallHeight + margin;
 
         // (2)
+        const outerMacros = this.getAllMacros();
+        // the rows of a Repeater inside this one have macros of their own, it fills them in for its templates
+        const innerTemplateKeys = new Set(templateWidgetTdls.flatMap(({ type, widgetKeys }) => (type === "Repeater" ? widgetKeys : [])));
         for (const [ii, rowMacros] of this.getWidgetsMacros().entries()) {
             if (rowMacros.isEmpty()) {
                 continue;
             }
-            const outerMacros = this.getAllMacros();
+            // "P = $(P)1" adds the 1 only once, not again in a display that the row opens
+            const expandedRowMacros = rowMacros.expandValues(outerMacros);
             // as in EmbeddedDisplay.resolveDisplayFile()
-            const macros = Macros.fromMacros(outerMacros.isFromPhoebus() ? rowMacros.expandValues(outerMacros) : rowMacros, outerMacros);
+            const macros = Macros.fromMacros(outerMacros.isFromPhoebus() ? expandedRowMacros : rowMacros, outerMacros);
 
             const widgetTdls = structuredClone(templateWidgetTdls);
             renewWidgetKeys(widgetTdls);
-            for (const widgetTdl of widgetTdls) {
+            for (const [index, widgetTdl] of widgetTdls.entries()) {
                 widgetTdl["style"]["top"] = this.getStyle()["top"] + dH * ii + margin;
                 widgetTdl["groupNames"] = [];
-                this.expandWidgetTdl(widgetTdl, rowMacros, macros);
+                if (!innerTemplateKeys.has(templateWidgetTdls[index]["widgetKey"])) {
+                    this.expandWidgetTdl(widgetTdl, expandedRowMacros, macros);
+                }
 
                 const widget = g_widgets1.createBaseWidget(widgetTdl as type_base_widget_tdl, false);
                 // a PvTable or SeqGraph has macros of its own
@@ -471,6 +479,7 @@ export class Repeater extends BaseWidget {
         this.removeDynamicWidgets(false);
         for (const templateWidget of this.getTemplateWidgets()) {
             g_widgets1.getBaseWidgets().delete(templateWidget.getWidgetKey());
+            g_widgets1.removeFromForceUpdateWidgets(templateWidget.getWidgetKey());
         }
     }
 

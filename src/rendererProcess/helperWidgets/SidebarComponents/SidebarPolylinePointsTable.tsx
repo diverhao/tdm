@@ -65,14 +65,12 @@ export class SidebarPolylinePointsTable extends SidebarComponent {
                                             <ElementButton
                                                 onClick={(event) => {
                                                     event?.preventDefault();
-                                                    const newX =
-                                                        10 +
-                                                        mainWidget.getPointsRelativeX()[mainWidget.getPointsRelativeX().length - 1] * mainWidget.getStyle()["width"] +
-                                                        mainWidget.getStyle()["left"];
-                                                    const newY =
-                                                        10 +
-                                                        mainWidget.getPointsRelativeY()[mainWidget.getPointsRelativeY().length - 1] * mainWidget.getStyle()["height"] +
-                                                        mainWidget.getStyle()["top"];
+                                                    const { left, top, width, height } = mainWidget.getStyle();
+                                                    const lastX = mainWidget.getPointsRelativeX().at(-1);
+                                                    const lastY = mainWidget.getPointsRelativeY().at(-1);
+                                                    // the first point of an empty line is in its corner
+                                                    const newX = lastX === undefined ? left : 10 + lastX * width + left;
+                                                    const newY = lastY === undefined ? top : 10 + lastY * height + top;
                                                     mainWidget.updateWidgetAddPoint(newX, newY, true);
                                                 }}
                                             >

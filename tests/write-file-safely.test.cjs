@@ -63,6 +63,28 @@ test("links stay links", t => {
     assert.ok(fs.lstatSync(dangling).isSymbolicLink());
 });
 
+test("the folder above a linked folder is the one that the system finds", { skip: process.platform === "win32" }, t => {
+    const folder = folderFor(t);
+    fs.mkdirSync(join(folder, "aux/sub"), { recursive: true });
+    fs.symlinkSync("aux/sub", join(folder, "shortcut"));
+    fs.writeFileSync(join(folder, "aux/a.tdl"), "opened");
+    fs.writeFileSync(join(folder, "a.tdl"), "unrelated");
+    const name = `${folder}/shortcut/../a.tdl`;
+    assert.equal(fs.readFileSync(name, "utf-8"), "opened");
+    writeFileSafely(name, "saved");
+    assert.deepEqual([fs.readFileSync(join(folder, "aux/a.tdl"), "utf-8"), fs.readFileSync(join(folder, "a.tdl"), "utf-8")], ["saved", "unrelated"]);
+});
+
+test("a disk with errors gets no second write over the old contents", t => {
+    const folder = folderFor(t);
+    const file = join(folder, "a.tdl");
+    fs.writeFileSync(file, "old contents");
+    t.mock.method(fs, "renameSync", () => { throw Object.assign(new Error("i/o error"), { code: "EIO" }); });
+    assert.throws(() => writeFileSafely(file, "new"), { code: "EIO" });
+    assert.equal(fs.readFileSync(file, "utf-8"), "old contents");
+    assert.deepEqual(fs.readdirSync(folder), ["a.tdl"]);
+});
+
 test("a file in a read-only folder is written in place, a read-only file is not written", { skip: isRoot || process.platform === "win32" }, t => {
     const folder = folderFor(t);
     const file = join(folder, "a.tdl"), readOnly = join(folder, "b.tdl");

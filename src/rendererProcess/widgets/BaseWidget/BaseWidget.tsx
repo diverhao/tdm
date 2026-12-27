@@ -3,7 +3,6 @@ import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight
 import { Channel_ACCESS_RIGHTS, ChannelSeverity, isNumericText, stripIaDeclaration } from "../../../common/Epics";
 import { g_widgets1, getMouseEventClientX, getMouseEventClientY } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
-import { GroupSelection2 } from "../../helperWidgets/GroupSelection/GroupSelection2";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { Canvas } from "../../helperWidgets/Canvas/Canvas";
 import { BaseWidgetSidebar } from "./BaseWidgetSidebar";
@@ -12,7 +11,8 @@ import { BaseWidgetRules, type_rules_tdl } from "../BaseWidget/BaseWidgetRules";
 import { Log } from "../../../common/Log";
 import { getBit } from "../../../common/bits";
 import { confirmAction } from "./confirmAction";
-import { calcStateValue, isPhoebusOnOffWidget } from "./phoebusState";
+import { calcStateValue, expandCaption, isPhoebusOnOffWidget, isPhoebusWidget } from "./phoebusState";
+import { findOwnedBit, findTwoStateItem, isTwoStateWidget } from "./twoStateWrite";
 import { findListedNames, findListedStates } from "./findListedStates";
 import { formatNumber } from "../../../common/formatNumber";
 import { decodeText, findCharacterArray } from "../../channel/characterText";
@@ -23,6 +23,7 @@ import { evaluatePvExpression, isComplexNumber, parsePvExpression, type type_pv_
 import { type_base_widget_tdl, verifyWidgetTdl } from "../../../common/types/type_widget_tdl";
 import { Macros } from "../../../common/Macros";
 import { calcResizerStyles, resizerNames, turnResizer, type type_resizer_name } from "./resizerStyles";
+import { followMouse } from "../../global/followMouse";
 import { leaveInputField } from "../../global/leaveInputField";
 import { calc3dButtonStyle } from "./button3dStyle";
 import { showPrimaryInfoInput } from "./showPrimaryInfoInput";
@@ -58,8 +59,14 @@ export enum AlarmColor {
     "rgba(200,0,200,1)",
 }
 
+/**
+ * A PV name for some elements of a waveform, such as "wf.VAL[2:5]", "wf[0]" or `wf[0:2:9]{"dbnd":{"d":1}}`. It is no
+ * formula. An IOC only uses this range to read: a value that is written always goes to the first elements.
+ */
+const partOfArrayPattern = /^\s*(?!(?:loc|glb):)(?=[^[]*[a-z])[^\s[\]*^%=,?&|!~"']*[\w)}>]\[(?=[-\d:])-?\d*(?::-?\d*){0,2}\]\s*(?:\{.*\})?\s*$/i;
+
 /** What a widget shows for a PV that has no value, for example a disconnected one. */
-const textWithoutValue = (channelName: string | undefined): string => `<${channelName}>`;
+export const textWithoutValue = (channelName: string | undefined): string => `<${channelName}>`;
 
 /**
  * Abstract base class for regular widgets, e.g. TextUpdate and Probe <br>
@@ -88,6 +95,8 @@ export abstract class BaseWidget {
     _text: Record<string, any> = {};
     _groupNames: string[] = [];
     _rules: BaseWidgetRules | undefined;
+    // for the types that have no rules: they have no effect, but saving the display must not drop them
+    private readonly _rulesInFile: type_rules_tdl;
 
     // style and text computed from rules, see updateAllStyleAndText()
     _rulesStyle: Record<string, any> = {};
@@ -122,6 +131,14 @@ export abstract class BaseWidget {
      * The formula, if the main channel name is one. Its PV names are expanded to level 4.
      */
     private _formula: type_pv_expression | undefined = undefined;
+    /** The last result of the formula, and the values of its PVs that gave it */
+    private _formulaResult: { values: unknown[]; result: string | number | string[] | number[] | undefined } | undefined = undefined;
+    /** Whether the formula is in a display from a .bob file */
+    private _isFormulaFromPhoebus: boolean = false;
+    /** The main channel name only has constants, as "[1] + [2]", or its brackets are not balanced */
+    private _isFormulaWithoutPv: boolean = false;
+    /** The main channel name stands for some elements of a waveform. See partOfArrayPattern */
+    private _isPartOfArray: boolean = false;
 
     /**
      * Whether the first name in getChannelNames() is a PV of the widget itself. Without one, the PVs of the
@@ -153,13 +170,12 @@ export abstract class BaseWidget {
      */
     widgetBeingRendered = false;
 
-    // the listeners while the widget is resized with the mouse
-    _tmp_mouseMoveOnResizerListener: any = undefined;
-    _tmp_mouseUpOnResizerListener: any = undefined;
+    // stops following the mouse, undefined when this widget is not moved or resized with it
+    private _stopDrag: (() => void) | undefined = undefined;
 
     // used in the situation when shift key is pressed and mouse is down on a selected widget,
     // so that when the mouse is up, this widget is de-selected
-    // its value is changed in 3 places: this.selectOnMouseDown(), this._handleMouseMove() and this._handleMouseUp()
+    // it is set in this.selectOnMouseDown(), a movement or the next press of a mouse button clears it
     _readyToDeselect: boolean = false;
 
     /**
@@ -170,15 +186,19 @@ export abstract class BaseWidget {
     private _numSelectedWidgetsOnMouseDown = 0;
 
     /**
-     * last cursor position while the widget is dragged
+     * last cursor position while the widget is moved or resized with the mouse
      */
     private _dragCursor = { x: 0, y: 0 };
+    // whether something was moved or resized since the mouse button went down
+    private _isDragged = false;
 
     // setTimeout and setInterval in this widget
     _schedules: ReturnType<typeof setTimeout>[] = [];
 
     // what else has to be undone when this widget is removed, see addCleanup()
     private _cleanups: (() => void)[] = [];
+    // when the user was told about a failed write to a PV, by performance.now()
+    private readonly _writeProblemTimes = new Map<string, number>();
 
     constructor(widgetTdl: type_base_widget_tdl) {
         // throw if verification does not pass
@@ -188,6 +208,7 @@ export abstract class BaseWidget {
 
         this._channelNamesLevel0 = widgetTdl.channelNames;
         this._groupNames = widgetTdl.groupNames;
+        this._rulesInFile = ("rules" in widgetTdl ? widgetTdl.rules : undefined) ?? [];
     }
 
     // --------------------------- life cycle ---------------------------
@@ -242,6 +263,9 @@ export abstract class BaseWidget {
     /** Invoked when a channel of this widget is disconnected. Most widgets need only the redraw that follows. */
     handleChannelDisconnected() { }
 
+    /** Invoked when a write is not possible. What goes on writing by itself must end, such as a held arrow or a drag. */
+    handleWriteProblem() { }
+
     addSchedule = (newSchedule: ReturnType<typeof setTimeout>) => {
         this._schedules.push(newSchedule);
     }
@@ -262,6 +286,7 @@ export abstract class BaseWidget {
      * Release everything that would outlive this widget. Invoked when the widget is removed or the display is replaced.
      */
     dispose = () => {
+        this.cancelDrag();
         this.clearSchedule();
         for (const cleanup of this._cleanups.splice(0)) {
             try {
@@ -279,6 +304,8 @@ export abstract class BaseWidget {
     // the definition is private to this widget and complete: WidgetCreator passes it through normalizeWidgetTdl()
     initStyle = (widgetTdl: Record<string, any>) => {
         this.setStyle(widgetTdl.style);
+        // the outline marks a selected widget, a new one is never selected
+        this.getStyle().outlineStyle = "none";
     }
 
     initText = (widgetTdl: Record<string, any>) => {
@@ -301,7 +328,7 @@ export abstract class BaseWidget {
             channelNames: [...this.getChannelNamesLevel0()],
             groupNames: [...this.getGroupNames()],
             // the rule editor changes the rule objects in place, the copy must not follow
-            rules: this.getRulesTdl().map((rule) => ({ ...rule })),
+            rules: (this.getRules() === undefined ? this._rulesInFile : this.getRulesTdl()).map((rule) => ({ ...rule })),
         };
         // deselect tdl
         result.style.outlineStyle = "none";
@@ -315,6 +342,42 @@ export abstract class BaseWidget {
     }
 
     // ------------------- mouse events on the widget -------------------
+
+    /**
+     * Move or resize this widget with the mouse until its button goes up, or until this widget is removed.
+     *
+     * @param onMove the cursor is at another position of the display
+     * @param onEnd the button is up
+     */
+    private startDrag = (event: React.MouseEvent, onMove: (x: number, y: number) => void, onEnd: () => void) => {
+        this._stopDrag?.();
+        this._isDragged = false;
+        this._dragCursor = { x: getMouseEventClientX(event), y: getMouseEventClientY(event) };
+        this._stopDrag = followMouse(event, (event) => {
+            const x = getMouseEventClientX(event);
+            const y = getMouseEventClientY(event);
+            if (x !== this._dragCursor.x || y !== this._dragCursor.y) {
+                onMove(x, y);
+                this._dragCursor = { x, y };
+            }
+        }, () => {
+            this._stopDrag = undefined;
+            onEnd();
+        });
+    };
+
+    /** This widget is removed while the mouse moves or resizes it: nothing must wait for the end of that. */
+    private cancelDrag = () => {
+        if (this._stopDrag === undefined) {
+            return;
+        }
+        this._stopDrag();
+        this._stopDrag = undefined;
+        if (/movingWidget|resizingWidget/.test(rendererWindowState[g_widgets1.getRendererWindowStatus()])) {
+            g_widgets1.setRendererWindowStatus(rendererWindowState.editing);
+        }
+        g_widgets1.getGroupSelection2().reset(false);
+    };
 
     /**
      * handler for mouse down event on this widget, it does something only in editing mode
@@ -347,15 +410,14 @@ export abstract class BaseWidget {
             return;
         }
 
+        this._readyToDeselect = false;
         if (event.button === 0) {
             // (1)
             this.selectOnMouseDown(false, event.shiftKey);
-            this._dragCursor = { x: getMouseEventClientX(event), y: getMouseEventClientY(event) };
             // (2)
             g_widgets1.setRendererWindowStatus(rendererWindowState.movingWidget);
             // (3)
-            window.addEventListener("mousemove", this._handleMouseMove);
-            window.addEventListener("mouseup", this._handleMouseUp);
+            this.startDrag(event, this.moveWithMouse, this.finishMoving);
             // (4)
             let group = g_widgets1.getGroupSelection2();
             group.reset(true);
@@ -369,51 +431,43 @@ export abstract class BaseWidget {
         }
     };
 
-    // handler when this widget is being moved by mouse, the window state should be "movingWidget"
+    // this widget is being moved by mouse, the window state should be "movingWidget"
     // the mouse left button has been pushed down
     // (1) set the this._readyToDeselect bit to false: once the widget moves, the widget is not deselected when shift is pressed down
     // (2) move "GroupSelection2" as a whole, do not flush
     // (3) update sidebar with flush
-    _handleMouseMove = (event: MouseEvent) => {
-        event.preventDefault();
-
+    private moveWithMouse = (x: number, y: number) => {
         if (!(g_widgets1.getRendererWindowStatus() === rendererWindowState.movingWidget)) {
             return;
         }
 
         // (1)
         this._readyToDeselect = false;
+        this._isDragged = true;
         // (2)
-        let group: GroupSelection2 = g_widgets1.getGroupSelection2();
         // not event.movementX: in a zoomed window it is in screen pixels, not in the pixels of the widgets
-        const cursor = { x: getMouseEventClientX(event), y: getMouseEventClientY(event) };
-        group.move(cursor.x - this._dragCursor.x, cursor.y - this._dragCursor.y, false);
-        this._dragCursor = cursor;
+        g_widgets1.getGroupSelection2().move(x - this._dragCursor.x, y - this._dragCursor.y, false);
 
         // (3)
         g_widgets1.updateSidebar(true);
     };
 
-    // handler for the mouse button that goes up after the widget was pressed or moved
+    // the mouse button goes up after the widget was pressed or moved
     // (1) set window status back to "editing"
-    // (2) remove "mouse move" and "mouse up" event listeners
+    // (2) hide the channel name that the middle button has shown
     // (3) if shift key is being pressed and this widget is selected, deselect it
     // (4) update individual widgets' coordinates, do not flush
     // (5) reset real and virtual styles of the GroupSelection2, do not flush
     // (6) update sidebar with flush
     // (7) save history if widgets are moved
-    _handleMouseUp = (event: MouseEvent) => {
-        event.preventDefault();
+    private finishMoving = () => {
         // (1)
-        // the display may have started to run, or have been replaced, while the mouse button was down
+        // the display may have started to run while the mouse button was down
         const isMoving = g_widgets1.getRendererWindowStatus() === rendererWindowState.movingWidget;
         if (isMoving) {
             g_widgets1.setRendererWindowStatus(rendererWindowState.editing);
         }
         // (2)
-        window.removeEventListener("mousemove", this._handleMouseMove);
-        window.removeEventListener("mouseup", this._handleMouseUp);
-
         const channelNamePeekDivId = g_widgets1.getRoot().getPeekComponents().getChannelNamePeekDivId();
         g_widgets1.getRoot().getPeekComponents().setChannelNamePeekDivId("");
         const channelNamePeekDiv = document.getElementById(channelNamePeekDivId);
@@ -426,18 +480,14 @@ export abstract class BaseWidget {
         this._readyToDeselect = false;
 
         // (4)
-        let group: GroupSelection2 = g_widgets1.getGroupSelection2();
-        const dx = group.getStyle().left;
-        const dy = group.getStyle().top;
-        [...group.getWidgets().values()].map((widget: any) => {
-            (widget as BaseWidget).move(dx, dy, false);
-        });
+        const group = g_widgets1.getGroupSelection2();
+        group.applyMove();
         // (5)
         group.reset(false);
         // (6)
         g_widgets1.updateSidebar(true);
         // (7)
-        if (dx !== 0 || dy !== 0) {
+        if (this._isDragged) {
             const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
             history.registerAction();
         }
@@ -485,10 +535,9 @@ export abstract class BaseWidget {
     // ------------------ mouse events on the resizers ------------------
 
     // (1) set window state to "resizingX"
-    // (2) create the custom "mouse move" and "mouse up" listener functions
-    // (3) let the window to listen to "mouse move" and "mouse up" events
-    // (4) reset real and virtual styles of GroupSelection2, no flush,
-    // (5) save init virtual values in GroupSelection2, ready to resize
+    // (2) let the window to listen to "mouse move" and "mouse up" events
+    // (3) reset real and virtual styles of GroupSelection2, no flush,
+    // (4) save init virtual values in GroupSelection2, ready to resize
     //     no flush in this function
     _handleMouseDownOnResizer(event: React.MouseEvent<HTMLElement, MouseEvent>, index: type_resizer_name) {
         event.preventDefault();
@@ -509,26 +558,17 @@ export abstract class BaseWidget {
         // (1)
         g_widgets1.setRendererWindowStatus(rendererWindowState[`resizingWidget${index}`]);
         // (2)
-        // they are set back to undefined upon mouseUpOnResizer
-        if (this._tmp_mouseMoveOnResizerListener === undefined && this._tmp_mouseUpOnResizerListener === undefined) {
-            this._tmp_mouseMoveOnResizerListener = (event: MouseEvent) => this._handleMouseMoveOnResizer(event, index);
-            this._tmp_mouseUpOnResizerListener = (event: MouseEvent) => this._handleMouseUpOnResizer(event);
-        }
+        this.startDrag(event, (x, y) => this.resizeWithMouse(x, y, index), () => this.finishResizing());
         // (3)
-        window.addEventListener("mousemove", this._tmp_mouseMoveOnResizerListener);
-        window.addEventListener("mouseup", this._tmp_mouseUpOnResizerListener);
-        // (4)
         let group = g_widgets1.getGroupSelection2();
         group.reset(false);
-        // (5)
+        // (4)
         group.saveInitValues(getMouseEventClientX(event), getMouseEventClientY(event));
     }
 
     // (1) resize all elements in GroupSelection2
     // (2) update sidebar with flush
-    _handleMouseMoveOnResizer = (event: MouseEvent, index: type_resizer_name) => {
-        event.preventDefault();
-
+    private resizeWithMouse = (x: number, y: number, index: type_resizer_name) => {
         if (!rendererWindowState[g_widgets1.getRendererWindowStatus()].includes("resizingWidget")) {
             return;
         }
@@ -537,40 +577,29 @@ export abstract class BaseWidget {
         let group = g_widgets1.getGroupSelection2();
         // a single widget is resized along its own sides, a selection of several widgets along those of the window
         const resizer = group.getResizedWidgets().length > 1 ? turnResizer(index, GlobalMethods.parseCSSAngle(this.getStyle().transform)) : index;
-        group.resize(getMouseEventClientX(event), getMouseEventClientY(event), resizer, false);
+        group.resize(x, y, resizer, false);
+        this._isDragged = true;
         // (2)
         g_widgets1.updateSidebar(true);
     };
 
     // (1) set window state to "editing"
-    // (2) remove "mouse move" and "mouse up" listeners
-    // (3) set the "mouse move" and "mouse up" listener functions to undefined
-    // (4) reset real and virtual styles of the GroupSelection2, do not flush
-    // (5) update sidebar with flush
-    // (6) if the mouse is moved, add this event to history
-    _handleMouseUpOnResizer(event: MouseEvent) {
-        event.preventDefault();
+    // (2) reset real and virtual styles of the GroupSelection2, do not flush
+    // (3) update sidebar with flush
+    // (4) if the widget was resized, add this event to history. The mouse can be back at its first position, where the
+    //     size can be another one because it follows the grid.
+    protected finishResizing() {
         // (1)
         // the display may have started to run while the mouse button was down
         if (rendererWindowState[g_widgets1.getRendererWindowStatus()].includes("resizingWidget")) {
             g_widgets1.setRendererWindowStatus(rendererWindowState.editing);
         }
         // (2)
-        // this step must be before next step
-        window.removeEventListener("mousemove", this._tmp_mouseMoveOnResizerListener);
-        window.removeEventListener("mouseup", this._tmp_mouseUpOnResizerListener);
+        g_widgets1.getGroupSelection2().reset(false);
         // (3)
-        this._tmp_mouseMoveOnResizerListener = undefined;
-        this._tmp_mouseUpOnResizerListener = undefined;
-        // (4)
-        let group = g_widgets1.getGroupSelection2();
-        // the reset also clears the start position of the cursor
-        const moved = group.getCursorX0() !== getMouseEventClientX(event) || group.getCursorY0() !== getMouseEventClientY(event);
-        group.reset(false);
-        // (5)
         g_widgets1.updateSidebar(true);
-        // (6)
-        if (moved) {
+        // (4)
+        if (this._isDragged) {
             const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
             history.registerAction();
         }
@@ -689,22 +718,6 @@ export abstract class BaseWidget {
     };
 
     /**
-     * Select the widget when the mouse is moving
-     *
-     * Invoked in MouseSelectionRegion._updateSelection()
-     *
-     * Whether to select this widget or the whole group is determined in MouseSelectionRegion._updateSelection()
-     */
-    selectOnMouseMove() {
-        if (this.isInGroup()) {
-            this.simpleSelectGroup(false);
-        } else {
-            this.simpleSelect(false);
-        }
-        // flush is handled in MouseSelectionRegion.updateSelection()
-    }
-
-    /**
      * Select the widget when the mouse left button is pressed <br>
      *
      * When we select a widget, depending on how we select it and the widget's status, there may be side effects.<br>
@@ -761,7 +774,7 @@ export abstract class BaseWidget {
                     // mouse-down + widget not group + shift key down + widget already selected + mouse up afterward --> deselect this widget
 
                     // ready to deselect this widget
-                    // it is used in this._handleMouseMove() and this._handleMouseUp() to decide the behavior
+                    // it is used in this.moveWithMouse() and this.finishMoving() to decide the behavior
                     this._readyToDeselect = true;
                     return;
                 } else {
@@ -937,6 +950,9 @@ export abstract class BaseWidget {
      */
     processChannelNames(removeDuplicated: boolean = true) {
         this._formula = undefined;
+        this._formulaResult = undefined;
+        this._isFormulaWithoutPv = false;
+        this._isPartOfArray = false;
         this._hasOwnPv = false;
         this._channelNamesLevel1 = [];
         this._channelNamesLevel3 = [];
@@ -959,9 +975,11 @@ export abstract class BaseWidget {
         // (1) formula channel name or regular channel name
         let resultLevel1: string[] = [];
         const mainChannelName = this.getChannelNamesLevel0()[0];
+        this._isPartOfArray = removeDuplicated && partOfArrayPattern.test(BaseWidget.expandChannelName(mainChannelName ?? "", macros));
         // obtain regular channel name from formula channel
         if (removeDuplicated
             && mainChannelName !== undefined
+            && !this._isPartOfArray
             && mainChannelName.includes("[")
             && mainChannelName.includes("]")
             && !mainChannelName.includes("loc://")
@@ -975,6 +993,8 @@ export abstract class BaseWidget {
                 this._formula = { pvNames: pvNames.map(pvName => BaseWidget.channelNameLevel0to4(pvName, macros)), parts };
             }
             resultLevel1 = pvNames.filter(isPvName);
+            this._isFormulaFromPhoebus = macros.isFromPhoebus();
+            this._isFormulaWithoutPv = resultLevel1.length === 0;
         } else {
             // regular channel name: epics or local
             resultLevel1 = [...this.getChannelNamesLevel0()];
@@ -1083,11 +1103,11 @@ export abstract class BaseWidget {
 
         if (this._formula !== undefined) {
             // there is no channel if all its brackets contain numbers
-            return this.evaluateFormula(this._formula) ?? textWithoutValue(channelName ?? this.getChannelNamesLevel0()[0]);
+            return this.evaluateFormula(this._formula) ?? textWithoutValue(this._isFormulaWithoutPv ? this.getChannelNamesLevel0()[0] : channelName);
         }
 
         // without a PV of its own the widget has no value, the first name is one of its rules
-        if (channelName === undefined || this.getChannelNamesLevel0()[0] === undefined) {
+        if (channelName === undefined || this.getChannelNamesLevel0()[0] === undefined || this._isFormulaWithoutPv) {
             return undefined;
         }
 
@@ -1109,6 +1129,11 @@ export abstract class BaseWidget {
         return this._hasOwnPv && g_widgets1.getChannelsManager().getWidgetValue(this.getChannelNames()[0], true) !== undefined;
     };
 
+    /** The PVs of the formula, a number in brackets is not a PV. Undefined if this widget has no formula. */
+    protected getFormulaPvNames = (): string[] | undefined => {
+        return this._formula?.pvNames.filter(pvName => !isNumericText(pvName));
+    };
+
     /**
      * Calculate the formula with the present values of its PVs.
      *
@@ -1118,11 +1143,27 @@ export abstract class BaseWidget {
         if (g_widgets1.isEditing()) {
             return undefined;
         }
+        const channelsManager = g_widgets1.getChannelsManager();
+        // the val0.SEVR is a real channel on renderer and main processes
+        // but it is interpreted as val0, and the value is the dbrData["severity"]
+        const values = formula.pvNames.map((pvName) => isNumericText(pvName) ? pvName : channelsManager.getWidgetValue(pvName, true));
+        // a widget asks several times while it is drawn, for its color, its text and its unit
+        const last = this._formulaResult;
+        if (last !== undefined && values.every((value, index) => !Array.isArray(value) && Object.is(value, last.values[index]))) {
+            return last.result;
+        }
+        const result = this.calculateFormula(formula, values);
+        this._formulaResult = { values, result };
+        return result;
+    };
+
+    private calculateFormula = (formula: type_pv_expression, values: unknown[]) => {
+        // "max([wf], 7)" is the maximum of all elements here, but not in Phoebus
+        if (this._isFormulaFromPhoebus && values.some((value) => Array.isArray(value) && value.length !== 1)) {
+            return undefined;
+        }
         try {
-            const channelsManager = g_widgets1.getChannelsManager();
-            // the val0.SEVR is a real channel on renderer and main processes
-            // but it is interpreted as val0, and the value is the dbrData["severity"]
-            const result = evaluatePvExpression(formula.parts, formula.pvNames, (pvName) => channelsManager.getWidgetValue(pvName, true));
+            const result = evaluatePvExpression(formula.parts, formula.pvNames, (_, index) => values[index]);
             // no widget can use the root of a negative number
             if (isComplexNumber(result)) return result.im === 0 ? result.re : NaN;
             // mathjs is not typed, the widgets can show any result
@@ -1150,11 +1191,10 @@ export abstract class BaseWidget {
      */
     _getFirstChannelSeverity = (): ChannelSeverity => {
         const channelName = this.getChannelNames()[0];
-        if (channelName === undefined) {
+        if (channelName === undefined || this._isFormulaWithoutPv) {
             return ChannelSeverity.NO_ALARM;
         }
-        // a number in brackets is not a PV
-        const formulaPvNames = this._formula?.pvNames.filter(pvName => !isNumericText(pvName)) ?? [];
+        const formulaPvNames = this.getFormulaPvNames() ?? [];
         const pvNames = formulaPvNames.length > 0 ? formulaPvNames : [channelName];
         const channelsManager = g_widgets1.getChannelsManager();
         return Math.max(...pvNames.map(pvName => channelsManager.getWidgetSeverity(pvName)));
@@ -1165,15 +1205,15 @@ export abstract class BaseWidget {
             return "";
         }
         const channelName = this.getChannelNames()[0];
-        const unit = channelName === undefined ? undefined : g_widgets1.getChannelsManager().getUnit(channelName);
+        const unit = channelName === undefined || this._isFormulaWithoutPv ? undefined : g_widgets1.getChannelsManager().getUnit(channelName);
         // the name of the PV, which is shown instead of a missing value, has no unit
         return unit && this._hasFirstChannelValue() ? unit : "";
     };
 
     /**
      * What the operator may do with the PV of this widget. Without a PV of its own this is nothing, whatever the
-     * PVs of the rules allow. The result of a formula can only be read, as in Phoebus and EDM. The same is true for a
-     * control that is disabled in the Phoebus file.
+     * PVs of the rules allow. The result of a formula can only be read, as in Phoebus and EDM. The same is true for
+     * some elements of a waveform, and for a control that is disabled in the Phoebus file.
      */
     _getFirstChannelAccessRight = (): Channel_ACCESS_RIGHTS => {
         if (g_widgets1.getRendererWindowStatus() !== rendererWindowState.operating) {
@@ -1184,7 +1224,8 @@ export abstract class BaseWidget {
         }
         const channelName = this.getChannelNames()[0];
         const accessRight = g_widgets1.getChannelsManager().getAccessRight(channelName) ?? Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
-        return this._formula === undefined && !this.isDisabled() ? accessRight : Math.min(accessRight, Channel_ACCESS_RIGHTS.READ_ONLY);
+        const isReadOnly = this._formula !== undefined || this._isPartOfArray || this.isDisabled();
+        return isReadOnly ? Math.min(accessRight, Channel_ACCESS_RIGHTS.READ_ONLY) : accessRight;
     };
 
     /**
@@ -1194,7 +1235,7 @@ export abstract class BaseWidget {
         if (g_widgets1.getRendererWindowStatus() !== rendererWindowState.operating) {
             return undefined;
         }
-        if (this.getChannelNames().length === 0) {
+        if (this.getChannelNames().length === 0 || this._isFormulaWithoutPv) {
             return undefined;
         }
         const channelName = this.getChannelNames()[0];
@@ -1219,12 +1260,17 @@ export abstract class BaseWidget {
             return [0, 100];
         }
 
-        if (usePvLimits && !g_widgets1.isEditing()) {
+        if (usePvLimits && !g_widgets1.isEditing() && !this._isFormulaWithoutPv) {
             const channel = g_widgets1.getChannelsManager().findChannel(this.getChannelNames()[0]);
-            const low = channel?.getLowerDisplayLimit();
-            const high = channel?.getUpperDisplayLimit();
-            if (channel?.isConnected() && low !== undefined && high !== undefined && high > low) {
-                return [low, high];
+            const ranges = [[channel?.getLowerDisplayLimit(), channel?.getUpperDisplayLimit()]];
+            if (isPhoebusWidget(this)) {
+                // the control limits come first in Phoebus
+                ranges.unshift([channel?.getLowerCtrlLimit(), channel?.getUpperCtrlLimit()]);
+            }
+            for (const [low, high] of channel?.isConnected() ? ranges : []) {
+                if (low !== undefined && high !== undefined && high > low) {
+                    return [low, high];
+                }
             }
         }
         return [minPvValue, maxPvValue];
@@ -1249,7 +1295,7 @@ export abstract class BaseWidget {
         if (g_widgets1.isEditing() || value === undefined || typeof channelName !== "string") {
             return;
         }
-        if (!this._hasOwnPv || this._formula !== undefined || this.isDisabled()) {
+        if (!this._hasOwnPv || this._formula !== undefined || this._isPartOfArray || this.isDisabled()) {
             return;
         }
         // An input box that was entered while the PV was away keeps this text when the PV comes back. A PV with a text
@@ -1263,7 +1309,7 @@ export abstract class BaseWidget {
             return;
         }
 
-        const problem = this.findTextProblem(channelName, value);
+        const problem = this.findInputProblem(channelName, value);
         if (problem !== undefined) {
             this.showWriteProblem(channelName, problem);
             return;
@@ -1271,20 +1317,30 @@ export abstract class BaseWidget {
 
         const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
         const stateName = this.findStateName(channelName, value);
-        const question = `You are about to ${change ?? `change ${channelName} to ${stateName ?? value}`}`;
+        const shownValue = typeof value === "number" ? stateName ?? value : value;
+        const question = `You are about to ${change ?? `change ${channelName} to ${shownValue}`}`;
         confirmAction(ipcManager, this.getAllText(), question, () => {
+            if (g_widgets1.getBaseWidget(this.getWidgetKey()) !== this) {
+                // for example an Embedded Display shows another file now
+                this.showWriteProblem(channelName, "the control is not on the display any more");
+                return;
+            }
             try {
                 const newValue = calcValue();
-                // the server can come back with other states before the user answers
-                const newStateName = this.findStateName(channelName, newValue);
-                const isConnected = channels.findChannel(channelName)?.isConnected();
-                if (isConnected && newValue !== undefined && newStateName !== stateName) {
-                    this.showWriteProblem(channelName, `this would now set it to ${newStateName ?? newValue} instead of ${stateName ?? value}`);
+                if (newValue === undefined) {
                     return;
                 }
-                if (typeof newValue === "string" && this.getAllText()["format"] === "string") {
-                    void this.putText(channelName, this.removeShownUnit(newValue));
-                } else if (newValue !== undefined) {
+                // the server can come back with other states before the user answers
+                let newProblem = typeof newValue === "string" ? this.findInputProblem(channelName, newValue) : undefined;
+                const newStateName = this.findStateName(channelName, newValue);
+                if (newProblem === undefined && newStateName !== stateName && channels.findChannel(channelName)?.isConnected()) {
+                    newProblem = `this would now set it to ${newStateName ?? newValue} instead of ${stateName ?? value}`;
+                }
+                if (newProblem !== undefined) {
+                    this.showWriteProblem(channelName, newProblem);
+                } else if (typeof newValue === "string" && this.getAllText()["format"] === "string") {
+                    void this.putText(channelName, newValue);
+                } else {
                     this.putInput(channelName, newValue, this.getInputOptions());
                 }
             } catch (e) {
@@ -1301,28 +1357,39 @@ export abstract class BaseWidget {
         return this.getAllText()["format"] === "hexadecimal" ? { isHexadecimal: true } : undefined;
     }
 
-    /** Why a text does not fit the PV, so that the user is not asked to confirm it. Undefined if it fits. */
-    private findTextProblem = (channelName: string, value: string | number | string[] | number[]): string | undefined => {
-        if (typeof value !== "string") {
-            return undefined;
-        }
+    /** Why a value does not fit the PV, so that the user is not asked to confirm it. Undefined if it fits. */
+    private findInputProblem = (channelName: string, value: string | number | string[] | number[]): string | undefined => {
         const channels = g_widgets1.getChannelsManager();
-        if (this.getAllText()["format"] !== "string") {
+        if (typeof value !== "string" || this.getAllText()["format"] !== "string") {
             return channels.findInputProblem(channelName, value, this.getInputOptions());
         }
         // the size of an array of characters is checked by putText(), it may have to be read first
         const channel = channels.findChannel(channelName);
-        return channel && findCharacterArray(channel) ? undefined : channels.findInputProblem(channelName, this.removeShownUnit(value));
+        if (channel && findCharacterArray(channel)) {
+            return undefined;
+        }
+        // another array is shown as one text, too, but it cannot get its elements back from it
+        return channels.findArrayProblem(channelName, value) ?? channels.findInputProblem(channelName, value);
     }
 
-    /** The name that the PV gives to a number, undefined if the PV has no names for its values. */
-    private findStateName = (channelName: string, value: string | number | string[] | number[] | undefined): string | undefined => {
-        const stateNames = typeof value === "number" ? g_widgets1.getChannelsManager().getEnumChoices(channelName) : undefined;
-        return stateNames?.[value as number] || undefined;
+    /** The name of the state that a number or a text selects, undefined if the PV has no name for it. */
+    private findStateName = (channelName: string, value: string | number | string[] | number[]): string | undefined => {
+        const channels = g_widgets1.getChannelsManager();
+        const stateNames = channels.getEnumChoices(channelName) ?? [];
+        if (stateNames.length === 0 || Array.isArray(value)) {
+            return undefined;
+        }
+        try {
+            const index = typeof value === "number" ? value : channels.findChannel(channelName)?.parseInput(value, this.getInputOptions());
+            return stateNames[index as number] || undefined;
+        } catch {
+            return undefined;
+        }
     }
 
     /** Tell the user why nothing was written. */
-    protected showWriteProblem = (channelName: string, problem: string) => {
+    showWriteProblem = (channelName: string, problem: string) => {
+        this.handleWriteProblem();
         g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().handleDialogShowMessageBox({
             info: {
                 messageType: "error",
@@ -1332,20 +1399,33 @@ export abstract class BaseWidget {
         });
     }
 
-    /** Write a value. If it is a text that does not fit the PV, nothing is written and the user is told. */
+    /** Write a value. If it does not fit the PV or does not reach it, the user is told. */
     putInput = (channelName: string, value: string | number | string[] | number[], options?: type_inputOptions) => {
-        const channels = g_widgets1.getChannelsManager();
-        const problem = typeof value === "string" ? channels.findInputProblem(channelName, value, options) : undefined;
-        if (problem === undefined) {
-            void channels.put(channelName, value, options);
-        } else {
+        void this.reportWrite(channelName, g_widgets1.getChannelsManager().write(channelName, value, options));
+    }
+
+    /** Tell the user if a write fails. Several writes of a drag or a held arrow can be on their way then, this is one message. */
+    protected reportWrite = async (channelName: string, write: Promise<string | undefined>) => {
+        const startTime = performance.now();
+        const problem = await write;
+        // the display can be replaced or edited in the meantime
+        if (problem === undefined || g_widgets1.isEditing() || g_widgets1.getBaseWidget(this.getWidgetKey()) !== this) {
+            return;
+        }
+        if (startTime > (this._writeProblemTimes.get(channelName) ?? -1)) {
+            this._writeProblemTimes.set(channelName, performance.now());
             this.showWriteProblem(channelName, problem);
         }
     }
 
-    /** The unit that the widget shows behind a text is not a part of the text. */
-    private removeShownUnit = (text: string): string => {
-        const unit = this.getAllText()["showUnit"] ? this._getChannelUnit() : "";
+    /**
+     * The unit that the widget shows behind a text is not a part of the text. It stays behind a number, where the parser
+     * checks that it is still the unit of the PV.
+     */
+    removeShownUnit = (text: string): string => {
+        const { showUnit, format } = this.getAllText();
+        const isNumber = format !== "string" && typeof [this._getChannelValue()].flat()[0] === "number";
+        const unit = showUnit && !isNumber ? this._getChannelUnit() : "";
         return unit !== "" && text.endsWith(` ${unit}`) ? text.slice(0, -unit.length - 1) : text;
     }
 
@@ -1353,14 +1433,8 @@ export abstract class BaseWidget {
      * Write a text to a PV that shows its value as text. This can be an array of characters. If the text does not
      * fit in there, nothing is written and the user is told.
      */
-    putText = async (channelName: string, text: string) => {
-        const channels = g_widgets1.getChannelsManager();
-        const problem = await channels.putText(channelName, text);
-        // the display can be replaced or edited in the meantime
-        if (problem === undefined || channels !== g_widgets1.getChannelsManager() || g_widgets1.isEditing()) {
-            return;
-        }
-        this.showWriteProblem(channelName, problem);
+    putText = (channelName: string, text: string) => {
+        return this.reportWrite(channelName, g_widgets1.getChannelsManager().putText(channelName, text));
     }
 
     // ----------------------- texts and numbers -----------------------
@@ -1431,32 +1505,32 @@ export abstract class BaseWidget {
     }
 
     /**
-     * expand a string to latex or macros
-     * 
-     * if this text start with `latex://`, then try to parse it as a latex formula
+     * expand the macros `$(XXX)` in a string
+     *
+     * if the text starts with `latex://` then, try to parse it as a latex formula
      * and return a <div /> enclosing the latex formula
-     * 
-     * if the text contains macros `$(XXX)`, then expand the macros
-     * 
-     * otherwise, return the raw text
      */
     expandText = (rawText: string) => {
+        let expandedText: string;
+        try {
+            expandedText = BaseWidget.expandChannelName(rawText, this.getAllMacros());
+        } catch (e) {
+            Log.error(e);
+            return "";
+        }
         // latex
-        if (`${rawText}`.startsWith("latex://")) {
+        if (`${expandedText}`.startsWith("latex://")) {
             try {
-                const htmlContents = lazyKatex().renderToString(`${rawText}`.replace("latex://", ""), {
+                const htmlContents = lazyKatex().renderToString(expandedText.replace("latex://", ""), {
                     throwOnError: false,
                 });
                 return <div dangerouslySetInnerHTML={{ __html: htmlContents }}></div>;
             } catch (e) {
                 Log.error(e);
-                return `${rawText}`;
+                return expandedText;
             }
         } else {
             try {
-                const macros = this.getAllMacros();
-                // macros
-                const expandedText = BaseWidget.expandChannelName(rawText, macros);
                 // new line feed
                 // user types "\n", it is saved as "\\n" in tdl file, in here we convert it back to "\n"
                 const textArray = expandedText.replaceAll("\\n", "\n").split("\n");
@@ -1515,6 +1589,10 @@ export abstract class BaseWidget {
         const bit = this.getAllText()["bit"];
         if (typeof bit !== "number") {
             return undefined;
+        }
+        if (isTwoStateWidget(this)) {
+            // the state must be the one that a click writes
+            return findTwoStateItem(this, findOwnedBit(bit, itemValues), itemValues, this._getChannelValue(true));
         }
 
         // raw value first, then the value as it is displayed, e.g. the text of an enum PV
@@ -1607,10 +1685,10 @@ export abstract class BaseWidget {
             const isPvText = this.channelItemCount() > 0 && this._getChannelValue(true) === index;
             const itemText = (isPvText ? itemTexts : this.getItemNames())[index];
             if (typeof itemText === "string") {
-                return itemText;
+                return isPvText ? itemText : expandCaption(this, itemText);
             }
         }
-        return fallbackText;
+        return expandCaption(this, fallbackText);
     };
 
     // ---------------------------- elements ----------------------------
@@ -1803,7 +1881,7 @@ export abstract class BaseWidget {
     _getDisconnectOutlineStyle(channelNames: string[]): string {
         const channelsManager = g_widgets1.getChannelsManager();
         const isDisconnected = channelNames.some(name => name !== ""
-            && channelsManager.getWidgetSeverity(name) === ChannelSeverity.NOT_CONNECTED);
+            && (channelsManager.getWidgetSeverity(name) === ChannelSeverity.NOT_CONNECTED || channelsManager.isWithoutSample(name)));
         return AlarmOutlineStyle[isDisconnected ? ChannelSeverity.NOT_CONNECTED : ChannelSeverity.NO_ALARM];
     }
 
@@ -1814,7 +1892,7 @@ export abstract class BaseWidget {
      * @param showAlarm if this part shows alarms
      * @param color the color without an alarm
      */
-    private calcAlarmColor = (showAlarm: boolean | undefined, color: string): string => {
+    calcAlarmColor = (showAlarm: boolean | undefined, color: string): string => {
         if (showAlarm === true && !g_widgets1.isEditing()) {
             const severity = this._getChannelSeverity();
             const alarmLevelStr = this.getText()["alarmLevel"];

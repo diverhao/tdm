@@ -90,6 +90,7 @@ export type type_DialogInputBox = {
     buttons?: type_DialogInputBoxButton[],
     defaultInputText: string,
     attachment?: any,
+    questionId?: number, // comes back with the answer to the main process
 };
 
 
@@ -102,11 +103,14 @@ const ipcMacrosSchema: type_IpcValueSchema<type_macros_tdl> = ipcArray(
     ipcTuple([ipcString(), ipcString()])
 );
 
-// The whole display is not checked here. Each widget is checked when it is created, so that one bad widget
-// becomes an error box and does not stop the display.
-const ipcTdlSchema = ipcUnknown<type_tdl>("TDL");
+// The whole display is not checked here, only that it is an object. Each widget is checked when it is created, so that
+// one bad widget becomes an error box and does not stop the display.
+const ipcTdlSchema = ipcRecord(ipcUnknown("widget TDL")) as type_IpcValueSchema<type_tdl>;
 
 const ipcUtilityTypeSchema = ipcLiteral(...utilityWindowTypes);
+
+/** latin1 maps every byte to one character, so a text that is not valid UTF-8 can be saved without changing its other bytes */
+const ipcTextEncodingSchema = ipcLiteral("utf-8", "latin1");
 
 const ipcInputArgsSchema: type_IpcValueSchema<type_input_args> = ipcObject({
     macros: ipcMacrosSchema,
@@ -127,6 +131,7 @@ const ipcInputArgsSchema: type_IpcValueSchema<type_input_args> = ipcObject({
 const ipcInputFilePathSchema = ipcObject({
     windowId: ipcString(),
     fileName: ipcString(),
+    questionId: ipcOptional(ipcNumber()),
 });
 
 const ipcQuitTdmProcessSchema = ipcObject({
@@ -192,7 +197,7 @@ const pvaRequest = { channelName: ipcPvaName, ioId: ipcOptional(ipcIoId) };
 const iaRequest = { channelName: ipcIaName, ioId: ipcOptional(ipcIoId) };
 const channelReply = { channelName: ipcKey, ioId: ipcOptional(ipcIoId) };
 const ipcPvaInput = ipcCustom<type_pva_value>("PVA scalar or array", value =>
-    isIaValue(value) || typeof value === "boolean" || (Array.isArray(value) && value.every(item => typeof item === "boolean")));
+    isIaValue(value) || typeof value === "boolean" || (Array.isArray(value) && !value.includes(undefined) && value.every(item => typeof item === "boolean")));
 const ipcPvaValueRequest = ipcLiteral("", "value", "value.index", "index");
 // PVA monitors can deliver partial structures or arrays of structures.
 // Validate the batch envelope once and let each renderer channel decode its samples.
@@ -254,6 +259,11 @@ const IpcDispWinToMainProcSchema = {
         dataType: ipcLiteral("tdl", "db", "data-viewer", "text", "media", "script", "file-converter", "picture"),
         // see "ask-before-overwriting"
         overwrite: ipcOptional(ipcBoolean()),
+        // The user is asked for a file name and can go on editing. The page gets "tdl-file-saved" with this number, or
+        // the messages for a text file, and then "window-will-be-closed" again.
+        saveId: ipcOptional(ipcNumber()),
+        // of a text file, as in "text-file-contents"
+        encoding: ipcOptional(ipcTextEncodingSchema),
     }),
     "duplicate-display": ipcObject({
         options: ipcObject({
@@ -289,6 +299,8 @@ const IpcDispWinToMainProcSchema = {
         saveId: ipcNumber(),
         // the user has answered that question
         overwrite: ipcOptional(ipcBoolean()),
+        // the "new-tdl" that has brought this display
+        updateId: ipcOptional(ipcNumber()),
     }),
     "save-data-to-file": ipcObject({
         displayWindowId: ipcString(),
@@ -462,12 +474,20 @@ const IpcDispWinToMainProcSchema = {
         fileContents: ipcString(),
         isFirstPart: ipcBoolean(),
         isLastPart: ipcBoolean(),
+        // where this part starts in the file [byte]
+        position: ipcOptional(ipcNumber()),
     }),
     "save-text-file": ipcObject({
         displayWindowId: ipcString(),
         widgetKey: ipcString(),
         fileName: ipcString(),
         fileContents: ipcString(),
+        // as in "text-file-contents"
+        encoding: ipcOptional(ipcTextEncodingSchema),
+        // comes back in "update-text-editor-modified-status"
+        saveId: ipcOptional(ipcNumber()),
+        // see "ask-before-overwriting"
+        overwrite: ipcOptional(ipcBoolean()),
     }),
     "get-media-content": ipcObject({
         fullFileName: ipcString(),
@@ -506,6 +526,8 @@ const IpcMainWinToMainProcSchema = {
         processId: ipcString(),
         windowId: ipcString(),
         reconnect: ipcBoolean(),
+        // whether the page has got the profiles over an earlier connection
+        hasProfiles: ipcOptional(ipcBoolean()),
     }),
     "profile-selected": ipcObject({
         selectedProfileName: ipcString(),
@@ -536,8 +558,9 @@ const IpcMainWinToMainProcSchema = {
     }),
     "main-window-will-be-closed-user-select": ipcObject({
         select: ipcLiteral("save", "don't save", "cancel"),
-        // only for "save"
+        // only for "save": the profiles, and the file they came from
         modifiedProfiles: ipcOptional(ipcAnyRecord()),
+        filePath1: ipcOptional(ipcString()),
     }),
     "open-webpage": ipcOpenWebpageSchema,
 } as const satisfies Readonly<Record<string, type_IpcValueSchema<any>>>;
@@ -580,6 +603,7 @@ const ipcDialogInputBoxSchema: type_IpcValueSchema<type_DialogInputBox> = ipcObj
     buttons: ipcOptional(ipcArray(ipcDialogMessageBoxButtonSchema)),
     defaultInputText: ipcString(),
     attachment: ipcOptional(ipcUnknown<any>()),
+    questionId: ipcOptional(ipcNumber()),
 });
 
 const ipcLogDataSchema: type_IpcValueSchema<type_logData> = ipcObject({
@@ -627,6 +651,8 @@ const IpcMainProcToDispWinSchema = {
     }),
     "new-channel-data": ipcObject({
         newDbrData: ipcBatch,
+        // the channels that had more samples than these, but the window could not receive them
+        incomplete: ipcOptional(ipcArray(ipcString())),
     }),
     "new-archive-data": ipcObject({
         displayWindowId: ipcString(),
@@ -702,8 +728,10 @@ const IpcMainProcToDispWinSchema = {
     "ask-before-overwriting": ipcObject({
         tdlFileName: ipcString(),
         messages: ipcArray(ipcString()),
-        // undefined if the window is about to close
+        // undefined if the window is about to close, or for a text file
         saveId: ipcOptional(ipcNumber()),
+        // the Text Editor whose file it is, undefined if the window is about to close
+        widgetKey: ipcOptional(ipcString()),
     }),
     "select-a-file-reply": ipcObject({
         options: ipcAnyRecord(),
@@ -773,6 +801,7 @@ const IpcMainProcToDispWinSchema = {
         fileContent: ipcString(),
         readable: ipcBoolean(),
         writable: ipcBoolean(),
+        encoding: ipcOptional(ipcTextEncodingSchema),
     }),
     "update-text-editor-file-name": ipcObject({
         displayWindowId: ipcString(),
@@ -782,6 +811,8 @@ const IpcMainProcToDispWinSchema = {
     "update-text-editor-modified-status": ipcObject({
         displayWindowId: ipcString(),
         widgetKey: ipcString(),
+        // of the request whose text is written
+        saveId: ipcOptional(ipcNumber()),
     }),
     // the new lines of the log, oldest first
     "new-log": ipcObject({
@@ -829,6 +860,12 @@ const IpcMainProcToDispWinSchema = {
         widgetKey: ipcString(),
         fullFileName: ipcString(),
         content: ipcString(),
+    }),
+    // whether the part of a video that starts here is in the file
+    "save-video-file-reply": ipcObject({
+        fileName: ipcString(),
+        position: ipcOptional(ipcNumber()),
+        isSaved: ipcBoolean(),
     }),
     // the stream of a camera at this address has ended or broken off
     "video-stream-ended": ipcObject({

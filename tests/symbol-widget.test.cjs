@@ -61,6 +61,41 @@ test("in web mode a Symbol gets each picture once from the server, and shows the
     assert.equal(shown(2), "svg");
     assert.equal(shown(0), "data:image/svg+xml;base64,T0ZG");
     assert.deepEqual(asked, ["/displays/off.svg", "/displays/lost.svg"].map(name => ["get-media-content", name, "Symbol_1"]));
+
+    // the file is there again after a while
+    const { now } = Date;
+    t.mock.method(Date, "now", () => now() + 61_000);
+    assert.equal(shown(2), "svg");
+    assert.equal(asked.length, 3);
+    reply("/displays/lost.svg", "data:lost");
+    assert.equal(shown(2), "data:lost");
+});
+
+test("in web mode a Symbol asks once for a picture that is on its way, again after a reconnection, and keeps only so many", t => {
+    const { widget, values, root } = openSymbol({ itemNames: ["a.svg", "b.svg"], itemValues: [0, 1] });
+    const asked = [];
+    Object.assign(root.getDisplayWindowClient(), {
+        getMainProcessMode: () => "web",
+        getIpcManager: () => ({ sendFromRendererProcess: (_event, data) => asked.push(data.fullFileName) }),
+    });
+    const symbol = mount(t, widget._ElementSymbol);
+    const show = value => { values["ca://S"] = value; symbol.render(); return asked.splice(0); };
+    assert.deepEqual([0, 1, 0, 1, 0].flatMap(show), ["/displays/a.svg", "/displays/b.svg"]);
+    widget.setServerPicture("/displays/b.svg", "data:b");
+    widget.handleIpcReconnected();
+    assert.deepEqual(asked.splice(0), ["/displays/a.svg"]);
+
+    // a rule can name a new picture for each value of a PV
+    const large = "x".repeat(20 * 1024 * 1024);
+    for (let i = 0; i < 4; i++) widget.setServerPicture(`/displays/${i}.svg`, large);
+    assert.deepEqual([0, 1, 2, 3].map(i => widget.getPictureSource(`/displays/${i}.svg`) === large), [false, false, true, true]);
+    assert.deepEqual(show(1), ["/displays/b.svg"]);
+    // the picture on the screen stays when others arrive late
+    widget.setServerPicture("/displays/b.svg", large);
+    assert.deepEqual(show(1), []);
+    for (const i of [5, 6]) widget.setServerPicture(`/displays/${i}.svg`, "x");
+    widget.setServerPicture("/displays/7.svg", large);
+    assert.equal(widget.getPictureSource("/displays/b.svg"), large);
 });
 
 test("the gallery forgets everything when it closes, and a late reply for another widget does not touch it", t => {

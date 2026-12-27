@@ -6,7 +6,7 @@ import type { Terminal } from "./Terminal";
 import type { TerminalFiles } from "./TerminalFiles";
 import { TerminalLineEditor } from "./TerminalLineEditor";
 
-/** A command or a completion that is in work. After Ctrl-c it goes on in the background, but prints nothing. */
+/** A command or a completion that is in work. After Ctrl-c it goes on in the background, but prints and writes nothing. */
 export type type_Terminal_job = {
     cancelled: boolean;
     print: (text: string) => void;
@@ -303,7 +303,8 @@ export class TerminalCommands {
             if (channelName === "" || words.length === 0) {
                 return "syntax error";
             }
-            const value = await g_widgets1.getChannelsManager().writeAndReadChannel(channelName, words.join(" "), this._terminal.getWidgetKey());
+            const value = await g_widgets1.getChannelsManager().writeAndReadChannel(
+                channelName, words.join(" "), this._terminal.getWidgetKey(), () => job.cancelled);
             job.print(value === undefined ? `Put or readback failed for ${channelName}` : `${channelName}     ${formatValue(value)}`);
         },
     };
@@ -316,6 +317,8 @@ export class TerminalCommands {
                 return "syntax error";
             }
             this._terminal.getChannelNamesLevel0().push(channelName);
+            // a PV that is already connected for another widget sends nothing until it changes
+            this.printValue(channelName);
             return "goes on";
         },
         cancel: () => {
@@ -334,10 +337,23 @@ export class TerminalCommands {
         if (!channelNames.includes(channels.keyFor(channelName) ?? "")) {
             return;
         }
+        this.printValue(channelName);
+    };
+
+    private printValue = (channelName: string) => {
+        const channels = g_widgets1.getChannelsManager();
         const value = channels.getWidgetValue(channelName);
         if (value !== undefined) {
             const severity = ChannelSeverity[channels.getWidgetSeverity(channelName)];
             this.write(`${channelName}  ${channels.getTimeStamp(channelName)?.toString()}   ${value}  ${severity}\r\n`);
+            this._lineEditor.startInNewRow();
+        }
+    };
+
+    /** The channel that tcamonitor shows is disconnected. */
+    printDisconnected = () => {
+        if (this._ongoingCommand === this.tcamonitor) {
+            this.write(`${this._terminal.getChannelNamesLevel0()[0]}  ${ChannelSeverity[ChannelSeverity.NOT_CONNECTED]}\r\n`);
             this._lineEditor.startInNewRow();
         }
     };
@@ -410,7 +426,7 @@ export class TerminalCommands {
      * Without the beginning of a name, show the content of the folder.
      */
     private completeFileName = () => {
-        const fileName = /^(?:ls|cd|l|open|tdm) +(.*)$/.exec(this._lineEditor.getLine())?.[1];
+        const fileName = /^(?:ls|cd|l|open|edit) +(.*)$/.exec(this._lineEditor.getLine())?.[1];
         const mainProcessMode = g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode();
         if (fileName === undefined || this._ongoingCommand === this.bc || mainProcessMode !== "desktop") {
             return;

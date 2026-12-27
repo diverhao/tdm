@@ -62,7 +62,8 @@ export class LocalFontsReader {
      * It is the first name with this ID. If that one is not in Latin letters, the English one is preferred.
      */
     private static getName = (nameTable: Buffer, wantedNameId: number): string | undefined => {
-        const count = nameTable.readUInt16BE(2);
+        // a damaged table may promise more records than it has
+        const count = Math.min(nameTable.readUInt16BE(2), Math.floor((nameTable.length - 6) / 12));
         const storage = nameTable.readUInt16BE(4);
         let firstName: string | undefined = undefined;
 
@@ -72,15 +73,17 @@ export class LocalFontsReader {
                 continue;
             }
             const platformId = nameTable.readUInt16BE(record);
+            const encodingId = nameTable.readUInt16BE(record + 2);
             const languageId = nameTable.readUInt16BE(record + 4);
             const start = storage + nameTable.readUInt16BE(record + 10);
-            const name = this.decodeName(nameTable.subarray(start, start + nameTable.readUInt16BE(record + 8)), platformId);
+            const end = start + nameTable.readUInt16BE(record + 8);
+            const name = end > nameTable.length ? "" : this.decodeName(nameTable.subarray(start, end), platformId, encodingId);
             if (name === "") {
                 continue;
             }
             if (firstName === undefined) {
                 firstName = name;
-                if (/^[\u0020-\u00ff]*$/.test(name)) {
+                if (/^[\u0020-\u007e\u00a0-\u00ff]*$/.test(name)) {
                     return name;
                 }
             }
@@ -92,10 +95,18 @@ export class LocalFontsReader {
         return firstName;
     };
 
-    private static decodeName = (bytes: Buffer, platformId: number): string => {
-        // Unicode and Windows use UTF-16 with the high byte first, Macintosh one byte for each letter
-        const isUtf16 = (platformId === 0 || platformId === 3) && bytes.length % 2 === 0;
-        const text = isUtf16 ? Buffer.from(bytes).swap16().toString("utf16le") : bytes.toString("latin1");
+    /**
+     * @returns "" if the name is damaged, or in an encoding that is not known here
+     */
+    private static decodeName = (bytes: Buffer, platformId: number, encodingId: number): string => {
+        let text = "";
+        if (platformId === 0 || platformId === 3) {
+            // Unicode and Windows use UTF-16 with the high byte first
+            text = bytes.length % 2 === 0 ? Buffer.from(bytes).swap16().toString("utf16le") : "";
+        } else if (encodingId === 0 || bytes.every((byte) => byte < 0x80)) {
+            // Macintosh has one byte for each letter in its Roman encoding, the other ones have the same ASCII letters
+            text = new TextDecoder("macintosh").decode(bytes);
+        }
         return text.replaceAll("\0", "");
     };
 

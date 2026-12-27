@@ -67,10 +67,13 @@ export class Canvas {
 
         verifyWidgetTdl(normalizedTdl);
 
-        this._widgetKey = normalizedTdl.widgetKey;
+        // it is the only one and is found by this name, whatever the file says
+        this._widgetKey = "Canvas";
 
         this._style = normalizedTdl.style;
-        this._macros = new Macros(normalizedTdl.macros);
+        this._macros = new Macros([]);
+        // also the rows of the macro table that have no name yet, otherwise an undo would lose their values
+        this._macros.getArr().push(...structuredClone(normalizedTdl.macros));
         this._windowName = widgetTdl.windowName === undefined ? "" : widgetTdl.windowName;
 
         this._xGridSize = normalizedTdl["xGridSize"];
@@ -259,10 +262,11 @@ export class Canvas {
         // In a zoomed window the inner size is not the size of the display, but it changes by the same amount.
         const isAtFullSize = getZoomFactor() === 1;
         if (widthChange !== 0) {
-            style.width = isAtFullSize ? this._calcWidth() : Math.max(1, style.width + widthChange);
+            // the sidebar can be wider than the window
+            style.width = Math.max(1, isAtFullSize ? this._calcWidth() : style.width + widthChange);
         }
         if (heightChange !== 0) {
-            style.height = isAtFullSize ? this._calcHeight() : Math.max(1, style.height + heightChange);
+            style.height = Math.max(1, isAtFullSize ? this._calcHeight() : style.height + heightChange);
         }
         if ((widthChange !== 0 || heightChange !== 0) && g_widgets1.isEditing()) {
             this.waitForResizeEnd();

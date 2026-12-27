@@ -31,6 +31,21 @@ test("archive data is sent when it arrives, and the last archive in the list win
     await until("the last data", () => values().length === 4);
     assert.deepEqual(values(), [12, 10, 12, 13]);
     assert.ok(page.events("new-archive-data").every(data => data.channelName === "pva://A:B"));
+    // data for other times is not sent again
+    let times = [[1000, 2000], [3000, 4000], [5000, 6000], []];
+    tdm.main.getSql = () => undefined;
+    const slow = [];
+    tdm.main.getArchiverAppliances = () => ({ getAppliances: () => times.map((time, index) => ({
+        requestArchiveData: () => new Promise(resolve => slow[index] = () => resolve([time, time.map(() => 20 + index)])),
+    })) });
+    page.send("request-archive-data", { displayWindowId: page.id, widgetKey: "DataViewer_1", channelName: "pva://A:B", startTime: 0, endTime: 6000 });
+    await until("the requests", () => slow.length === 4);
+    for (const index of [2, 3, 1, 0]) {
+        const count = values().length;
+        slow[index]();
+        if (index !== 3) await until("the data", () => values().length > count);
+    }
+    assert.deepEqual(values().slice(4), [22, 21, 20]);
     // the window gets the beginning of a gap as such
     assert.deepEqual(page.events("new-archive-data")[0].archiveData, [[1000, 2000], [12, NaN]]);
 });

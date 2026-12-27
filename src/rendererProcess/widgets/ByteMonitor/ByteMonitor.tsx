@@ -424,9 +424,9 @@ export class ByteMonitor extends BaseWidget {
 
     // -------------------- helper functions ----------------
 
-    /** The number of bits. A mistyped one must not block the page. */
+    /** The number of bits, an integer. A mistyped one must not block the page. */
     private getBitLength = (): number => {
-        return Math.min(this.getAllText()["bitLength"], 1000);
+        return Math.max(Math.min(Math.floor(this.getAllText()["bitLength"]), 1000), 0);
     };
 
     /**
@@ -448,16 +448,9 @@ export class ByteMonitor extends BaseWidget {
         }
 
         const channelValue = this._getChannelValue(true);
-        const result: (number | undefined)[] = [];
-        if (typeof channelValue === "number") {
-            for (let ii = bitStart; ii < bitStart + bitLength; ii++) {
-                result.push(getBit(channelValue, ii));
-            }
-        } else {
-            for (let ii = 0; ii < bitLength; ii++) {
-                result.push(undefined);
-            }
-        }
+        const result = Array.from({ length: bitLength }, (_, ii) => {
+            return typeof channelValue === "number" ? getBit(channelValue, bitStart + ii) : undefined;
+        });
 
         if (sequence === "positive") {
             result.reverse();

@@ -4,7 +4,6 @@ import express, { NextFunction, Request, Response } from "express";
 import http from "http";
 import session from "express-session";
 import { Log } from "../../common/Log";
-import { Macros } from "../../common/Macros";
 import path from "path";
 import { MainProcess } from "../mainProcess/MainProcess";
 import { DisplayWindowAgent } from "../windows/DisplayWindow/DisplayWindowAgent";
@@ -88,7 +87,7 @@ export class WebServer {
         // when we open a new tab from ActionButton for FileBrowser, it first sends command to let main process prepare 
         // the resources, i.e. read TDL file, create DisplayWindowAgent, etc, then main process notify
         // the client that "I'm ready to go", the client initiate such a GET request by `window.open(DisplayWindow.html,...)`
-        server.get(this.withBasePath("/DisplayWindow.html"), (request: Request, response: Response) => {
+        server.get(this.toRoute("/DisplayWindow.html"), (request: Request, response: Response) => {
             const { displayWindowId, nav } = request.query;
             // see WindowAgentsManager.obtainDisplayWindowId()
             if (typeof displayWindowId !== "string" || !/^\d+-\d+$/.test(displayWindowId)) {
@@ -121,7 +120,7 @@ export class WebServer {
             }
         })
 
-        server.get(this.withBasePath("/HelpWindow.html"), (request: Request, response: Response) => {
+        server.get(this.toRoute("/HelpWindow.html"), (request: Request, response: Response) => {
             response.sendFile(path.join(__dirname, "../../webpack/HelpWindow.html"));
         })
 
@@ -155,7 +154,7 @@ export class WebServer {
         // order matters, put them at last
         const webFilesHandlers = createWebFilesHandlers(path.join(__dirname, "../../webpack"));
         server.use(this.getBaseRoute(), webFilesHandlers);
-        server.use(this.withBasePath("/webpack"), webFilesHandlers);
+        server.use(this.toRoute("/webpack"), webFilesHandlers);
 
         httpServer.on("error", (err: Error) => {
             if (httpServer.listening) {
@@ -173,16 +172,27 @@ export class WebServer {
 
     // ------------------------ base path ------------------------
 
+    /**
+     * The path as browsers send it, for example with %20 instead of a space
+     */
     private normalizeBasePath(basePath: string): string {
         if (basePath === "" || basePath === "/") {
             return "";
         }
         const withLeadingSlash = basePath.startsWith("/") ? basePath : `/${basePath}`;
-        return withLeadingSlash.endsWith("/") ? withLeadingSlash.slice(0, -1) : withLeadingSlash;
+        const { pathname } = new URL(`http://localhost${withLeadingSlash}`);
+        return pathname.endsWith("/") ? pathname.slice(0, -1) : pathname;
     }
 
     private getBaseRoute(): string {
-        return this._basePath === "" ? "/" : this._basePath;
+        return this._basePath === "" ? "/" : this.toRoute("");
+    }
+
+    /**
+     * The base path and a suffix for Express, where some characters of a path have a special meaning
+     */
+    private toRoute(suffix: string): string {
+        return this.withBasePath(suffix).replace(/[{}()[\]+?!:*\\]/g, "\\$&");
     }
 
     withBasePath(suffix: string): string {
@@ -208,7 +218,7 @@ export class WebServer {
         }
 
         try {
-            return await FileReader.readTdlFile(tdlFileName, selectedProfile);
+            return await FileReader.readTdlFile(tdlFileName, selectedProfile, undefined, false, [], mainProcess.getProfileMacros());
         } catch (e) {
             Log.error("Cannot read default TDL file", tdlFileName, e);
             return undefined;
@@ -223,8 +233,7 @@ export class WebServer {
         if (selectedProfile === undefined) {
             return undefined;
         }
-        // the macros in the command line come first, as in desktop mode
-        const macros = Macros.fromMacros(new Macros(mainProcess.getRawArgs()["macros"]), new Macros(selectedProfile.getMacros())).getArr();
+        const macros = mainProcess.getProfileMacros();
         const mode = selectedProfile.getMode() as "editing" | "operating";
         const editable = selectedProfile.getEditable();
 

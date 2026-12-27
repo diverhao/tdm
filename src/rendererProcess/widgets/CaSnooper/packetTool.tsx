@@ -94,7 +94,7 @@ export const drawPlotArea = (isShown: boolean): React.JSX.Element => {
 };
 
 /** In an ordinary display every DataViewer is a widget of its own, a tool beside it must leave it alone. */
-const isToolWindow = (): boolean => g_widgets1.getRoot().getDisplayWindowClient().getIsUtilityWindow();
+export const isToolWindow = (): boolean => g_widgets1.getRoot().getDisplayWindowClient().getIsUtilityWindow();
 
 /** Returns false if there is no plot for the tool, or if the plot or its area is not in the page yet. */
 export const movePlotIntoTool = (): boolean => {

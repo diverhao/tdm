@@ -11,7 +11,7 @@ import { defaultFileBrowserTdl, type_FileBrowser_tdl } from "../../../common/typ
 import { EpicsDate } from "../../../common/EpicsDate";
 import { getParentFolder, joinFilePath } from "../../../common/filePath";
 import { findStartFolder } from "./findStartFolder";
-import { compareNames, getFileKind, getFreeName, isDisplayFile } from "./folderItems";
+import { compareNames, getFileKind, getFreeName, isDisplayFile, isOpenableFile } from "./folderItems";
 
 enum type_sorting_method {
     time_ascending,
@@ -338,6 +338,7 @@ export class FileBrowser extends BaseWidget {
                     onChange={(event) => {
                         setFilterText(event.target.value);
                         this.filterText = event.target.value;
+                        this.updateSelection();
                         this.forceUpdate({});
                     }}
                     style={{
@@ -372,6 +373,7 @@ export class FileBrowser extends BaseWidget {
                     onChange={() => {
                         setChecked(!checked);
                         this.onlyShowTdmFiles = !this.onlyShowTdmFiles;
+                        this.updateSelection();
                         this.forceUpdate({});
                     }}
                 >
@@ -922,8 +924,13 @@ export class FileBrowser extends BaseWidget {
 
     /** The content of the present folder */
     private updateFolderContent = (folderContent: type_folder_content) => {
+        if (this._listedFolderPath !== this.getFolderPath()) {
+            // something can be selected in the previous folder while this one is being read
+            this.clearSelection();
+        }
         this._listedFolderPath = this.getFolderPath();
         this.setFolderContent(folderContent);
+        this.updateSelection();
         this.forceUpdate({});
     }
 
@@ -953,13 +960,15 @@ export class FileBrowser extends BaseWidget {
         }
 
         const result: type_single_file_folder[] = [];
-        for (const [bookmarkPath] of bookmarks) {
+        for (const row of bookmarks) {
+            // somebody may have written only the path
+            const bookmarkPath: unknown = Array.isArray(row) ? row[0] : row;
             // a new row in the profile editor is blank
             if (typeof bookmarkPath === "string" && bookmarkPath.trim() !== "") {
                 result.push({
                     name: bookmarkPath,
                     // a folder can also have a dot in its name
-                    type: isDisplayFile(bookmarkPath) ? "file" : "folder",
+                    type: isOpenableFile(bookmarkPath) ? "file" : "folder",
                     size: 0,
                     timeModified: 0,
                 });
@@ -972,7 +981,9 @@ export class FileBrowser extends BaseWidget {
 
     /** The table and the arrow keys must agree on this, otherwise the keys skip rows. */
     private isRowVisible = (item: type_single_file_folder) => {
-        const isShownKind = this.onlyShowTdmFiles === false || item["type"] === "folder" || isDisplayFile(item["name"]);
+        const isShownKind = this.onlyShowTdmFiles === false || item["type"] === "folder" || isDisplayFile(item["name"])
+            // somebody has chosen them
+            || this._listedFolderPath === BOOKMARKS_PATH;
         return isShownKind && item["name"].toLowerCase().includes(this.filterText.toLowerCase());
     }
 
@@ -1017,6 +1028,20 @@ export class FileBrowser extends BaseWidget {
         this.fetchThumbnail(item);
     }
 
+    /** The rows have changed. The selected item can have changed, too, or it is not visible any more. */
+    private updateSelection = () => {
+        const name = this.getSelectedItem()["name"];
+        if (name === "") {
+            return;
+        }
+        const item = this.getFolderContent().find(item => item["name"] === name);
+        if (item !== undefined && this.isRowVisible(item)) {
+            this.setSelectedItem(item);
+        } else {
+            this.clearSelection();
+        }
+    }
+
     private clearSelection = () => {
         this.setSelectedItem(NO_ITEM);
         this.setItemNameBeingEdited(false);
@@ -1051,7 +1076,7 @@ export class FileBrowser extends BaseWidget {
             this.setFilterText("");
             this.filterText = "";
             this.goToFolder(fullName);
-        } else if (isDisplayFile(fullName)) {
+        } else if (isOpenableFile(fullName)) {
             this.openFile(fullName);
         }
     }
@@ -1117,7 +1142,24 @@ export class FileBrowser extends BaseWidget {
         return `element-rename-box-${this.getWidgetKey()}`;
     }
 
+    /**
+     * A new item comes into the folder whose items are listed. After a failed read the path box still has the path of the
+     * other folder. While another folder is being read, nobody can see where the item would go.
+     *
+     * @returns false if nothing can be created now
+     */
+    private prepareNewItem = (): boolean => {
+        if (this._listedFolderPath !== "" && this._listedFolderPath !== this.getFolderPath()) {
+            return false;
+        }
+        this.setFolderPathInput(this.getFolderPath());
+        return true;
+    }
+
     createTdlFile = () => {
+        if (!this.prepareNewItem()) {
+            return;
+        }
         const names = this.getFolderContent().map(item => item["name"]);
         this.sendFileBrowserCommand({
             command: "create-tdl-file",
@@ -1126,6 +1168,9 @@ export class FileBrowser extends BaseWidget {
     }
 
     createFolder = () => {
+        if (!this.prepareNewItem()) {
+            return;
+        }
         const names = this.getFolderContent().map(item => item["name"]);
         this.sendFileBrowserCommand({
             command: "create-folder",
@@ -1163,6 +1208,9 @@ export class FileBrowser extends BaseWidget {
             this.setSelectedItem({ ...selectedItem, name: newName });
         }
         this.forceUpdate({});
+        // The name can have a path in it, then the item is in another folder now. And a list that is on its way can still
+        // have the old name.
+        this.fetchFolderContent();
     }
 
     // -------------------- thumbnail ----------------

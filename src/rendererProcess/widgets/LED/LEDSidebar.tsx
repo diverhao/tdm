@@ -30,7 +30,7 @@ export class LEDSidebar extends BaseWidgetSidebar {
             }
         );
         this._sidebarChoiceButtonUseChannelItems = new SidebarCheckBox(this, text, "useChannelItems", "Use channel items");
-        this._sidebarLEDBit = new SidebarNumberInput(this, text, "bit", "Bit");
+        this._sidebarLEDBit = new SidebarNumberInput(this, text, "bit", "Bit", false, {}, -Infinity, true);
         this._sidebarLEDFallbackColor = new SidebarColor(this, text, "fallbackColor", "Fallback color");
         this._sidebarLEDMultiStateFallbackText = new SidebarStringInput(this, text, "fallbackText", "Text");
         this._sidebarDiscreteStateItems = new SidebarDiscreteStateItems(this);

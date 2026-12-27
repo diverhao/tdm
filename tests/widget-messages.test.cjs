@@ -78,6 +78,15 @@ test("the menu entries of a widget work on the widget that was clicked", t => {
     assert.ok(page.has("EPICS database files"));
     receive("load-db-file-contents-reply", { displayWindowId: "1-1", widgetKey: "ChannelGraph_1", dbFileName: "/ioc/a.db", dbFileContents: [] });
     assert.ok(page.has("/ioc/a.db"));
+
+    // a key can be any text, also the name of another type
+    load([widgetTdl("Spinner", "setpoint", { channelNames: ["pv1"] }), widgetTdl("TextUpdate", "SpinnerStatus", { channelNames: ["pv1"] })]);
+    const errors = t.mock.method(Log, "error");
+    receive("widget-specific-action", { widgetKey: "SpinnerStatus", actionName: "open-settings" });
+    assert.equal(page.has("Cancel"), false);
+    receive("widget-specific-action", { widgetKey: "setpoint", actionName: "open-settings" });
+    assert.ok(page.has("Cancel"), "the settings are open");
+    assert.equal(errors.mock.callCount(), 0);
 });
 
 test("archived data is not shown in a display that is being edited", t => {
@@ -100,7 +109,7 @@ test("the colors, the fonts and the permission to write come with the profile", 
     assert.equal(client.allowPut(), true);
     receive("selected-profile-contents", { contents: {
         "Preset Colors": { lab: { value: ["1", "2", "3", "100"] }, bad: { value: ["1", "2", "300", "100"] }, short: { value: ["1"] }, text: { value: "red" } },
-        "EPICS Custom Environment": { "Disable PUT": { value: "Yes" } },
+        "EPICS Custom Environment": { "Disable PUT": { value: "Yes " } },
     } });
     assert.deepEqual([presetColors.lab, "bad" in presetColors, "short" in presetColors, "text" in presetColors], [[1, 2, 3, 100], false, false, false]);
     assert.equal(client.allowPut(), false);

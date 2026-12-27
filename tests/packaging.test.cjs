@@ -1,8 +1,10 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { readdirSync, readFileSync } = require("node:fs");
+const { execFileSync } = require("node:child_process");
+const { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { isBuiltin } = require("node:module");
-const { join } = require("node:path");
+const { tmpdir } = require("node:os");
+const { dirname, join } = require("node:path");
 
 const root = join(__dirname, "..");
 
@@ -23,4 +25,36 @@ test("every package that the main process loads is a runtime dependency, and the
     }
     const { dependencies } = require("../package.json");
     assert.deepEqual([...loaded].sort(), Object.keys(dependencies).sort());
+});
+
+// Everything in dist/ is packaged. A database definition or a demo that was removed would come back with the next release.
+test("a new build leaves nothing in dist/ that is no longer in the source", t => {
+    const checkout = mkdtempSync(join(tmpdir(), "tdm-build-"));
+    t.after(() => rmSync(checkout, { recursive: true, force: true }));
+    cpSync(join(root, "scripts"), join(checkout, "scripts"), { recursive: true });
+    const write = name => {
+        mkdirSync(dirname(join(checkout, name)), { recursive: true });
+        writeFileSync(join(checkout, name), "");
+    };
+    const build = () => {
+        // the output of tsc
+        write("dist/mainProcess/mainProcess/WsPvClient.js");
+        for (const name of ["remove-stale-output", "copy-assets"]) execFileSync(process.execPath, [join(checkout, "scripts", name + ".cjs")]);
+        return readdirSync(join(checkout, "dist"), { recursive: true }).sort();
+    };
+    for (const name of ["MainWindow", "DisplayWindow", "HelpWindow"]) write(`src/mainProcess/windows/${name}/${name}.html`);
+    for (const name of [
+        "common/resources/dbd/ai.dbd", "common/resources/css/fonts/a.woff2", "common/resources/js/prism.js", "test/tdmDemo/main.tdl",
+        "mainProcess/mainProcess/WsPvClient.ts", "mainProcess/mainProcess/WsPvClient.py",
+    ]) write("src/" + name);
+    const first = build();
+    for (const name of ["common/resources/dbd/ai.dbd", "common/resources/js/prism.js", "webpack/resources/dbd/ai.dbd", "webpack/fonts/a.woff2", "test/tdmDemo/main.tdl", "mainProcess/mainProcess/WsPvClient.py"]) {
+        assert.ok(first.includes(join(...name.split("/"))), name);
+    }
+    const removed = ["common/resources/dbd/menuOld.dbd", "common/resources/old/a.png", "common/resources/css/fonts/old.woff2", "test/tdmDemo/old.tdl", "mainProcess/mainProcess/Old.py"];
+    removed.forEach(name => write("src/" + name));
+    assert.ok(build().length > first.length);
+    removed.forEach(name => rmSync(join(checkout, "src", name)));
+    rmSync(join(checkout, "src/common/resources/old"), { recursive: true });
+    assert.deepEqual(build(), first);
 });

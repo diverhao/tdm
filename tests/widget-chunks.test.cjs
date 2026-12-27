@@ -64,3 +64,26 @@ test("the order counts when widgets are moved to the front or to the back", () =
     check(chunks.arrange(mapOf([])), []);
     check(chunks.arrange(mapOf(keys)), keys);
 });
+
+test("many widgets that are sent to the back get groups of their own", () => {
+    const largest = chunks => Math.max(...chunks.map(({ widgets }) => widgets.length));
+    let keys = numbers(0, 2500);
+    const chunks = new WidgetChunks();
+    let places = placesOf(chunks.arrange(mapOf(keys)));
+    for (let from = 1000; from < 2000; from += 100) {
+        const moved = keys.slice(from, from + 500);
+        keys = [...moved, ...keys.filter(key => !moved.includes(key))];
+        const result = chunks.arrange(mapOf(keys));
+        check(result, keys);
+        assert.ok(largest(result) <= 150, `${largest(result)} widgets in a group`);
+        const newPlaces = placesOf(result);
+        const others = keys.slice(500).filter(key => newPlaces.get(key) !== places.get(key));
+        assert.ok(others.length <= 150, `${others.length} other widgets moved, too`);
+        places = newPlaces;
+    }
+    // in the middle of a group
+    keys = [...keys.slice(0, 1025), ...numbers(5000, 5400), ...keys.slice(1025)];
+    const result = chunks.arrange(mapOf(keys));
+    check(result, keys);
+    assert.ok(largest(result) <= 150, `${largest(result)} widgets in a group`);
+});

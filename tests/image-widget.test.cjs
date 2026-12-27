@@ -1,7 +1,9 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { editing, operating, widgetTdl, openDisplay, fire, listenerCount, Log } = require("./support/renderer.cjs");
+const React = require("react");
 const { mount } = require("./support/mount.cjs");
+const { openLiveDisplay } = require("./support/live-display.cjs");
 const { ChannelSeverity, NDArray_ColorMode } = require("../dist/common/Epics");
 const { colorMapNames, colorMapTable, colorMapGradient } = require("../dist/rendererProcess/widgets/Image/ImageColorMapData");
 
@@ -164,6 +166,115 @@ test("only the image PV causes work on the pixels, and none while the image is p
     assert.deepEqual(levels(), [255, 0]);
 });
 
+test("a new channel does not get the paused image of the previous one", t => {
+    const { plot, show, setMode, levels } = openImage();
+    const button = mount(t, plot.getConfigPage()._ElementPlayPauseButton);
+    const picture = () => button.render().find(({ type }) => type === "img").props.src;
+    show(frame([2, 1], [0, 100]));
+    button.render()[0].props.onMouseDown({ button: 0 });
+    assert.equal(plot.playing, false);
+    assert.match(picture(), /play\.svg/);
+    show(frame([2, 1], [50, 50]));
+    setMode(editing);
+    setMode(operating);
+    show(frame([2, 1], [100, 0]));
+    assert.deepEqual(levels(), [255, 0]);
+    assert.equal(plot.readPixel(0, 0), 100);
+    assert.match(picture(), /pause\.svg/);
+});
+
+test("the readout and a pause belong to the picture on the screen and not to a frame that could not be shown", t => {
+    t.mock.method(Log, "error", () => {});
+    const { plot, show, levels, colors } = openImage({ text: { zMin: 11, zMax: 88 } });
+    show(frame([2, 1], [11, 88]));
+    show(frame([2, 1], [77]));
+    assert.deepEqual([plot.readPixel(0, 0), plot.readPixel(1, 0)], [11, 88]);
+    plot.getConfigPage().switchColorMap("jet");
+    assert.deepEqual(colors(), [0, 0, 127, 127, 0, 0]);
+    plot.getConfigPage().setPlaying(false);
+    plot.getConfigPage().switchColorMap("gray");
+    assert.deepEqual(levels(), [0, 255]);
+    assert.deepEqual([plot.readPixel(0, 0), plot.readPixel(1, 0)], [11, 88]);
+});
+
+test("an image whose format is not known is not shown as a mono image", t => {
+    const { mock } = t.mock.method(Log, "error", () => {});
+    const { plot, show, levels } = openImage();
+    const mode = value => ({ attribute: [{ name: "ColorMode", value: { value } }] });
+    const good = frame([2, 1], [0, 100]);
+    show(good);
+    const compressed = { ...frame([2, 1], [192, 1, 0, 2]), codec: { name: "lz4" } };
+    for (const bad of [compressed, frame([-2, 1], [1, 2]), frame([-2, -1], [1, 2]), frame([3, 2, 1], [1, 2, 3, 4, 5, 6], mode(99)),
+        frame([4, 2, 1], Array(8).fill(1), mode(NDArray_ColorMode.rgb1))]) {
+        const before = mock.callCount();
+        show(bad);
+        assert.equal(mock.callCount(), before + 1, JSON.stringify(bad));
+        assert.deepEqual(levels(), [0, 255]);
+        assert.deepEqual([plot.getImageInfo().imageWidth, plot.readPixel(1, 0)], [2, 100]);
+        show(good);
+    }
+    show({ ...frame([2, 1], [100, 0]), codec: { name: "" } });
+    assert.deepEqual(levels(), [255, 0]);
+    show(frame([3, 1, 1], [10, 20, 30], mode("2")));
+    assert.equal(plot.readPixel(0, 0), "10,20,30", "a server that sends its attributes as text");
+    show(frame([2, 1], [0, 100], mode("Mono")));
+    assert.deepEqual(levels(), [0, 255]);
+});
+
+test("a hidden image calculates its pixels only when it is shown again", t => {
+    const { widget, plot, show, levels } = openImage({});
+    const draw = () => {
+        const mocks = ["useEffect"].map(name => t.mock.method(React, name, () => {}));
+        widget._ElementRaw();
+        mocks.forEach(({ mock }) => mock.restore());
+    };
+    show(frame([2, 1], [0, 100]));
+    const mapping = t.mock.method(plot, "mapDbrDataWitNewData").mock;
+    widget.hide(false);
+    for (let i = 0; i < 20; i++) show(frame([2, 1], [100, i]));
+    draw();
+    assert.equal(mapping.callCount(), 0);
+    widget.unhide(false);
+    draw();
+    draw();
+    assert.equal(mapping.callCount(), 1);
+    assert.deepEqual(levels(), [255, 48]);
+    // a paused image stays as it is
+    plot.getConfigPage().setPlaying(false);
+    widget.hide(false);
+    show(frame([2, 1], [0, 0]));
+    widget.unhide(false);
+    draw();
+    assert.deepEqual(levels(), [255, 48]);
+});
+
+test("the same picture is given to the graphics card once", t => {
+    const { plot, show } = openImage({});
+    let draws = 0, releases = 0;
+    const canvas = { remove() {} }, mount = { appendChild(node) { node.parentNode = mount; } };
+    show(frame([2, 1], [0, 100]));
+    Object.assign(plot, {
+        mountRef: { current: mount }, scene: {}, texture: { id: 1, version: 1, dispose() {}, image: { data: plot.textureData } },
+        camera: { updateProjectionMatrix() {} }, renderer: { domElement: canvas, render: () => draws++, dispose() {}, forceContextLoss: () => releases++ },
+    });
+    plot.updateCanvasSize = () => {};
+    const newDraws = change => {
+        const before = draws;
+        change();
+        for (let i = 0; i < 5; i++) plot.drawImage();
+        return draws - before;
+    };
+    assert.equal(newDraws(() => {}), 1);
+    assert.equal(newDraws(() => {}), 0);
+    assert.equal(newDraws(() => { plot.texture.version++; }), 1);
+    assert.equal(newDraws(() => plot.setImageInfo({ ...plot.getImageInfo(), imageShownXmax: 1 })), 1);
+    assert.equal(newDraws(() => { canvas.parentNode = undefined; }), 1, "at another place");
+    // another plot can use the WebGL context
+    assert.equal(newDraws(() => plot.setImageInfo({ ...plot.getImageInfo(), plotRegionWidth: 0, plotRegionHeight: 0 })), 0, "no space");
+    assert.equal(releases, 1);
+    assert.equal(plot.hasImage(), true);
+});
+
 test("the readout shows the pixel below the mouse, the first data row is at the top", () => {
     const { plot, show } = openImage();
     const readouts = [];
@@ -203,11 +314,16 @@ test("zoom keeps the point below the mouse and pan follows it", () => {
     const { plotRegionWidth, plotRegionHeight } = plot.getImageInfo();
     plot.panImage(plotRegionWidth / 50, plotRegionHeight / 25);
     assert.deepEqual(range(), [9, 59, 32, 82]);
+    for (const factor of [1.1, 1 / 1.1]) {
+        for (let i = 0; i < 9000; i++) plot.zoomImage(factor, 20, 60);
+        const { xMin, xMax, yMin, yMax } = plot.getShownRange();
+        assert.ok(xMax > xMin && yMax > yMin && Number.isFinite(xMax - xMin) && Number.isFinite(yMax - yMin));
+    }
 });
 
 test("a dragged image follows the mouse, also in a zoomed window", t => {
     const { plot } = openImage();
-    plot.renderer = {};
+    plot.renderer = { domElement: { remove() {} }, dispose() {}, forceContextLoss() {} };
     const picture = mount(t, plot._ElementImage);
     picture.render()[0].props.onMouseDown({ button: 0, clientX: 300, clientY: 300 });
     const width = plot.getPlotWidth(), height = plot.getPlotHeight();
@@ -244,6 +360,27 @@ test("the outline shows that the image is not connected", () => {
     assert.equal(outline(["pva://IMG"], {}, editing), "none");
 });
 
+test("the outline stays after a reconnection until the first new image arrives", async t => {
+    const { ioc, server, channels, settle, element } = await openLiveDisplay(t, { "pva://IMG": { structure: frame([2, 1], [0, 100]) } },
+        [widgetTdl("Image", "Image_1", { channelNames: ["pva://IMG"] })]);
+    const isMarked = () => element("Image_1").childNodes.some(function find(node) { return node.style?.outline?.startsWith("dotted") || node.childNodes?.some(find); });
+    assert.equal(isMarked(), false);
+    ioc.disconnect("pva://IMG");
+    await settle();
+    assert.equal(isMarked(), true);
+    // the page gets the type of the PV, but the camera has not sent an image yet
+    server.resendAfterReconnect();
+    channels.getChannel("pva://IMG").handlePvaGetMetaResult({ fields: { value: { fields: {} } } }, "");
+    server.window.sendFromMainProcess("channel-access-right", { channelName: "pva://IMG", accessRight: 1 });
+    channels.getRoot().getWidgetsManager().markForRedraw("Image_1");
+    channels.getRoot().flushWidgets([]);
+    await settle();
+    assert.equal(isMarked(), true);
+    ioc.reconnect("pva://IMG", {});
+    await settle();
+    assert.equal(isMarked(), false);
+});
+
 test("the size of the plot does not depend on the arrival of data", () => {
     for (const [width, height, expected] of [[616, 596, [500, 500]], [100, 100, [0, 0]], [400, 90, [0, 0]]]) {
         const { plot, show } = openImage({ style: { width, height } });
@@ -270,6 +407,8 @@ test("the regions of interest add their PVs to the channels once, and only the i
     assert.deepEqual(openImage({ channelNames: [] }).widget.getChannelNames(), []);
 });
 
+const release = () => fire("mouseup", { button: 0, buttons: 0 });
+
 /** Render the box of the first region of interest. */
 function mountRoi(t, image) {
     const component = image.plot.getRoi()._ElementRoi;
@@ -281,7 +420,7 @@ function mountRoi(t, image) {
         return handled;
     };
     /** Move the mouse away from where it was pressed. In a zoomed window movementX and movementY are not the distance. */
-    const moveBy = (dx, dy) => fire("mousemove", { clientX: 200 + dx, clientY: 200 + dy, movementX: 9999, movementY: 9999 });
+    const moveBy = (dx, dy) => fire("mousemove", { clientX: 200 + dx, clientY: 200 + dy, buttons: 1, movementX: 9999, movementY: 9999 });
     /** Left, top, width and height of the box in percent of the plot. */
     const shown = () => {
         const { left, top, width, height } = box.render()[0].props.style;
@@ -297,7 +436,7 @@ test("a click on a region of interest writes nothing, a drag writes what it has 
     // the box is at its default position until the PVs have values
     press("move");
     moveBy(50, 50);
-    fire("mouseup");
+    release();
     assert.deepEqual(image.writes, []);
 
     image.update({ "ca://R:X": 30, "ca://R:Y": 40, "ca://R:W": 10, "ca://R:H": 8 });
@@ -306,7 +445,7 @@ test("a click on a region of interest writes nothing, a drag writes what it has 
     assert.deepEqual(press("move", 1), [], "the middle button is for the channel name");
     assert.equal(listenerCount("mousemove"), idle);
     assert.deepEqual(press("move"), ["stop", "prevent"]);
-    fire("mouseup");
+    release();
     assert.deepEqual(image.writes, []);
 
     // 5 screen pixels are one image pixel
@@ -317,7 +456,7 @@ test("a click on a region of interest writes nothing, a drag writes what it has 
         // in several steps
         moveBy(dx * x / 2, dy * y / 3);
         moveBy(dx * x, dy * y);
-        fire("mouseup");
+        release();
         return image.writes.splice(0);
     };
     assert.deepEqual(drag("move", 0, 0.3, -0.3), [], "the PVs have whole pixels");
@@ -343,7 +482,7 @@ test("a click on a region of interest writes nothing, a drag writes what it has 
         press(cursor, 0, index);
         for (const part of [0.1, 0.2, 0.5, 1]) moveBy(over[0] * x * part, over[1] * y * part);
         moveBy(back[0] * x, back[1] * y);
-        fire("mouseup");
+        release();
         assert.deepEqual(image.writes.splice(0), expected);
     }
     assert.equal(listenerCount("mousemove"), idle);
@@ -352,11 +491,66 @@ test("a click on a region of interest writes nothing, a drag writes what it has 
     // the first drag has not ended because the window did not notice the release of the button
     press("move");
     fire("mousemove", { clientX: 5000, clientY: 5000, buttons: 0 });
-    fire("mouseup");
+    release();
     assert.deepEqual(image.writes, [], "nobody has chosen this position");
     press("move");
     assert.deepEqual(drag("move", 0, 7, 0), [["ca://R:X", 37]]);
     assert.equal(listenerCount("mousemove"), idle);
+});
+
+test("another mouse button or a lost PV does not write a region of interest", t => {
+    const image = openImage({ regionsOfInterest: [roi] });
+    const { press, moveBy, shown } = mountRoi(t, image);
+    const x = image.plot.getPlotWidth() / 100, y = image.plot.getPlotHeight() / 100, idle = listenerCount("mousemove");
+    image.show(frame([100, 100], Array(10000).fill(0)));
+    image.update({ "ca://R:X": 30, "ca://R:Y": 40, "ca://R:W": 10, "ca://R:H": 8 });
+    press("move");
+    moveBy(7 * x, 0);
+    // the right button is pressed and released during the drag
+    fire("mouseup", { button: 2, buttons: 1 });
+    assert.deepEqual(image.writes, []);
+    moveBy(9 * x, 0);
+    release();
+    assert.deepEqual(image.writes.splice(0), [["ca://R:X", 39]]);
+    image.update({});
+
+    // the left button was released outside of the window, which gets only the events of the right one
+    const events = [() => fire("mousemove", { clientX: 900, clientY: 900, button: 0, buttons: 2 }), () => fire("mouseup", { button: 2, buttons: 0 })];
+    for (const event of events) {
+        press("move");
+        moveBy(7 * x, 5 * y);
+        event();
+        assert.deepEqual(shown(), [30, 40, 10, 8]);
+        release();
+        assert.deepEqual(image.writes, []);
+        assert.equal(listenerCount("mousemove"), idle);
+    }
+
+    // a part of the position must not be written
+    press("move");
+    moveBy(7 * x, 5 * y);
+    image.update({ "ca://R:Y": undefined });
+    release();
+    assert.deepEqual(image.writes, []);
+    assert.deepEqual(shown(), [30, 40, 10, 8]);
+});
+
+test("a region of interest with a PV that is wrong or away is not dragged", t => {
+    const drag = (fields, values, keyFor) => {
+        const image = openImage({ regionsOfInterest: [{ ...roi, ...fields }] });
+        if (keyFor) image.root.getChannelsManager().keyFor = keyFor;
+        const { press, moveBy } = mountRoi(t, image);
+        image.update({ "ca://R:X": 30, "ca://R:W": 10, "ca://R:H": 8, ...values });
+        press("move");
+        moveBy(image.plot.getPlotWidth() / 10, image.plot.getPlotHeight() / 10);
+        release();
+        return image.writes;
+    };
+    assert.deepEqual(drag({ yPv: "" }), [["ca://R:X", 40]], "a region needs no Y");
+    assert.deepEqual(drag({ yPv: "bad://not-a-pv" }, {}, name => name.startsWith("bad:") ? undefined : name || undefined), []);
+    // only the name of an internal PV has an initial value
+    assert.deepEqual(drag({ yPv: "ca://YP=37" }), []);
+    assert.deepEqual(drag({ yPv: "loc://y = 37" }), [["ca://R:X", 40], ["loc://y = 37", 47]]);
 });
 
 test("a region of interest follows its PVs, its Y counts from the first row of the image", t => {
@@ -404,7 +598,7 @@ test("the PV names of a region of interest use the macros of the embedded displa
     image.update({ "ca://CAM1:X": 30 });
     press("move");
     moveBy(image.plot.getPlotWidth() / 10, 0);
-    fire("mouseup");
+    release();
     assert.deepEqual(image.writes, [["ca://CAM1:X", 40]]);
 });
 
@@ -423,4 +617,20 @@ test("a typed limit of the color range is used and keeps the zoom", t => {
     enter(0, "-200");
     assert.deepEqual(levels(), [128, 191]);
     assert.deepEqual(Object.values(plot.getShownRange()), [10, 20, 30, 40]);
+    enter(1, "1e400");
+    assert.equal(plot.getImageInfo().zMax, 200);
+});
+
+test("a typed limit of the visible range is used if the range has a size then", t => {
+    const { plot } = openImage();
+    const enter = (limit, text) => {
+        const input = mount(t, plot.getConfigPage()._ElementRangeInput, { label: "", limit });
+        input.type(text);
+        input.render().find(({ type }) => type === "form").props.onSubmit({ preventDefault() {} });
+        return Object.values(plot.getShownRange());
+    };
+    assert.deepEqual(enter("imageShownXmax", "50"), [0, 50, 0, 100]);
+    for (const text of ["0", "1e400", "-1e400", "x"]) assert.deepEqual(enter("imageShownXmax", text), [0, 50, 0, 100]);
+    assert.deepEqual(enter("imageShownYmin", "100"), [0, 50, 0, 100]);
+    assert.deepEqual(enter("imageShownYmin", "200"), [0, 50, 100, 200], "the limits in the wrong order");
 });

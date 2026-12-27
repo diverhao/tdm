@@ -186,9 +186,18 @@ export interface PvaFieldType {
     fields?: Record<string, PvaFieldType>;
 }
 
+/**
+ * The type of one field of a PV, undefined if there is no such field.
+ *
+ * The possible members of a union and the fields of the elements of an array are not fields of the PV: a server sends
+ * and writes only the whole union or array.
+ */
 export function pvaFieldType(root: PvaFieldType | undefined, path: string) {
     if (!path) return root;
-    for (const field of path.split(".")) root = root?.fields?.[field];
+    for (const field of path.split(".")) {
+        const isUnionOrArray = root?.typeIndex === "0x81" || root?.typeIndex === "0x88" || root?.typeIndex === "0x89";
+        root = !isUnionOrArray && root?.fields && Object.hasOwn(root.fields, field) ? root.fields[field] : undefined;
+    }
     return root;
 }
 
@@ -483,7 +492,8 @@ export type type_IaValue = string | number | string[] | number[];
 /** A string, a finite number or a homogeneous array of them: what loc:// and glb:// hold, and what may be written. */
 export function isIaValue(value: unknown): value is type_IaValue {
     return typeof value === "string" || Number.isFinite(value)
-        || (Array.isArray(value) && (value.every(v => typeof v === "string") || value.every(Number.isFinite)));
+        // every() skips the elements that are missing
+        || (Array.isArray(value) && !value.includes(undefined) && (value.every(v => typeof v === "string") || value.every(Number.isFinite)));
 }
 
 /** The value of a CA sample. Unlike isIaValue(), NaN and Infinity count: records use them, mostly with an alarm. */
@@ -547,8 +557,8 @@ function toJsonValue(value: unknown, nonFinite: NonFiniteEncoding): unknown {
         case "object":
             if (value === null) return value;
             if (Array.isArray(value)) return toJsonArray(value, nonFinite);
-            // typed arrays, dates and buffers have their own JSON form
-            if (ArrayBuffer.isView(value) || "toJSON" in value) return value;
+            // typed arrays, dates and buffers have their own JSON form. A PVA field can have the name toJSON.
+            if (ArrayBuffer.isView(value) || ("toJSON" in value && typeof value.toJSON === "function")) return value;
             return toJsonObject(value as Record<string, unknown>, nonFinite);
         default:
             return value;

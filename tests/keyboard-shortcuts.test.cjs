@@ -55,8 +55,8 @@ function open({ mode = editing, web = false, editable = true, utility = false, b
         getIsUtilityWindow: () => utility,
         getTdlFileName: () => "/a/b.tdl",
         print: record("print"),
-        getSymbolGallery: () => ({ isOpen: () => dialogs.gallery }),
-        getPrompt: () => ({ isOpen: () => dialogs.prompt }),
+        getSymbolGallery: () => ({ isOpen: () => dialogs.gallery, removeElement() {} }),
+        getPrompt: () => ({ removeConfirmation() {}, isOpen: () => dialogs.prompt }),
         takeScreenshot: record("takeScreenshot"),
         getDisplayWindowFile: () => ({
             saveTdl: record("save", Promise.resolve()), manualOpenTdl: record("open"), generateTdl: () => ({}),

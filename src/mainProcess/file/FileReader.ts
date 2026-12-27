@@ -7,11 +7,12 @@ import { EdlConverter } from "./EdlConverter";
 import { readRemoteText } from "./readRemoteText";
 import { expandSearchPath, isFileAllowed, requireFileAccess } from "./fileAccess";
 import { isRemotePath } from "../../common/GlobalMethods";
+import { joinFilePath } from "../../common/filePath";
 import { Log } from "../../common/Log";
 import { StpConverter } from "./StpConverter";
 import { type_tdl } from "../../common/GlobalVariables";
 import { isForeignDisplayFile, replaceForeignDisplayExtension } from "../../common/types/type_Files";
-import { defaultCanvasTdl } from "../../common/types/type_widget_tdl";
+import { defaultCanvasTdl, type_macros_tdl } from "../../common/types/type_widget_tdl";
 
 /** What the File Converter tells about one file */
 export type type_conversionReport = {
@@ -22,6 +23,8 @@ export type type_conversionReport = {
     timeDurationMs?: number,
     /** why it has failed */
     reason?: string,
+    /** what is not in the new file because TDM does not have it */
+    missingParts?: string[],
 };
 
 type type_reportConversion = (message: type_conversionReport) => void;
@@ -44,9 +47,10 @@ export class FileReader {
         return isRemotePath(filePath) ? readRemoteText(filePath) : fs.promises.readFile(filePath, "utf-8");
     };
 
-    private static parseJSON = (filePath: string, text: string): Record<string, any> => {
+    static parseJSON = (filePath: string, text: string): Record<string, any> => {
         try {
-            return JSON.parse(text);
+            // some editors on Windows write a byte order mark
+            return JSON.parse(text.startsWith("\uFEFF") ? text.slice(1) : text);
         } catch (e) {
             throw new Error(`${filePath} is not a valid JSON file: ${e instanceof Error ? e.message : e}`);
         }
@@ -89,9 +93,10 @@ export class FileReader {
 
     // ------------------------- file names ------------------------------
 
+    /** @returns the extension in lower case and without the dot, for example "tdl". A web address can have a query after it. */
     static tdlFileType = (tdlFileName: string): string => {
-        const tdlFileNameArray = tdlFileName.split(".");
-        return tdlFileNameArray[tdlFileNameArray.length - 1];
+        const fileName = isRemotePath(tdlFileName) ? tdlFileName.replace(/[?#].*$/, "") : tdlFileName;
+        return path.extname(fileName).slice(1).toLowerCase();
     };
 
     /**
@@ -124,7 +129,7 @@ export class FileReader {
             return tdlFileName;
         }
         if (currentTdlFolder !== undefined && isRemotePath(currentTdlFolder)) {
-            return `${currentTdlFolder}/${tdlFileName}`;
+            return joinFilePath(currentTdlFolder, tdlFileName);
         }
 
         // local location
@@ -191,7 +196,7 @@ export class FileReader {
             return false;
         }
         const canvas = (tdl as { Canvas?: unknown }).Canvas;
-        return typeof canvas === "object" && canvas !== null;
+        return typeof canvas === "object" && canvas !== null && !Array.isArray(canvas);
     };
 
     /**
@@ -200,6 +205,8 @@ export class FileReader {
      * @param tdlFileName a relative name, e.g. "abc.tdl" or "ABC/abc.bob", an absolute path, or a web address
      * @param convertEdlSuffix whether the names of other displays in this file get the suffix .tdl
      * @param openFileNames the files that are being read and that contain this one, for example as a template
+     * @param outerMacros the macros that the display is opened with. TDM keeps some settings of a .bob file as numbers,
+     *                    they are filled in there. Undefined if they are not known, for example for the File Converter.
      *
      * @returns undefined if the file is not found or it is not a display
      */
@@ -209,6 +216,7 @@ export class FileReader {
         currentTdlFolder?: string,
         convertEdlSuffix: boolean = false,
         openFileNames: string[] = [],
+        outerMacros?: type_macros_tdl,
     ): Promise<{ tdl: type_tdl; fullTdlFileName: string } | undefined> => {
         let fullTdlFileName: string | undefined = undefined;
         try {
@@ -238,7 +246,7 @@ export class FileReader {
             tdl = await this.readJSON(fullTdlFileName);
         } else if (tdlFileType === "bob") {
             const bobJson = await this.readXml(fullTdlFileName, "display");
-            await BobPropertyConverter.parseBob(bobJson["display"], tdl, fullTdlFileName, convertEdlSuffix, [...openFileNames, openFileName]);
+            await BobPropertyConverter.parseBob(bobJson["display"], tdl, fullTdlFileName, convertEdlSuffix, [...openFileNames, openFileName], outerMacros);
         } else if (tdlFileType === "plt") {
             const pltJson = await this.readXml(fullTdlFileName, "databrowser");
             await BobPropertyConverter.parsePlt(pltJson, tdl);
@@ -312,6 +320,7 @@ export class FileReader {
         report({ type: "one-file-conversion-started", srcFileName: sourceFileName, destFileName, status: "converting" });
         const startTime = Date.now();
         let reason: string | undefined = undefined;
+        const missingParts = BobPropertyConverter.missingParts = new Set<string>();
         try {
             if (!isForeignDisplayFile(sourceFileName) || await this.readEdlAndSaveTdl(sourceFileName, destinationFolder, undefined, true) === undefined) {
                 reason = "It was not found, or it is not a display file that TDM can convert.";
@@ -320,14 +329,17 @@ export class FileReader {
             Log.error("Cannot convert", sourceFileName, e);
             reason = `${e}`;
         }
-        this.reportResult(sourceFileName, destFileName, Date.now() - startTime, reason, report);
+        BobPropertyConverter.missingParts = undefined;
+        this.reportResult(sourceFileName, destFileName, Date.now() - startTime, reason, report, [...missingParts]);
         return reason === undefined;
     };
 
-    private static reportResult = (srcFileName: string, destFileName: string, timeDurationMs: number, reason: string | undefined, report: type_reportConversion) => {
+    private static reportResult = (
+        srcFileName: string, destFileName: string, timeDurationMs: number, reason: string | undefined, report: type_reportConversion, missingParts: string[] = [],
+    ) => {
         report({
             type: "one-file-conversion-finished", srcFileName, destFileName, timeDurationMs,
-            status: reason === undefined ? "success" : "failed", reason,
+            status: reason === undefined ? "success" : "failed", reason, missingParts,
         });
     };
 

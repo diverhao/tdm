@@ -48,6 +48,8 @@ type type_edge = {
     id?: string;
     from: number;
     to: number;
+    /** the node of the record that has this link */
+    recordId: number;
     label: string;
     color: { color: string, highlight: string };
     arrows: { to: { enabled: boolean, scaleFactor: number } };
@@ -149,10 +151,38 @@ export class ChannelNetworkData {
         this.edges.add({
             from,
             to,
+            recordId: record.id,
             label: link.edgeLabel,
             color: { color: edgeColors[linkType], highlight: colors.highlight },
             arrows: { to: { enabled: true, scaleFactor: 0.5 } },
         });
+    }
+
+    /**
+     * Forget the type and the links of a record, before it is expanded again.
+     *
+     * @returns the ids of the nodes that these links lead to
+     */
+    collapseNode = (name: string): number[] => {
+        const node = this.getNode(name);
+        if (node === undefined) {
+            return [];
+        }
+        const links = this.edges.get({ filter: edge => edge.recordId === node.id });
+        this.edges.remove(links);
+        this.nodes.update({ id: node.id, ...this.appearance({ ...node, typeText: undefined }) });
+        return links.map(({ from, to }) => from === node.id ? to : from);
+    }
+
+    /** Remove those of the nodes that have no link any more and are not expanded. */
+    removeUnusedNodes = (ids: number[]) => {
+        for (const id of new Set(ids)) {
+            const node = this.nodes.get(id);
+            if (node !== null && node.typeText === undefined && this.edges.get({ filter: ({ from, to }) => from === id || to === id }).length === 0) {
+                this.nodes.remove(id);
+                this._nodeIds.delete(node.name);
+            }
+        }
     }
 
     /** Show the present values of PVs. A node gets no alarm border before the PV has connected once. */

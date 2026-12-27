@@ -113,6 +113,23 @@ test("a page that does not read its messages gets no packets, the others do", as
     }
 });
 
+test("the windows of a tool are told when it cannot listen any more", async t => {
+    const other = createSocket("udp4").bind(0, host);
+    await once(other, "listening");
+    t.after(() => other.close());
+    const env = { EPICS_CA_REPEATER_PORT: other.address().port, EPICS_CA_SERVER_PORT: 0 };
+    for (const [Server, message] of [[CaSnooperServer, "CA snooper service has stopped"], [CaswServer, "casw service has stopped"]]) {
+        const { server, windows } = createTool(Server, env, ["1-1", "1-2"]);
+        server.createServer();
+        t.after(server.closeServer);
+        await once(server.udpServer, "listening");
+        server.udpServer.emit("error", new Error("the network is down"));
+        assert.deepEqual(Object.values(windows).map(({ errors }) => errors), [[message], [message]]);
+        // a window that asks again gets a new socket, see MainProcess
+        assert.equal(server.udpServer, undefined);
+    }
+});
+
 test("Casw registers at the CA repeater until it is confirmed, and again when the repeater may be another one", async t => {
     const repeater = createSocket("udp4").bind(0, host);
     await once(repeater, "listening");

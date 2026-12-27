@@ -66,6 +66,21 @@ test("PV table rows without a saved value stay without a value", () => {
     assert.deepEqual(channelSelects, [false, true]);
 });
 
+test("a saved value of a PV table without a check mark in the file is not written back", () => {
+    const { PvTable } = require("../dist/rendererProcess/widgets/PvTable/PvTable");
+    const table = { ...definitions.defaultPvTableTdl, channelNames: ["A", "B", "C"], channelValues: [9, 4, 7], channelSelects: [null, undefined, true] };
+    assert.deepEqual(new PvTable(reopen(table)).getTdlCopy(false).channelSelects, [false, false, true]);
+});
+
+test("rules of a widget type that has none stay in the file", () => {
+    const { openDisplay, widgetTdl, editing } = require("./support/renderer.cjs");
+    const rules = [{ boolExpression: "[a] > 1", propertyName: "Text Color", propertyValue: "rgba(1,2,3,1)", id: "rule_1" }];
+    for (const type of ["Table", "PvTable", "Probe", "PvMonitor", "Calculator", "ChannelGraph", "Group", "Label"]) {
+        const { get } = openDisplay([widgetTdl(type, `${type}_1`, { rules: structuredClone(rules) })], { mode: editing });
+        assert.deepEqual(reopen(get(`${type}_1`).getTdlCopy(false)).rules, rules, type);
+    }
+});
+
 test("the rows of a Repeater are kept, also when it still has its old name Table", () => {
     const { Repeater } = require("../dist/rendererProcess/widgets/Repeater/Repeater");
     const { widgetsMacros, ...repeater } = { ...definitions.defaultRepeaterTdl, widgetKey: "Table_1", key: "Table_1", widgetKeys: ["Label_1"] };

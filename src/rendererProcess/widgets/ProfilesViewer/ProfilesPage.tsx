@@ -51,7 +51,11 @@ const ProfileButton = ({ profileName, profileJson }: { profileName: string; prof
 
 /** The page with the profiles and the files that this TDM uses. */
 export const ProfilesPage = ({ show, text }: { show: boolean; text: Record<string, any> }) => {
-    const logFileOkToUse = (text["log-file-name-in-profiles"].trim() === text["log-file-name"].trim()) && (text["log-file-name"].trim() !== "");
+    // a widget in a display file has none of these, only the window that TDM opens has them
+    const profiles: Record<string, any> = text["profiles"] ?? {};
+    const logFileName = text["log-file-name"] ?? "";
+    const logFileNameInProfiles = text["log-file-name-in-profiles"] ?? "";
+    const logFileOkToUse = (logFileNameInProfiles.trim() === logFileName.trim()) && (logFileName.trim() !== "");
 
     return (
         <div style={{
@@ -76,7 +80,7 @@ export const ProfilesPage = ({ show, text }: { show: boolean; text: Record<strin
                 marginTop: 10,
                 marginBottom: 10,
             }}>
-                This TDM instance is using profiles from {`${text["profilesFileName"]}`}
+                This TDM instance is using profiles from {`${text["profilesFileName"] ?? ""}`}
             </div>
             <div>
                 <hr></hr>
@@ -86,7 +90,7 @@ export const ProfilesPage = ({ show, text }: { show: boolean; text: Record<strin
                 marginTop: 10,
                 marginBottom: 10,
             }}>
-                You are currently using profile {text["selected-profile-name"]["Selected profile"]}.
+                You are currently using profile {text["selected-profile-name"]?.["Selected profile"]}.
             </div>
             <div>
                 <hr></hr>
@@ -98,19 +102,19 @@ export const ProfilesPage = ({ show, text }: { show: boolean; text: Record<strin
             }}>
                 {
                     logFileOkToUse === true ?
-                        `TDM is writing log to ${text["log-file-name"]}`
+                        `TDM is writing log to ${logFileName}`
                         :
-                        text["log-file-name-in-profiles"].trim() === "" ?
+                        logFileNameInProfiles.trim() === "" ?
                             `Log file is not set in setting file.`
                             :
-                            `Log file is set as ${text["log-file-name-in-profiles"]}, but it is not accessible. Please provide an absolute file name path that is writable.`
+                            `Log file is set as ${logFileNameInProfiles}, but it is not accessible. Please provide an absolute file name path that is writable.`
                 }
             </div>
             <div>
                 <hr></hr>
             </div>
-            {Object.keys(text["profiles"]).map((profileName: string) => {
-                const profileJson = text["profiles"][profileName];
+            {Object.keys(profiles).map((profileName: string) => {
+                const profileJson = profiles[profileName];
                 return (
                     <ProfileButton
                         key={profileName}

@@ -52,14 +52,18 @@ test("a local display file is opened, a wrong one is reported", async t => {
     assert.deepEqual(sent.map(({ event, data }) => [event, data.tdl, data.mode]), [["open-tdl-file", { Canvas: {} }, "operating"]]);
     await file.openLocalTdlFileInWebMode(new File(["<display/>"], "a.bob"));
     await file.openLocalTdlFileInWebMode({ text: () => Promise.reject(new Error("unreadable")) });
+    // JSON, but not a display
+    for (const contents of ['{"ordinary":"JSON"}', '{"Canvas":null}', "null", "[]"]) {
+        await file.openLocalTdlFileInWebMode(new File([contents], "a.json"));
+    }
     assert.equal(sent.length, 1);
-    assert.equal(errors.length, 2);
+    assert.equal(errors.length, 6);
 });
 
 test("the text editor gets the name and the text of a local file", async t => {
     const { file, inputs } = createPage(t);
     const updates = [];
-    const widget = { updateFileContents: update => updates.push(update) };
+    const widget = { getModified: () => false, updateFileContents: update => updates.push(update) };
     const selected = file.openTextFileInTextEditorInWebMode(widget);
     inputs[0].fire("change", [new File(["one"], "a.py")]);
     await selected;
@@ -77,11 +81,15 @@ test("downloads keep their name and release their memory", async t => {
     assert.match(messages.at(-1), /download was started/);
     await file.downloadData(new Blob(["x"]), "shot.png");
     await file.downloadData(new Blob(["x"]), "");
-    assert.deepEqual(links.map(link => link.download), ["pump.tdl", "shot.png", "Untitled.tdl"]);
+    await file.downloadData(new Blob(["x"]), "C:\\displays\\pump.tdl");
+    // TDM writes a converted display as TDL
+    file.generateTdl = () => ({});
+    file.downloadTdl("/displays/pump.bob");
+    assert.deepEqual(links.map(link => link.download), ["pump.tdl", "shot.png", "Untitled.tdl", "pump.tdl", "pump.tdl"]);
     assert.deepEqual(released, []);
     await nextTurn();
     t.mock.timers.tick(60000);
-    assert.equal(released.length, 3);
+    assert.equal(released.length, 5);
 });
 
 test("a display that cannot be downloaded is reported", t => {
@@ -97,6 +105,7 @@ test("relative names are resolved in the folder of the display, also for a file 
         assert.equal(file.resolvePath("./img/logo.png"), "/displays/img/logo.png");
         assert.equal(file.resolvePath("../logo.png"), "/logo.png");
         assert.equal(file.resolvePath("logo.png", "."), "logo.png");
+        assert.equal(file.resolvePath("img/logo.png", "https://a.org/page"), "https://a.org/page/img/logo.png");
         for (const name of ["/a/logo.png", "https://a.org/logo.png", "data:image/png;base64,AA=="]) {
             assert.equal(file.resolvePath(name), name);
         }

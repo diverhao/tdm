@@ -1,5 +1,5 @@
 import * as React from "react";
-import { g_widgets1 } from "../../global/GlobalVariables";
+import { useSliderDrag } from "../SharedElements/useSliderDrag";
 import { getElementAbsolutePosition } from "./getElementAbsolutePosition";
 import { TransparencyPattern } from "./TransparencyPattern";
 
@@ -68,25 +68,11 @@ const _OpacityPicker = ({ handleColorUpdate, rgb }: any) => {
 		handleColorUpdate([rgb[0], rgb[1], rgb[2], x2opacity(opacityX, pickerSize, posRef)]);
 	};
 
-	const handleMouseMove = (event: MouseEvent) => {
-		event.preventDefault();
-		moveTo(event.clientX);
-	};
+	const startDrag = useSliderDrag(moveTo);
 
 	const handleMouseDown = (event: React.MouseEvent<HTMLDivElement>): void => {
 		event.preventDefault();
-		moveTo(event.clientX);
-
-		window.addEventListener("mousemove", handleMouseMove);
-		window.addEventListener("mouseup", handleMouseUp);
-	};
-
-	const handleMouseUp = (event: MouseEvent) => {
-		event.preventDefault();
-		window.removeEventListener("mousemove", handleMouseMove);
-		window.removeEventListener("mouseup", handleMouseUp);
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
+		startDrag(event);
 	};
 	const opacityStyle2 = `.opacity-style-2 {background: linear-gradient(to right, rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0), rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 1))}`;
 

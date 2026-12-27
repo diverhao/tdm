@@ -161,9 +161,9 @@ test("keys that are pressed while a write is waiting are handled after its answe
         writeAndReadChannel: (...args) => new Promise(resolve => puts.push({ args, resolve })),
         destroyWidgetChannels: () => { },
     };
-    const { type, screen, commands } = createTerminal(t, { channels });
+    const { type, screen } = createTerminal(t, { channels });
     await type("tcaput SYS:X a  b", keys.enter, keys.enter, "pwd", keys.enter);
-    assert.deepEqual(puts.map(({ args }) => args), [["SYS:X", "a b", "Terminal_1"]]);
+    assert.deepEqual(puts.map(({ args }) => args.slice(0, 3)), [["SYS:X", "a b", "Terminal_1"]]);
     assert.deepEqual(await screen(), [`${prompt} tcaput SYS:X a  b`]);
 
     puts[0].resolve({ index: 1, choices: ["Off", "On"] });
@@ -178,11 +178,17 @@ test("keys that are pressed while a write is waiting are handled after its answe
     puts[1].resolve(2);
     await type();
     assert.deepEqual((await screen()).slice(-2), [`${prompt} tcaput SYS:X 2`, `${prompt} ls`]);
+    assert.deepEqual(puts.map(({ args }) => args[3]()), [false, true], "whether the write is cancelled");
+
+    // letters and signs that are not in ASCII belong to the text
+    await type(keys.ctrlC, "tcaput SYS:X 20 °Cé", keys.left, keys.backspace, "µ", keys.enter);
+    assert.deepEqual(puts[2].args.slice(0, 2), ["SYS:X", "20 °µé"]);
+    assert.deepEqual((await screen()).slice(-1), [`${prompt} tcaput SYS:X 20 °µé`]);
 });
 
 test("tcamonitor runs until the next command or Ctrl-c", async t => {
     const released = [];
-    const values = { "ca://A": 1 };
+    const values = {};
     const channels = {
         connectChannel: name => ({ name }), destroyWidgetChannels: key => released.push(key),
         keyFor: name => name && "ca://" + name, getWidgetValue: name => values["ca://" + name],
@@ -190,6 +196,7 @@ test("tcamonitor runs until the next command or Ctrl-c", async t => {
     };
     const { type, screen, commands } = createTerminal(t, { channels });
     await type("tcamonitor A", keys.enter);
+    values["ca://A"] = 1;
     commands.printNewData(["ca://A"]);
     commands.printNewData(["ca://B"]);
     assert.deepEqual(await screen(), [`${prompt} tcamonitor A`, "A  now   1  NO_ALARM"]);
@@ -261,16 +268,19 @@ test("TAB completes names and shows the folder without losing the input", async 
     assert.deepEqual((await screen()).slice(-4), ["[.]", "[..]", "x.tdl", `${prompt} cd My Displays/`]);
     await type(keys.enter, "pwd", keys.enter);
     assert.equal(files.getCurrentDir(), "/d/My Displays/");
-    await type("open /d/m", keys.tab, "1", keys.tab, "x");
-    assert.deepEqual((await screen()).slice(-3), ["motor1.tdl", "motor2.tdl", `${prompt} open /d/motor1.tdl x`]);
+    await type("edit /d/m", keys.tab, "1", keys.tab, "x");
+    assert.deepEqual((await screen()).slice(-3), ["motor1.tdl", "motor2.tdl", `${prompt} edit /d/motor1.tdl x`]);
     assert.equal(requests("fs.stat").length, 2);
 });
 
 test("the files of the server are not shown in the web mode", async t => {
-    const { type, screen, sent } = createTerminal(t, { mode: "web" });
+    const { type, screen, sent, editors } = createTerminal(t, { mode: "web" });
     await type("ls", keys.enter, "ls ", keys.tab);
     assert.deepEqual(await screen(), [`${prompt} ls`, "Unknown command ls", `${prompt} ls`]);
     assert.deepEqual(sent, []);
+    // the editor needs the whole name of a file on the server
+    await type(keys.ctrlC, "edit sample.txt", keys.enter);
+    assert.deepEqual(editors, ["/d/sample.txt"]);
 });
 
 test("a display on a Windows computer starts the terminal in its folder", async t => {
@@ -301,11 +311,18 @@ test("a Terminal that is replaced releases its listener, its requests and its sc
     let disposed = 0;
     const { dispose } = terminal.getTerminal();
     terminal.getTerminal().dispose = function () { disposed++; dispose.call(this); };
-    terminal.getIos().addIo("os.homedir");
+    const ioId = terminal.getIos().addIo("fs.stat");
 
-    const { root } = openDisplay([widgetTdl("Terminal", "Terminal_2")]);
+    const { root, get } = openDisplay([widgetTdl("Terminal", "Terminal_1")]);
     assert.equal(disposed, 1);
     assert.deepEqual(terminal.getIos().getAllIos(), {});
+    // the late answer to the old one goes to the widget with the same key
+    const ios = get("Terminal_1").getIos();
+    const newId = ios.addIo("os.homedir");
+    ios.resolveIo(ioId, [{ mode: 0 }]);
+    assert.notEqual(ios.getIo(newId), undefined);
+    ios.resolveIo(newId, ["/home/me"]);
+    assert.equal(ios.getIo(newId), undefined);
     assert.equal(listenerCount("resize"), listeners);
     fire("resize");
     root.dispose();

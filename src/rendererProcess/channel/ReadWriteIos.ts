@@ -1,6 +1,12 @@
 import type { RendererChannel } from "./ChannelsManager";
 import { Promises } from "./Promises";
 
+/**
+ * Seconds to wait for the answer to a write to an IOC. The main process gives up after 2 s and always answers. If the
+ * page gave up first, the value could still be written after the operator was told that it is not.
+ */
+export const WRITE_ANSWER_TIMEOUT = 3;
+
 type ChannelRequest = { channel: RendererChannel };
 
 /** Keep request IDs unique across channel replacement and TDL reloads. */

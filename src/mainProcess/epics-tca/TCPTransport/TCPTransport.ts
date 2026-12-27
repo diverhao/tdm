@@ -7,7 +7,7 @@ import { ChannelMonitor, ChannelMonitor_STATES } from "../Channel/ChannelMonitor
 import type { Context } from "../Context/Context";
 import { ECA, ECA_VALUES } from "../ECA/ECA";
 import {
-    CA_COMMANDS, CA_MINOR_PROTOCOL_REVISION, PVA_COMMANDS, PVA_MESSAGE_SEGMENT_TYPE, PVA_MESSAGE_TYPE, PVA_MSG_HEADER_OFFSETS, PVA_MSG_HEADER_SIZE,
+    CA_COMMANDS, CA_MINOR_PROTOCOL_REVISION, MAX_PAYLOAD_SIZE, PVA_COMMANDS, PVA_MESSAGE_SEGMENT_TYPE, PVA_MESSAGE_TYPE, PVA_MSG_HEADER_OFFSETS, PVA_MSG_HEADER_SIZE,
 } from "../Global/Constants";
 import {
     encodePaddedString, generateCAHeader, generatePvaMessage, GlobalMethods, printMsg, readCaHeader, readPvaCommand, readPvaEndian,
@@ -20,7 +20,7 @@ import { decodeBitSets, decodeData, decodeStatus, getDecodingDataNewOffset } fro
 import { encodeData } from "../PvaData/DataEncoder";
 import { typeIndexEnum } from "../PvaData/PvaData_typeEncoding";
 import { ENDIAN, NULL_SIZE, readUInt32, writeUInt32 } from "../PvaData/PvaMethods";
-import { decodeType, reduceStructTypeWithBitSets, setPvaTypesRegistry } from "../PvaData/TypeDecoder";
+import { decodeType, isPvaTypeMissing, reduceStructTypeWithBitSets, setPvaTypesRegistry } from "../PvaData/TypeDecoder";
 import { encodeType } from "../PvaData/TypeEncoder";
 import { Timeouts } from "../Timeouts/Timeouts";
 import { ReceiveBuffer } from "./ReceiveBuffer";
@@ -42,6 +42,9 @@ const ECHO_TIMEOUT = 5;
 
 // Seconds without any progress before the last data for a server is given up when the connection is closed
 const CLOSING_TIMEOUT = 5;
+
+// Bytes that may wait for a server before the next write to it is refused. A large array may still be written at once.
+const MAX_UNSENT_BYTES = 16 * 1024 * 1024;
 
 // Limits in second for the period of the PVA echo messages, as in PVXS (clientconn.cpp)
 const MIN_PVA_ECHO_PERIOD = 1;
@@ -136,6 +139,8 @@ export class TCPTransport {
     private state: TCPTransport_STATES = TCPTransport_STATES.NOT_CONNECTED;
     // when the handshake was finished, undefined if it is not
     private greetedTime: number | undefined = undefined;
+    // undefined until the CA server tells it, an old one does not
+    private serverCaMinorVersion: number | undefined = undefined;
 
     /**
      * This endian is used for **encoding** TCP messages sent to the PVA server. It is set by
@@ -157,6 +162,8 @@ export class TCPTransport {
     private readonly receiveBuffer: ReceiveBuffer;
     // segments of the PVA message that is being received
     private pvaSegments: Buffer[] = [];
+    // size of their payloads
+    private pvaSegmentsSize: number = 0;
     // The number of seconds without any data from the server. It is counted, because the clock of the computer may be set to
     // another time, and because the data that arrived during a pause of this process is not read yet when its timers run.
     private silentSeconds: number = 0;
@@ -331,7 +338,8 @@ export class TCPTransport {
      */
     private getSilenceLimits(): { echoTime: number | undefined, lifeTime: number } {
         if (this.protocol === "pva") {
-            return { echoTime: undefined, lifeTime: this.context.getEnv("EPICS_PVA_CONN_TMO") };
+            // the first second is not a full one, it ends with the next check
+            return { echoTime: undefined, lifeTime: this.context.getEnv("EPICS_PVA_CONN_TMO") + 1 };
         }
         if (this.context.getEnvInstance().getEnvSource("EPICS_CA_CONN_TMO") !== "default") {
             // as in libca (tcpRecvWatchdog.cpp)
@@ -385,6 +393,11 @@ export class TCPTransport {
             process.nextTick(() => this.socket.uncork());
         }
         this.socket.write(data);
+    }
+
+    /** Whether the server has not read the previous messages for so long that they would fill the memory. */
+    isCongested(): boolean {
+        return this.socket.writableLength > MAX_UNSENT_BYTES;
     }
 
     sendPvaMessage(command: PVA_COMMANDS, ...payload: Buffer[]) {
@@ -582,6 +595,18 @@ export class TCPTransport {
         }
 
         setPvaTypesRegistry(this);
+        try {
+            this.handleCompletePvaMessage(message);
+        } finally {
+            if (isPvaTypeMissing()) {
+                // only a new connection has all types again
+                GlobalMethods.errorLog(`PVA server ${this.key} refers to a type that is not known, reconnect.`);
+                this.destroySoft();
+            }
+        }
+    }
+
+    private handleCompletePvaMessage(message: Buffer) {
         const command: PVA_COMMANDS = readPvaCommand(message, 0);
         switch (command) {
             case PVA_COMMANDS.PVA_PROTO_CONNECTION_VALIDATION:
@@ -630,6 +655,12 @@ export class TCPTransport {
             return message;
         }
 
+        this.pvaSegmentsSize = (isContinuation ? this.pvaSegmentsSize : 0) + message.length - PVA_MSG_HEADER_SIZE;
+        if (this.pvaSegmentsSize > MAX_PAYLOAD_SIZE) {
+            GlobalMethods.errorLog(`PVA server ${this.key} sent a message that is too large, reconnect.`);
+            this.destroySoft();
+            return undefined;
+        }
         this.pvaSegments.push(message);
         if (segmentType !== PVA_MESSAGE_SEGMENT_TYPE.LAST) {
             return undefined;
@@ -639,10 +670,9 @@ export class TCPTransport {
         const header = Buffer.from(firstSegment.subarray(0, PVA_MSG_HEADER_SIZE));
         header[PVA_MSG_HEADER_OFFSETS.flags] = header[PVA_MSG_HEADER_OFFSETS.flags] & ~0x30;
         const payloads = this.pvaSegments.map((segment) => segment.subarray(PVA_MSG_HEADER_SIZE));
-        const payloadSize = payloads.reduce((size, payload) => size + payload.length, 0);
-        setPayloadSizeInPvaHeader(header, payloadSize, readPvaEndian(header, 0));
+        setPayloadSizeInPvaHeader(header, this.pvaSegmentsSize, readPvaEndian(header, 0));
         this.pvaSegments = [];
-        return Buffer.concat([header, ...payloads], PVA_MSG_HEADER_SIZE + payloadSize);
+        return Buffer.concat([header, ...payloads], PVA_MSG_HEADER_SIZE + this.pvaSegmentsSize);
     }
 
     private handle_PVA_PROTO_CONNECTION_VALIDATION(message: Buffer) {
@@ -781,22 +811,22 @@ export class TCPTransport {
      * The server ends this subscription, or reports an error for it. The status comes before the optional last data.
      */
     private handlePvaMonitorEnd(monitor: ChannelMonitor, message: Buffer, offset: number, endian: ENDIAN) {
-        const channel = monitor.getChannel();
         try {
             const status = decodeStatus(message, offset, endian);
-            GlobalMethods.errorLog(`PVA server ${this.key} ended the subscription of ${channel.getName()}`, status);
+            GlobalMethods.errorLog(`PVA server ${this.key} ended the subscription of ${monitor.getChannel().getName()}`, status);
             const dataOffset = getDecodingDataNewOffset();
             if (dataOffset < message.length) {
                 this.updatePvaMonitor(monitor, message, dataOffset, endian);
             }
         } finally {
             // there will be no more updates, the last value must not look like a live one
-            channel.destroySoft(REFUSED_CHANNEL_DELAY);
+            monitor.restart();
         }
     }
 
     /**
-     * The message contains the numbers of the changed fields and their values. The list of overrun fields after that is not used.
+     * The message contains the numbers of the changed fields and their values. The list of overrun fields after that is not used,
+     * but a message without it is not complete.
      */
     private updatePvaMonitor(monitor: ChannelMonitor, message: Buffer, offset: number, endian: ENDIAN) {
         try {
@@ -804,10 +834,16 @@ export class TCPTransport {
             const dataOffset = getDecodingDataNewOffset();
             // use the monitor's type, not the channel's type
             const reducedType = reduceStructTypeWithBitSets(monitor.getPvaType(), changedBitSets);
-            monitor.setPvaData(decodeData(reducedType, message, dataOffset, endian));
+            const data = decodeData(reducedType, message, dataOffset, endian);
+            decodeBitSets(message, getDecodingDataNewOffset(), endian);
+            monitor.setPvaData(data);
         } catch (e) {
-            // nobody waits for this Promise if there was an update before
-            monitor.getPromises().reject("PVA_PROTO_CHANNEL_MONITOR", e);
+            if (monitor.getPromises().get("PVA_PROTO_CHANNEL_MONITOR") !== undefined) {
+                monitor.getPromises().reject("PVA_PROTO_CHANNEL_MONITOR", e);
+            } else {
+                // The server sends only what changes. Without this update the present value would stay wrong.
+                monitor.restart();
+            }
             throw e;
         }
         monitor.getPromises().resolve("PVA_PROTO_CHANNEL_MONITOR", "");
@@ -847,8 +883,10 @@ export class TCPTransport {
     // ---------------------- CA message handlers -------------------
 
     private handleCaMessage(message: Buffer) {
-        switch (readCaHeader(message).command) {
+        const { command, dataCount } = readCaHeader(message);
+        switch (command) {
             case CA_COMMANDS.CA_PROTO_VERSION:
+                this.serverCaMinorVersion = dataCount;
                 this.promises.resolve("CA_PROTO_VERSION", "");
                 break;
             case CA_COMMANDS.CA_PROTO_ACCESS_RIGHTS:
@@ -1036,8 +1074,8 @@ export class TCPTransport {
         }
     }
 
-    getChannelNames(): string[] {
-        return [...this.channels.keys()];
+    getChannels(): Channel[] {
+        return [...this.channels.values()];
     }
 
     // ---------------------- getters and setters -------------------
@@ -1056,6 +1094,10 @@ export class TCPTransport {
 
     getServerPort(): number {
         return this.serverPort;
+    }
+
+    getServerCaMinorVersion(): number | undefined {
+        return this.serverCaMinorVersion;
     }
 
     getKey(): string {

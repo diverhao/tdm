@@ -58,6 +58,9 @@ export class Casw extends BaseWidget {
 
     DataViewerMoved: boolean = false;
 
+    // whether this widget has asked for the packets
+    isCapturing: boolean = false;
+
     constructor(widgetTdl: type_Casw_tdl) {
         super(widgetTdl);
         this.initStyle(widgetTdl);
@@ -71,6 +74,11 @@ export class Casw extends BaseWidget {
         this._ElementTableHeaderResizer = this.getTable().getElementTableHeaderResizer();
 
         this.addSchedule(setInterval(this.handleSecondPassed, 1000));
+        this.addCleanup(() => {
+            if (this.isCapturing) {
+                this.stopCaswServer();
+            }
+        });
     }
 
     // ------------------------------ elements ---------------------------------
@@ -217,6 +225,7 @@ export class Casw extends BaseWidget {
                         const bufferSizeInt = parseInt(bufferSize);
                         if (!isNaN(bufferSizeInt) && bufferSizeInt > 10 && bufferSizeInt <= this.maxBufferSize) {
                             this.bufferSize = bufferSizeInt;
+                            this.showNewPackets();
                         }
                         setBufferSize(`${this.bufferSize}`);
                     },
@@ -431,10 +440,18 @@ export class Casw extends BaseWidget {
     // -------------------- packets ----------------
 
     startCaswServer = () => {
+        this.isCapturing = true;
         this.sendCaswCommand("start");
     }
 
+    /** The main process sends the packets to the window, so another widget of this display may still need them. */
     stopCaswServer = () => {
+        this.isCapturing = false;
+        for (const widget of g_widgets1.getWidgets2().values()) {
+            if (widget instanceof Casw && widget.isCapturing) {
+                return;
+            }
+        }
         this.sendCaswCommand("stop");
     }
 
@@ -456,6 +473,7 @@ export class Casw extends BaseWidget {
             return;
         }
         this.lastSecondCount = this.lastSecondCount + newData.length;
+        this.getPackets().compareClocks(newData[newData.length - 1]);
         this._newPackets.push(...newData);
         if (this._newPacketsTimer === undefined) {
             this._newPacketsTimer = setTimeout(this.showNewPackets, 100);
@@ -463,6 +481,7 @@ export class Casw extends BaseWidget {
     }
 
     showNewPackets = () => {
+        clearTimeout(this._newPacketsTimer);
         this._newPacketsTimer = undefined;
         const droppedCount = this.getPackets().add(this._newPackets, this.bufferSize);
         this._newPackets = [];
@@ -500,7 +519,7 @@ export class Casw extends BaseWidget {
      */
     getCounts = (): Map<string, number> => {
         const counts = new Map<string, number>();
-        for (const packet of this.getPackets().getShownPacketsAfter(Date.now() - this.statsNsec * 1000)) {
+        for (const packet of this.getPackets().getShownPacketsAfter(this.getPackets().getStartTime(this.statsNsec))) {
             const name = this.bottomView === "counts-src-ip" ? packet["ip"] : `${packet["ip"]}:${packet["port"]}`;
             counts.set(name, (counts.get(name) ?? 0) + 1);
         }

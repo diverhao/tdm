@@ -3,6 +3,7 @@ import * as os from "os";
 import path from "path";
 import { Log } from "../../../common/Log";
 import { type_tdl } from "../../../common/GlobalVariables";
+import { getParentFolder, joinFilePath } from "../../../common/filePath";
 import { getFileRefusal } from "../../file/fileAccess";
 import { hideOraclePassword } from "../../profile/hideOraclePassword";
 import { WindowAgentsManager } from "../WindowAgentsManager";
@@ -182,7 +183,9 @@ export class UtilityWindowFactory {
     };
 
     private buildTdlViewerUtilityOptions = (utilityOptions: Record<string, any>): Record<string, any> => {
-        const { fullFileName, contents } = this.readAttachedScript(utilityOptions["tdl"]?.["Canvas"]?.["script"], utilityOptions["tdlFileName"]);
+        // a duplicate has no file, but the folder of the original
+        const tdlFolder = utilityOptions["tdlFolder"] ?? getParentFolder(`${utilityOptions["tdlFileName"] ?? ""}`);
+        const { fullFileName, contents } = this.readAttachedScript(utilityOptions["tdl"]?.["Canvas"]?.["script"], `${tdlFolder}`);
         return {
             ...utilityOptions,
             scriptFullFileName: fullFileName,
@@ -193,15 +196,18 @@ export class UtilityWindowFactory {
     /**
      * @param script file name in the Canvas TDL. A relative one is meant from the folder of the display.
      */
-    private readAttachedScript = (script: unknown, tdlFileName: unknown): { fullFileName: string, contents: string } => {
+    private readAttachedScript = (script: unknown, tdlFolder: string): { fullFileName: string, contents: string } => {
         if (typeof script !== "string" || script.trim() === "") {
             return { fullFileName: "", contents: "" };
         }
         if (!script.trim().endsWith(".py") && !script.trim().endsWith(".js")) {
             return { fullFileName: script, contents: "TDM can only run Python or JavaScript script." };
         }
-        const isInDisplayFolder = !path.isAbsolute(script) && typeof tdlFileName === "string" && tdlFileName !== "";
-        const fullFileName = isInDisplayFolder ? path.join(path.dirname(tdlFileName), script) : script;
+        const fullFileName = path.isAbsolute(script) ? script : joinFilePath(tdlFolder, script);
+        if (!path.isAbsolute(fullFileName)) {
+            // the display was never in a file, or it is on a web server
+            return { fullFileName, contents: "" };
+        }
         const refusal = getFileRefusal(fullFileName, "read");
         if (refusal !== undefined) {
             return { fullFileName, contents: refusal };

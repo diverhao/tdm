@@ -2,7 +2,7 @@ import * as os from "os";
 import { ChannelSample, isIaValue, type_IaValue, type_pva_value, type_pva_value_pv_request } from "../../../common/Epics";
 import { Log } from "../../../common/Log";
 import type { ChannelListener, DisplayChannelAgent } from "../../channel/ChannelAgentsManager";
-import { CaChannelAgent } from "../../channel/CaChannelAgent";
+import { CaChannelAgent, type CaMetadata } from "../../channel/CaChannelAgent";
 import { PvaChannelAgent } from "../../channel/PvaChannelAgent";
 import type { DisplayWindowAgent } from "./DisplayWindowAgent";
 import { HeldPushButtons } from "./HeldPushButtons";
@@ -25,10 +25,18 @@ interface Binding {
 /** Writes the lines about a write to a PV. */
 type WriteLog = Pick<typeof Log, "info" | "warn">;
 
+/** The time stamp of a CA or PVA sample in seconds, NaN if it has none. Only for samples of the same PV. */
+const calcTime = (sample: unknown): number => {
+    const { secondsSinceEpoch, nanoSeconds, timeStamp } = Object(sample);
+    return Number(timeStamp?.secondsPastEpoch ?? secondsSinceEpoch) + Number(timeStamp?.nanoseconds ?? nanoSeconds) * 1e-9;
+};
+
 /** The PVs of the widgets in one window, and the requests of its attached scripts. */
 export class DisplayWindowChannelsManager {
     private readonly bindings = new Map<string, Binding>();
     private readonly queue: SampleQueue;
+    /** The last changed metadata of the CA PVs, while the window is not ready for it. It goes with the next samples. */
+    private readonly unsentMetadata = new Map<string, CaMetadata>();
     private readonly scriptMonitors: ScriptMonitors;
     private readonly heldPushButtons: HeldPushButtons;
     private closed = false;
@@ -36,7 +44,14 @@ export class DisplayWindowChannelsManager {
     constructor(private readonly window: DisplayWindowAgent) {
         this.queue = new SampleQueue({
             isReady: () => window.getDisplayWindowIpc().isReadyForChannelData(),
-            send: newDbrData => window.sendFromMainProcess("new-channel-data", { newDbrData }),
+            isAway: () => window.getDisplayWindowIpc().getClient() === undefined,
+            send: (newDbrData, incomplete) => {
+                for (const [channelName, metadata] of this.unsentMetadata) {
+                    window.sendFromMainProcess("ca-get-meta-result", { channelName, ...metadata });
+                }
+                this.unsentMetadata.clear();
+                window.sendFromMainProcess("new-channel-data", incomplete.length === 0 ? { newDbrData } : { newDbrData, incomplete });
+            },
             getPresentSample: key => this.bindings.get(key)?.agent.getPresentSample(),
         });
         this.scriptMonitors = new ScriptMonitors(window);
@@ -79,7 +94,8 @@ export class DisplayWindowChannelsManager {
             },
             onDisconnect: () => {
                 if (this.bindings.get(key) !== binding) return;
-                this.queue.remove(key);
+                this.unsentMetadata.delete(key);
+                this.queue.finish(key);
                 this.window.sendFromMainProcess("channel-disconnected", { channelName: key });
             },
             onAccessRight: accessRight => {
@@ -88,7 +104,13 @@ export class DisplayWindowChannelsManager {
             },
             onMetadata: metadata => {
                 if (this.bindings.get(key) !== binding) return;
-                this.window.sendFromMainProcess("ca-get-meta-result", { channelName: key, ...metadata });
+                if (this.window.getDisplayWindowIpc().isReadyForChannelData()) {
+                    this.unsentMetadata.delete(key);
+                    this.window.sendFromMainProcess("ca-get-meta-result", { channelName: key, ...metadata });
+                } else {
+                    this.unsentMetadata.set(key, metadata);
+                    this.queue.repeat(key);
+                }
             },
         };
         const binding: Binding = { agent, listener, isKept: false, pending: 0, writes: new Set(), hasLostRequests: false };
@@ -135,8 +157,11 @@ export class DisplayWindowChannelsManager {
 
     get(key: string, timeout: number): Promise<ChannelSample | undefined> {
         return this.use<ChannelSample>(key, async ({ agent, listener }) => {
-            if (agent instanceof CaChannelAgent || agent instanceof PvaChannelAgent) return agent.get(timeout, listener);
-            return agent.get();
+            if (!(agent instanceof CaChannelAgent || agent instanceof PvaChannelAgent)) return agent.get();
+            const sample = await agent.get(timeout, listener);
+            // The older samples that still wait go first. After this one they would replace it in the window.
+            if (!(calcTime(agent.getPresentSample()) > calcTime(sample))) this.queue.flush();
+            return sample;
         });
     }
 
@@ -191,11 +216,12 @@ export class DisplayWindowChannelsManager {
 
     private release(key: string, binding: Binding) {
         this.bindings.delete(key);
+        this.unsentMetadata.delete(key);
         this.queue.remove(key);
         const detach = () => binding.agent.detach(binding.listener);
         if (binding.writes.size) {
             // A write that was requested just before the release must still reach the PV.
-            void Promise.allSettled(binding.writes).then(detach);
+            this.agents.addLastWrites(Promise.allSettled(binding.writes).then(detach));
         } else {
             detach();
         }

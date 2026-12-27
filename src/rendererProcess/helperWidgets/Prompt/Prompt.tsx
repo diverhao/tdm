@@ -31,6 +31,8 @@ export abstract class Prompt {
     private _reactRoot: ReactDOM.Root | undefined = undefined;
     // for the present prompt
     private _onDismiss: (() => void) | undefined = undefined;
+    // whether the present prompt asks the operator to confirm what a control of the display does
+    private _isConfirmation = false;
     // what to show when there is no prompt any more
     private _showNext: (() => void) | undefined = undefined;
 
@@ -41,7 +43,8 @@ export abstract class Prompt {
             "dialog-message-box": this._ElementDialogMessageBox,
             "dialog-input-box": this._ElementDialogInputBox,
         };
-        window.addEventListener("keydown", this.removeElementOnEscKey);
+        // before the elements of the page get the key
+        window.addEventListener("keydown", this.handleKeyDown, true);
     }
 
     // ------------------------ show and remove ----------------------------
@@ -56,6 +59,7 @@ export abstract class Prompt {
 
         this.removeElement();
         this._onDismiss = info.onDismiss;
+        this._isConfirmation = "command" in info && info.command?.startsWith("write-pv-confirmation") === true;
 
         // transparent backdrop, it covers what the window shows also when the page is scrolled
         const newElement = document.createElement('div');
@@ -106,6 +110,13 @@ export abstract class Prompt {
         onDismiss?.();
     }
 
+    /** The control whose action must be confirmed goes away together with its display. */
+    removeConfirmation = () => {
+        if (this._isConfirmation) {
+            this.removeElement();
+        }
+    }
+
     isOpen = (): boolean => {
         return this._reactRoot !== undefined;
     }
@@ -125,6 +136,7 @@ export abstract class Prompt {
 
     private closeElement = () => {
         this._onDismiss = undefined;
+        this._isConfirmation = false;
         document.getElementById(this._id)?.remove();
 
         const reactRoot = this._reactRoot;
@@ -139,9 +151,26 @@ export abstract class Prompt {
         }
     }
 
-    private removeElementOnEscKey = (event: KeyboardEvent) => {
-        if (event.key === "Escape" || event.key === "Esc") {
+    /**
+     * The prompt covers the page, but the focus stays where it is, for example in an input box that would write its text
+     * to a PV upon Enter. Such an element does not get the keys until the prompt is closed.
+     */
+    private handleKeyDown = (event: KeyboardEvent) => {
+        if (!this.isOpen()) {
+            return;
+        }
+        const { key, target } = event;
+        const isBehind = target instanceof HTMLElement && target !== document.body
+            && document.getElementById(this._id)?.contains(target) === false;
+        if (key === "Escape" || key === "Esc") {
             this.removeElement();
+        }
+        if (isBehind) {
+            event.stopPropagation();
+        }
+        // The Tab key would move the focus to the page. Shortcuts of the browser, such as copy and reload, still work.
+        if (key === "Tab" || (isBehind && !event.ctrlKey && !event.metaKey && !/^F\d+$/.test(key))) {
+            event.preventDefault();
         }
     }
 
@@ -331,12 +360,13 @@ export abstract class Prompt {
                 <ElementRectangleButton
                     handleClick={async (event: React.MouseEvent) => {
                         event.preventDefault();
+                        // first, there may be another prompt when the text is copied
+                        this.removeElement();
                         try {
                             await navigator.clipboard.writeText(JSON.stringify(info, null, 4));
                         } catch (e) {
                             Log.error(e);
                         }
-                        this.removeElement();
                     }}
                 >
                     Copy

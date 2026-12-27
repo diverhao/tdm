@@ -336,7 +336,7 @@ test("a snapshot is restored for the checked PVs that had a number, also when th
     const table = widgetTdl("PvTable", "PvTable", {
         style: { left: 20, top: 30 }, channelNames: names, channelValues: [], channelSelects: names.map(name => name !== "ca://B"), fieldNames: [],
     });
-    const { ioc, page, writes, settle } = await openLiveDisplay(t, all, [table]);
+    const { ioc, page, writes, settle, dialogs } = await openLiveDisplay(t, all, [table]);
     page.click("Take value snapshot");
     ioc.reconnect("ca://GONE");
     for (const name of ["ca://A", "ca://B", "pva://A"]) ioc.set(name, { value: 99 });
@@ -345,10 +345,81 @@ test("a snapshot is restored for the checked PVs that had a number, also when th
     assert.deepEqual(await writes(), []);
     page.click("Restore value snapshot");
     assert.deepEqual((await writes()).sort(), [["ca://A", 5], ["ca://STATE", 0], ["pva://A", "value", 5]]);
-    ioc.disconnect("ca://A");
+    // a read-only PV beside the others needs no message
+    ioc.setAccess("ca://STATE", READ_ONLY);
     await settle();
     page.click("Restore value snapshot");
+    assert.deepEqual((await writes()).sort(), [["ca://A", 5], ["pva://A", "value", 5]]);
+    ioc.setAccess("ca://STATE", READ_WRITE);
+    ioc.disconnect("ca://A");
+    await settle();
+    assert.deepEqual(dialogs, []);
+    page.click("Restore value snapshot");
     assert.deepEqual((await writes()).sort(), [["ca://STATE", 0], ["pva://A", "value", 5]]);
+    assert.deepEqual(dialogs.map(({ humanReadableMessages, rawMessages }) => [humanReadableMessages, rawMessages]),
+        [[["Failed to restore 1 of 3 values."], ["ca://A: the PV is not connected"]]]);
+});
+
+test("a snapshot is not written to a PV that came back with another kind of value, and only once to each PV", async t => {
+    const names = ["ca://A", "ca://B", "ca://C", "ca://RO", "ca://D.PROC", "D.PROC", "$(D)", "pva://D"];
+    const all = Object.fromEntries(names.filter(name => name.includes("://")).map(name => [name, { value: 12 }]));
+    const table = widgetTdl("PvTable", "PvTable", {
+        style: { left: 20, top: 30 }, macros: [["D", "ca://D.PROC"]], channelNames: names, channelValues: [], channelSelects: names.map(() => true), fieldNames: [],
+    });
+    const { ioc, page, writes, settle, dialogs } = await openLiveDisplay(t, all, [table]);
+    page.click("Take value snapshot");
+    for (const name of ["ca://A", "ca://B", "ca://RO"]) ioc.disconnect(name);
+    await settle();
+    ioc.reconnect("ca://A", { count: 3, value: [6, 7, 8] });
+    ioc.reconnect("ca://B", { type: "STRING", value: "text" });
+    ioc.reconnect("ca://RO", { access: READ_ONLY });
+    await settle();
+    page.click("Restore value snapshot");
+    assert.deepEqual((await writes()).sort(), [["ca://C", 12], ["ca://D.PROC", 12], ["pva://D", "value", 12]]);
+    assert.deepEqual(dialogs.map(({ humanReadableMessages, rawMessages }) => [humanReadableMessages, rawMessages]), [[["Failed to restore 3 of 6 values."], [
+        "ca://A: it has 3 elements, this would replace all of them by one value", "ca://B: its value is a text now", "ca://RO: the PV is read-only",
+    ]]]);
+});
+
+test("a program notices a short pulse, and that a PV is lost and comes back", async t => {
+    const code = `connect("ca://A", "ca://B");
+        ss pulse {
+            state wait { when (value_is_changed("ca://A")) { caput("pva://STATE", "Open"); } state done }
+            state done { }
+        }
+        ss watch {
+            state online { when (severity_of("ca://B") == 4) { print("lost"); } state offline }
+            state offline { when (severity_of("ca://B") != 4) { print("back"); } state online }
+        }`;
+    const graph = widgetTdl("SeqGraph", "SeqGraph", { style: { left: 20, top: 30 }, text: { seqContent: code } });
+    const { ioc, get, settle } = await openLiveDisplay(t, { ...pvs(), "ca://A": { value: 0 }, "ca://B": { value: 9 } }, [graph]);
+    const program = get("SeqGraph").getSeqProgram();
+    const states = () => program.getStateSets().map(set => set.getCurrentState().getName());
+    void get("SeqGraph").startSeqProgram();
+    await settle();
+    assert.deepEqual(states(), ["wait", "online"]);
+    ioc.disconnect("ca://B");
+    await settle();
+    assert.deepEqual(states(), ["wait", "offline"]);
+    ioc.reconnect("ca://B", { value: 9 });
+    await settle();
+    assert.deepEqual(states(), ["wait", "online"]);
+    // the same value again is no change, also after the PV was away
+    ioc.disconnect("ca://A");
+    await settle();
+    ioc.reconnect("ca://A", { value: 0 });
+    ioc.set("ca://A", { value: 0 });
+    await settle();
+    assert.deepEqual(states(), ["wait", "online"]);
+    // both arrive together
+    ioc.set("ca://A", { value: 1 });
+    ioc.set("ca://A", { value: 0 });
+    await settle();
+    assert.deepEqual(states(), ["done", "online"]);
+    get("SeqGraph").stopSeqProgram();
+    ioc.disconnect("ca://B");
+    await settle();
+    assert.equal(program.getLog().filter(line => line.includes("lost")).length, 1);
 });
 
 test("a program writes while it runs, and not after Stop, in editing mode or without the permission", async t => {
@@ -412,8 +483,38 @@ test("the tcaput command of a Terminal writes once, and tells when it cannot", a
         assert.deepEqual(await run(line), [], line);
         assert.ok(printed.some(text => /failed|syntax/i.test(text)), `${line}: ${printed}`);
     }
+    // Ctrl-c while the command still waits for the PV
+    commands.executeLine("tcaput ca://GONE 8");
+    assert.deepEqual(await writes(), []);
+    commands.handleKey("\x03");
     ioc.reconnect("ca://GONE");
     assert.deepEqual(await writes(), []);
+    assert.deepEqual(await run("tcaput ca://GONE 9"), [["ca://GONE", 9]]);
+});
+
+test("tcamonitor also shows the present value of a PV that is used in the display, and its loss, but not in a copy", async t => {
+    const terminal = widgetTdl("Terminal", "Terminal", { style: { left: 20, top: 30 }, channelNames: ["ca://OLD"] });
+    const { ioc, settle, get, channels } = await openLiveDisplay(t, pvs(), [widget("TextUpdate", "ca://A"), terminal]);
+    const printed = [];
+    const commands = get("Terminal")._commands;
+    commands.write = text => printed.push(text.trim());
+    const lines = async pattern => {
+        await settle();
+        return printed.splice(0).filter(text => pattern.test(text)).map(text => text.replace(/  .*?   /, " ").replace(/ +/g, " "));
+    };
+    commands.executeLine("tcamonitor ca://A");
+    assert.deepEqual(await lines(/^ca:/), ["ca://A 5 NO_ALARM"]);
+    ioc.disconnect("ca://A");
+    assert.deepEqual(await lines(/^ca:/), ["ca://A NOT_CONNECTED"]);
+    ioc.reconnect("ca://A", { value: 6 });
+    assert.deepEqual(await lines(/^ca:/), ["ca://A 6 NO_ALARM"]);
+    assert.deepEqual(get("Terminal").getTdlCopy().channelNames, []);
+    // this PV has no other widget, its first value comes from the IOC
+    commands.executeLine("tcamonitor pva://A");
+    assert.deepEqual(await lines(/^p?v?c?a:/), ["pva://A 5 NO_ALARM"]);
+    ioc.set("ca://A", { value: 7 });
+    assert.deepEqual(await lines(/^p?v?c?a:/), []);
+    assert.equal(channels.getChannel("ca://OLD"), undefined);
 });
 
 /** They need a real browser, or data that no display file has. */
@@ -495,12 +596,12 @@ test("the last value of a drag is not written after the scale has changed", asyn
 test("each part of the page that writes to a PV is known here", () => {
     const folder = resolve(__dirname, "../src/rendererProcess");
     const writers = readdirSync(folder, { recursive: true }).filter(name => /\.tsx?$/.test(name))
-        .filter(name => /\.(put|putText|writeOnce|writeAndReadChannel)\(|\bputChannelValue\(/.test(readFileSync(join(folder, name), "utf-8")))
+        .filter(name => /\.(put|putText|writeOnce|writeAndReadChannel)\(|getChannelsManager\(\)\.write\(|\bputChannelValue\(/.test(readFileSync(join(folder, name), "utf-8")))
         .map(name => name.split(sep).at(-1).split(".")[0]);
     assert.deepEqual(writers.sort(), [
-        "ActionButton", "BaseWidget", "ChannelsManager", "ChoiceButton", "ComboBox", "PvTable", "Probe", "RadioButton", "ScaledSlider", "SeqGraph",
-        "Spinner", "TerminalCommands", "TextEntry",
-        "twoStateWrite", // BooleanButton, CheckBox and SlideButton
+        "ActionButton", "BaseWidget", "ChannelsManager", "PvTable", "Probe", "ScaledSlider", "SeqGraph", "Spinner", "TerminalCommands",
+        "valueDraft", // the input boxes of TextEntry and Spinner
+        "twoStateWrite", // BooleanButton, CheckBox, SlideButton, ChoiceButton, ComboBox and RadioButton
         "ImageRoi", // see image-widget.test.cjs
         "CaSnooper", "Casw", "ProfilesViewer", // only a variable of their own window
     ].sort(), "test the new way to write here, then add it to this list");

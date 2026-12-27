@@ -100,6 +100,21 @@ export const readString = (buffer: Buffer, offset: number, endian: ENDIAN, sizeT
 }
 
 
+// ---------------------------- fields ------------------------------
+
+/**
+ * Add a field to a type or to data. Its name comes from the server, it can also be "__proto__": a normal assignment would not
+ * add this one, and all fields behind it would have wrong values and wrong numbers.
+ */
+export const setField = (record: Record<string, any>, name: string, value: any) => {
+    if (name === "__proto__") {
+        Object.defineProperty(record, name, { value, writable: true, enumerable: true, configurable: true });
+    } else {
+        record[name] = value;
+    }
+}
+
+
 // ------------------- write number to buffer -----------------------
 
 export const writeDouble = (num: number, buffer: Buffer, offset: number, endian: ENDIAN) => {
@@ -159,9 +174,17 @@ export const writeUInt32 = (num: number, buffer: Buffer, offset: number, endian:
     }
 };
 
+/** A larger number is already rounded, the server would get another integer than the one that was meant. */
+const requireExactInteger = (num: number) => {
+    if (Math.abs(num) > Number.MAX_SAFE_INTEGER) {
+        throw new Error(`${num} is not exact enough for a 64-bit integer`);
+    }
+};
+
 export const writeInt64 = (num: number | bigint, buffer: Buffer, offset: number, endian: ENDIAN) => {
     // Buffer.writeBigInt64BE only accepts bigint, and we cannot convert a floating number to bigint
     if (typeof num === "number") {
+        requireExactInteger(num);
         if (num < 0) {
             if (Math.abs(Math.floor(num) - num) < 0.0000001) { // for integer input, like -42 --> -42
                 num = BigInt(Math.floor(num));
@@ -183,6 +206,7 @@ export const writeInt64 = (num: number | bigint, buffer: Buffer, offset: number,
 export const writeUInt64 = (num: number | bigint, buffer: Buffer, offset: number, endian: ENDIAN) => {
     // Buffer.writeBigUInt64BE only accepts bigint, and we cannot convert a floating number to bigint
     if (typeof num === "number") {
+        requireExactInteger(num);
         num = BigInt(Math.floor(num));
     }
     if (endian === ENDIAN.BIG) {

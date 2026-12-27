@@ -4,6 +4,7 @@ const { once } = require("node:events");
 const { createServer } = require("node:net");
 const { mkdirSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
+const { deserialize, serialize } = require("node:v8");
 const WebSocket = require("ws");
 const { startTdm, until, electron, built } = require("./support/tdm.cjs");
 const { FileReader } = built("mainProcess/file/FileReader");
@@ -50,7 +51,10 @@ function answerSecondInstances(t, tdm) {
     mainProcessModule.MainProcess = MainProcess;
     t.after(() => ["second-instance", "open-file"].forEach(name => app.removeAllListeners(name)));
     t.mock.method(app, "requestSingleInstanceLock", (data = null) => {
-        app.emit("second-instance", {}, [], "/", data);
+        // Electron removes white space at the end of the message, there is the number of entries. Then nothing arrives.
+        const message = serialize(data);
+        const isCut = /\s/.test(String.fromCharCode(message.at(-1)));
+        app.emit("second-instance", {}, [], "/", isCut ? null : deserialize(message));
         return false;
     });
 }
@@ -79,6 +83,105 @@ test("several files start the profile of a TDM that has none selected, once", as
     await until("the displays", () => openedFiles(tdm).length === 2);
     assert.deepEqual(openedFiles(tdm).sort(), files);
     assert.equal(tdm.contexts.length, 1);
+});
+
+/** Profiles with a default display, "Visitors" is the second one. */
+const profilesWith = (folder, defaultFile) => {
+    const visitors = { "EPICS Custom Environment": {
+        "Default Search Paths": { value: [folder] }, "Default TDL Files": { value: [defaultFile] }, Macros: { value: [["SYS", "common"]] },
+    } };
+    return { "For All Profiles": {}, Ops: {}, Visitors: visitors };
+};
+
+for (const attach of ["--attach", "--attach <port>"]) {
+    test(`${attach} uses the profile, the macros and the option for the default displays`, async t => {
+        const { folder: root } = await startTdm(t, { profile: null });
+        const [caller, defaults] = ["caller", "defaults"].map(name => displayFolder({ folder: root }, name));
+        writeFileSync(join(caller, "user.tdl"), JSON.stringify(FileReader.getBlankWhiteTdl()));
+        const tdm = await startTdm(t, { profiles: profilesWith(defaults, "pump.tdl"), profile: null });
+        const request = { cwd: caller, fileNames: ["user.tdl"], profile: "Visitors", macros: [["SYS", "call"]], alsoOpenDefaults: true };
+        if (attach === "--attach") {
+            answerSecondInstances(t, tdm);
+            assert.equal(openTdlInFirstExistingInstance(commandLine({ ...request, attach: -2 })), true);
+        } else {
+            assert.equal(await openTdlInSpecificExistingInstance(commandLine({ ...request, attach: await openerPort(tdm) })), true);
+        }
+        await until("the displays", () => openedFiles(tdm).length === 2);
+        assert.equal(tdm.main.getProfiles().getSelectedProfileName(), "Visitors");
+        // the caller has a file with the name of the default display, too
+        assert.deepEqual(openedFiles(tdm).sort(), [join(caller, "user.tdl"), join(defaults, "pump.tdl")]);
+        for (const agent of Object.values(tdm.windows.getAgents()).filter(agent => agent.getTdlFileName().endsWith(".tdl"))) {
+            assert.deepEqual(agent.getMacros(), [["SYS", "call"], ["SYS", "common"]]);
+        }
+    });
+}
+
+test("a request that no profile can handle is refused, and the main window tells why", async t => {
+    const tdm = await startTdm(t, { profile: null });
+    const file = join(displayFolder(tdm, "caller"), "pump.tdl");
+    const { page } = tdm.mainWindow();
+    const messages = () => page.events("dialog-show-message-box").map(({ info }) => info.rawMessages[0]);
+    const attach = async profile => openTdlInSpecificExistingInstance(commandLine({ attach: await openerPort(tdm), fileNames: [file], profile }));
+    for (const profile of ["Missing", "For All Profiles"]) assert.equal(await attach(profile), false);
+    await until("the messages", () => messages().length === 2);
+    assert.deepEqual(messages(), ["The profile Missing does not exist.", "The profile For All Profiles does not exist."]);
+
+    const { Profiles } = built("mainProcess/profile/Profiles");
+    const { getProfiles } = tdm.main;
+    tdm.main.getProfiles = () => new Profiles("", {});
+    assert.equal(await attach(""), false);
+    await until("the message", () => messages().length === 3);
+    assert.match(messages()[2], /^There is no profile\. Create/);
+    tdm.main.getProfiles = getProfiles;
+    assert.deepEqual([tdm.main.getProfiles().getSelectedProfile(), openedFiles(tdm)], [undefined, []]);
+
+    // a running profile stays, whatever is asked for
+    assert.equal(await attach(""), true);
+    await until("the display", () => openedFiles(tdm).length === 1);
+    assert.equal(await attach("Missing"), true);
+});
+
+test("a file waits for the profile that is being started", async t => {
+    const tdm = await startTdm(t, { profiles: { "For All Profiles": {}, Ops: {}, Visitors: {} }, profile: null });
+    const file = join(displayFolder(tdm, "caller"), "pump.tdl");
+    const channels = tdm.main.getChannelAgentsManager();
+    const { createAndInitContext } = channels;
+    let finish;
+    channels.createAndInitContext = () => new Promise((resolve, reject) => { finish = { resolve, reject }; });
+    const { page } = tdm.mainWindow();
+    const start = async () => {
+        finish = undefined;
+        page.send("profile-selected", { selectedProfileName: "Visitors" });
+        await until("the start", () => finish !== undefined);
+        const opened = openTdlFilesAsRequestedByAnotherInstance([file], tdm.main);
+        await new Promise(resolve => setTimeout(resolve, 30));
+        assert.deepEqual(openedFiles(tdm), []);
+        return opened;
+    };
+    const failing = start();
+    await until("the start", () => finish !== undefined);
+    setTimeout(() => finish.reject(new Error("no network")), 50);
+    await failing;
+    // the user has chosen another profile than the one that would be started for this file
+    assert.deepEqual([tdm.main.getProfiles().getSelectedProfile(), openedFiles(tdm)], [undefined, []]);
+
+    const working = start();
+    await until("the start", () => finish !== undefined);
+    setTimeout(() => createAndInitContext().then(finish.resolve), 50);
+    await working;
+    await until("the display", () => openedFiles(tdm).length === 1);
+    assert.equal(tdm.main.getProfiles().getSelectedProfileName(), "Visitors");
+});
+
+test("a web server never hands over its files to a desktop TDM", async t => {
+    const lock = t.mock.method(app, "requestSingleInstanceLock", () => false);
+    assert.equal(openTdlInFirstExistingInstance(commandLine({ attach: -2, mainProcessMode: "web", fileNames: ["/a.tdl"] })), false);
+    assert.equal(lock.mock.callCount(), 0);
+    const desktop = await startTdm(t);
+    const opened = t.mock.method(desktop.main.getWsOpenerServer(), "handleMessage", () => {});
+    const args = commandLine({ attach: await openerPort(desktop), mainProcessMode: "web", fileNames: ["/a.tdl"] });
+    assert.equal(await openTdlInSpecificExistingInstance(args), false);
+    assert.equal(opened.mock.callCount(), 0);
 });
 
 test("tdm --attach without a file only brings the main window to the front", async t => {

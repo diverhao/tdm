@@ -22,6 +22,11 @@ test("a gap begins at an archiver sample that is not a number, single and binned
         [[1500, 2500, 3500, 4500, 4500, 4500, 5500], [5, NaN, NaN, 2, 4, 3, NaN]],
     );
     assert.deepEqual(convertArchiveData({ data: [] }), [[], []]);
+    // a time stamp that is no time does not spoil the other samples
+    const [good, ...bad] = [sample(1, 5), { ...sample(2, 6), nanos: undefined }, { ...sample(3, 7), secs: "x" }];
+    assert.deepEqual(convertArchiveData({ data: [...bad, good] }), [[1500], [5]]);
+    // the samples come in the order of their times
+    assert.deepEqual(convertArchiveData({ data: [sample(1, 8), sample(3, 6), sample(2, [7, 1, 5, 9, 4])] }), [[1500, 2500, 2500, 2500, 3500], [8, 5, 9, 7, 6]]);
     assert.throws(() => convertArchiveData({ data: [sample(1, "text"), sample(2, "other")] }), /no sample is a number/);
 });
 
@@ -38,6 +43,8 @@ test("the samples of an array PV with five elements are not taken for the statis
         assert.throws(() => convert([2, 0.5, 1, 3, 5], array), /no sample is a number/, name);
         assert.deepEqual(convert(7, array)[1], [7, NaN], name);
     }
+    // the length of an array PV can change
+    assert.throws(() => convert([2, 1, 1, 3, 5], [7, 4, 1, 3]), /no sample is a number/);
     // the mean is not exact, and one sample has no deviation
     const mean = 0.1 + 0.2;
     assert.deepEqual(convert([mean, 0, 0.3, 0.3, 9], [5, null, 5, 5, 1], [-2, 0.5, -3, -1, 4])[1], [0.3, 0.3, mean, 5, 5, 5, -3, -1, -2]);
@@ -150,10 +157,35 @@ test("Oracle samples come from the float or the integer column, a gap begins at 
         db.rows = rows;
         assert.deepEqual(await db.request(), expected);
     }
+    // a row without a time cannot be used
+    db.rows = [bins[0], [2, new Date(NaN), null, null, 4, 6, 5, null, 5]];
+    assert.deepEqual(await db.request(), [[1000, 1000, 1000], [1, 3, 2]]);
     // nothing to draw, and it must not replace the data of another archive
     db.rows = [off(1), off(2)];
     assert.deepEqual(await db.request(), [[], []]);
     assert.equal(db.openCursors, 0);
+});
+
+test("samples with the same time are not taken for a time bin", async t => {
+    const db = oracle(t), at = ms => new Date(ms);
+    db.rows = [[at(1000), 1, 1, 6, null, null], [at(1000), 1, 1, 9, null, null], [at(1000), 1, 1, 7, null, null], [at(2000), 1, 1, 12, null, null]];
+    const raw = await db.request();
+    db.columns = 9;
+    db.rows = [[1, at(1000), null, null, 6, 9, 7, null, 5], [2, at(2000), null, null, 12, 12, 12, null, 1]];
+    const bins = await db.request();
+    const { convertArchiveData } = new ArchiverAppliance("a");
+    const element = val => ({ ...sample(1, val), nanos: 0 });
+    for (const [name, [times, values], expected] of [
+        ["Oracle", raw, [6, 9, 7, 12]], ["Oracle, time bins", bins, [7, 12]],
+        ["appliance", convertArchiveData({ data: [6, 9, 7].map(element) }), [6, 9, 7]], ["appliance, time bin", convertArchiveData({ data: [element([7, 1, 6, 9, 5])] }), [7]],
+        ["appliance, a gap that ends at once", convertArchiveData({ data: [6, null, 7].map(element) }), [6, NaN, 7]],
+    ]) {
+        assert.ok(times.every((time, index) => Math.abs(time - (values[index] === 12 ? 2000 : 1000)) < 0.01), `${name}: ${times}`);
+        // the exported data has the last value of each time
+        assert.deepEqual(values.filter((_, index) => times[index] !== times[index + 1]), expected, name);
+    }
+    // the queue does not keep the data
+    assert.equal(await db.sql._lastRequest, undefined);
 });
 
 test("the channel name is not part of the Oracle query text, an unknown channel has no data", async t => {

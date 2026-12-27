@@ -1,4 +1,4 @@
-import { Context, type_log_levels } from "../epics-tca";
+import { type Channel, Context, type_log_levels } from "../epics-tca";
 import { ChannelProtocol, type ChannelSample, getChannelProtocol, normalizeChannelName } from "../../common/Epics";
 import { Log } from "../../common/Log";
 import type { Dbd } from "../../common/Dbd";
@@ -27,6 +27,7 @@ export class ChannelAgentsManager {
     private readonly agents = new Map<string, DisplayChannelAgent>();
     private readonly connections = new Map<string, EpicsConnection>();
     private readonly propertyMonitorQueue = new PropertyMonitorQueue();
+    private readonly lastWrites = new Set<Promise<void>>();
     private _dbd?: Dbd;
 
     /** The record definitions are read when they are first needed, because it delays the start. */
@@ -130,6 +131,14 @@ export class ChannelAgentsManager {
         }
     }
 
+    /** Writes to PVs that their window does not need any more. TDM must not end before they are done. */
+    addLastWrites(writes: Promise<void>) {
+        this.lastWrites.add(writes);
+        void writes.finally(() => this.lastWrites.delete(writes));
+    }
+
+    getLastWrites = () => [...this.lastWrites];
+
     /**
      * Traffic of the UDP sockets and the TCP connections, with the names of the channels for each address
      */
@@ -142,19 +151,21 @@ export class ChannelAgentsManager {
             const networkStats = context.getNetworkStats();
             result = structuredClone(networkStats)
 
+            // A name without a protocol opens the PV of the default protocol, so only the others need theirs.
+            const nameOf = (channel: Channel) => this.normalizeName(channel.getName()) === channel.getUrl() ? channel.getName() : channel.getUrl();
+
             const tcpTransports = context.getTcpTransports();
             for (let [address, tcpTransport] of Object.entries(tcpTransports.getTcpTransports())) {
-                const channelNames = tcpTransport.getChannelNames();
                 if (result["tcp"][address] !== undefined) {
-                    result["tcp"][address]["channels"] = channelNames;
+                    result["tcp"][address]["channels"] = tcpTransport.getChannels().map(nameOf);
                 }
             }
 
-            const unconnectedCaChannelNames = Object.keys(context.getUnresolvedCaChannelsByName());
-            const unconnectedPvaChannelNames = Object.keys(context.getUnresolvedPvaChannelsByName());
-            const unconnectedChannelNames = [...unconnectedCaChannelNames, ...unconnectedPvaChannelNames];
-            result["tcp"]["unresolved_channel_names"] = {};
-            result["tcp"]["unresolved_channel_names"]["channels"] = unconnectedChannelNames;
+            const unconnectedChannels = [
+                ...Object.values(context.getUnresolvedCaChannelsByName()),
+                ...Object.values(context.getUnresolvedPvaChannelsByName()),
+            ];
+            result["tcp"]["unresolved_channel_names"] = { channels: unconnectedChannels.map(nameOf) };
             return result;
         }
     }

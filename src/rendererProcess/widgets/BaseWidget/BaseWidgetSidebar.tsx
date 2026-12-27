@@ -156,14 +156,11 @@ export abstract class BaseWidgetSidebar {
         this._sidebarXAlign = new SidebarStringChoices(this, text, "horizontalAlign", "X align", { Left: "flex-start", Center: "center", Right: "flex-end" });
         this._sidebarYAlign = new SidebarStringChoices(this, text, "verticalAlign", "Y align", { Top: "flex-start", Middle: "center", Bottom: "flex-end" });
         this._sidebarWrapWord = new SidebarCheckBox(this, text, "wrapWord", "Wrap word");
-        this._sidebarBorderWidth = new SidebarNumberInput(this, style, "borderWidth", "Width");
+        this._sidebarBorderWidth = new SidebarNumberInput(this, style, "borderWidth", "Width", false, {}, 0);
         this._sidebarBackgroundColor = new SidebarColor(this, style, "backgroundColor", "Color");
         this._sidebarTextColor = new SidebarColor(this, style, "color", "Color");
         this._sidebarBorderColor = new SidebarColor(this, style, "borderColor", "Color");
-        this._sidebarFontFamily = new SidebarStringChoices(this, style, "fontFamily", "Family", {
-            "TDM Fonts": Object.fromEntries(Object.keys(FontsData.g_fonts).map((k) => [k, k])),
-            "OS fonts (not recommended)": Object.fromEntries(FontsData.g_localFonts.map((k) => [k, k])),
-        });
+        this._sidebarFontFamily = new SidebarStringChoices(this, style, "fontFamily", "Family", FontsData.getFontChoices());
         this._sidebarFontSize = new SidebarNumberChoices(this, style, "fontSize", "Size", Object.fromEntries(FontsData.g_fontSizes.map((n) => [`${n}`, n])));
         this._sidebarFontStyle = new SidebarStringChoices(this, style, "fontStyle", "Style", {
             "normal": "normal",
@@ -176,7 +173,7 @@ export abstract class BaseWidgetSidebar {
         this._sidebarHighlightBackgroundColor = new SidebarColor(this, text, "highlightBackgroundColor", "Highlight color");
         this._sidebarOverflowVisible = new SidebarCheckBox(this, text, "overflowVisible", "Overflow visible");
         this._sidebarChannelNames = new SidebarChannelNames(this);
-        this._sidebarLineWidth = new SidebarNumberInput(this, text, "lineWidth", "Width");
+        this._sidebarLineWidth = new SidebarNumberInput(this, text, "lineWidth", "Width", false, {}, 0);
         this._sidebarLineStyle = new SidebarStringChoices(this, text, "lineStyle", "Style", {
             Solid: "solid",
             Dashed: "dashed",
@@ -186,8 +183,8 @@ export abstract class BaseWidgetSidebar {
         });
         this._sidebarLineShowArrowHead = new SidebarCheckBox(this, text, "showArrowHead", "Show head");
         this._sidebarLineShowArrowTail = new SidebarCheckBox(this, text, "showArrowTail", "Show tail");
-        this._sidebarLineArrowLength = new SidebarNumberInput(this, text, "arrowLength", "Length");
-        this._sidebarLineArrowWidth = new SidebarNumberInput(this, text, "arrowWidth", "Width");
+        this._sidebarLineArrowLength = new SidebarNumberInput(this, text, "arrowLength", "Length", false, {}, 0);
+        this._sidebarLineArrowWidth = new SidebarNumberInput(this, text, "arrowWidth", "Width", false, {}, 0);
         this._sidebarLineColor = new SidebarColor(this, text, "lineColor", "Color");
         this._sidebarUsePvLimits = new SidebarCheckBox(this, text, "usePvLimits", "Use PV limits");
         this._sidebarMinPvValue = new SidebarNumberInput(this, text, "minPvValue", "Min");

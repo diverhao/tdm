@@ -82,7 +82,8 @@ test("when a file cannot be written the old one stays, the user is told and noth
     disk.mock.restore();
     assert.deepEqual(confirmations(), confirmed);
     assert.deepEqual(fs.readdirSync(tdm.folder), files, "no temporary file is left");
-    assert.ok(!("Linac" in tdm.main.getProfiles().serialize()));
+    // the main window still shows the new profile, so it can be selected
+    assert.ok("Linac" in tdm.main.getProfiles().serialize());
 
     // there is space again
     for (const save of Object.values(saves)) save();
@@ -102,13 +103,13 @@ test("a text file that is saved while its window closes keeps its encoding, and 
     const display = await tdm.open("/a.tdl");
     const page = display.getBrowserWindow().page, about = { displayWindowId: display.getId(), widgetKey: "TextEditor_1" };
     page.send("open-text-file", { ...about, openNewWindow: false, fileName: file, fileContent: "", manualOpen: false });
-    const { fileContent } = (await until("the text", () => page.events("text-file-contents")[0]));
+    const { fileContent, encoding } = (await until("the text", () => page.events("text-file-contents")[0]));
     page.hasChanges = true;
     const close = async () => {
         page.window.close();
         await until("the question", () => page.isAsking);
         page.isAsking = false;
-        page.send("window-will-be-closed-user-select", { ...about, select: "save", fileName: file, fileContent: `5 ${fileContent}`, dataType: "text" });
+        page.send("window-will-be-closed-user-select", { ...about, select: "save", fileName: file, fileContent: `5 ${fileContent}`, dataType: "text", encoding });
     };
     const disk = fillDisk(t);
     await close();

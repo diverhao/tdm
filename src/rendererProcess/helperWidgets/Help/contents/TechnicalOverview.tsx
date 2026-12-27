@@ -301,6 +301,7 @@ const treeStr = `
 │   ├── archive
 │   │   ├── ArchiverAppliance.ts
 │   │   ├── ArchiverAppliances.ts
+│   │   ├── arrangeSamples.ts
 │   │   ├── requestArchiveData.ts
 │   │   └── Sql.ts
 │   ├── arg
@@ -574,6 +575,7 @@ const treeStr = `
 │       │   └── UtilityWindowFactory.ts
 │       ├── WindowAgentsManager.ts
 │       ├── WindowFileAccess.ts
+│       ├── askToDiscardChanges.ts
 │       └── windowOptions.ts
 ├── rendererProcess
 │   ├── channel
@@ -584,6 +586,7 @@ const treeStr = `
 │   │   ├── ChannelsManager.ts
 │   │   ├── ChannelUpdates.ts
 │   │   ├── characterText.ts
+│   │   ├── findFirstChannelName.ts
 │   │   ├── GlbChannel.ts
 │   │   ├── LocChannel.ts
 │   │   ├── parseCaInput.ts
@@ -600,6 +603,7 @@ const treeStr = `
 │   │   └── WrittenWords.ts
 │   ├── global
 │   │   ├── copyText.ts
+│   │   ├── followMouse.ts
 │   │   ├── FontsData_HelpWindow.ts
 │   │   ├── FontsData.ts
 │   │   ├── GlobalVariables.tsx
@@ -676,13 +680,16 @@ const treeStr = `
 │   │   │   ├── isEnterKey.ts
 │   │   │   ├── JsonViewer.tsx
 │   │   │   ├── MacrosTable.tsx
+│   │   │   ├── parseNumberField.ts
 │   │   │   ├── RectangleButton.tsx
 │   │   │   ├── Scale.tsx
 │   │   │   ├── SidebarBlocks.tsx
-│   │   │   └── StepSettings.tsx
+│   │   │   ├── StepSettings.tsx
+│   │   │   └── useSliderDrag.ts
 │   │   ├── SidebarComponents
 │   │   │   ├── commitSidebarEdit.ts
 │   │   │   ├── moveEntry.ts
+│   │   │   ├── selectSidebarFile.ts
 │   │   │   ├── SidebarActionCheckBox.tsx
 │   │   │   ├── SidebarActionCloseDisplayWindowItem.tsx
 │   │   │   ├── SidebarActionConfirmOnWrite.tsx
@@ -785,7 +792,8 @@ const treeStr = `
 │   │   │   ├── showPrimaryInfoInput.ts
 │   │   │   ├── SidebarLargeInput.tsx
 │   │   │   ├── twoStateWrite.ts
-│   │   │   └── useSidebarUpdates.ts
+│   │   │   ├── useSidebarUpdates.ts
+│   │   │   └── writeChosenItem.ts
 │   │   ├── BinaryImage
 │   │   │   ├── BinaryImage.tsx
 │   │   │   ├── BinaryImageRule.tsx
@@ -855,6 +863,7 @@ const treeStr = `
 │   │   │   └── folderItems.ts
 │   │   ├── FileConverter
 │   │   │   └── FileConverter.tsx
+│   │   ├── findStepStart.ts
 │   │   ├── Group
 │   │   │   ├── Group.tsx
 │   │   │   ├── GroupItem.tsx
@@ -1018,6 +1027,7 @@ const treeStr = `
 │   │   │   ├── ThumbWheelRule.tsx
 │   │   │   └── ThumbWheelSidebar.tsx
 │   │   ├── UtilityWindows.ts
+│   │   ├── valueDraft.ts
 │   │   ├── WidgetCreator.ts
 │   │   ├── WidgetEditor.ts
 │   │   ├── WidgetMouseCreator.ts
@@ -1273,6 +1283,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/mainProcess/archive": "communication with EPICS Archive",
                 "/mainProcess/archive/ArchiverAppliance.ts": "read data from one archiver appliance",
                 "/mainProcess/archive/ArchiverAppliances.ts": "all archiver appliances in a profile",
+                "/mainProcess/archive/arrangeSamples.ts": "put archived samples in order, and keep time bins apart from other samples",
                 "/mainProcess/archive/requestArchiveData.ts": "read the data of a channel from all archives in the profile",
                 "/mainProcess/archive/Sql.ts": "read data from an Oracle database",
                 "/mainProcess/arg": "command line arguments",
@@ -1397,6 +1408,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/mainProcess/windows/UtilityWindow/UtilityWindowFactory.ts": "opens the utility windows",
                 "/mainProcess/windows/WindowAgentsManager.ts": "manages all the renderer process windows",
                 "/mainProcess/windows/WindowFileAccess.ts": "lets the user choose files, and opens displays",
+                "/mainProcess/windows/askToDiscardChanges.ts": "asks before a window closes whose page cannot ask by itself",
                 "/mainProcess/windows/windowOptions.ts": "settings shared by all windows",
                 "/rendererProcess": "renderer process for the frontend GUI",
                 "/rendererProcess/channel": "CA/PVA/virtual channels in renderer process",
@@ -1407,6 +1419,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/channel/ChannelsManager.ts": "channel registry for one display",
                 "/rendererProcess/channel/ChannelUpdates.ts": "handle channel replies and refresh widgets",
                 "/rendererProcess/channel/characterText.ts": "text in arrays of characters",
+                "/rendererProcess/channel/findFirstChannelName.ts": "the PV that is shown for a widget with several channel names",
                 "/rendererProcess/channel/GlbChannel.ts": "global channels",
                 "/rendererProcess/channel/LocChannel.ts": "local channels",
                 "/rendererProcess/channel/parseCaInput.ts": "turn an input into a value for a CA channel",
@@ -1423,7 +1436,8 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/channel/WrittenWords.ts": "numbers that were written and did not come back from the PV yet",
                 "/rendererProcess/global": "shared data/methods for each renderer process",
                 "/rendererProcess/global/copyText.ts": "copy text to the clipboard",
-                "/rendererProcess/global/FontsData_HelpWindow.ts": "definitions of fonts used in Help window",
+                "/rendererProcess/global/followMouse.ts": "follow the mouse until its button goes up",
+                "/rendererProcess/global/FontsData_HelpWindow.ts":"definitions of fonts used in Help window",
                 "/rendererProcess/global/FontsData.ts": "definitions of fonts used in renderer process",
                 "/rendererProcess/global/GlobalVariables.tsx": "shared variables in renderer process",
                 "/rendererProcess/global/highlightCode.ts": "color program code",
@@ -1505,6 +1519,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/widgets/BaseWidget/SidebarLargeInput.tsx": "large text input",
                 "/rendererProcess/widgets/BaseWidget/twoStateWrite.ts": "values that a widget with two states writes",
                 "/rendererProcess/widgets/BaseWidget/useSidebarUpdates.ts": "redraw a sidebar after a change",
+                "/rendererProcess/widgets/BaseWidget/writeChosenItem.ts": "write the item that was chosen in a list",
                 "/rendererProcess/widgets/BinaryImage": "shows a picture that is stored in a PV",
                 "/rendererProcess/widgets/BooleanButton": "switches a PV between two states",
                 "/rendererProcess/widgets/ByteMonitor": "shows the bits of an integer",
@@ -1540,6 +1555,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/widgets/FileBrowser/findStartFolder.ts": "folder that is shown first",
                 "/rendererProcess/widgets/FileBrowser/folderItems.ts": "kinds, order and new names of files",
                 "/rendererProcess/widgets/FileConverter": "convert .edl, .bob, .plt and .stp files to .tdl",
+                "/rendererProcess/widgets/findStepStart.ts": "the number from which a Spinner or Scaled Slider makes a step",
                 "/rendererProcess/widgets/Group": "group of widgets, with or without tabs",
                 "/rendererProcess/widgets/Group/GroupItem.tsx": "one tab of a group",
                 "/rendererProcess/widgets/Image": "shows a 2-dimensional array, such as a camera image",
@@ -1613,6 +1629,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/widgets/Thermometer/ThermometerScale.tsx": "ticks and labels beside the tube",
                 "/rendererProcess/widgets/ThumbWheel": "changes each digit of a PV",
                 "/rendererProcess/widgets/UtilityWindows.ts": "open utility windows from a display",
+                "/rendererProcess/widgets/valueDraft.ts": "the text that is typed in a Text Entry or Spinner",
                 "/rendererProcess/widgets/WidgetCreator.ts": "widget creation and removal",
                 "/rendererProcess/widgets/WidgetEditor.ts": "selection and editing operations",
                 "/rendererProcess/widgets/WidgetMouseCreator.ts": "create a widget by drawing it with the mouse",

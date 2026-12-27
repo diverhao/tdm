@@ -76,7 +76,7 @@ test("the content follows an Embedded Display that a rule moves, and goes back",
 });
 
 test("fitted content follows the size, other content only the place", async () => {
-    const line = widgetTdl("Polyline", "Polyline_p", { pointsX: [0, 100], pointsY: [0, 50] });
+    const line = widgetTdl("Polyline", "Polyline_p", { style: { width: 100, height: 50 }, pointsX: [0, 100], pointsY: [0, 50] });
     for (const [resize, factor] of [["fit", 2], ["none", 1]]) {
         const values = {};
         const display = await open(embedded([rule("Width", "w"), rule("Height", "h")], { text: { resize } }), file([label("1", 100, 100), line]), values);
@@ -171,4 +171,65 @@ test("a tab index that is a quoted text loads the file once", async () => {
         assert.equal(display.frame.getSelectedTab(), tab, propertyValue);
         assert.equal(display.takeRequests().length, tab, `${propertyValue}: the first tab is loaded already`);
     }
+});
+
+test("the last rule that applies selects the tab, once", async () => {
+    const select = (condition, propertyValue) => ({ id: condition, boolExpression: condition, propertyName: "Select Tab Index", propertyValue });
+    const contents = { "a.tdl": file([label("a", 0, 0)]), "b.tdl": file([label("b", 0, 0)]) };
+    const values = { second: 1 };
+    const display = await open(embedded([select("true", "0"), select("[second] == 1", "1"), select("true", "7")]), contents["a.tdl"], values);
+    const asked = [];
+    const draw = () => {
+        for (let i = 0; i < 4; i++) {
+            display.drawAll();
+            asked.push(...display.requests.filter(({ event }) => event === "read-embedded-display-tdl").map(({ data }) => data.tdlFileName));
+            display.answer(contents);
+        }
+    };
+    draw();
+    assert.deepEqual([asked, display.frame.getSelectedTab()], [["b.tdl"], 1]);
+    const [child] = display.all("Label");
+    draw();
+    assert.equal(display.all("Label")[0], child, "the widgets stay");
+    values.second = 0;
+    draw();
+    assert.deepEqual([asked, display.frame.getSelectedTab()], [["b.tdl", "a.tdl"], 0]);
+});
+
+test("the keyboard cannot reach the content of a display that a rule has moved out of sight", async () => {
+    const values = { x: 100 };
+    const inner = { ...embedded([]), widgetKey: "EmbeddedDisplay_i", key: "EmbeddedDisplay_i" };
+    inner.displays = [{ name: "b", tdlFileName: "b.tdl", macros: [], isWebpage: false }];
+    const { all, drawAll, answer } = await open(embedded([rule("X", "x", "true")]), file([label("a", 10, 10), inner]), values);
+    answer({ "b.tdl": file([label("b", 5, 5)]) });
+    const drawAt = x => {
+        values.x = x;
+        drawAll();
+        return all("Label").map(widget => widget.isHidden());
+    };
+    assert.deepEqual(drawAt(100), [false, false]);
+    assert.deepEqual(drawAt(-300), [false, false], "a part of it may still be in the window");
+    // this is how the converter of .bob files hides an embedded display
+    assert.deepEqual(drawAt(-100000), [true, true]);
+    assert.deepEqual(drawAt(-100000), [true, true]);
+    assert.deepEqual(drawAt(100), [false, false]);
+});
+
+test("a display that is out of sight stays hidden when its Group shows it", async () => {
+    const values = { x: -100000 };
+    const { all, drawAll, frame } = await open(embedded([rule("X", "x", "true")]), file([label("a", 10, 10)]), values);
+    const [content] = all("Label");
+    drawAll();
+    assert.equal(content.isHidden(), true);
+    frame.hide(false);
+    frame.unhide(false);
+    drawAll();
+    assert.deepEqual([frame.isHidden(), content.isHidden()], [false, true]);
+    frame.hide(false);
+    values.x = 100;
+    drawAll();
+    assert.equal(content.isHidden(), true);
+    frame.unhide(false);
+    drawAll();
+    assert.equal(content.isHidden(), false);
 });

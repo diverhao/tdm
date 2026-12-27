@@ -1,5 +1,5 @@
 import * as React from "react";
-import { v4 as uuidv4, validate as uuidValidate } from "uuid";
+import { v4 as uuidv4 } from "uuid";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../common/GlobalVariables";
 
 import { ElementProfileBlockNameInput } from "./MainWindowStyledComponents";
@@ -9,7 +9,7 @@ import { ElementDropDownMenu } from "../helperWidgets/SharedElements/DropDownMen
 import { ElementRectangleButton } from "../helperWidgets/SharedElements/RectangleButton";
 import { Log } from "../../common/Log";
 import * as GlobalMethods from "../../common/GlobalMethods";
-import { generateArchiveCategory_SNS } from "../../common/ProfileCategoryGenerators";
+import { generateArchiveCategory_SNS, isCategoryDescription } from "../../common/ProfileCategoryGenerators";
 import { mainWindowBackgroundStyle } from "../global/GlobalVariables";
 
 /**
@@ -462,10 +462,13 @@ export class MainWindowProfileEditPage {
                         return null;
                     }
 
+                    // the names can have any characters, and an element with the key of another property would keep its texts
+                    const key = JSON.stringify([selectedCategoryName, propertyName, index]);
+
                     if (Array.isArray(propertyValue) && propertyType === undefined) {
                         return (
                             <this._propertyEditor._ElementArrayProperty
-                                key={`${selectedCategoryName}-${propertyName}-${index}`}
+                                key={key}
                                 propertyName={propertyName}
                                 category={category}
                             ></this._propertyEditor._ElementArrayProperty>
@@ -473,15 +476,15 @@ export class MainWindowProfileEditPage {
                     } else if (Array.isArray(propertyValue) && propertyType === "[string,string][]") {
                         return (
                             <this._propertyEditor._ElementMapProperty
-                                key={`${selectedCategoryName}-${propertyName}-${index}`}
+                                key={key}
                                 propertyName={propertyName}
                                 category={category}
                             ></this._propertyEditor._ElementMapProperty>
                         );
-                    } else if (Array.isArray(property["choices"])) {
+                    } else if (Array.isArray(property["choices"]) && property["choices"].every(choice => typeof choice === "string")) {
                         return (
                             <this._propertyEditor._ElementChoiceProperty
-                                key={`${selectedCategoryName}-${propertyName}-${index}`}
+                                key={key}
                                 propertyName={propertyName}
                                 category={category}
                             >
@@ -490,7 +493,7 @@ export class MainWindowProfileEditPage {
                     } else {
                         return (
                             <this._propertyEditor._ElementPrimitiveProperty
-                                key={`${selectedCategoryName}-${propertyName}-${index}`}
+                                key={key}
                                 propertyName={propertyName}
                                 category={category}
                             ></this._propertyEditor._ElementPrimitiveProperty>
@@ -852,7 +855,7 @@ export class MainWindowProfileEditPage {
      * The description of the category is shown in its title. Entries that are not properties are not shown.
      */
     isPropertyShown = (category: Record<string, any>, propertyName: string): boolean => {
-        if (propertyName.startsWith("DESCRIPTION_") && uuidValidate(propertyName.replace("DESCRIPTION_", ""))) {
+        if (isCategoryDescription(propertyName)) {
             return false;
         }
         const property = category[propertyName];
@@ -898,7 +901,10 @@ export class MainWindowProfileEditPage {
                 this.showErrorMessage('A profile cannot have an empty name or the name "+".');
                 return false;
             }
-            if (Object.keys(profiles).includes(localProfileName)) {
+            // two names that only differ in their spaces look the same on the start page
+            const getShownName = (name: string) => name.trim().replace(/\s+/g, " ");
+            const otherNames = Object.keys(profiles).filter(name => name !== origProfileName);
+            if (otherNames.some(name => getShownName(name) === getShownName(localProfileName))) {
                 this.showErrorMessage(`New profile name ${localProfileName} conflicts with an existing profile name.`);
                 return false;
             }
@@ -932,6 +938,7 @@ export class MainWindowProfileEditPage {
         this.getMainWindowClient().setState(mainWindowState.start);
         this.getMainWindowClient().forceUpdate({});
         this.resetLocalProfile();
+        this.getMainWindowClient().getIpcManager().showWaitingProfiles();
     };
 
     resetLocalProfile = () => {
@@ -950,6 +957,10 @@ export class MainWindowProfileEditPage {
 
     setLocalProfile = (newLocalProfile: Record<string, any>) => {
         this._localProfile = newLocalProfile;
+    };
+
+    getLocalProfileName = () => {
+        return this._localProfileName;
     };
 
     getOrigProfileName = () => {
@@ -975,11 +986,8 @@ export class MainWindowProfileEditPage {
             return "";
         }
         for (let itemName of Object.keys(selectedCategoryContents)) {
-            if (itemName.startsWith("DESCRIPTION_")) {
-                const id = itemName.split("_")[1];
-                if (uuidValidate(id)) {
-                    return selectedCategoryContents[itemName];
-                }
+            if (isCategoryDescription(itemName)) {
+                return selectedCategoryContents[itemName];
             }
         }
         return "";
@@ -992,12 +1000,9 @@ export class MainWindowProfileEditPage {
             return;
         }
         for (let itemName of Object.keys(selectedCategoryContents)) {
-            if (itemName.startsWith("DESCRIPTION_")) {
-                const id = itemName.split("_")[1];
-                if (uuidValidate(id)) {
-                    selectedCategoryContents[itemName] = newDescription;
-                    return;
-                }
+            if (isCategoryDescription(itemName)) {
+                selectedCategoryContents[itemName] = newDescription;
+                return;
             }
         }
     };

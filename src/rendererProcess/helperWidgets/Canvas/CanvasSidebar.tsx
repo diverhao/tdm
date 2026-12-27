@@ -7,6 +7,7 @@ import { g_widgets1, sidebarBorderWidth, calcSidebarWidth } from "../../global/G
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { g_flushWidgets } from "../Root/Root";
 import { ElementMacrosTable } from "../SharedElements/MacrosTable";
+import { parseNumberField } from "../SharedElements/parseNumberField";
 import { sidebarFormStyle, SidebarBlockBody, SidebarHorizontalLine, sidebarInputStyle, SidebarSectionTitle } from "../SharedElements/SidebarBlocks";
 import { SidebarLargeInput } from "../../widgets/BaseWidget/SidebarLargeInput";
 
@@ -150,7 +151,7 @@ export class CanvasSidebar {
                     }}
                 >
                     <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "width", parseInt(`${width}`))}
+                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "width", Math.trunc(parseNumberField(`${width}`)))}
                         style={sidebarFormStyle}
                     >
                         <div>Width:</div>
@@ -165,7 +166,7 @@ export class CanvasSidebar {
                     </form>
 
                     <form
-                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "height", parseInt(`${height}`))}
+                        onSubmit={(event: React.FormEvent<HTMLFormElement>) => this.getUpdateFromSidebar()(event, "height", Math.trunc(parseNumberField(`${height}`)))}
                         style={sidebarFormStyle}
                     >
                         <div>Height:</div>

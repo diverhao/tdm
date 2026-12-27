@@ -71,7 +71,8 @@ export class TerminalLineEditor {
                 }
                 break;
             default:
-                if (/^[\x20-\x7e]/.test(key)) {
+                // Latin, Greek and Cyrillic letters and signs such as "°", each of them takes one cell on the screen
+                if (/^[\x20-\x7e\xa0-\u02ff\u0370-\u0482\u048a-\u0556\u1e00-\u1fff\u20a0-\u20bf\u2100-\u22ff]/.test(key)) {
                     this.line = this.line.slice(0, this.cursor) + key + this.line.slice(this.cursor);
                     this.cursor += key.length;
                     this.draw();

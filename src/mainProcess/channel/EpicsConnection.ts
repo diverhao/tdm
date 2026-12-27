@@ -6,6 +6,9 @@ import type { PvaChannelAgent } from "./PvaChannelAgent";
 
 type NetworkAgent = CaChannelAgent | PvaChannelAgent;
 
+/** Seconds that a server has for its answer to a read without a time limit. The windows ask again after that. */
+export const ANSWER_TIMEOUT = 30;
+
 interface ConnectionRequest {
     agent: NetworkAgent;
     /** The window or script that waits. */
@@ -26,6 +29,8 @@ export class EpicsConnection {
     private readonly requests = new Set<ConnectionRequest>();
     private isConnecting = false;
     private channel?: Channel;
+    /** goes up each time the PV is lost */
+    private losses = 0;
 
     constructor(
         private readonly manager: ChannelAgentsManager,
@@ -144,7 +149,21 @@ export class EpicsConnection {
         };
     }
 
+    /**
+     * Read something from the connected PV.
+     *
+     * @param request sends the request and waits for its answer
+     * @returns undefined also when the PV is lost right after the answer. The windows know this already, and the answer
+     * would make the PV look connected again.
+     */
+    async read<T>(request: () => Promise<T | undefined>): Promise<T | undefined> {
+        const { losses } = this;
+        const answer = await request();
+        return losses === this.losses ? answer : undefined;
+    }
+
     private notifyDisconnected() {
+        this.losses++;
         for (const agent of this.agents) agent.disconnected();
     }
 

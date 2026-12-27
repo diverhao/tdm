@@ -33,15 +33,24 @@ function mount(t, component, props = {}, refs = []) {
             const effect = hook(() => ({}));
             const isUnchanged = dependencies?.every((value, i) => Object.is(value, effect.dependencies?.[i]));
             if (effect.mounted && isUnchanged) return;
-            Object.assign(effect, { mounted: true, dependencies });
-            effects.push(run);
+            Object.assign(effect, { mounted: true, dependencies, run });
+            effects.push(effect);
         });
     }
+    const cleanUp = effect => {
+        effect.cleanUp?.();
+        effect.cleanUp = undefined;
+    };
+    /** The component is taken out of the page, at the end of the test at the latest. */
+    const unmount = () => hooks.forEach(cleanUp);
+    t.after(unmount);
     const render = () => {
         index = 0;
         effects = [];
         const elements = [...elementsOf(component(props))];
-        effects.forEach(run => run());
+        // as React does it: what the old effects have started ends before the new ones start
+        effects.forEach(cleanUp);
+        effects.forEach(effect => { effect.cleanUp = effect.run(); });
         return elements;
     };
     const find = (type, matches = () => true) => {
@@ -58,7 +67,7 @@ function mount(t, component, props = {}, refs = []) {
         form.props.onSubmit({ preventDefault: () => prevented = true });
         return prevented;
     };
-    return { render, find, type, enter, shown: matches => find("input", matches).value };
+    return { render, unmount, find, type, enter, shown: matches => find("input", matches).value };
 }
 
 module.exports = { elementsOf, mount };

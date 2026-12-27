@@ -6,6 +6,7 @@ import { commitSidebarEdit } from "./commitSidebarEdit";
 import { type_action_opendisplay_tdl } from "../../../common/types/type_widget_tdl";
 import { ElementButton } from "../SharedElements/MacrosTable";
 import { SidebarBlockBody, SidebarHorizontalLine } from "../SharedElements/SidebarBlocks";
+import { selectSidebarFile } from "./selectSidebarFile";
 import { SidebarActionCheckBox } from "./SidebarActionCheckBox";
 import { SidebarItemButtons } from "./SidebarItemButtons";
 import { SidebarItemMacros } from "./SidebarItemMacros";
@@ -60,19 +61,7 @@ export class SidebarActionOpenDisplayItem {
                             style={{
                                 cursor: "pointer",
                             }}
-                            onClick={() => {
-                                // to get the file name
-                                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                                const displayWindowId = displayWindowClient.getWindowId();
-                                displayWindowClient.getIpcManager().sendFromRendererProcess("select-a-file", {
-                                    options: {
-                                        displayWindowId: displayWindowId,
-                                        widgetKey: this.getMainWidget().getWidgetKey(),
-                                        itemIndex: this.getIndex(),
-                                        filterType: "tdl",
-                                    }
-                                });
-                            }}
+                            onClick={() => selectSidebarFile(this, "tdl")}
                         >{`Open Display`}</b>
                     </div>
                     <div

@@ -19,16 +19,18 @@ function open(t, channelNames, yAxes, { now = Date.UTC(2025, 5, 1), text, ...opt
     const channels = display.root.getChannelsManager();
     if (options.mode !== editing) channels.connectAllChannels();
     t.after(() => display.root.dispose());
-    const events = new Map();
-    registerChannelUpdates((name, handler) => events.set(name, handler), () => channels, () => {}, (key, batch) => display.get(key).mapDbrDataWitNewData(batch), () => {});
+    const events = new Map(), frames = [];
+    registerChannelUpdates((name, handler) => events.set(name, handler), () => channels, () => {}, (key, ...data) => display.get(key).mapDbrDataWitNewData(...data), callback => frames.push(callback));
     return {
         ...display, viewer, plot, channels, now,
         monitored: () => [...channels.getChannels().keys()].sort(),
         asked: name => display.requests.filter(({ event }) => event === name).map(({ data }) => data),
+        /** how often the window was to be drawn */
+        numFrames: () => frames.length,
         /** a CA monitor event */
-        receive: (key, value, time, fields) => events.get("new-channel-data")({ newDbrData: {
+        receive: (key, value, time, { incomplete, ...fields } = {}) => events.get("new-channel-data")({ newDbrData: {
             [key]: [{ value, severity: 0, secondsSinceEpoch: Math.floor(time / 1000) - EPICS_EPOCH, nanoSeconds: time % 1000 * 1e6, ...fields }],
-        } }),
+        }, incomplete }),
         disconnect: key => events.get("channel-disconnected")({ channelName: key }),
         points: (index = 0) => plot.yAxes[index].xData.map((time, ii) => [time - now, plot.yAxes[index].yData[ii]]),
     };
@@ -41,11 +43,21 @@ test("archived samples replace only the points in their time range", () => {
         "no live sample": [[], [], [10, 20], [1, 2], [10, 20, 20, 20], [1, 1, 2, 2]],
         "between two samples": [[1, 9, 9, 10], [1, 1, 4, 4], [3, 5], [2, 3], [1, 3, 3, 5, 5, 9, 9, 10], [1, 1, 2, 2, 3, 3, 4, 4]],
         "over some samples": [[1, 2, 2, 3, 3, 9], [1, 1, 2, 2, 3, 3], [1.5, 2.5], [8, 9], [1, 1.5, 1.5, 2.5, 2.5, 3, 3, 9], [1, 1, 8, 8, 9, 9, 3, 3]],
-        "after all samples": [[1, 2], [5, 5], [7], [6], [1, 2, 7, 7, 7], [5, 5, 5, 6, 6]],
+        "after all samples": [[1, 2], [5, 5], [7], [6], [1, 7, 7, 7], [5, 5, 6, 6]],
         "nothing archived": [[1, 2], [5, 5], [], [], [1, 2], [5, 5]],
     };
     for (const [name, [x, y, archiveX, archiveY, mergedX, mergedY]] of Object.entries(cases)) {
         assert.deepEqual(mergeArchiveData(x, y, archiveX, archiveY), [mergedX, mergedY], name);
+    }
+    // nobody asked for the time after 25, unless the trace knows the value there already
+    const ends = {
+        "before the live samples": [[100, 130], [7, 7], [10, 20, 20, 25, 25, 100, 100, 130], [1, 1, 2, 2, NaN, NaN, 7, 7]],
+        "before a gap": [[1, 22, 22, 60], [5, 5, NaN, NaN], [1, 10, 10, 20, 20, 25, 25, 60], [5, 5, 1, 1, 2, 2, NaN, NaN]],
+        "up to the end of a gap": [[1, 5, 5, 24, 24, 60], [5, 5, NaN, NaN, 7, 7], [1, 5, 5, 10, 10, 20, 20, 24, 24, 60], [5, 5, NaN, NaN, 1, 1, 2, 2, 7, 7]],
+        "before a known value": [[1, 30, 30, 60], [5, 5, 7, 7], [1, 10, 10, 20, 20, 30, 30, 60], [5, 5, 1, 1, 2, 2, 7, 7]],
+    };
+    for (const [name, [x, y, mergedX, mergedY]] of Object.entries(ends)) {
+        assert.deepEqual(mergeArchiveData(x, y, [10, 20], [1, 2], 25), [mergedX, mergedY], name);
     }
     // more samples than a function call can have arguments
     const many = Array.from({ length: 300000 }, (_, ii) => ii);
@@ -160,18 +172,44 @@ test("the line has a gap while its PV is not connected", t => {
     assert.deepEqual(points(), [[-1000, 8], [9000, 8]]);
 });
 
+test("the line has a gap where samples got lost, and new samples alone do not draw the window", t => {
+    const { receive, points, plot, now, numFrames } = open(t, ["ca://A", "ca://B"], [axis("ca://A"), axis("ca://B")]);
+    receive("ca://A", 1, now);
+    receive("ca://B", 1, now);
+    t.mock.timers.tick(3000);
+    plot.getPlotDataHelper().extendLines();
+    receive("ca://B", 1, now + 3000, { incomplete: ["ca://A"] });
+    receive("ca://A", 1, now + 3000, { incomplete: ["ca://A"] });
+    assert.deepEqual(points(0), [[0, 1], [0, 1], [0, NaN], [3000, NaN], [3000, 1], [3000, 1]]);
+    assert.deepEqual(points(1), [[0, 1], [3000, 1], [3000, 1], [3000, 1]]);
+    assert.equal(numFrames(), 0);
+
+    // on a line that is always too slow, there is still something to see between the gaps
+    for (const [time, value] of [[4000, 2], [5000, 3]]) {
+        t.mock.timers.tick(1000);
+        receive("ca://A", value, now + time, { incomplete: ["ca://A"] });
+    }
+    assert.deepEqual(points(0).slice(4), [[3000, 1], [4000, 1], [4000, 2], [4000, 2], [4000, NaN], [5000, NaN], [5000, 3], [5000, 3]]);
+});
+
 test("the line does not go back over the gap when the clock of the server is behind", t => {
     const { receive, disconnect, now, points, plot } = open(t, ["A"], []);
-    const receiveAt = (time, value) => { t.mock.timers.setTime(now + time); receive("ca://A", value, now + time - 20000); };
+    const receiveAt = (time, value, delay = 20000) => { t.mock.timers.setTime(now + time); receive("ca://A", value, now + time - delay); };
     receiveAt(1000, 1);
     t.mock.timers.setTime(now + 5000);
     disconnect("ca://A");
     receiveAt(10000, 2);
-    assert.deepEqual(points(), [[-19000, 1], [5000, 1], [5000, NaN], [10000, NaN], [10000, 2], [10000, 2]]);
+    const gap = [[-19000, 1], [5000, 1], [5000, NaN], [10000, NaN]];
+    assert.deepEqual(points(), [...gap, [10000, 2], [10000, 2]]);
+    // the next samples count from their arrival, too
     receiveAt(11000, 3);
     receiveAt(12000, 4);
-    assert.deepEqual(points().slice(2), [[5000, NaN], [-9000, NaN], [-9000, 2], [-9000, 2], [-9000, 3], [-8000, 3], [-8000, 4], [12000, 4]]);
+    assert.deepEqual(points(), [...gap, [10000, 2], [11000, 2], [11000, 3], [12000, 3], [12000, 4], [12000, 4]]);
     assert.deepEqual(plot.prepareExportData().A.Data, [1, null, 2, 3, 4]);
+    // until the clock is right
+    receiveAt(20000, 5, 500);
+    receiveAt(21000, 6, 2000);
+    assert.deepEqual(points().slice(-5), [[19500, 4], [19500, 5], [19000, 5], [19000, 6], [21000, 6]]);
 });
 
 test("the line has a gap from an unusable archived sample to the next number", t => {
@@ -229,12 +267,12 @@ test("the first live sample replaces the archived ones from its time on, whichev
 test("all live samples are exported, also those with the same time", t => {
     const { viewer, plot, receive, disconnect, now, points } = open(t, ["A"], [axis("A", { bufferSize: 4 })]);
     const exported = () => plot.prepareExportData().A.Data;
-    // the time of a CA sample is in whole milliseconds here
     receive("ca://A", 1, now - 9000);
     for (const [value, nanoSeconds] of [[3, 125000], [8, 625000]]) receive("ca://A", value, now - 5000, { nanoSeconds });
-    assert.deepEqual(points().slice(2, 5), [[-5000, 3], [-5000, 3], [-5000, 8]]);
+    assert.deepEqual(points().slice(2, 5), [[-4999.875, 3], [-4999.375, 3], [-4999.375, 8]]);
     assert.deepEqual(exported(), [1, 3, 8]);
     assert.equal(plot.prepareExportData().A.Time.length, 3);
+    assert.deepEqual(Object.keys(plot.prepareExportData().A), ["Time", "Data"]);
 
     // with an archived part, of which a time bin is one sample
     viewer.mapDbrDataWitNewArchiveData({ channelName: "A", startTime: now - 20000, endTime: now - 9000, archiveData: [[now - 15000, now - 12000, now - 12000, now - 12000], [20, 21, 25, 23]] });
@@ -317,13 +355,79 @@ test("archived data stays when the buffer is full of live samples", t => {
     assert.deepEqual(points(), [...archived, [2000, 2], [5000, 2], [5000, 5], [6000, 5], ...live]);
 
     // the archived data has a limit, too: that of the newest request stays, from all archives
-    const old = [[-50000, 20], [-40000, 20], [-40000, 21], [-30000, 21], [-30000, 22], [6000, 22]];
+    const old = [[-50000, 20], [-40000, 20], [-40000, 21], [-30000, 21], [-30000, 22], [1500, 22], [1500, NaN], [6000, NaN]];
     assert.equal(fetch(-60000, 1500, [-50000, -40000, -30000], [20, 21, 22]), 1500);
     assert.deepEqual(points(), [...old, ...live]);
     assert.equal(fetch(-60000, 1500, [-45000], [30]), 1500);
     assert.deepEqual(points(), [old[0], [-45000, 20], [-45000, 30], [-40000, 30], ...old.slice(2), ...live]);
     receiveNext(9);
-    assert.deepEqual(points().slice(7, 13), [[6000, 22], [6000, NaN], [7000, NaN], [7000, 7], [8000, 7], [8000, 8]]);
+    assert.deepEqual(points().slice(7, 13), [[1500, 22], [1500, NaN], [7000, NaN], [7000, 7], [8000, 7], [8000, 8]]);
+    // samples that are not used need no room
+    const before = points();
+    assert.equal(fetch(-60000, 9000, [8000, 9000, 10000, 11000], [1, 2, 3, 4]), 7000);
+    assert.deepEqual(points(), before);
+
+    // a buffer without room would lose each sample
+    for (const bufferSize of [0, -1, NaN]) {
+        plot.yAxes[0].bufferSize = bufferSize;
+        receiveNext(10);
+        assert.equal(points().at(-1)[1], 10, `${bufferSize}`);
+    }
+});
+
+test("the time between two time ranges of the archive is a gap until the archive fills it", t => {
+    const early = [-10000, -8000, [-10000, -9000], [1, 2]], late = [-4000, -2000, [-4000, -3000], [3, 4]];
+    const gap = [[-8000, NaN], [-4000, NaN]];
+    for (const requests of [[early, late], [late, early]]) {
+        for (const isLive of [false, true]) {
+            const { viewer, plot, receive, now, points } = open(t, ["A"], []);
+            const reply = ([from, to, times, values]) => viewer.mapDbrDataWitNewArchiveData({
+                channelName: "A", startTime: now + from, endTime: now + to, archiveData: [times.map(time => now + time), values],
+            });
+            if (isLive) receive("ca://A", 9, now - 1000);
+            requests.forEach(reply);
+            plot.updatePlot();
+            const first = [[-10000, 1], [-9000, 1], [-9000, 2]], last = [[-4000, 3], [-3000, 3], [-3000, 4], [-2000, 4], [-2000, NaN]];
+            const end = isLive ? [[-1000, NaN], [-1000, 9], [0, 9]] : [[0, NaN]];
+            assert.deepEqual(points(), [...first, [-8000, 2], ...gap, ...last, ...end]);
+            assert.deepEqual(plot.prepareExportData().A.Data, [1, 2, null, 3, 4, null, ...isLive ? [9] : []]);
+            reply([-9000, -5000, [-9000, -6000], [2, 5]]);
+            assert.deepEqual(points().slice(0, 9), [...first, [-6000, 2], [-6000, 5], [-5000, 5], [-5000, NaN], [-4000, NaN], [-4000, 3]]);
+            t.mock.timers.reset();
+        }
+    }
+});
+
+test("a late reply of the archive does not remove or replace the data of a newer request", t => {
+    const { viewer, plot, asked, now, points } = open(t, ["A"], [axis("A", { bufferSize: 3 })]);
+    const request = (from, to) => {
+        Object.assign(plot.xAxis, { valMin: now + from, valMax: now + to });
+        plot.fetchArchiveData();
+        const sent = asked("request-archive-data").at(-1);
+        return (times, values) => viewer.mapDbrDataWitNewArchiveData({ ...sent, archiveData: [times.map(time => now + time), values] });
+    };
+    const samples = () => plot.prepareExportData().A.Data.filter(value => value !== null);
+    const answerOld = request(-90000, -50000), answerNew = request(-20000, -5000);
+    answerNew([-19000, -15000], [1, 2]);
+    answerOld([-80000, -70000], [8, 9]);
+    assert.deepEqual(samples(), [1, 2]);
+
+    // the first request was for a longer time, with less detail
+    plot.yAxes[0].bufferSize = 100;
+    const answerWide = request(-90000, 0), answerDetail = request(-20000, -10000);
+    answerDetail([-20000, -19000, -15000], [0, 1, 2]);
+    answerWide([-80000, -18000, -8000], [8, 7, 9]);
+    assert.deepEqual(samples(), [8, 0, 1, 2, 9]);
+    assert.deepEqual(points().slice(0, 9), [[-80000, 8], [-20000, 8], [-20000, 0], [-19000, 0], [-19000, 1], [-15000, 1], [-15000, 2], [-8000, 2], [-8000, 9]]);
+
+    // the gap between two newer requests is filled, although it begins inside of one of them
+    plot.getPlotDataHelper().clearData(plot.yAxes[0]);
+    const answerAll = request(-90000, -10000), answerFirst = request(-60000, -40000), answerSecond = request(-45000, -5000);
+    answerFirst([-55000], [2]);
+    answerSecond([-20000], [3]);
+    assert.deepEqual(plot.prepareExportData().A.Data, [2, null, 3, null]);
+    answerAll([-80000, -55000, -20000], [1, 2, 3]);
+    assert.deepEqual(points().slice(0, 5), [[-80000, 1], [-55000, 1], [-55000, 2], [-20000, 2], [-20000, 3]]);
 });
 
 test("the time while the computer was asleep is a gap", async t => {
@@ -416,6 +520,14 @@ test("a Log10 axis shows, zooms and moves the logarithm of the values", t => {
     for (let ii = 0; ii < 50; ii++) mouse.handleWheelOnPlotY(wheel(1));
     assert.ok(yAxis.valMin > 0 && yAxis.valMax < Infinity);
 
+    // more decades than a number has room for in one ratio
+    Object.assign(yAxis, { valMin: 1e-250, valMax: 1e200 });
+    plot.updatePlot();
+    mouse.handleMouseDownOnPlot({ button: 2, clientX: 100, clientY: 100 });
+    fire("mousemove", { clientX: 100, clientY: 100 + height / 45 });
+    fire("mouseup");
+    assert.deepEqual(limits(), [-240, 210]);
+
     // the limits in the settings need not fit to the scale, they stay as they are
     Object.assign(yAxis, { valMin: 0, valMax: 1000 });
     plot.updatePlot();
@@ -464,6 +576,29 @@ test("severity, boolean, enum, 64-bit and NaN samples are plotted as numbers", t
     assert.deepEqual(plot.findVisibleYValueRange(4), [1, 1]);
 });
 
+test("a trace of one field of a PVA PV shows this field, not the value of the PV", t => {
+    const names = ["pva://A/alarm/severity", "pva://A/value", "pva://A/sub", "pva://A"];
+    const { viewer, plot, channels, now } = open(t, names, []);
+    const number = { typeIndex: "0x43" }, timeStamp = { fields: { secondsPastEpoch: { typeIndex: "0x23" }, nanoseconds: { typeIndex: "0x22" } } };
+    const type = { fields: { value: number, alarm: { fields: { severity: { typeIndex: "0x22" } } }, timeStamp, sub: { fields: { value: number, timeStamp } } } };
+    for (const name of names) channels.getChannel(name).handlePvaGetMetaResult(type, "");
+    const receive = (name, sample) => viewer.mapDbrDataWitNewData({ [name]: [sample] });
+    const at = seconds => ({ secondsPastEpoch: now / 1000 + seconds, nanoseconds: 0 });
+    const last = index => plot.yAxes[index].yData.at(-1);
+    receive(names[0], { alarm: { severity: 2 } });
+    receive(names[1], { value: 7 });
+    assert.deepEqual([last(0), last(1)], [2, 7]);
+    // a server may send more than it was asked for
+    receive(names[0], { value: 4.25, alarm: { severity: 1 } });
+    receive(names[0], { value: 4.5 });
+    assert.equal(last(0), 1);
+    receive(names[2], { value: 4.25, timeStamp: at(-1), sub: { value: 9, timeStamp: at(-5) } });
+    assert.equal(last(2), 9);
+    assert.equal(plot.yAxes[2].xData[0], now - 5000);
+    receive(names[3], { value: 3, timeStamp: at(-1), alarm: { severity: 1 } });
+    assert.deepEqual([last(3), plot.yAxes[3].xData[0]], [3, now - 1000]);
+});
+
 test("a PVA update without the unchanged parts of its time stamp is plotted", t => {
     const { viewer, now, points } = open(t, ["pva://A", "pva://B"], []);
     const at = now / 1000, receive = (key, ...samples) => viewer.mapDbrDataWitNewData({ [key]: samples });
@@ -501,6 +636,13 @@ test("archived data keeps the live samples of every trace with this PV", t => {
     plot.renameTrace(2, "NEW");
     plot.fetchArchiveData();
     assert.deepEqual(asked("request-archive-data").at(-1), { ...asked("request-archive-data").at(-1), channelName: "NEW", endTime: now });
+});
+
+test("the exported data has each trace, also when a PV is plotted twice", t => {
+    const { plot, receive, now } = open(t, ["A", "B", "A"], [axis("A", { bufferSize: 6 }), axis("B"), axis("A", { bufferSize: 2 })]);
+    for (const [index, value] of [4, 5, 6, 7].entries()) receive("ca://A", value, now - 5000 + index * 1000);
+    const data = plot.prepareExportData();
+    assert.deepEqual(Object.entries(data).map(([name, trace]) => [name, trace.Data]), [["A", [4, 5, 6, 7]], ["B", []], ["A (2)", [6, 7]]]);
 });
 
 test("renaming and removing traces releases the PVs that are not used any more", t => {
@@ -587,6 +729,56 @@ test("auto scale fits negative and constant values and changes the axis in place
     assert.deepEqual([plot.yAxes[0] === a, plot.yAxes[1] === b], [true, true]);
 });
 
+test("auto scale fits very small values, and what is visible after a clock was set back", t => {
+    const { plot, receive, now } = open(t, ["A", "B"], []);
+    const [a, b] = plot.yAxes;
+    receive("ca://A", 1e-22, now - 2000);
+    receive("ca://A", 2e-22, now - 1000);
+    plot.autoScaleYAxis(0);
+    assert.ok(Math.abs(a.valMin / 0.9e-22 - 1) < 1e-9 && Math.abs(a.valMax / 2.1e-22 - 1) < 1e-9, `${a.valMin} ${a.valMax}`);
+
+    for (const [value, time] of [[5, -1000], [6, -5000], [7, -4000]]) receive("ca://B", value, now + time);
+    Object.assign(plot.xAxis, { valMin: now - 4900, valMax: now - 4100 });
+    assert.deepEqual(plot.findVisibleYValueRange(1), [5, 6]);
+    for (const [valMin, valMax] of [[-9000, -8000], [1000, 2000]]) {
+        Object.assign(plot.xAxis, { valMin: now + valMin, valMax: now + valMax });
+        assert.equal(plot.findVisibleYValueRange(0), undefined);
+    }
+    assert.deepEqual([b.valMin, b.valMax], [0, 10]);
+});
+
+test("equal limits of a Y axis show the value in the middle, and the axis can be zoomed", t => {
+    for (const displayScale of ["Linear", "Log10"]) {
+        const { plot, receive, now } = open(t, ["A"], [axis("A", { valMin: 5, valMax: 5, displayScale })]);
+        receive("ca://A", 5, now - minute);
+        plot.updatePlot();
+        const heights = [...plot.mapXYsToSegmentsWebGl(0)].filter((_, index) => index % 3 === 1);
+        assert.equal(heights.length, 2);
+        assert.ok(heights.every(height => Math.abs(height) < 0.1), `${heights}`);
+        assert.deepEqual([plot.yAxes[0].valMin, plot.yAxes[0].valMax], [5, 5]);
+        plot.changeYRange(plot.yAxes[0], (min, max) => [min - (max - min), max + (max - min)]);
+        assert.ok(plot.yAxes[0].valMin < 5 && plot.yAxes[0].valMax > 5);
+        t.mock.timers.reset();
+    }
+});
+
+test("the time axis can be zoomed out again after it was zoomed in as far as possible", t => {
+    const { plot } = open(t, ["A"], [], { text: { axisZoomFactor: 2 } });
+    const controls = mount(t, plot._controls._ElementControls);
+    const press = hint => controls.render().find(({ props }) => props.hintText?.startsWith(hint)).props.onMouseDown({ button: 0 });
+    const wheel = deltaY => ({ deltaY, clientX: 0, clientY: 0, currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 10, height: 10 }) } });
+    const range = () => plot.xAxis.valMax - plot.xAxis.valMin;
+    for (const isMoving of [true, false]) {
+        for (const zoom of [isIn => press(`Zoom ${isIn ? "in" : "out"} horizontally`), isIn => plot.getPlotMouseHelper().handleWheelOnPlotX(wheel(isIn ? -1 : 1))]) {
+            plot.traceIsMoving = isMoving;
+            for (let ii = 0; ii < 60; ii++) zoom(true);
+            assert.ok(range() >= 1 && range() < 3, `${range()}`);
+            for (let ii = 0; ii < 100; ii++) zoom(false);
+            assert.ok(range() > 1e9 && Number.isFinite(new Date(plot.xAxis.valMin).getTime()), `${range()}`);
+        }
+    }
+});
+
 test("the plot starts at the present time and moves with the update period", t => {
     const { viewer, plot, now, root } = open(t, ["A"], []);
     assert.deepEqual(plot.xAxis, { label: "Time from now", valMin: now - 10 * minute, valMax: now });
@@ -615,6 +807,8 @@ test("the plot starts at the present time and moves with the update period", t =
     viewer.getText().updatePeriod = 0.001;
     viewer.updatePlot();
     assert.equal(updatesIn(1), 20);
+    // only the update after the first second, which is over
+    assert.equal(viewer._schedules.length, 1);
 
     root.dispose();
     assert.equal(updatesIn(5), 0);
@@ -643,7 +837,7 @@ test("only the stand-alone Data Viewer window fills the window", t => {
 });
 
 test("the space key stops the plot only when nobody types", t => {
-    const { plot, setMode } = open(t, ["A"], []);
+    const { viewer, plot, setMode } = open(t, ["A"], []);
     const press = target => plot.handleKeyDown({ code: "Space", target });
     const elementLike = fields => Object.assign(new HTMLElement(), { isContentEditable: false, tagName: "DIV" }, fields);
     for (const field of [{ tagName: "INPUT" }, { tagName: "TEXTAREA" }, { tagName: "SELECT" }, { isContentEditable: true }]) {
@@ -652,6 +846,17 @@ test("the space key stops the plot only when nobody types", t => {
     }
     press(elementLike({}));
     assert.equal(plot.traceIsMoving, false);
+    // the key is held down
+    plot.handleKeyDown({ code: "Space", target: elementLike({}), repeat: true });
+    assert.equal(plot.traceIsMoving, false);
+    // the key is for the plot on the other page of a Group, or a settings page is over the plot
+    viewer.hide(false);
+    press(elementLike({}));
+    viewer.unhide(false);
+    viewer.setSettingsIndex(0);
+    press(elementLike({}));
+    assert.equal(plot.traceIsMoving, false);
+    viewer.setSettingsIndex(-2);
     press(elementLike({}));
     assert.equal(plot.traceIsMoving, true);
     setMode(editing);
@@ -727,4 +932,54 @@ test("the title and the names of the traces show the values of the macros while 
     assert.match(draw("_ElementLegend"), /Trace 7/);
     setMode(editing);
     assert.match(draw("_ElementTitle"), /value="Title \$\(N\)"/);
+});
+
+test("the title is edited with its macros, as one undo step", t => {
+    const { plot, history } = open(t, [], [], { text: { title: "$(SYS) current" }, externalMacros: [["SYS", "Ring"]] });
+    const title = mount(t, plot._ElementTitle);
+    // the events of the field reach the element around it
+    const find = name => title.render().find(({ props }) => props[name] !== undefined).props;
+    const input = () => ({ ...find("onChange"), onFocus: find("onFocus").onFocus, onBlur: find("onBlur").onBlur });
+    const type = value => input().onChange({ target: { value }, preventDefault() { } });
+    assert.equal(input().value, "Ring current");
+    input().onFocus();
+    assert.equal(input().value, "$(SYS) current");
+    input().onBlur();
+    assert.equal(history.getModified(), false);
+
+    const steps = history._patchSets.length;
+    input().onFocus();
+    for (const value of ["$(SYS) current 1", "$(SYS) current 12"]) type(value);
+    assert.equal(history.getModified(), false);
+    input().onBlur();
+    assert.equal(history._patchSets.length, steps + 1);
+    assert.equal(input().value, "Ring current 12");
+    assert.equal(history._currentMaterialized.DataViewer_1.text.title, "$(SYS) current 12");
+});
+
+test("a hidden Data Viewer collects samples, but is drawn only when it is shown again", t => {
+    const { viewer, plot, receive, disconnect, now, points } = open(t, ["A"], []);
+    let redraws = 0;
+    const updateTicksInfo = plot.updateTicksInfo;
+    plot.updateTicksInfo = index => { redraws++; updateTicksInfo(index); };
+    receive("ca://A", 1, now - 1000);
+    viewer.hide(false);
+    t.mock.timers.tick(5000);
+    disconnect("ca://A");
+    t.mock.timers.tick(5000);
+    assert.equal(redraws, 0);
+    assert.deepEqual(points(), [[-1000, 1], [5000, 1], [5000, NaN], [10000, NaN]]);
+    viewer.unhide(false);
+    assert.equal(redraws, 1);
+    assert.equal(plot.yAxes[0].ticksInfo.xValMax, now + 10000);
+});
+
+test("a settings page is closed when the display is edited", t => {
+    const { viewer, setMode } = open(t, ["A"], []);
+    for (const page of [0, -1]) {
+        viewer.setSettingsIndex(page);
+        setMode(editing);
+        assert.equal(viewer.getSettingsIndex(), -2);
+        setMode(operating);
+    }
 });

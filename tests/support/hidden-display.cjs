@@ -1,6 +1,7 @@
 // A display in a hidden window: the real page and bundle in dist/, the real main process behind it, and a simulated IOC
 // (see ioc.cjs) in place of the network. The mouse and the keyboard are real input of the browser, and what the page
 // draws can be read from its picture. Only for tests that run with Electron.
+const assert = require("node:assert/strict");
 const { app, BrowserWindow } = require("electron");
 const { once } = require("node:events");
 const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
@@ -68,8 +69,11 @@ function useOwnClipboard() {
 }
 
 class HiddenDisplay {
-    /** Error messages of the page */
+    static all = [];
+    /** Error messages of the page. The test fails at its end if there is one, see runWithElectron(). */
     problems = [];
+    /** Error messages that this test causes, they are not in the problems: a list of RegExp */
+    expected = [];
     /** What the page has sent to the main process since the last load(): { event, data } */
     requests = [];
     agents = {};
@@ -77,6 +81,7 @@ class HiddenDisplay {
     /** @param pvs the PVs of the simulated IOC, see ioc.cjs. Local PVs work without it. */
     static async open(pvs = {}, { width = 1100, height = 800 } = {}) {
         const display = new HiddenDisplay();
+        HiddenDisplay.all.push(display);
         await display.start(pvs, width, height);
         return display;
     }
@@ -110,7 +115,8 @@ class HiddenDisplay {
         this.window = new BrowserWindow({ show: false, width, height, useContentSize: true, webPreferences: { backgroundThrottling: false, contextIsolation: true } });
         this.page = this.window.webContents;
         this.page.on("console-message", ({ message, level }) => {
-            if (level === "error" || message.includes("[error]")) this.problems.push(message);
+            const isError = level === "error" || message.includes("[error]");
+            if (isError && !this.expected.some(text => text.test(message))) this.problems.push(message);
         });
         this.page.on("render-process-gone", (_, { reason }) => this.problems.push(`the page is gone, ${reason}`));
         await this.window.loadFile(join(dist, "mainProcess/windows/DisplayWindow/DisplayWindow.html"), {
@@ -346,14 +352,16 @@ function widget(type, widgetKey, { place, pvs, style, text, ...fields } = {}) {
     return tdl;
 }
 
-/** Run a test that needs Electron, and end the program with the result. */
+/** Run a test that needs Electron, and end the program with the result. An error in one of its pages is a failure, too. */
 function runWithElectron(name, test) {
     const userData = mkdtempSync(join(tmpdir(), "tdm-"));
     app.setPath("userData", userData);
     app.dock?.hide();
     app.on("window-all-closed", () => {});
     app.on("quit", () => rmSync(userData, { recursive: true, force: true }));
-    app.whenReady().then(test).then(async () => {
+    app.whenReady().then(test).then(() => {
+        assert.deepEqual(HiddenDisplay.all.flatMap(({ problems }) => problems), [], "errors of the page");
+    }).then(async () => {
         console.log(`${name} passed`);
         // Electron can crash when the program ends less than about 0.1 s after a picture was taken
         await delay(200);

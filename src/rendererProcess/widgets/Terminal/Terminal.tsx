@@ -47,7 +47,8 @@ export class Terminal extends BaseWidget {
     ];
 
     constructor(widgetTdl: type_Terminal_tdl) {
-        super(widgetTdl);
+        // the PV of a tcamonitor that ran when the display was saved or duplicated does not belong to this terminal
+        super({ ...widgetTdl, channelNames: [] });
         this.initStyle(widgetTdl);
         this.initText(widgetTdl);
         this.setReadWriteType("write");
@@ -113,6 +114,10 @@ export class Terminal extends BaseWidget {
     mapDbrDataWitNewData = (channelNames: string[]) => {
         this._commands.printNewData(channelNames);
     };
+
+    handleChannelDisconnected() {
+        this._commands.printDisconnected();
+    }
 
     // ------------------------------ elements ---------------------------------
 
@@ -241,6 +246,11 @@ export class Terminal extends BaseWidget {
     _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
 
     // -------------------------- tdl -------------------------------
+
+    getTdlCopy(newKey: boolean = true): Record<string, any> {
+        // without the PV of a running tcamonitor
+        return { ...super.getTdlCopy(newKey), channelNames: [] };
+    }
 
     static generateDefaultTdl = (): type_Terminal_tdl => {
         const widgetKey = GlobalMethods.generateWidgetKey(defaultTerminalTdl.type);

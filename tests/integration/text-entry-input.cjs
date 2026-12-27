@@ -12,6 +12,8 @@ const typed = () => display.run(() => {
     return element.tagName === "INPUT" ? [element.value, element.value.slice(element.selectionStart, element.selectionEnd), element.selectionStart] : undefined;
 });
 const texts = async () => (await display.find("input")).map(({ value }) => value);
+/** The text of the message box, undefined without one. */
+const message = () => display.run(() => document.getElementById("element-prompt")?.innerText);
 
 /** Text Entries below each other. Returns a position in each of them. */
 async function showEntries(pvs, fields = {}) {
@@ -65,7 +67,9 @@ async function testTyping() {
     await display.key("Enter");
     await display.settle();
     assert.deepEqual([(await texts())[0], writes()], ["<CURRENT>", []]);
-    assert.match(display.problems.splice(0).join(), /Nothing was written to CURRENT/);
+    assert.match(await message(), /Failed to change .*CURRENT: the PV is not connected/);
+    await display.key("Escape");
+    assert.equal(await message(), undefined);
     display.ioc.reconnect("ca://CURRENT", { value: 23 });
     await display.until("the value", async () => { await display.settle(); return (await texts())[0] === "23.00 mA"; });
 
@@ -114,7 +118,6 @@ async function testKindsOfValues() {
     await display.settle();
 
     // the key that sends the text does not close the message at once
-    const message = () => display.run(() => document.getElementById("element-prompt")?.innerText);
     for (const [text, format, problem] of [["1G", "hexadecimal", /"1G" is not a hexadecimal number/], ["3e-", "default", /"3e-" is not a number/]]) {
         const [entry] = await showEntries(["STATUS"], { text: { format } });
         await display.click(...entry);

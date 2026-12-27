@@ -54,6 +54,18 @@ test("a widget that cannot be converted does not take the others along", async t
     assert.deepEqual(widgets[2].items.map(item => item.widgetKeys), [[widgets[3].widgetKey]]);
     assert.equal(error.mock.callCount(), 2);
     assert.match(error.mock.calls[0].arguments.join(" "), /action_button "Bad"/);
+    // the same for a widget of an old file, which gets the present form first
+    const old = '<widget typeId="org.csstudio.opibuilder.widgets.polyline"><name>Old</name><points><point/></points></widget>';
+    assert.deepEqual((await convert(t, good + old + good)).map(w => w.type), ["Label", "Label"]);
+    assert.match(error.mock.calls[2].arguments.join(" "), /polyline "Old"/);
+});
+
+test("a StripTool file has the period of its redraws", async t => {
+    const period = async line => {
+        const dir = folder(t, { "a.stp": `StripConfig 1.2\n${line}\nStrip.Curve.0.Name A\n` });
+        return Object.values((await FileReader.readTdlFile(join(dir, "a.stp"))).tdl)[1].text.updatePeriod;
+    };
+    assert.deepEqual([await period("Strip.Time.RefreshInterval 3.000000"), await period("Strip.Time.RefreshInterval 0"), await period("")], [3, 1, 1]);
 });
 
 test("empty lists and missing optional elements are accepted", async t => {
@@ -323,6 +335,19 @@ test("files are found next to the display, also from inside of groups and tabs",
     assert.deepEqual(widgets.filter(w => w.type === "Repeater").map(w => w.widgetKeys.length), [1, 1, 1]);
     const labels = widgets.filter(w => w.type === "Label");
     assert.deepEqual(labels.slice(0, 2).map(w => [w.style.left, w.style.top]), [[1, 2], [101, 202]]);
+});
+
+test("the file of a template or a data browser can come from a macro", async t => {
+    const files = { "p.plt": plot, "part.bob": display("<height>22</height>" + widget("label", "<x>1</x>")) };
+    const load = (part, plt) => convert(t, "<macros><PART>part.bob</PART><PLT>p</PLT></macros>" + widget("template", `<file>${part}</file>`) + widget("databrowser", `<file>${plt}</file>`), { files });
+    const summary = widgets => widgets.map(w => [w.type, w.widgetKeys?.length ?? w.channelNames.length]);
+    const expected = summary(await load("part.bob", "p.plt"));
+    assert.deepEqual(expected, [["Repeater", 1], ["Label", 0], ["DataViewer", 3]]);
+    assert.deepEqual(summary(await load("$(PART)", "$(PLT).plt")), expected);
+    // a macro from outside can select another file when the display is open
+    const [repeater, row, viewer] = await load("$(OTHER=part.bob)", "$(OTHER=p.plt)");
+    assert.deepEqual([repeater.widgetKeys, row.type, row.displays[0].tdlFileName, row.style.height], [[row.widgetKey], "EmbeddedDisplay", "$(OTHER=part.bob)", 22]);
+    assert.equal(viewer.channelNames.length, 3);
 });
 
 test("converting a folder renames the links in navigation tabs, groups and templates", async t => {

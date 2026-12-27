@@ -15,7 +15,7 @@ import { DataViewerPlotWebGl } from "./DataViewerPlotWebGl";
 import { findVisiblePoints } from "./traceData";
 import { type_DataViewer_yAxis } from "../../../common/types/type_widget_tdl";
 import { EpicsDate } from "../../../common/EpicsDate";
-import { calcLog10Limits, calcMousePosition, calcTickPositions, calcTicks, changeAxisLimits, mapPointToXy, mapXYsToSegmentsWebGl, minMaxOnScale } from "../../global/PlotHelpers";
+import { calcLog10Limits, calcMousePosition, calcTickPositions, calcTicks, changeAxisLimits, mapPointToXy, mapXYsToSegmentsWebGl, minMaxOnScale, separateEqualLimits } from "../../global/PlotHelpers";
 
 type type_xAxis = {
     label: string;
@@ -37,6 +37,10 @@ const xAxisLabelHeight = 30;
 const xAxisTickHeight = 30;
 export const toolbarHeight = 30;
 const legendWidth = 170;
+
+// limits for the zoom of the time axis [ms]
+const minTimeWindow = 1;
+const maxTimeWindow = 100 * 365 * 24 * 60 * 60 * 1000;
 
 /**
  * -----------------------------------------------------------------------------------
@@ -102,6 +106,9 @@ export class DataViewerPlot {
     _selectedTraceIndex: number = 0;
     _settingsIndex: settingsIndexChoices = settingsIndexChoices.NONE;
     traceIsMoving: boolean = true;
+
+    // the title was changed since the last undo step
+    private _isTitleChanged: boolean = false;
 
     // plot
     _plotWidth: number = 0;
@@ -230,14 +237,16 @@ export class DataViewerPlot {
     };
 
     _ElementTitle = () => {
-        const changeTitle = (event: React.ChangeEvent<HTMLInputElement>) => {
-            event.preventDefault();
-            this.getText().title = event.target.value;
-            this.updatePlot();
-        };
+        // the macros are not expanded while the title is edited, otherwise their values would be saved instead of them
+        const [hasFocus, setHasFocus] = React.useState(false);
         const title = `${this.getText().title}`;
         return (
             <div
+                onFocus={() => setHasFocus(true)}
+                onBlur={() => {
+                    setHasFocus(false);
+                    this.registerTitle();
+                }}
                 style={{
                     position: "relative",
                     width: `100%`,
@@ -255,8 +264,11 @@ export class DataViewerPlot {
                     additionalStyle={{
                         fontSize: 25,
                     }}
-                    value={g_widgets1.isEditing() ? title : this.getMainWidget().getAllMacros().apply(title)}
-                    onChange={changeTitle}
+                    value={g_widgets1.isEditing() || hasFocus ? title : this.getMainWidget().getAllMacros().apply(title)}
+                    onChange={(event) => {
+                        event.preventDefault();
+                        this.changeTitle(event.target.value);
+                    }}
                 ></ElementProfileBlockNameInput>
             </div>
         );
@@ -733,14 +745,32 @@ export class DataViewerPlot {
         );
     };
 
+    private changeTitle = (title: string) => {
+        this.getText().title = title;
+        this._isTitleChanged = true;
+        this.updatePlot();
+    };
+
+    /** Make one undo step of the changes of the title. */
+    registerTitle = () => {
+        if (this._isTitleChanged) {
+            this._isTitleChanged = false;
+            g_widgets1.getRoot().getDisplayWindowClient().getActionHistory().registerAction();
+        }
+    };
+
     // ------------------------ keyboard and mouse ----------------------------
 
-    /** The space key stops and resumes the moving trace. */
+    /** The space key stops and resumes the moving trace. A key that is held down does it once. */
     private handleKeyDown = (event: KeyboardEvent) => {
         const target = event.target;
         const isTyping = target instanceof HTMLElement
             && (target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName));
-        if (event.code !== "Space" || isTyping || g_widgets1.isEditing()) {
+        if (event.code !== "Space" || event.repeat || isTyping || g_widgets1.isEditing()) {
+            return;
+        }
+        // the page of a Group that is not shown still has its plots
+        if (this.getMainWidget().isHidden() || this.getSettingsIndex() !== settingsIndexChoices.NONE) {
             return;
         }
         this.toggleTraceIsMoving();
@@ -782,8 +812,8 @@ export class DataViewerPlot {
         this.getPlotDataHelper().mapDbrDataWitNewArchiveData(data);
     };
 
-    mapDbrDataWitNewData = (dbrDataList: ChannelBatch) => {
-        this.getPlotDataHelper().mapDbrDataWitNewData(dbrDataList);
+    mapDbrDataWitNewData = (dbrDataList: ChannelBatch, incomplete?: string[]) => {
+        this.getPlotDataHelper().mapDbrDataWitNewData(dbrDataList, incomplete);
     };
 
     exportData = () => {
@@ -850,6 +880,18 @@ export class DataViewerPlot {
         this.xAxis.valMin = this.xAxis.valMax - width;
     };
 
+    /**
+     * Change the time window. One that is too short for the resolution of the times, or longer than any archive, is not
+     * taken: the plot could not be zoomed back.
+     */
+    zoomXAxis = (valMin: number, valMax: number) => {
+        const width = valMax - valMin;
+        if (width >= minTimeWindow && width <= maxTimeWindow) {
+            this.xAxis.valMin = valMin;
+            this.xAxis.valMax = valMax;
+        }
+    };
+
     /** Stop the plot at the present time window, or let it follow the time again. */
     toggleTraceIsMoving = () => {
         this.traceIsMoving = !this.traceIsMoving;
@@ -889,25 +931,24 @@ export class DataViewerPlot {
         }
 
         // a constant value needs a range, too
-        if (Math.abs(yAxis.valMin - yAxis.valMax) < 1e-20) {
-            if (Math.abs(yAxis.valMax) < 1e-20) {
-                yAxis.valMin = -1;
-                yAxis.valMax = 1;
-            } else if (yAxis.valMax > 0) {
-                yAxis.valMin = yAxis.valMin * 0.9;
-                yAxis.valMax = yAxis.valMax * 1.1;
-            } else {
-                yAxis.valMin = yAxis.valMin * 1.1;
-                yAxis.valMax = yAxis.valMax * 0.9;
-            }
-        }
+        [yAxis.valMin, yAxis.valMax] = separateEqualLimits(yAxis.valMin, yAxis.valMax, "Linear");
+    };
+
+    /** The limits that a Y axis shows. Those in the settings can be anything. */
+    private calcYLimits = ({ valMin, valMax, displayScale }: type_DataViewer_yAxis): [number, number] => {
+        return separateEqualLimits(...(displayScale === "Log10" ? calcLog10Limits(valMin, valMax) : [valMin, valMax] as const), displayScale);
     };
 
     /**
      * Zoom or pan a Y axis. The function `change` gets and returns the limits, on a Log10 scale their logarithms.
      */
     changeYRange = (yAxis: type_DataViewer_yAxis, change: (min: number, max: number) => [number, number]) => {
-        [yAxis.valMin, yAxis.valMax] = changeAxisLimits(yAxis.valMin, yAxis.valMax, yAxis.displayScale, change);
+        const [valMin, valMax] = changeAxisLimits(...this.calcYLimits(yAxis), yAxis.displayScale, change);
+        // a range without a width could not be zoomed back
+        if (valMin !== valMax && Number.isFinite(valMax - valMin)) {
+            yAxis.valMin = valMin;
+            yAxis.valMax = valMax;
+        }
     };
 
     /**
@@ -920,11 +961,9 @@ export class DataViewerPlot {
             return undefined;
         }
         const { xData, yData } = yAxis;
-        const { valMin, valMax } = this.xAxis;
-        if (xData[xData.length - 1] < valMin || xData[0] > valMax) {
-            return undefined;
-        }
-        return minMaxOnScale(yData.slice(...findVisiblePoints(xData, valMin, valMax)), yAxis.displayScale);
+        const [start, end] = findVisiblePoints(xData, this.xAxis.valMin, this.xAxis.valMax);
+        // one point alone is beside the plot, there is no line to it
+        return end - start < 2 ? undefined : minMaxOnScale(yData.slice(start, end), yAxis.displayScale);
     }
 
     /**
@@ -1032,12 +1071,7 @@ export class DataViewerPlot {
         const xValMax = this.xAxis["valMax"];
 
         // y
-        let yValMin = yAxis["valMin"];
-        let yValMax = yAxis["valMax"];
-
-        if (yAxis.displayScale === "Log10") {
-            [yValMin, yValMax] = calcLog10Limits(yValMin, yValMax);
-        }
+        const [yValMin, yValMax] = this.calcYLimits(yAxis);
 
         return { xValMin, xValMax, yValMin, yValMax };
     }

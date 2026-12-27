@@ -36,22 +36,32 @@ test("a very small or very large range has a few ticks inside the limits", async
     // an endless loop must fail this test and not stop the test run
     const ranges = [
         [0, 1e-10], [0, 1e-13], [0, 1e-101], [0, 1e-310], [0.3, 0.1 + 0.2], [100, 100.00000000000003],
-        [1e16, 1.0000000000000002e16], [1e17, 1e17 + 48], [0, 1e300], [-1e308, 1.7e308], [NaN, 1], [0, Infinity],
+        [1e14, 1e14 + 0.1], [1e14 + 0.1, 1e14], [-1e14 - 0.1, -1e14], [1e16, 1.0000000000000002e16], [1e17, 1e17 + 48], [0, 1e300], [-1e308, 1.7e308], [NaN, 1], [0, Infinity],
     ];
+    const logRanges = [[0, 1e-322], [1e-322, 0], [0, Number.MIN_VALUE], [1e308, Number.MAX_VALUE], [Number.MAX_VALUE, 1e308]];
     const worker = new Worker(`
         const { parentPort, workerData } = require("node:worker_threads");
         const { calcTicks } = require(workerData.path);
-        parentPort.postMessage(workerData.ranges.map(([min, max]) => calcTicks(min, max, 11)));
-    `, { eval: true, workerData: { path, ranges } });
+        parentPort.postMessage([
+            workerData.ranges.map(([min, max]) => calcTicks(min, max, 11)),
+            workerData.logRanges.flatMap(([min, max]) => [true, false].map(fillDecade => calcTicks(min, max, 11, { scale: "Log10", fillDecade }))),
+        ]);
+    `, { eval: true, workerData: { path, ranges, logRanges } });
     const timer = setTimeout(() => worker.terminate(), 5000);
     const [results] = await Promise.race([once(worker, "message"), once(worker, "exit")]);
     clearTimeout(timer);
     await worker.terminate();
     assert.ok(Array.isArray(results), "calcTicks() did not return");
-    results.forEach((ticks, index) => {
-        const [min, max] = ranges[index];
+    const [linearTicks, logTicks] = results;
+    logTicks.forEach((ticks, index) => {
+        assert.ok(ticks.length >= 1 && ticks.length <= 14 && ticks.every(tick => tick > 0 && tick < Infinity), `${logRanges[index >> 1]}: ${ticks}`);
+    });
+    linearTicks.forEach((ticks, index) => {
+        const min = Math.min(...ranges[index]), max = Math.max(...ranges[index]);
         assert.ok(ticks.length >= 2 && ticks.length <= 14, `${min} to ${max}: ${ticks.length} ticks`);
-        if (max - min < Infinity) assert.ok(ticks.every(tick => tick >= min && tick <= max * (1 + 1e-12)), `${min} to ${max}: ${ticks}`);
+        const tolerance = Math.min(1e-12 * Math.max(Math.abs(min), Math.abs(max)), 0.2 * (max - min));
+        if (max - min < Infinity) assert.ok(ticks.every(tick => tick >= min - tolerance && tick <= max + tolerance), `${min} to ${max}: ${ticks}`);
+        assert.equal(new Set(ticks).size, ticks.length, `${ticks}`);
     });
     assert.deepEqual(calcTicks(5e-12, 3e-8, 11, log), [1e-11, 1e-10, 1e-9, 1e-8]);
     assert.deepEqual(calcTicks(1, Infinity, 11, log), [1, Infinity]);

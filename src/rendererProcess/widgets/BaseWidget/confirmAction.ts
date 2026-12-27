@@ -24,9 +24,10 @@ export const confirmAction = (
         return;
     }
 
+    const widgets = g_widgets1;
     const runConfirmedAction = () => {
-        // the display may be edited since the question was asked
-        if (g_widgets1.isEditing()) {
+        // the display may be edited or replaced since the question was asked
+        if (g_widgets1 !== widgets || g_widgets1.isEditing()) {
             return;
         }
         if (!ipcManager.isConnected()) {

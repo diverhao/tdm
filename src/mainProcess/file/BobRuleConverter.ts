@@ -3,7 +3,7 @@ import { stripIaDeclaration } from "../../common/Epics";
 import { Log } from "../../common/Log";
 import { BobExpressionParser } from "./BobExpressionParser";
 import { bobRuleNames } from "./bobRuleNames";
-import { addTerms, andTerms, chooseTerm, constantTerm, isKnownTerm, multiplyTerms, orTerms, truthOf, type_pvUse, type_term } from "./bobTerms";
+import { addTerms, andTerms, chooseTerm, compareTerms, constantTerm, isKnownTerm, multiplyTerms, orTerms, truthOf, type_pvUse, type_term } from "./bobTerms";
 import { convertBobPvName } from "./convertBobPvName";
 
 type type_bobJson = Record<string, any>;
@@ -27,6 +27,12 @@ const samples = [{ color: [{ "$": { red: "1", green: "2", blue: "3" } }] }, "tru
 
 /** An EmbeddedDisplay cannot be made invisible, but a rule can move it to where nobody sees it. */
 const farAway = "-100000";
+
+/** Properties that are true or false */
+const booleanProperties = new Set([
+    "visible", "transparent", "border_alarm_sensitive", "wrap_words", "show_units", "show_value", "show_scale", "show_led",
+    "items_from_pv", "labels_from_pv", "limits_from_pv",
+]);
 
 /** Names of properties that Phoebus still accepts in rules */
 const oldPropertyNames: Record<string, Record<string, string>> = {
@@ -97,7 +103,7 @@ export class BobRuleConverter {
         }
         const settings = this.getSettings(widgetTdl);
         const convertProperty = (value: unknown) => this.getChanges(settings, convertWidget({ ...bobWidgetJson, [rule.property]: [value], rules: undefined }));
-        const cases = rule.cases.map((ruleCase) => ({ condition: ruleCase.condition, changes: this.getChangesOfCase(ruleCase, convertProperty) }));
+        const cases = rule.cases.map((ruleCase) => ({ condition: ruleCase.condition, changes: this.getChangesOfCase(ruleCase, bobWidgetJson[rule.property]?.[0], convertProperty) }));
 
         const names = [...new Set(cases.flatMap(({ changes }) => Object.keys(changes)))];
         if (names.length === 0 && samples.every((value) => Object.keys(convertProperty(value)).length === 0)) {
@@ -177,11 +183,12 @@ export class BobRuleConverter {
      *         "pv_name": ["val1", { "_": "val2", "$": { "trigger": "false" }]
      *     }
      *
-     * A rule with "out_exp" has an "expression" instead of the "value". TDM looks at all PVs all the time, so it makes
-     * no difference which of them trigger the rule.
+     * A rule with "out_exp" has an "expression" instead of the "value". TDM looks at all PVs all the time, also
+     * at those that do not trigger the rule in Phoebus.
      */
     private static readRule = (ruleJson: type_bobJson, name: string, bobWidgetJson: type_bobJson): type_rule => {
         const { prop_id: propertyName = "", out_exp: isCalculated = "false" } = ruleJson["$"] ?? {};
+        const property = oldPropertyNames[bobWidgetJson["$"]?.["type"]]?.[propertyName] ?? propertyName;
         const pvNames: string[] = (ruleJson["pv_name"] ?? ruleJson["pv"] ?? []).map((pvName: unknown) => {
             const bobName = this.textOf(pvName);
             const name = convertBobPvName(bobName);
@@ -204,6 +211,11 @@ export class BobRuleConverter {
             const value = expJson["value"]?.[0] ?? "";
             if (`${isCalculated}`.toLowerCase() !== "true") return [{ condition, value }];
             const calculated = parse(this.textOf(expJson["expression"]?.[0] ?? value));
+            if (calculated.type === "integer" && booleanProperties.has(property)) {
+                // Phoebus takes 1 and 0 for true and false, and ignores any other number
+                const isEqualTo = (number: number) => andTerms(condition, compareTerms(calculated, "==", constantTerm(number)));
+                return [{ condition: isEqualTo(1), value: "true" }, { condition: isEqualTo(0), value: "false" }, { condition, value: bobWidgetJson[property]?.[0] }];
+            }
             if (calculated.type !== "boolean") return [{ condition, value: calculated.plainText, calculated }];
             return [{ condition: andTerms(condition, calculated), value: "true" }, { condition, value: "false" }];
         };
@@ -227,7 +239,7 @@ export class BobRuleConverter {
         };
         return {
             name,
-            property: oldPropertyNames[bobWidgetJson["$"]?.["type"]]?.[propertyName] ?? propertyName,
+            property,
             pvNames,
             cases,
             isKnown: pvNames.map((pvName, pv) => isKnownTerm(pvName, pv, getUse(pv))),
@@ -260,13 +272,14 @@ export class BobRuleConverter {
         return Object.fromEntries(Object.entries(this.getSettings(widgetTdl)).filter(([name, value]) => value !== settings[name]));
     };
 
-    private static getChangesOfCase = ({ value, calculated }: type_case, convertProperty: (value: unknown) => type_changes): type_changes => {
+    private static getChangesOfCase = ({ value, calculated }: type_case, valueInFile: unknown, convertProperty: (value: unknown) => type_changes): type_changes => {
         if (calculated === undefined || calculated.type === "text") {
             if (value === undefined) throw new Error("its text cannot be calculated");
             return convertProperty(value);
         }
-        // two numbers tell how the setting follows from the property, for example the position with the offset of a line
-        const [first, second] = [1001, 3003];
+        // Two numbers tell how the setting follows from the property, for example the position with the offset of a line.
+        // The number in the file would change nothing.
+        const [first, second] = [1001, 3003, 5005].filter((number) => number !== parseFloat(this.textOf(valueInFile)));
         const [firstChanges, secondChanges] = [convertProperty(`${first}`), convertProperty(`${second}`)];
         return Object.fromEntries(Object.entries(firstChanges).map(([name, firstValue]) => {
             const secondValue = secondChanges[name];

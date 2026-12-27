@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openDisplay, widgetTdl, editing, fire } = require("./support/renderer.cjs");
+const { openDisplay, widgetTdl, editing, fire, listenerCount } = require("./support/renderer.cjs");
 const { mount } = require("./support/mount.cjs");
 const { rendererWindowState } = require("../dist/rendererProcess/windows/DisplayWindow/WindowState");
 const { calcResizerStyles, turnResizer } = require("../dist/rendererProcess/widgets/BaseWidget/resizerStyles");
@@ -85,6 +85,134 @@ test("widgets that are selected or pasted while the mouse resizes another one ke
         fire("mousemove", mouse(400, 400));
         fire("mouseup", mouse(400, 400));
         assert.deepEqual([boxOf(get("Label_a")), boxOf(get("Label_b"))], [alone, [300, 100, 80, 40]]);
+    }
+});
+
+test("a resizer that snaps to the grid and comes back to where it was pressed is one step if the size is another one", () => {
+    const { get, select, steps } = edit([label("a", [10, 10, 53, 20])], 10);
+    select("Label_a");
+    const pull = (...path) => {
+        get("Label_a")._handleMouseDownOnResizer(mouse(path[0], 20), "D");
+        path.slice(1).forEach(x => fire("mousemove", mouse(x, 20)));
+        fire("mouseup", mouse(path.at(-1), 20));
+    };
+    pull(63, 77, 63);
+    assert.deepEqual([boxOf(get("Label_a")), steps()], [[10, 10, 50, 20], 1]);
+    pull(60, 77, 60);
+    assert.deepEqual([boxOf(get("Label_a")), steps()], [[10, 10, 50, 20], 1], "nothing has changed");
+});
+
+test("the position of the release counts, also without a movement before it", () => {
+    const { manager, get, select, steps } = edit([label("a", [100, 100, 50, 20]), label("b", [300, 300, 20, 20])]);
+    get("Label_a")._handleMouseDown(mouse(110, 110));
+    fire("mousemove", mouse(120, 110));
+    fire("mouseup", mouse(140, 115));
+    assert.deepEqual([boxOf(get("Label_a")), steps()], [[130, 105, 50, 20], 1]);
+    get("Label_a")._handleMouseDownOnResizer(mouse(180, 125), "E");
+    fire("mouseup", mouse(200, 130));
+    assert.deepEqual([boxOf(get("Label_a")), steps()], [[130, 105, 70, 25], 2]);
+
+    manager.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Rectangle");
+    fire("mousedown", mouse(25, 30));
+    fire("mousemove", mouse(75, 80));
+    fire("mouseup", mouse(85, 90));
+    assert.deepEqual([boxOf(get(manager.getSelectedWidgetKeys()[0])), steps()], [[25, 30, 60, 60], 3]);
+
+    manager.deselectAllWidgets(false);
+    manager.createMouseSelectionRegionWidget(manager.createMouseSelectionRegionWidgetDefaultTdl(290, 290), false);
+    manager.setRendererWindowStatus(rendererWindowState.selectingWidget);
+    fire("mousemove", mouse(310, 310));
+    fire("mouseup", mouse(330, 330));
+    assert.deepEqual(manager.getSelectedWidgetKeys(), ["Label_b"]);
+    select("Label_a");
+});
+
+test("the mouse lets go of a widget when the page has missed the release, or when the widget is removed", () => {
+    const moveListeners = ["mousemove", "mouseup"].map(listenerCount);
+    const display = edit([label("a", [100, 100, 50, 20]), label("b", [300, 300, 20, 20])]);
+    const { manager, get, steps } = display;
+    const start = {
+        move: () => get("Label_a")._handleMouseDown(mouse(110, 110)),
+        resize: () => get("Label_a")._handleMouseDownOnResizer(mouse(110, 110), "D"),
+        draw: () => {
+            manager.getWidgetCreator().getMouseCreator().createWidgetFromMouse("Rectangle");
+            fire("mousedown", mouse(110, 110));
+        },
+        select: () => {
+            manager.createMouseSelectionRegionWidget(manager.createMouseSelectionRegionWidgetDefaultTdl(110, 110), false);
+            manager.setRendererWindowStatus(rendererWindowState.selectingWidget);
+        },
+    };
+    Object.values(start).forEach((press, index) => {
+        press();
+        fire("mousemove", { ...mouse(140, 110), buttons: 1 });
+        // the cursor comes back to the window without a pressed button
+        fire("mousemove", { ...mouse(400, 400), buttons: 0 });
+        fire("mousemove", { ...mouse(500, 500), buttons: 0 });
+        assert.equal(manager.getRendererWindowStatus(), editing);
+        assert.equal(steps(), Math.min(index + 1, 3));
+        assert.deepEqual(["mousemove", "mouseup"].map(listenerCount), moveListeners);
+    });
+    assert.deepEqual(boxOf(get("Label_a")), [130, 100, 80, 20]);
+
+    // another display during a movement, and a widget that is deleted
+    const removals = [() => edit([label("a", [300, 300, 20, 20])]), old => { old.manager.getWidgetCreator().removeBaseWidget("Label_a", false); return old; }];
+    for (const remove of removals) {
+        const old = edit([label("a", [100, 100, 50, 20])]);
+        old.get("Label_a")._handleMouseDown(mouse(110, 110));
+        fire("mousemove", mouse(140, 110));
+        const present = remove(old);
+        assert.deepEqual(["mousemove", "mouseup"].map(listenerCount), moveListeners);
+        assert.equal(present.manager.getRendererWindowStatus(), editing);
+        fire("mouseup", mouse(140, 110));
+        assert.equal(present.steps(), 0);
+    }
+});
+
+test("a key that selects more widgets while the mouse moves one does not move them, and Esc cancels the movement", () => {
+    const { manager, get, steps } = edit([label("a", [100, 100, 50, 20]), label("b", [300, 300, 20, 20])]);
+    get("Label_a")._handleMouseDown(mouse(110, 110));
+    fire("mousemove", mouse(140, 110));
+    manager.getWidgetEditor().selectAllWidgets(false);
+    fire("mouseup", mouse(140, 110));
+    assert.deepEqual([boxOf(get("Label_a")), boxOf(get("Label_b")), steps()], [[130, 100, 50, 20], [300, 300, 20, 20], 1]);
+
+    manager.deselectAllWidgets(false);
+    get("Label_a")._handleMouseDown(mouse(140, 110));
+    fire("mousemove", mouse(110, 110));
+    // as the Esc key does
+    manager.deselectAllWidgets(false);
+    fire("mouseup", mouse(110, 110));
+    assert.deepEqual([boxOf(get("Label_a")), steps()], [[130, 100, 50, 20], 1]);
+});
+
+test("Shift + right click does not take the widget out of the selection at the next click", () => {
+    const { root, manager, get, select } = edit([label("a", [100, 100, 50, 20]), label("b", [300, 300, 20, 20])]);
+    root.getDisplayWindowClient().showContextMenu = () => {};
+    select("Label_a", "Label_b");
+    get("Label_a")._handleMouseDown({ ...mouse(110, 110, 2), shiftKey: true });
+    get("Label_a")._handleMouseDown(mouse(110, 110));
+    fire("mouseup", mouse(110, 110));
+    assert.deepEqual(manager.getSelectedWidgetKeys().sort(), ["Label_a", "Label_b"]);
+});
+
+test("a click on the sidebar does not draw", () => {
+    const { manager, get, steps } = edit([]);
+    const keys = () => [...manager.getBaseWidgets().keys()];
+    for (const [type, press, end] of [["Label", ["mousedown", "mouseup"], []], ["Polyline", ["click"], ["dblclick"]]]) {
+        const before = steps();
+        manager.getWidgetCreator().getMouseCreator().createWidgetFromMouse(type);
+        const send = (names, x, y) => names.forEach(name => fire(name, mouse(x, y)));
+        send(press, innerWidth - 60, 100);
+        assert.equal(keys().length, before);
+        send(press, 100, 100);
+        if (type === "Polyline") {
+            send(press, 150, 100);
+            send([...press, ...press, ...end], innerWidth - 60, 100);
+            send([...press, ...press, ...end], 200, 120);
+            assert.deepEqual(get(keys().at(-1)).getTdlCopy(false).pointsX, [0, 50, 100]);
+        }
+        assert.deepEqual([keys().length, steps()], [before + 1, before + 1]);
     }
 });
 

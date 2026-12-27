@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
-const { test } = require("node:test");
+const { mock, test } = require("node:test");
 const { openDisplay, widgetTdl, definitions, editing, operating } = require("./support/renderer.cjs");
+const { Channel_ACCESS_RIGHTS } = require("../dist/common/Epics");
 
 /** The text of a TextUpdate with this channel name */
 const show = (channelName, values, { text, rules = [] } = {}) => {
@@ -60,6 +61,45 @@ test("a formula is evaluated once for one value", () => {
     display.root.getChannelsManager().getWidgetValue = () => { reads++; return 1; };
     assert.equal(display.get("TextUpdate_1").getChannelValueForMonitorWidget(), 2);
     assert.equal(reads, 1);
+});
+
+test("a part of a waveform is a PV name and no formula, and it can only be read", () => {
+    const open = (channelName, options) => openDisplay([widgetTdl("TextEntry", "TextEntry_1", { channelNames: [channelName] })], options);
+    for (const name of ["wf.VAL[2:5]", "ca://wf.VAL[0]", "$(P)[1:2:9]", 'ca://wf.VAL[2:5]{"dec":{"n":2}}', "pva://wf[-3:]", "wf[$(I)]"]) {
+        const display = open(name, { canvas: { macros: [["P", "wf"], ["I", "3"]] } });
+        const expected = name.replace("$(P)", "wf").replace("$(I)", "3");
+        assert.deepEqual(display.get("TextEntry_1").getChannelNamesLevel4(), [expected]);
+    }
+    // the IOC ignores the range when it writes, the value would go to the first elements
+    const { get, root } = open("wf[2]", { values: { "wf[2]": 7 } });
+    const write = root.getChannelsManager().write = mock.fn(async () => undefined);
+    root.getChannelsManager().getAccessRight = () => Channel_ACCESS_RIGHTS.READ_WRITE;
+    assert.equal(get("TextEntry_1").getFormattedChannelValue(), "7");
+    assert.equal(get("TextEntry_1")._getChannelAccessRight(), Channel_ACCESS_RIGHTS.READ_ONLY);
+    get("TextEntry_1").putChannelValue("wf[2]", 5);
+    assert.equal(write.mock.callCount(), 0);
+
+    assert.deepEqual(open("[wf.VAL[2:5]] * 2").get("TextEntry_1").getChannelNamesLevel4(), ["wf.VAL[2:5]"]);
+    for (const constant of ["[7]", "5*[7]", "2[7]", "5-[7]"]) assert.deepEqual(open(constant).get("TextEntry_1").getChannelNamesLevel4(), [], constant);
+});
+
+test("a formula without a PV shows nothing of the PVs of its rules", () => {
+    const rules = [{ id: "1", boolExpression: "[x] > 0", propertyName: "X", propertyValue: "1" }];
+    for (const [channelName, text] of [["[1] + [2]", "3"], ["[2:3]+]", ""], ["[1] / x", "<[1] / x>"]]) {
+        const { get, root } = openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames: [channelName], text: { showUnit: true, usePvLimits: true }, rules })], { values: { x: 3 } });
+        Object.assign(root.getChannelsManager(), { getUnit: () => "degC", getPrecision: () => 4, getWidgetSeverity: () => 2 });
+        const widget = get("TextUpdate_1");
+        assert.deepEqual([widget.getFormattedChannelValue(true), widget._getChannelUnit(), widget._getChannelPrecision(), widget._getChannelSeverity()], [text, "", undefined, 0]);
+    }
+});
+
+test("all parts of a widget get the same result of a formula, until its PV changes", () => {
+    const values = { a: 1 };
+    const widget = openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames: ["random() + 0 * [a]"] })], { values }).get("TextUpdate_1");
+    const result = widget._getChannelValue();
+    assert.equal(widget._getChannelValue(), result);
+    values.a = 2;
+    assert.notEqual(widget._getChannelValue(), result);
 });
 
 test("a widget with a list of channels keeps their positions and has no formula", () => {
@@ -175,4 +215,16 @@ test("a widget with a bit number shows this bit of negative and large values", (
     const display = openDisplay([widgetTdl("ByteMonitor", "ByteMonitor_1", { channelNames: ["a"], text })], { values: { a: 2 ** 35 + 1 } });
     const bits = display.get("ByteMonitor_1").calcBitValues();
     assert.deepEqual(bits.flatMap((value, bit) => value ? [bit] : []), [0, 35]);
+});
+
+test("the macros in a math formula of a label are filled in", () => {
+    const html = (text, macros) => {
+        const label = openDisplay([widgetTdl("Label", "Label_1", { text: { text } })], { canvas: { macros } }).get("Label_1");
+        return label.getTextText().props?.dangerouslySetInnerHTML.__html;
+    };
+    const expected = html("latex://x^{2}", []);
+    assert.match(expected, /katex/);
+    assert.equal(html("latex://x^{$(USER)}", [["USER", "2"]]), expected);
+    assert.equal(html("$(ALL)", [["ALL", "latex://x^{2}"]]), expected);
+    assert.equal(html("$(USER)", [["USER", "2"]]), undefined);
 });

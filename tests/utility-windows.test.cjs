@@ -23,6 +23,16 @@ test("the TDL Viewer gets the script beside the display", async t => {
     assert.deepEqual(await show("missing.py", tdlFileName), [join(folder, "missing.py"), ""]);
     assert.deepEqual(await show("", tdlFileName), ["", ""]);
     assert.equal((await show("motor.sh", tdlFileName))[0], "motor.sh");
+
+    // a duplicate has only the folder of the original, a new display has none. TDM itself was started in another one.
+    const viewer = tdlFolder => factory.createUtilityDisplayWindow("TdlViewer", { tdl: { Canvas: { script: "motor.py" } }, tdlFileName: "", tdlFolder }, "1-1");
+    await viewer(folder);
+    assert.deepEqual([options.scriptFullFileName, options.scriptFileContents], [script, "print(1)"]);
+    const present = process.cwd();
+    t.after(() => process.chdir(present));
+    process.chdir(folder);
+    await viewer(".");
+    assert.equal(options.scriptFileContents, "");
 });
 
 test("each utility window has its own title", () => {

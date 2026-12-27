@@ -291,9 +291,11 @@ const PlotArea = ({ show, resizePlot }: { show: boolean; resizePlot: () => void 
 /**
  * The page with the statistics of the EPICS network traffic.
  *
+ * It is not drawn again while it is hidden, there may be thousands of channels.
+ *
  * @param resizePlot gives the plot the size of its area
  */
-export const EpicsStatsPage = ({ show, epicsStats, resizePlot }: {
+export const EpicsStatsPage = React.memo(({ show, epicsStats, resizePlot }: {
     show: boolean;
     epicsStats: type_epicsStats;
     resizePlot: () => void;
@@ -361,7 +363,9 @@ export const EpicsStatsPage = ({ show, epicsStats, resizePlot }: {
             <tbody>
                 {Object.keys(epicsStats["tcp"]).map((hostName: string) => {
                     const hostInfo = epicsStats["tcp"][hostName];
-                    const showTcp = isShown(hostName, tcpFilterText);
+                    if (!isShown(hostName, tcpFilterText)) {
+                        return null;
+                    }
 
                     return <React.Fragment key={hostName}>
                         <tr>
@@ -372,37 +376,34 @@ export const EpicsStatsPage = ({ show, epicsStats, resizePlot }: {
                             <td></td>
                         </tr>
 
-                        {
-                            showTcp === true ?
-                                Object.keys(hostInfo).map((name: string, index: number) => {
-                                    const value = epicsStats["tcp"][hostName][name];
-                                    if (name.toLowerCase().includes("time")) {
-                                        return null
-                                    }
-                                    if (name === "channels") {
-                                        return (
-                                            <ChannelNames
-                                                key={name}
-                                                channels={value}
-                                                startIndex={index}
-                                                filterText={channelFilterText}
-                                            >
-                                            </ChannelNames>
-                                        )
-                                    } else {
-                                        return (
-                                            <tr key={`${name}-${index}`}
-                                                style={{
-                                                    backgroundColor: index % 2 === 0 ? "rgba(230, 230, 230, 1)" : ""
-                                                }}
-                                            >
-                                                <td>{name.replace(/([A-Z])/g, ' $1').toLowerCase()}</td>
-                                                <td>{value}</td>
-                                            </tr>
-                                        )
-                                    }
-                                })
-                                : null}
+                        {Object.keys(hostInfo).map((name: string, index: number) => {
+                            const value = hostInfo[name];
+                            if (name.toLowerCase().includes("time")) {
+                                return null
+                            }
+                            if (name === "channels") {
+                                return (
+                                    <ChannelNames
+                                        key={name}
+                                        channels={value}
+                                        startIndex={index}
+                                        filterText={channelFilterText}
+                                    >
+                                    </ChannelNames>
+                                )
+                            } else {
+                                return (
+                                    <tr key={`${name}-${index}`}
+                                        style={{
+                                            backgroundColor: index % 2 === 0 ? "rgba(230, 230, 230, 1)" : ""
+                                        }}
+                                    >
+                                        <td>{name.replace(/([A-Z])/g, ' $1').toLowerCase()}</td>
+                                        <td>{value}</td>
+                                    </tr>
+                                )
+                            }
+                        })}
 
                         <tr>
                             <td>&nbsp;</td>
@@ -413,4 +414,4 @@ export const EpicsStatsPage = ({ show, epicsStats, resizePlot }: {
             </tbody>
         </table>
     </div>
-};
+}, (previous, next) => !previous.show && !next.show);

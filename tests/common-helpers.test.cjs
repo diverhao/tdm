@@ -19,7 +19,7 @@ test("a color survives the way from text to numbers and back for every alpha", (
 });
 
 test("a wrong color is black", () => {
-    for (const text of ["", "red", "rgb(1,2,3)", "rgba(256,0,0,1)", "rgba(-1,0,0,1)", "rgba(1,2,3,2)", "rgba(1,2,3,4,5)", 'rgba(1,2,"3",1)']) {
+    for (const text of ["", "red", "rgb(1,2,3)", "rgba(256,0,0,1)", "rgba(-1,0,0,1)", "rgba(1,2,3,4,5)", 'rgba(1,2,"3",1)']) {
         assert.deepEqual(rgbaStrToRgbaArray(text), black, text);
     }
     for (const array of [[1, 2, 3], [1, 2, 3, 101], [1, 2, 256, 1], [NaN, 1, 2, 3], []]) assert.equal(rgbaArrayToRgbaStr(array), "rgba(0,0,0,1)");
@@ -29,6 +29,13 @@ test("item colors may be written with any CSS number as alpha", () => {
     for (const alpha of ["0", "1", "1.0", "0.50", ".5", "50"]) assert.ok(isValidRgbaColor(`rgba( 0, 200 ,0, ${alpha} )`), alpha);
     for (const color of ["rgba(0,0,256,1)", "rgba(0,0,0)", "rgba(0,0,0,)", "rgba(0,0,0,1.)", "rgba(0,0,0,-1)", "rgb(0,0,0)", "red", undefined]) {
         assert.ok(!isValidRgbaColor(color), color);
+    }
+});
+
+test("the color picker and a running widget read the same color", () => {
+    for (const [text, expected] of [["rgba(10.5,20,30,1)", [10.5, 20, 30, 100]], ["rgba(255,0,0,100)", [255, 0, 0, 100]], ["rgba(010, 020,000,.25)", [10, 20, 0, 25]]]) {
+        assert.ok(isValidRgbaColor(text), text);
+        assert.deepEqual(rgbaStrToRgbaArray(text), expected, text);
     }
 });
 

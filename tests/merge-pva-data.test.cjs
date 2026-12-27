@@ -1,6 +1,20 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { mergePvaData } = require("../dist/common/mergePvaData");
+const { pvaFieldType } = require("../dist/common/Epics");
+
+test("only the fields of a structure can be used alone", () => {
+    const int = { typeIndex: "0x22" };
+    const fields = { code: int };
+    const type = { typeIndex: "0x80", fields: { a: { typeIndex: "0x80", fields }, union: { typeIndex: "0x81", fields }, list: { typeIndex: "0x88", fields }, constructor: int } };
+    assert.equal(pvaFieldType(type, ""), type);
+    assert.equal(pvaFieldType(type, "a.code"), int);
+    assert.equal(pvaFieldType(type, "constructor"), int);
+    assert.equal(pvaFieldType(type, "union"), type.fields.union);
+    for (const path of ["b", "union.code", "list.code", "a.code.x", "a.constructor", "toString", "__proto__", "b.c"]) {
+        assert.equal(pvaFieldType(type, path), undefined, path);
+    }
+});
 
 test("a PVA update changes only the fields that it holds", () => {
     const type = {

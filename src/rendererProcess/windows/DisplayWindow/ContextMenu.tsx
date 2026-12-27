@@ -27,7 +27,7 @@ const statefulUtilityWidgets = ["PvMonitor", "TextEditor"];
 const widgetsWithMenuTexts = ["LogViewer", "PvMonitor", "CaSnooper", "Casw", "FileConverter", "Table"];
 const widgetsWithSelectableText = ["TdlViewer", "TextEditor", "ProfilesViewer", "LogViewer", "CaSnooper", "Casw", "Canvas", "SeqGraph"];
 
-const includesAny = (widgetKey: string, widgetTypes: string[]) => widgetTypes.some(widgetType => widgetKey.includes(widgetType));
+const includesAny = (widgetType: string, otherTypes: string[]) => otherTypes.some(otherType => widgetType.includes(otherType));
 
 const getMenuTheme = () => {
     const inDarkMode = isDarkMode();
@@ -96,9 +96,12 @@ export class ContextMenu {
      * 
      * In web mode, use a customized context menu
      */
-    show = (widgetKey: string, [x, y]: [number, number], options: Record<string, any> = {}) => {
+    show = (widgetKey: string, [x, y]: [number, number], clickOptions: Record<string, any> = {}) => {
         const isSelection = widgetKey !== "Canvas" && g_widgets1.isEditing();
         const widgetKeys = isSelection ? g_widgets1.getSelectedWidgetKeys() : [widgetKey];
+        // a file can give any key to a widget, its type decides on the entries
+        const widgetType = g_widgets1.isEditing() ? undefined : g_widgets1.getBaseWidget(widgetKey)?.getType();
+        const options = widgetType === undefined ? clickOptions : { ...clickOptions, widgetType };
 
         const displayWindowClient = this.getDisplayWindowClient();
         if (displayWindowClient.getMainProcessMode() === "desktop") {
@@ -192,6 +195,22 @@ export class ContextMenu {
         );
     }
 
+    /** Open a submenu on the other side if there is no space on the right, and higher if there is not enough below. */
+    private keepSubMenuInWindow = (element: HTMLDivElement | null, anchorRect: DOMRect) => {
+        if (element === null) {
+            return;
+        }
+        const { submenuOffsetX, submenuOffsetY } = getMenuTheme();
+        const { offsetWidth, offsetHeight } = element;
+        const { clientWidth, clientHeight } = document.documentElement;
+        if (anchorRect.right + submenuOffsetX + offsetWidth > clientWidth) {
+            element.style["left"] = `${Math.max(0, anchorRect.left - submenuOffsetX - offsetWidth)}px`;
+        }
+        if (anchorRect.top + submenuOffsetY + offsetHeight > clientHeight) {
+            element.style["top"] = `${Math.max(0, clientHeight - offsetHeight)}px`;
+        }
+    }
+
     private _ElementSubMenu = ({ submenu, show, anchorRect, onMouseEnter, onMouseLeave }: {
         submenu: type_menuItem[];
         show: boolean;
@@ -207,10 +226,12 @@ export class ContextMenu {
         }
 
         return createPortal((
-            <div style={{
+            <div ref={element => this.keepSubMenuInWindow(element, anchorRect)} style={{
                 position: "fixed",
                 width: "auto",
                 height: "auto",
+                maxHeight: "100%",
+                overflowY: "auto",
                 top: anchorRect.top + menuTheme.submenuOffsetY,
                 left: anchorRect.right + menuTheme.submenuOffsetX,
                 backgroundColor: menuTheme.backgroundColor,
@@ -228,7 +249,7 @@ export class ContextMenu {
                 display: "inline-flex",
                 flexDirection: "column",
                 alignItems: "flex-start",
-                justifyContent: "center",
+                justifyContent: "flex-start",
                 border: menuTheme.border,
                 outline: menuTheme.outline,
                 boxShadow: menuTheme.boxShadow,
@@ -441,23 +462,24 @@ export class ContextMenu {
         }
 
         const widgetKey = this._widgetKeys[0];
-        const hiddenLabels = this.getHiddenLabels(widgetKey);
+        const widgetType: string = this._options["widgetType"] ?? widgetKey;
+        const hiddenLabels = this.getHiddenLabels(widgetType);
         return [
-            ...this.createWidgetSpecificItems(widgetKey, this._options),
+            ...this.createWidgetSpecificItems(widgetKey, widgetType, this._options),
             ...this.createOperatingMenu(isCanvas ? undefined : this._widgetKeys)
                 .filter(({ label }) => label === undefined || !hiddenLabels.includes(label)),
         ];
     };
 
     /** The entries of the operating menu that make no sense for this window or widget. */
-    private getHiddenLabels = (widgetKey: string): string[] => {
+    private getHiddenLabels = (widgetType: string): string[] => {
         const result: string[] = [];
         if (!g_widgets1.getRoot().getEditable() || this.getDisplayWindowClient().getIsUtilityWindow()) {
             result.push("Edit Display");
         }
-        if (includesAny(widgetKey, statelessUtilityWidgets)) {
+        if (includesAny(widgetType, statelessUtilityWidgets)) {
             result.push("Reload Display", "Save Display (to Server) As", "Download Display (to Local)", "Duplicate Display", "Copy PV Names", "Copy PV Values");
-        } else if (includesAny(widgetKey, statefulUtilityWidgets)) {
+        } else if (includesAny(widgetType, statefulUtilityWidgets)) {
             result.push("Reload Display", "Duplicate Display", "Copy PV Names", "Copy PV Values");
         }
         return result;
@@ -679,7 +701,7 @@ export class ContextMenu {
         ];
     };
 
-    private createWidgetSpecificItems = (widgetKey: string, options: Record<string, any>): type_menuItem[] => {
+    private createWidgetSpecificItems = (widgetKey: string, widgetType: string, options: Record<string, any>): type_menuItem[] => {
         const result: type_menuItem[] = [];
 
         // <input /> or <textarea /> element, show copy if there is text selected
@@ -691,23 +713,23 @@ export class ContextMenu {
         }
 
         const contextMenuTexts: string[] | undefined = options["contextMenuTexts"];
-        if (includesAny(widgetKey, ["ScaledSlider", "Spinner"])) {
+        if (includesAny(widgetType, ["ScaledSlider", "Spinner"])) {
             result.push(this.widgetItem("Settings", widgetKey, "open-settings"), separator);
-        } else if (contextMenuTexts !== undefined && includesAny(widgetKey, widgetsWithMenuTexts)) {
+        } else if (contextMenuTexts !== undefined && includesAny(widgetType, widgetsWithMenuTexts)) {
             // Table: save data, copy data, ...
             result.push(...contextMenuTexts.map(text => this.widgetItem(text, widgetKey, text)), separator);
-        } else if (widgetKey.includes("Terminal")) {
+        } else if (widgetType.includes("Terminal")) {
             result.push(
                 this.widgetItem("Copy", widgetKey, "copy-terminal-text"),
                 this.widgetItem("Paste", widgetKey, "paste-terminal-text"),
                 separator,
             );
-        } else if (widgetKey.includes("Help") || widgetsWithSelectableText.some(widgetType => widgetKey.startsWith(widgetType))) {
+        } else if (widgetType.includes("Help") || widgetsWithSelectableText.some(otherType => widgetType.startsWith(otherType))) {
             // non-input area of widgets, we want to copy the selected text
             if (options["textSelected"] === true && typeof options["selectedText"] === "string") {
                 result.push(...this.createCopyItems(options["selectedText"]));
             }
-        } else if (widgetKey.includes("ChannelGraph") && options["showChannelGraphOptions"] === true) {
+        } else if (widgetType.includes("ChannelGraph") && options["showChannelGraphOptions"] === true) {
             result.push(
                 this.widgetItem("Clear graph", widgetKey, "clear-graph"),
                 this.widgetItem("Graph settings", widgetKey, "show-settings"),

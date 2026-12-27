@@ -23,6 +23,7 @@ export class LogViewers {
     private readonly _viewers: Map<string, { displayWindowId: string, widgetKey: string }> = new Map();
     // the lines for the next batch, its timer is running if there are any
     private _lines: type_logData[] = [];
+    private _sendTimer: NodeJS.Timeout | undefined = undefined;
     private _skippedLineCount: number = 0;
     private _isSending: boolean = false;
 
@@ -31,7 +32,12 @@ export class LogViewers {
     }
 
     add = (displayWindowId: string, widgetKey: string) => {
-        this._viewers.set(`${displayWindowId}/${widgetKey}`, { displayWindowId, widgetKey });
+        const key = `${displayWindowId}/${widgetKey}`;
+        if (!this._viewers.has(key) && this._lines.length > 0) {
+            // these lines are older than the new viewer, they belong to the others
+            this.send();
+        }
+        this._viewers.set(key, { displayWindowId, widgetKey });
         Log.setLineListener(this.collectLine);
     };
 
@@ -52,7 +58,7 @@ export class LogViewers {
         }
         if (this._lines.length === 0) {
             // the log does not keep TDM running
-            setTimeout(this.send, sendInterval).unref();
+            this._sendTimer = setTimeout(this.send, sendInterval).unref();
         }
         this.addLine(type, timeMsSinceEpoch, args);
     };
@@ -72,6 +78,7 @@ export class LogViewers {
     };
 
     private send = () => {
+        clearTimeout(this._sendTimer);
         if (this._skippedLineCount > 0) {
             this.addLine(type_log_levels.warn, Date.now(), [`${this._skippedLineCount} more lines are not shown here, there are too many at once.`]);
         }

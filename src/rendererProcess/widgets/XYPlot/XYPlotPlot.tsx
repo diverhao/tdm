@@ -2,6 +2,7 @@ import { XYPlot } from "./XYPlot";
 import * as React from "react";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import type { type_IaValue } from "../../../common/Epics";
+import { PvaChannel } from "../../channel/PvaChannel";
 import { generateRgbaColor } from "../../../common/GlobalMethods";
 import { g_widgets1, getBasePath, getMouseEventClientX, getMouseEventClientY } from "../../global/GlobalVariables";
 import { XYPlotPlotLegend } from "./XYPlotPlotLegend";
@@ -84,6 +85,9 @@ export class XYPlotPlot {
     // positions in the channel list that have got a waveform since the operating mode began,
     // 2n is the x and 2n + 1 is the y channel of trace n
     private readonly _channelsWithData: Set<number> = new Set();
+
+    // the traces whose x channel has a single value and not a waveform
+    private readonly _tracesWithOneX: Set<number> = new Set();
 
     // 0, 1, 2, ..., as long as the longest waveform that is drawn against its index
     private readonly _indices: number[] = [];
@@ -630,13 +634,20 @@ export class XYPlotPlot {
      */
     private getXData = (index: number): number[] => {
         const { xData, yData } = this.yAxes[index];
-        if (this._channelsWithData.has(2 * index) && !(xData.length === 1 && yData.length > 1)) {
+        if (this._channelsWithData.has(2 * index) && !(this._tracesWithOneX.has(index) && yData.length > 1)) {
             return xData;
         }
         for (let ii = this._indices.length; ii < yData.length; ii++) {
             this._indices.push(ii);
         }
         return this._indices;
+    };
+
+    /** The y values that have an x value. The others are not drawn. */
+    private getDrawnYData = (index: number): number[] => {
+        const { yData } = this.yAxes[index];
+        const xData = this.getXData(index);
+        return xData === this._indices ? yData : yData.filter((_, ii) => Number.isFinite(xData[ii]));
     };
 
     /**
@@ -716,7 +727,7 @@ export class XYPlotPlot {
         const yAxis = this.yAxes[index];
         const [xValMin, xValMax] = this.widenEmptyRange(this.xAxis.valMin, this.xAxis.valMax);
         // as long as there is no number in the data, use the range in the settings
-        const autoRange = yAxis.autoScale ? minMaxOnScale(yAxis.yData, yAxis.displayScale) : undefined;
+        const autoRange = yAxis.autoScale ? minMaxOnScale(this.getDrawnYData(index), yAxis.displayScale) : undefined;
         const yRange = this.widenEmptyRange(...(autoRange ?? [yAxis.valMin, yAxis.valMax]));
         const [yValMin, yValMax] = yAxis.displayScale === "Log10" ? calcLog10Limits(...yRange) : yRange;
         return { xValMin, xValMax, yValMin, yValMax };
@@ -764,13 +775,15 @@ export class XYPlotPlot {
         }
     };
 
-    /** Forget the data of all traces: when the operating mode begins, and after a trace is added or removed. */
+    /** Forget the data of all traces: when the display switches between editing and operating mode, and after a trace is added or removed. */
     initRuntimeData = () => {
         for (const yAxis of this.yAxes) {
             yAxis["xData"] = [];
             yAxis["yData"] = [];
         }
         this._channelsWithData.clear();
+        this._tracesWithOneX.clear();
+        this._indices.length = 0;
         this._cursorPoint = undefined;
         // the axes are drawn also before the first data arrives
         this.yAxes.forEach((_, index) => this.updateTicksInfo(index));
@@ -798,11 +811,19 @@ export class XYPlotPlot {
             if (yAxis === undefined || !newChannelNames.includes(channelsManager.keyFor(channelName) ?? "")) {
                 return;
             }
-            const newData = this.toWaveform(channelsManager.getWidgetValue(channelName));
-            if (newData === undefined) {
+            const value = channelsManager.getWidgetValue(channelName);
+            if (value === undefined) {
                 return;
             }
-            yAxis[ii % 2 === 0 ? "xData" : "yData"] = newData;
+            const newData = this.toWaveform(channelName, value);
+            if (ii % 2 === 1) {
+                yAxis["yData"] = newData;
+            } else {
+                yAxis["xData"] = newData;
+                // text has no value at all
+                const hasOneValue = !Array.isArray(value) && newData.length === 1;
+                this._tracesWithOneX[hasOneValue ? "add" : "delete"](index);
+            }
             this._channelsWithData.add(ii);
             updatedTraces.add(index);
         });
@@ -811,15 +832,28 @@ export class XYPlotPlot {
         updatedTraces.forEach(index => this.updateTicksInfo(index));
     };
 
-    /** A waveform that has one element arrives as a plain number. The result is undefined for text or no value. */
-    private toWaveform = (value: type_IaValue | undefined): number[] | undefined => {
-        if (typeof value === "number") {
-            return [value];
+    /**
+     * A CA waveform that has one element arrives as a plain number.
+     *
+     * Text has no numbers. The PV may have had some before its server was restarted, they must not stay on the plot.
+     */
+    private toWaveform = (channelName: string, value: type_IaValue): number[] => {
+        const elements = Array.isArray(value) ? value : [value];
+        if (typeof elements[0] === "number") {
+            return elements as number[];
         }
-        if (Array.isArray(value) && (value.length === 0 || typeof value[0] === "number")) {
-            return value as number[];
+        return this.hasLongIntegers(channelName) ? elements.map(Number) : [];
+    };
+
+    /** Whether the values are 64-bit integers. If one of them does not fit into a number, all of them arrive as text. */
+    private hasLongIntegers = (channelName: string): boolean => {
+        const channel = g_widgets1.getChannelsManager().findChannel(channelName);
+        if (!(channel instanceof PvaChannel)) {
+            return false;
         }
-        return undefined;
+        // without the bits that tell the kind of an array
+        const elementType = Number(channel.getPvaFieldType(channel.getValuePvRequest())?.typeIndex) & ~0x18;
+        return elementType === 0x23 || elementType === 0x27;
     };
 
     // ---------------------- getters and setters -------------------------------

@@ -10,12 +10,12 @@ const { Log } = require("../dist/common/Log");
 
 const xml = properties => Object.entries(properties).map(([name, value]) => `<${name}>${value}</${name}>`).join("");
 
-async function convertWidget(t, widget) {
+async function convertWidget(t, widget, outerMacros) {
     const folder = mkdtempSync(join(tmpdir(), "tdm-phoebus-"));
     t.after(() => rmSync(folder, { recursive: true, force: true }));
     const file = join(folder, "a.bob");
     writeFileSync(file, `<display version="2.0.0">${widget}</display>`);
-    return Object.values((await FileReader.readTdlFile(file)).tdl)[1];
+    return Object.values((await FileReader.readTdlFile(file, undefined, undefined, false, [], outerMacros)).tdl)[1];
 }
 
 const convert = (t, type, properties = {}, content = "") => convertWidget(t, `<widget type="${type}" version="2.0.0">${xml(properties)}${content}</widget>`);
@@ -43,12 +43,69 @@ test("a widget that is disabled for ever writes nothing", async t => {
     const actions = '<actions><action type="write_pv"><description>Go</description><pv_name>A</pv_name><value>1</value></action></actions>';
     const button = await convert(t, "action_button", disabled, actions);
     assert.deepEqual([button.actions, button.text.text], [[], "Go"]);
-    // a rule enables it at some time
+});
+
+const rule = (property, value) => `<rules><rule name="r" prop_id="${property}" out_exp="false"><exp bool_exp="pv0==1"><value>${value}</value></exp><pv_name>A</pv_name></rule></rules>`;
+
+test("a control that Phoebus enables and disables with a rule can always be operated, and this is reported", async t => {
     const warn = warnings(t);
-    const rule = '<rules><rule name="On" prop_id="enabled" out_exp="false"><exp bool_exp="pv0==1"><value>true</value></exp><pv_name>A</pv_name></rule></rules>';
-    assert.deepEqual((await convert(t, "checkbox", disabled, rule)).channelNames, ["SR:X"]);
-    assert.equal((await convert(t, "textentry", disabled, rule)).type, "TextEntry");
-    assert.deepEqual(warn.mock.calls.map(({ arguments: [text] }) => text), ["Skip converting rule", "Skip converting rule"]);
+    const actions = '<actions><action type="write_pv"><description>Go</description><pv_name>A</pv_name><value>1</value></action></actions>';
+    for (const [enabled, content] of [[true, rule("enabled", false)], [false, rule("enabled", true)], ["$(PERMIT)", ""]]) {
+        for (const type of ["checkbox", "choice", "spinner", "textentry", "action_button"]) {
+            warn.mock.resetCalls();
+            const tdl = await convert(t, type, { pv_name: "SR:X", enabled }, content + (type === "action_button" ? actions : ""));
+            assert.equal(tdl.type === "ActionButton" ? tdl.actions[0].type : tdl.channelNames[0], tdl.type === "ActionButton" ? "WritePV" : "SR:X", type);
+            assert.notEqual(tdl.type, "TextUpdate");
+            assert.match(warn.mock.calls.map(({ arguments: texts }) => texts.join(" ")).join("\n"), /"enabled"/);
+        }
+    }
+});
+
+test("a control writes nothing if TDM cannot tell what it writes", async t => {
+    const warn = warnings(t);
+    const namesOf = async (type, properties, content) => (await convert(t, type, { pv_name: "SR:X", ...properties }, content)).channelNames[0];
+    for (const [properties, content] of [[{}, rule("pv_name", "SR:Y")], [{ bit: "$(BIT=4)" }]]) {
+        warn.mock.resetCalls();
+        assert.equal(await namesOf("checkbox", properties, content), "[SR:X]");
+        assert.match(warn.mock.calls[0].arguments.join(" "), /only shows its value/);
+        assert.equal((await convert(t, "textentry", { pv_name: "SR:X", ...properties }, content)).type, "TextUpdate");
+    }
+    assert.equal(await namesOf("checkbox", {}, rule("bit", 3)), "SR:X");
+    assert.equal(await namesOf("spinner", { increment: "$(STEP)" }), "[SR:X]");
+    // the limits in the file do not matter if the PV has some
+    for (const limits_from_pv of [true, false]) assert.equal(await namesOf("scaledslider", { maximum: "$(MAX=5)", limits_from_pv }), limits_from_pv ? "SR:X" : "[SR:X]");
+    // hours, degrees and binary numbers
+    for (const format of [7, 8, 9, 10]) {
+        assert.equal((await convert(t, "textentry", { pv_name: "SR:X", format })).type, format === 7 ? "TextEntry" : "TextUpdate");
+        assert.equal(await namesOf("spinner", { format }), format === 7 ? "SR:X" : "[SR:X]");
+    }
+});
+
+test("the macros of the display are filled in where TDM keeps a number or a switch", async t => {
+    const convertWith = async (macros, type, properties, outerMacros) => {
+        const widget = `<widget type="${type}" version="2.0.0">${xml({ pv_name: "SR:$(R)", ...properties })}</widget>`;
+        return convertWidget(t, `<macros>${xml(macros)}</macros>${widget}`, outerMacros);
+    };
+    const macros = { R: "X", BIT: "3", PERMIT: "false", BASE: "$(BIT)", W: "$(W=77)", ASK: "0" };
+    const box = await convertWith(macros, "checkbox", { bit: "$(BASE)", x: "$(LEFT=40)", width: "$(W)", height: "$(UNKNOWN)", show_confirm_dialog: "$(ASK)", label: "$(R)" });
+    assert.deepEqual([box.channelNames, box.text.bit, box.style.left, box.style.width, box.style.height, box.text.confirmOnWrite], [["SR:$(R)"], 3, 40, 77, 20, false]);
+    // the texts keep them
+    assert.equal(box.text.text, "$(R)");
+    assert.deepEqual((await convertWith(macros, "checkbox", { enabled: "$(PERMIT)" })).channelNames, ["[SR:$(R)]"]);
+    warnings(t);
+    // the display that opens this one can choose another bit, but the File Converter does not know it
+    const bitOf = async (macros, bit, outerMacros) => {
+        const { channelNames, text } = await convertWith(macros, "checkbox", { bit }, outerMacros);
+        return [channelNames[0], text.bit];
+    };
+    assert.deepEqual(await bitOf({ BIT: "$(BIT=3)" }, "$(BIT)"), ["[SR:$(R)]", 3]);
+    assert.deepEqual(await bitOf({ BIT: "$(BIT=3)" }, "$(BIT)", []), ["SR:$(R)", 3]);
+    assert.deepEqual(await bitOf({ BIT: "$(BIT=3)" }, "$(BIT)", [["BIT", "5"]]), ["SR:$(R)", 5]);
+    assert.deepEqual(await bitOf({ BIT: "3" }, "$(BIT)", [["BIT", "5"]]), ["SR:$(R)", 3]);
+    assert.deepEqual(await bitOf({}, "$(BIT=4)", [["N", "5"], ["BIT", "$(N)"]]), ["SR:$(R)", 5]);
+    // as in Phoebus, a macro that does not exist gives the default
+    assert.deepEqual(await bitOf({}, "$(BIT)", []), ["SR:$(R)", 0]);
+    assert.deepEqual((await convertWith({}, "checkbox", { enabled: "$(PERMIT)" }, [["PERMIT", "false"]])).channelNames, ["[SR:$(R)]"]);
 });
 
 test("the text of a button is wrapped if there is space for two lines", async t => {
@@ -150,13 +207,26 @@ test("actions of old files, and those that open or close something", async t => 
     assert.match((await convertAction("open_file", { file: "b.pdf" })).label, /not available/);
 });
 
-test("a button that runs several actions at once is reported", async t => {
+test("a button that runs several actions at once in Phoebus offers them in a menu, and this is reported", async t => {
     const warn = warnings(t);
-    const actions = attribute => `<actions ${attribute}>${'<action type="write_pv"/>'.repeat(2)}</actions>`;
-    await convert(t, "action_button", {}, actions(""));
+    const write = '<action type="write_pv"><description>Set</description><pv_name>A</pv_name><value>1</value></action>', open = '<action type="open_display"><file>a.bob</file></action>';
+    const convertActions = async attribute => (await convert(t, "action_button", {}, `<actions ${attribute}>${write}${open}${write}</actions>`)).actions.map(({ type, label }) => [type, label]);
+    const menu = [["WritePV", "Set"], ["OpenDisplay", "Open Display"], ["WritePV", "Set"]];
+    assert.deepEqual(await convertActions(""), menu);
     assert.equal(warn.mock.callCount(), 0);
-    await convert(t, "action_button", {}, actions('execute_as_one="true"'));
-    assert.match(warn.mock.calls[0].arguments.join(" "), /all its actions/);
+    for (const attribute of ['execute_as_one="true"', 'hook_all="true"']) {
+        assert.deepEqual(await convertActions(attribute), menu);
+        assert.match(warn.mock.calls.at(-1).arguments.join(" "), /all its actions/);
+    }
+});
+
+test("each action keeps its place in the menu", async t => {
+    warnings(t);
+    const write = '<action type="write_pv"><pv_name>A</pv_name><value>1</value></action>';
+    for (const [type, expected] of [["OPEN_PHOEBUS", "OpenDisplay"], ["open_phoebus", "OpenDisplay"], ["PLAY_WAV", "ExecuteCommand"]]) {
+        const { actions, text } = await convert(t, "action_button", {}, `<actions><action type="${type}"><file>child.bob</file></action>${write}</actions>`);
+        assert.deepEqual([actions.map(action => action.type), text.text], [[expected, "WritePV"], "Choose 1 of 2"], type);
+    }
 });
 
 test("the controls of old files, with other names for some properties", async t => {
@@ -184,14 +254,15 @@ test("choices write the index of an item, combo boxes the number that they show"
     const warn = warnings(t);
     for (const type of ["choice", "radio", "combo"]) {
         const tdl = await convert(t, type, {}, items("A", "B", "C", "D"));
-        assert.deepEqual([tdl.itemNames, tdl.itemValues, tdl.itemColors.length], [["A", "B", "C", "D"], [0, 1, 2, 3], 4], type);
+        assert.deepEqual([tdl.itemNames, tdl.itemValues, tdl.itemColors.length], [["A", "B", "C", "D"], type === "combo" ? tdl.itemNames : [0, 1, 2, 3], 4], type);
         assert.ok(tdl.itemColors.every(color => typeof color === "string"));
         // what they write to an enum PV is in phoebus-choices.test.cjs
         assert.equal(tdl.text.useChannelItems, false, type);
         assert.equal((await convert(t, type)).text.useChannelItems, true, type);
     }
-    assert.equal(warn.mock.callCount(), 1);
+    assert.equal(warn.mock.callCount(), 0);
     assert.deepEqual((await convert(t, "combo", {}, items("10", "20", " 2.5e1 "))).itemValues, [10, 20, 25]);
+    assert.deepEqual((await convert(t, "combo", {}, items("0", "50", "n/a"))).itemValues, [0, 50, "n/a"]);
     assert.deepEqual((await convert(t, "radio", {}, items("10", "20", "50"))).itemValues, [0, 1, 2]);
     assert.deepEqual((await convert(t, "choice", {}, items("10", "20", "50"))).itemValues, [0, 1, 2]);
 });

@@ -62,7 +62,8 @@ import { ErrorBox } from "../widgets/ErrorBox/ErrorBox";
 import { defaultCanvasTdl, type_base_widget_tdl, type_base_widget_type_name, type_Canvas_tdl, type_GroupSelection2_tdl, type_MouseSelectionRegion_tdl } from "../../common/types/type_widget_tdl";
 import type { WidgetsManager } from "./WidgetsManager";
 import { normalizeWidgetTdl } from "./WidgetTdl";
-import { renewWidgetKeys } from "./renewWidgetKeys";
+import { renewGroupNames, renewWidgetKeys } from "./renewWidgetKeys";
+import { isSameWidget } from "../history/ActionHistory";
 
 /**
  * Widget object types union: 3 special types + BaseWidget.
@@ -71,6 +72,9 @@ import { renewWidgetKeys } from "./renewWidgetKeys";
 export type type_widget = Canvas | MouseSelectionRegion | GroupSelection2 | BaseWidget;
 export type DiscreteStateWidget = LED | LEDMultiState | Symbol | TextSymbol | BooleanButton | SlideButton
     | CheckBox | ChoiceButton | ComboBox | RadioButton;
+
+/** The keys of the widgets that are not in the map of the base widgets. */
+const structuralKeys = new Set(["Canvas", "GroupSelection2", "MouseSelectionRegion"]);
 
 /**
  * Create widget definitions and manage widget construction and removal.
@@ -257,11 +261,24 @@ export class WidgetCreator {
     // The manager has already constructed the Canvas (including its macros)
     // and the selection container. Only base widgets come from the remaining entries.
     loadWidgets = (tdl: type_tdl) => {
-        for (const [key, widget] of Object.entries(tdl)) {
-            // the Canvas of a hand-written file can lack its type, and a null entry becomes an ErrorBox
-            if (key !== "Canvas" && widget?.type !== "Canvas") {
-                this.createBaseWidget(widget, false);
+        // the Canvas of a hand-written file can lack its type, and a null entry becomes an ErrorBox
+        const entries = Object.entries(tdl).filter(([key, widget]) => key !== "Canvas" && widget?.type !== "Canvas");
+        // Two widgets with the same key would replace each other. One keeps the key, because Groups and Repeaters may
+        // know it by this key. The others are named like their entry in the file.
+        const owners = new Map<unknown, unknown>();
+        for (const [key, widget] of entries) {
+            if (!owners.has(widget?.widgetKey) || widget?.widgetKey === key) owners.set(widget?.widgetKey, widget);
+        }
+        const isUsable = (key: unknown) => typeof key === "string" && key !== "" && !structuralKeys.has(key);
+        for (const [key, widget] of entries) {
+            if (isUsable(widget?.widgetKey) && owners.get(widget?.widgetKey) === widget) {
+                this.createBaseWidget(widget as type_base_widget_tdl, false);
+                continue;
             }
+            const newKey = isUsable(key) && !owners.has(key) ? key : GlobalMethods.generateWidgetKey(`${widget?.type ?? "Widget"}`);
+            Log.error(`Widget ${key} has no key of its own (${widget?.widgetKey}), it becomes ${newKey}`);
+            const fields = typeof widget === "object" ? widget : undefined;
+            this.createBaseWidget({ ...fields, widgetKey: newKey, key: newKey } as type_base_widget_tdl, false);
         }
     };
 
@@ -540,7 +557,7 @@ export class WidgetCreator {
      * Construct a Canvas from a cloned TDL without registering or redrawing it.
      *
      * @param widgetTdl Canvas definition to clone and instantiate.
-     * @returns The Canvas, or a default Canvas carrying the logged construction error.
+     * @returns The Canvas, or a default Canvas with its macros and the logged construction error.
      * @throws If cloning or construction of the fallback Canvas fails.
      */
     private _createCanvasWidgetObj = (widgetTdl: type_Canvas_tdl): Canvas => {
@@ -549,9 +566,22 @@ export class WidgetCreator {
             return new Canvas(widgetTdl);
         } catch (e) {
             Log.error(e);
-            const canvas = new Canvas(structuredClone(defaultCanvasTdl));
+            const canvas = this._createDefaultCanvas(widgetTdl);
             canvas.inputTdlVerifyResult = `${e}`;
             return canvas;
+        }
+    };
+
+    /**
+     * The default Canvas with the macros of an invalid one. The names of the PVs depend on them, a widget must not write
+     * to another PV because the grid or a color in the file is wrong.
+     */
+    private _createDefaultCanvas = (invalidTdl: Partial<type_Canvas_tdl> | null): Canvas => {
+        try {
+            return new Canvas({ ...structuredClone(defaultCanvasTdl), macros: invalidTdl?.macros, phoebus: invalidTdl?.phoebus });
+        } catch {
+            // the macros are the invalid part
+            return new Canvas(structuredClone(defaultCanvasTdl));
         }
     };
 
@@ -605,11 +635,21 @@ export class WidgetCreator {
      * @param flush Whether to flush immediately when the flush function is available.
      */
     removeBaseWidget = (widgetKey: string, flush: boolean): void => {
-        const widgetsManager = this.getWidgetsManager();
-        const widget = widgetsManager.getWidget(widgetKey, true);
+        const widget = this.getWidgetsManager().getWidget(widgetKey, true);
         if (!(widget instanceof BaseWidget)) {
             return;   // not a base widget: Canvas, GroupSelection2, MouseSelectionRegion, or unknown
         }
+        this.discardBaseWidget(widget);
+        this.getWidgetsManager().getWidgetsSidebar().updateSidebar(false);
+        if (flush && g_flushWidgets !== undefined) {
+            g_flushWidgets();
+        }
+    };
+
+    /** Remove a widget, but leave the sidebar as it is. */
+    private discardBaseWidget = (widget: BaseWidget): void => {
+        const widgetsManager = this.getWidgetsManager();
+        const widgetKey = widget.getWidgetKey();
         // (1) widget-specific cleanup: a Group releases its child widgets, the others remove the widgets they created
         if (widget instanceof Group || widget instanceof Repeater || widget instanceof EmbeddedDisplay) {
             widget.removeThisWidget();
@@ -626,11 +666,6 @@ export class WidgetCreator {
         // (4) remove it
         widgetsManager.getBaseWidgets().delete(widgetKey);
         widgetsManager.unmarkForRedraw(widgetKey);
-        // (5) update the sidebar, then flush if asked
-        this.getWidgetsManager().getWidgetsSidebar().updateSidebar(false);
-        if (flush && g_flushWidgets !== undefined) {
-            g_flushWidgets();
-        }
     };
 
     /**
@@ -733,16 +768,20 @@ export class WidgetCreator {
     };
 
     /**
-     * Write the definitions of the selected widgets to the clipboard. They keep their keys: when
+     * The definitions of the selected widgets as they are now, from the back to the front. They keep their keys: when
      * they are pasted, the keys tell which widgets belong to a copied Group or Repeater.
+     */
+    private getSelectedWidgetTdls = (): Record<string, any>[] => {
+        const widgets = this.getWidgetsManager().getGroupSelection2Widget().getWidgetsInDisplayOrder();
+        return JSON.parse(JSON.stringify(widgets.map(widget => widget.getTdlCopy(false))));
+    };
+
+    /**
+     * Write the definitions of the selected widgets to the clipboard.
      *
      * @returns Whether the widgets are on the clipboard. It is left alone when nothing is selected.
      */
-    copySelectedWidgets = async (): Promise<boolean> => {
-        const widgetTdls: Record<string, any>[] = [];
-        for (const widget of this.getWidgetsManager().getGroupSelection2Widget().getWidgets().values()) {
-            widgetTdls.push(widget.getTdlCopy(false));
-        }
+    copySelectedWidgets = async (widgetTdls: Record<string, any>[] = this.getSelectedWidgetTdls()): Promise<boolean> => {
         if (widgetTdls.length === 0) return false;
         try {
             await navigator.clipboard.writeText(JSON.stringify(widgetTdls, null, 4));
@@ -756,20 +795,22 @@ export class WidgetCreator {
     /** Remove the selected widgets after they are on the clipboard. If that fails they stay. */
     cutSelectedWidgets = async (doFlush: boolean) => {
         if (!this.canEdit()) return;
-        // the selection can change while the clipboard is written
-        const widgetKeys = this.getWidgetsManager().getSelectedWidgetKeys();
-        if (await this.copySelectedWidgets()) {
-            this.removeSelectedWidgets(doFlush, widgetKeys);
+        const widgetTdls = this.getSelectedWidgetTdls();
+        if (await this.copySelectedWidgets(widgetTdls)) {
+            // the selection can change while the clipboard is written, and a widget that was edited is not on the clipboard
+            const copiedWidgetTdls = widgetTdls.filter(widgetTdl => {
+                const widget = this.getWidgetsManager().getBaseWidget(widgetTdl.widgetKey);
+                return widget !== undefined && isSameWidget(widgetTdl, widget.getTdlCopy(false));
+            });
+            this.removeSelectedWidgets(doFlush, copiedWidgetTdls.map(({ widgetKey }) => widgetKey));
         }
     };
 
     removeSelectedWidgets = (doFlush: boolean, widgetKeys: string[] = this.getWidgetsManager().getSelectedWidgetKeys()) => {
         const widgetsManager = this.getWidgetsManager();
-        const existingWidgetKeys = widgetKeys.filter(widgetKey => widgetsManager.getBaseWidget(widgetKey) !== undefined);
-        if (!this.canEdit() || existingWidgetKeys.length === 0) return;
-        for (const widgetKey of existingWidgetKeys) {
-            this.removeBaseWidget(widgetKey, false);
-        }
+        const widgets = widgetKeys.flatMap(widgetKey => widgetsManager.getBaseWidget(widgetKey) ?? []);
+        if (!this.canEdit() || widgets.length === 0) return;
+        widgets.forEach(this.discardBaseWidget);
         this.registerAction();
         widgetsManager.markForRedraw("GroupSelection2");
         widgetsManager.getWidgetsSidebar().updateSidebar(false);
@@ -780,8 +821,10 @@ export class WidgetCreator {
 
     // copy and paste, paste to (x+10, y+10)
     duplicateSelectedWidgets = async () => {
-        if (this.canEdit() && await this.copySelectedWidgets()) {
-            await this.pasteSelectedWidgets(false);
+        const widgetTdls = this.getSelectedWidgetTdls();
+        if (this.canEdit() && await this.copySelectedWidgets(widgetTdls) && this.canEdit()) {
+            // the clipboard is not read again, another program can have written to it
+            this.insertWidgets(widgetTdls as type_base_widget_tdl[], false, 10);
         }
     };
 
@@ -795,34 +838,53 @@ export class WidgetCreator {
      */
     pasteSelectedWidgets = async (byMouse: boolean) => {
         if (!this.canEdit()) return;
-        const widgetsManager = this.getWidgetsManager();
-        widgetsManager.deselectAllWidgets(false);
+        this.getWidgetsManager().deselectAllWidgets(false);
+        let widgetTdls: type_base_widget_tdl[] = [];
+        let imageTdls: type_base_widget_tdl[] = [];
         try {
             const text = await navigator.clipboard.readText().catch(e => {
                 Log.error(e);
                 return "";
             });
-            const widgetTdls = this.parseWidgetTdls(text);
-            const imageTdls = widgetTdls.length === 0 ? await this.readClipboardImages() : [];
-            if (!this.canEdit()) return;
-            const numWidgets = widgetsManager.getBaseWidgets().size;
+            widgetTdls = this.parseWidgetTdls(text);
+            if (widgetTdls.length === 0) imageTdls = await this.readClipboardImages();
+        } catch (e) {
+            Log.error(e);
+        }
+        if (!this.canEdit()) return;
+        if (imageTdls.length > 0) {
+            // there is no original beside which it is placed
+            this.insertWidgets(imageTdls, byMouse, 0);
+        } else {
+            this.insertWidgets(widgetTdls, byMouse, 10);
+        }
+    };
+
+    /**
+     * Add copied widgets to the display and select them.
+     *
+     * @param distance How far from the place in their definitions they are, if not at the position of the context menu.
+     */
+    private insertWidgets = (widgetTdls: type_base_widget_tdl[], byMouse: boolean, distance: number) => {
+        const widgetsManager = this.getWidgetsManager();
+        const numWidgets = widgetsManager.getBaseWidgets().size;
+        try {
             try {
-                if (widgetTdls.length > 0) this.pasteWidgetTdls(widgetTdls, byMouse);
-                imageTdls.forEach(imageTdl => this.createBaseWidget(imageTdl, false));
+                if (widgetTdls.length > 0) {
+                    // other widgets can have been selected while the clipboard was read or written
+                    widgetsManager.deselectAllWidgets(false);
+                    this.pasteWidgetTdls(widgetTdls, byMouse, distance);
+                }
             } finally {
                 // also when only some of the widgets could be created
                 if (widgetsManager.getBaseWidgets().size !== numWidgets) this.registerAction();
             }
         } catch (e) {
             Log.error(e);
-        } finally {
-            // the selection was cleared in any case
-            if (this.canEdit()) {
-                widgetsManager.markForRedraw("GroupSelection2");
-                widgetsManager.getWidgetsSidebar().updateSidebar(false);
-                g_flushWidgets();
-            }
         }
+        widgetsManager.markForRedraw("GroupSelection2");
+        widgetsManager.getWidgetsSidebar().updateSidebar(false);
+        g_flushWidgets();
     };
 
     /** The widget definitions in a clipboard text, an empty array if it contains something else. */
@@ -838,11 +900,12 @@ export class WidgetCreator {
         return [];
     };
 
-    private pasteWidgetTdls = (widgetTdls: type_base_widget_tdl[], byMouse: boolean) => {
+    private pasteWidgetTdls = (widgetTdls: type_base_widget_tdl[], byMouse: boolean, distance: number) => {
         renewWidgetKeys(widgetTdls);
+        renewGroupNames(widgetTdls);
 
-        let dx = 10;
-        let dy = 10;
+        let dx = distance;
+        let dy = distance;
         if (byMouse) {
             // the menu position is relative to the window, the widgets are relative to the page
             const [menuX, menuY] = this.getRoot().getDisplayWindowClient().getContextMenu().getContextMenuCursorPosition();
@@ -854,7 +917,6 @@ export class WidgetCreator {
         for (const widgetTdl of widgetTdls) {
             widgetTdl.style.left += dx;
             widgetTdl.style.top += dy;
-            widgetTdl.groupNames = [];
             // a widget on a closed tab was copied hidden, the pasted Group decides again what is shown
             if (widgetTdl.style.display === "none") widgetTdl.style.display = "inline-flex";
             const widget = this.createBaseWidget(widgetTdl, false);
@@ -866,16 +928,16 @@ export class WidgetCreator {
 
     /** One Media widget definition for each image on the clipboard. */
     private readClipboardImages = async (): Promise<type_base_widget_tdl[]> => {
-        const imageTypes = ["image/png", "image/jpg"];
+        const imageTypes = ["image/png", "image/jpeg", "image/jpg"];
         const widgetTdls: type_base_widget_tdl[] = [];
         for (const clipboardItem of await navigator.clipboard.read()) {
-            for (const type of clipboardItem.types) {
+            // the other types are the same image in another format
+            const type = clipboardItem.types.find(type => imageTypes.includes(type));
+            const widgetTdl = this.createBaseWidgetDefaultTdl("Media", 0, 0, 100, 100);
+            if (type !== undefined && widgetTdl.type === "Media") {
                 const blob = await clipboardItem.getType(type);
-                const widgetTdl = this.createBaseWidgetDefaultTdl("Media", 0, 0, 100, 100);
-                if (imageTypes.includes(blob.type) && widgetTdl.type === "Media") {
-                    widgetTdl.text.fileName = `data:${blob.type};base64,${GlobalMethods.arrayBufferToBase64(await blob.arrayBuffer())}`;
-                    widgetTdls.push(widgetTdl);
-                }
+                widgetTdl.text.fileName = `data:${type};base64,${GlobalMethods.arrayBufferToBase64(await blob.arrayBuffer())}`;
+                widgetTdls.push(widgetTdl);
             }
         }
         return widgetTdls;

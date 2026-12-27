@@ -132,9 +132,12 @@ test("a file keeps the PVs of its saved values, so that it does not write them t
     assert.equal("channelValueNames" in table.getTdlCopy(), false, "nothing is saved yet");
     table.takeSnapshot();
     const { channelValues, channelValueNames } = savedFile(table);
-    assert.deepEqual([channelValues, channelValueNames], [[1, undefined, 2], ["x:a", "", "b"]]);
+    assert.deepEqual([channelValues, channelValueNames], [[1, undefined, 2], ["ca://x:a", "", "ca://b"]]);
     assert.deepEqual(openFile({ channelValues, channelValueNames }, "x:").restore(), { "x:a": 1, b: 2 });
     assert.deepEqual(openFile({ channelValues, channelValueNames }, "y:").restore(), { b: 2 });
+
+    // a value without its PV belongs to no line in such a file
+    assert.deepEqual(openFile({ channelValues, channelValueNames: ["", "", "ca://b"] }, "x:").restore(), { b: 2 });
 
     // a file of an older version has only the values. They count for the macros that it is opened with, and it stays as it is.
     for (const P of ["x:", "y:"]) {
@@ -144,6 +147,19 @@ test("a file keeps the PVs of its saved values, so that it does not write them t
         old.table.setMacros(new Macros([["P", "z:"]]));
         assert.deepEqual(old.restore(), { b: 2 });
     }
+});
+
+test("a saved value goes back to a PV of the same protocol only", () => {
+    const openFile = (fields, protocol) => {
+        const display = openTable({ channelNames: ["a", "ca://b"], channelSelects: [true, true], ...fields }, { values: { a: 1, "ca://b": 2 } });
+        display.root.getDisplayWindowClient().getProfileEntry = () => protocol;
+        return display;
+    };
+    const { table } = openFile({}, "CA");
+    table.takeSnapshot();
+    const { channelValues, channelValueNames } = table.getTdlCopy();
+    assert.deepEqual(openFile({ channelValues, channelValueNames }, "PVA").restore(), { "ca://b": 2 });
+    assert.deepEqual(openFile({ channelValues, channelValueNames }, "CA").restore(), { a: 1, "ca://b": 2 });
 });
 
 test("rows without a saved value survive a saved file, and rows without a check mark are not written", () => {
@@ -167,6 +183,10 @@ test("only the channels of present rows and fields stay connected", () => {
     assert.deepEqual(connected(), ["ca://b.VAL", "ca://x:a", "ca://x:a.DESC"]);
     table.renameRow(0, "c");
     assert.deepEqual(connected(), ["ca://b.VAL", "ca://c", "ca://c.DESC"]);
+    // a macro can have the field name
+    table.getMacros().getArr().push(["PV", "e.VAL"]);
+    table.renameRow(0, "$(PV)");
+    assert.deepEqual(connected(), ["ca://b.VAL", "ca://e.VAL"]);
     table.setFieldNames(["value"]);
     table.setChannelNames(["d"]);
     assert.deepEqual(connected(), ["ca://d"]);
@@ -229,6 +249,9 @@ test("names of local channels are not cut at the separators inside them", () => 
     const names = ['loc://sel<number[]>([1, 2, 3])', 'loc://state: ["OFF", "ON, 2"] = 1', "glb://v = [1, 2]", 'loc://text = "a b"', "loc://n=5", "$(P):x"];
     assert.deepEqual(splitChannelNames(names.join("\n")), names);
     assert.deepEqual(splitChannelNames(names.join(", ")), names);
+    // the commas and spaces of a filter do not separate names, other braces are a part of the name
+    const filtered = ['A.{"ts": {}}', 'A.VAL{"dbnd":{"abs":1.5}, "ts":{}}', "XF:1{Mir:2}Pos.RBV", "S{a", "b"];
+    assert.deepEqual(splitChannelNames(filtered.join(", ")), filtered);
     // a forgotten bracket does not take the next lines
     assert.deepEqual(splitChannelNames("loc://a = [1, 2\nb"), ["loc://a = [1, 2", "b"]);
     assert.deepEqual(splitChannelNames('a b, loc://x(0,1), c', /,/), ["a b", "loc://x(0,1)", "c"]);
@@ -356,6 +379,15 @@ test("the settings page replaces the PVs, fields and macros after OK", t => {
     });
     assert.deepEqual(connected().filter(name => name.startsWith("ca:")), ["ca://c", "ca://c.DESC", "ca://y:d", "ca://y:d.DESC"]);
     assert.ok(page.has("Take value snapshot"), "the table is shown again");
+});
+
+test("OK in the settings page changes nothing if nothing was typed", t => {
+    const names = { channelNames: ['A.VAL{"dbnd": {"abs": 1}, "ts": {}}', "", "a b"], channelValues: [1, undefined, 3], channelSelects: [true, true, false] };
+    const { page, table } = showTable(t, names);
+    page.click("Settings");
+    page.click("OK");
+    const { channelNames, channelValues, channelSelects } = table.getTdlCopy();
+    assert.deepEqual({ channelNames, channelValues, channelSelects }, names);
 });
 
 test("the data of all lines is copied under the names of the PVs", t => {

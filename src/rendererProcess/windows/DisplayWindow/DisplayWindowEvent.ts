@@ -17,13 +17,8 @@ import { TdlViewer } from "../../widgets/TdlViewer/TdlViewer";
 import { TextEditor } from "../../widgets/TextEditor/TextEditor";
 import { XYPlot } from "../../widgets/XYPlot/XYPlot";
 import { isWidgetAt } from "../../widgets/isWidgetAt";
-import { isNumericText } from "../../../common/Epics";
+import { findFirstChannelName } from "../../channel/findFirstChannelName";
 import { DisplayWindowClient } from "./DisplayWindowClient";
-
-/** The first name of a real channel, "" if there is none. A name that is a number is a constant. */
-const getFirstNonEmptyChannelName = (channelNames: string[]): string => {
-    return channelNames.find(channelName => channelName.trim() !== "" && !isNumericText(channelName)) ?? "";
-};
 
 /** Let the context menu offer "copy" for the text that is selected on the page */
 const getSelectionOptions = () => {
@@ -151,7 +146,7 @@ export class DisplayWindowEvent {
             // only when this widget has a channel
             // read and write types widgets are treated the same by mid and right buttons
             // so that the mid button and Probe show the same PV
-            return isWidgetAt(widget, pointerX, pointerY) && (getFirstNonEmptyChannelName(widget.getChannelNames()) !== ""
+            return isWidgetAt(widget, pointerX, pointerY) && (findFirstChannelName(widget.getChannelNames()) !== ""
                 || widget instanceof ChannelGraph
                 || widget instanceof PvMonitor
                 || widget instanceof Probe);
@@ -167,8 +162,7 @@ export class DisplayWindowEvent {
         const channelName = widget instanceof XYPlot
             // all channel names for XYPlot, it does not have rule
             ? channelNames
-            // without the window ID of a virtual PV
-            : getFirstNonEmptyChannelName(channelNames).split("@")[0];
+            : findFirstChannelName(channelNames);
         g_widgets1.getRoot().getPeekComponents().createChannelNamePeekDiv(getMouseEventClientX(event), getMouseEventClientY(event), channelName);
     };
 

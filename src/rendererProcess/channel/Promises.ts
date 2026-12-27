@@ -6,26 +6,31 @@ type Pending<Result> = {
     timerHandle?: ReturnType<typeof setTimeout>;
 };
 
+/**
+ * The number of the last request in this window. All registries count together: a late reply to a display or a widget
+ * that was replaced must not answer a request of the next one.
+ */
+let lastId = 0;
+
 /** An independently owned registry of requests awaiting an IPC reply. */
 export class Promises<Metadata extends object, Result = unknown> {
     readonly registry: Record<number, Metadata & Pending<Result>> = {};
-    private lastId = 0;
 
     /** @param onSettled called when a request is no longer pending, also after a timeout */
     constructor(private readonly onSettled?: (id: number, entry: Metadata) => void) {}
 
     add(timeoutSeconds: number, metadata: Metadata) {
         do {
-            this.lastId = (this.lastId + 1) % 0xffffffff;
-        } while (this.registry[this.lastId]);
+            lastId = (lastId + 1) % 0xffffffff;
+        } while (this.registry[lastId]);
 
         const { promise, resolve, reject } = Promise.withResolvers<Result>();
-        this.registry[this.lastId] = {
+        this.registry[lastId] = {
             ...metadata, promise, resolveFunc: resolve, rejectFunc: reject, timeoutSeconds,
         };
         // A window can close before the caller begins awaiting the result.
         void promise.catch(() => {});
-        return this.lastId;
+        return lastId;
     }
 
     getPromise(id: number) {

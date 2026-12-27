@@ -50,6 +50,16 @@ test("every utility window type can be requested and shown", () => {
     assert.throws(() => fromWindow("create-utility-display-window", { utilityType: "Unknown", utilityOptions: {}, windowId: "1" }));
 });
 
+test("a message with a display must have one, whose widgets are checked later", () => {
+    const newTdl = { tdlFileName: "", initialModeStr: "operating", editable: true, externalMacros: [], utilityType: undefined, utilityOptions: undefined };
+    const save = { windowId: "1", tdlFileName1: "/a.tdl", saveId: 1, overwrite: false, updateId: 1 };
+    const isAccepted = (verify, ...message) => { try { verify(...message); return true; } catch { return false; } };
+    for (const [tdl, expected] of [[{ Canvas: {}, Label_1: 5 }, true], [undefined, false], [42, false], [null, false], [[], false]]) {
+        assert.equal(isAccepted(toWindow, "new-tdl", { ...newTdl, newTdl: tdl }), expected, `new-tdl ${JSON.stringify(tdl)}`);
+        assert.equal(isAccepted(fromWindow, "save-tdl-file", { ...save, tdl }), expected, `save-tdl-file ${JSON.stringify(tdl)}`);
+    }
+});
+
 test("event names are known only in their own direction", () => {
     assert.ok(messages.isIpcMainProcToDispWinEventName("new-tdl") && !messages.isIpcDispWinToMainProcEventName("new-tdl"));
     assert.ok(messages.isIpcMainWinToMainProcEventName("save-profiles") && !messages.isIpcMainProcToMainWinEventName("save-profiles"));

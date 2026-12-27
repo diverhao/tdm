@@ -52,8 +52,10 @@ test("each tool of the main window opens and shows itself", async t => {
     });
     const window = openWindow(t);
     const errors = t.mock.method(Log, "error", () => {});
+    let updateId = 0;
     for (const [button, [type, text]] of Object.entries(tools)) {
-        window.receive("new-tdl", structuredClone(messages[button]));
+        // each of them is the first message for its own window
+        window.receive("new-tdl", { ...structuredClone(messages[button]), updateId: ++updateId });
         // the first widget is the tool, some have a plot as the second one
         const [key] = window.widgets().getBaseWidgets().keys();
         assert.equal(window.get(key).getType(), type);

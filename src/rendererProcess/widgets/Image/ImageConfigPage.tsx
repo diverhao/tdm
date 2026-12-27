@@ -4,6 +4,13 @@ import { toolbarHeight } from "./Image";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
 import { colorMapNames } from "./ImageColorMapData";
 
+const oppositeLimits = {
+    imageShownXmin: "imageShownXmax",
+    imageShownXmax: "imageShownXmin",
+    imageShownYmin: "imageShownYmax",
+    imageShownYmax: "imageShownYmin",
+} as const;
+
 /**
  * The bottom config bar (toolbar) and the config page overlay
  * for the Image widget.  Holds a reference to the parent ImagePlot
@@ -202,7 +209,7 @@ export class ImageConfigPage {
                     onSubmit={(e: React.FormEvent<HTMLFormElement>) => {
                         e.preventDefault();
                         const value = parseFloat(zMin);
-                        if (isNaN(value)) {
+                        if (!Number.isFinite(value)) {
                             setZmin(`${plot.getImageInfo().zMin}`);
                             return;
                         }
@@ -250,7 +257,7 @@ export class ImageConfigPage {
                     onSubmit={(e) => {
                         e.preventDefault();
                         const value = parseFloat(zMax);
-                        if (isNaN(value)) {
+                        if (!Number.isFinite(value)) {
                             setZmax(`${plot.getImageInfo().zMax}`);
                             return;
                         }
@@ -390,7 +397,9 @@ export class ImageConfigPage {
     };
 
     private _ElementPlayPauseButton = () => {
-        const [playing, setPlayingState] = React.useState(this.getPlot().playing);
+        const [, forceUpdate] = React.useState({});
+        // each time the display is operated, the image starts to play again
+        const { playing } = this.getPlot();
         return (
             <div
                 style={{ display: "inline-flex", justifyContent: "center", alignItems: "center" }}
@@ -401,7 +410,7 @@ export class ImageConfigPage {
                         return;
                     }
                     this.setPlaying(!playing);
-                    setPlayingState(!playing);
+                    forceUpdate({});
                     this.setHintText(!playing ? "Stop image update" : "Start image update");
                 }}
             >
@@ -452,7 +461,7 @@ export class ImageConfigPage {
     /** A text input for one side of the visible range. */
     private _ElementRangeInput = ({ label, limit }: {
         label: string;
-        limit: "imageShownXmin" | "imageShownXmax" | "imageShownYmin" | "imageShownYmax";
+        limit: keyof typeof oppositeLimits;
     }) => {
         const plot = this.getPlot();
         // undefined while the user does not edit the box: it then follows the image, also when that is zoomed with the mouse
@@ -474,7 +483,8 @@ export class ImageConfigPage {
                         e.preventDefault();
                         const value = parseFloat(typedText ?? "");
                         setTypedText(undefined);
-                        if (isNaN(value)) {
+                        // nothing can be drawn in a range without a size
+                        if (!Number.isFinite(value) || value === plot.getImageInfo()[oppositeLimits[limit]]) {
                             return;
                         }
                         plot.setImageInfo({
@@ -508,7 +518,6 @@ export class ImageConfigPage {
      * Dropdown selector for choosing the active color map.
      */
     private _ElementColorMapSelection = () => {
-        const [colorMap, setColorMap] = React.useState(this.getPlot().getImageInfo().colorMap);
         return (
             <div
                 style={{
@@ -534,9 +543,8 @@ export class ImageConfigPage {
                             border: "none",
                         }}
                         id="myDropdown"
-                        value={colorMap}
+                        value={this.getPlot().getImageInfo().colorMap}
                         onChange={(event) => {
-                            setColorMap(event.target.value);
                             this.switchColorMap(event.target.value);
                         }}
                     >
@@ -617,29 +625,19 @@ export class ImageConfigPage {
     };
 
     /**
-     * Toggle play/pause. When pausing, back up current data so the
-     * frozen frame keeps displaying.  When resuming, immediately
-     * reprocess with the latest live data and re-render.
+     * Toggle play/pause. When pausing, the frame on the screen stays.
+     * When resuming, immediately process the latest live data and re-render.
      */
     setPlaying = (playing: boolean) => {
         const plot = this.getPlot();
         if (plot.playing === playing) {
             return;
         }
-        if (playing === false) {
-            // Freeze: snapshot current data so the paused frame persists
-            plot.imageValueBackup = structuredClone(plot.getImageValue());
-            plot.imageDimensionsBackup = plot.extractImageInfo();
-        } else {
-            // Resume: clear backup so getImageValue() reads live channel data
-            plot.imageValueBackup = undefined;
-            plot.imageDimensionsBackup = undefined;
-        }
         plot.playing = playing;
 
         if (playing === true) {
-            // Immediately refresh with the newest data and current config
-            plot.updateImageView();
+            plot.mapDbrDataWitNewData();
+            plot.getMainWidget().forceUpdate({});
         }
     };
 

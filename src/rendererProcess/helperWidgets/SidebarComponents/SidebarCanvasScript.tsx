@@ -1,6 +1,7 @@
 import * as React from "react";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
 import { commitSidebarEdit } from "./commitSidebarEdit";
+import { selectSidebarFile } from "./selectSidebarFile";
 import { CanvasSidebar } from "../Canvas/CanvasSidebar";
 import { SidebarBlockBody, SidebarBlockTitle, sidebarFormStyle, sidebarInputStyle } from "../SharedElements/SidebarBlocks";
 
@@ -49,10 +50,12 @@ export class SidebarCanvasScript {
                                     // to edit the file
                                     const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
                                     const displayWindowId = displayWindowClient.getWindowId();
+                                    const fileName = this.getMainWidget().getScript();
                                     g_widgets1.getUtilityWindows().openTextEditorWindow({
                                         displayWindowId: displayWindowId, // for showing the error message
                                         widgetKey: this.getWidgetKey(),
-                                        fileName: this.getMainWidget().getScript(), // practically the only info that we need, because we are going to open it in a new window
+                                        // practically the only info that we need, because we are going to open it in a new window
+                                        fileName: fileName ? displayWindowClient.getDisplayWindowFile().resolvePath(fileName) : "",
                                         manualOpen: false,  // do not show dialog
                                         openNewWindow: true, // open in new TextEditor window
                                         fileContent: "",
@@ -69,18 +72,7 @@ export class SidebarCanvasScript {
                                 ></img>
                             </div>
                             <div
-                                onClick={() => {
-                                    // to get the file name
-                                    const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                                    const displayWindowId = displayWindowClient.getWindowId();
-                                    displayWindowClient.getIpcManager().sendFromRendererProcess("select-a-file", {
-                                        options: {
-                                            displayWindowId: displayWindowId,
-                                            widgetKey: this.getMainWidget().getWidgetKey(),
-                                            filterType: "script",
-                                        }
-                                    });
-                                }}
+                                onClick={() => selectSidebarFile(this, "script")}
                             >
                                 <img
                                     src={`${getBasePath()}/webpack/resources/webpages/open-file-symbol.svg`}

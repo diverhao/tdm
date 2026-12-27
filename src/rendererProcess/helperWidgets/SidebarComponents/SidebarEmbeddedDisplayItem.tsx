@@ -1,11 +1,12 @@
 import { SidebarEmbeddedDisplayItems } from "./SidebarEmbeddedDisplayItems";
 import * as React from "react";
 import { EmbeddedDisplay } from "../../widgets/EmbeddedDisplay/EmbeddedDisplay";
-import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
+import { getBasePath } from "../../global/GlobalVariables";
 import { commitSidebarEdit } from "./commitSidebarEdit";
 import { ElementButton } from "../SharedElements/MacrosTable";
 import { SidebarBlockBody } from "../SharedElements/SidebarBlocks";
 import { moveEntry } from "./moveEntry";
+import { selectSidebarFile } from "./selectSidebarFile";
 import { SidebarItemButtons } from "./SidebarItemButtons";
 import { SidebarItemMacros } from "./SidebarItemMacros";
 import { SidebarItemTextInput } from "./SidebarItemTextInput";
@@ -72,18 +73,7 @@ export class SidebarEmbeddedDisplayItem {
                         }
 
                         <ElementButton
-                            onClick={() => {
-                                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                                const displayWindowId = displayWindowClient.getWindowId();
-                                displayWindowClient.getIpcManager().sendFromRendererProcess("select-a-file", {
-                                    options: {
-                                        displayWindowId: displayWindowId,
-                                        widgetKey: this.getMainWidget().getWidgetKey(),
-                                        itemIndex: this.getIndex(),
-                                        filterType: "tdl",
-                                    }
-                                });
-                            }}
+                            onClick={() => selectSidebarFile(this, this.getDisplay()?.isWebpage === true ? "web-page" : "tdl")}
                         >
                             <img
                                 src={`${getBasePath()}/webpack/resources/webpages/open-file-symbol.svg`}
@@ -213,7 +203,7 @@ export class SidebarEmbeddedDisplayItem {
             event.preventDefault();
         }
         const mainWidget = this.getMainWidget();
-        if (mainWidget.getDisplays().length <= 1 && mainWidget.getWidgetKey().includes("EmbeddedDisplay")) {
+        if (mainWidget.getDisplays().length <= 1) {
             return;
         }
 

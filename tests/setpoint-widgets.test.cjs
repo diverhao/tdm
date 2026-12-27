@@ -16,7 +16,7 @@ function open(t, type, { value = 50, text, style, access = Channel_ACCESS_RIGHTS
     const { root, values, get } = display;
     const channels = root.getChannelsManager();
     const pv = { access, accepts: true }, writes = [], dialogs = [];
-    channels.findChannel = () => ({ isConnected: () => true, getLowerDisplayLimit() {}, getUpperDisplayLimit() {}, getEnumChoices: () => [] });
+    channels.findChannel = () => ({ isConnected: () => true, getLowerDisplayLimit() {}, getUpperDisplayLimit() {}, getEnumChoices: () => [], parseInput: input => input });
     channels.getAccessRight = () => pv.access;
     channels.getPrecision = () => pv.precision;
     channels.getUnit = () => pv.unit;
@@ -269,7 +269,7 @@ function changeSettings(t, widget, fields, whileOpen = () => {}) {
 
 for (const type of ["ScaledSlider", "Spinner"]) {
     test(`the settings write only what was edited (${type})`, t => {
-        const { widget, values, pv, newWrites } = open(t, type, { value: 1.23456 });
+        const { widget, values, pv, newWrites, dialogs } = open(t, type, { value: 1.23456 });
         const stepSize = () => widget.getTdlCopy(false).text.stepSize;
         pv.precision = 2;
         const shown = changeSettings(t, widget, { stepSize: "0.5" }, () => values.a = 7);
@@ -283,8 +283,12 @@ for (const type of ["ScaledSlider", "Spinner"]) {
 
         // an empty field is not a number, and the others would become another number
         for (const text of ["", "1e-999", "9007199254740993"]) {
+            widget.showSettings = true;
             changeSettings(t, widget, { value: text, stepSize: text });
             assert.deepEqual(newWrites(), [], text);
+            // the text can be corrected after the message
+            const isRefused = text !== "";
+            assert.deepEqual([dialogs.splice(0).length, widget.showSettings], [isRefused ? 1 : 0, isRefused], text);
         }
         assert.equal(stepSize(), 0.5);
 

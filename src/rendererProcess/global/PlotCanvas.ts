@@ -114,8 +114,13 @@ export const usePlotCanvas = (
     }, []);
 
     React.useEffect(() => {
-        // a small widget can have no space for the plot
-        const curves = plot.getPlotWidth() > 0 && plot.getPlotHeight() > 0 ? createCurves() : [];
+        // a small widget can have no space for the plot, another one may need the WebGL context
+        if (plot.getPlotWidth() <= 0 || plot.getPlotHeight() <= 0) {
+            canvasRef.current?.release();
+            canvasRef.current = undefined;
+            return;
+        }
+        const curves = createCurves();
         if (canvasRef.current === undefined) {
             // creating a WebGL context takes several milliseconds, wait until there is something to draw
             if (curves.length === 0 || mountRef.current === null) {

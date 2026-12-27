@@ -26,12 +26,10 @@ const temporaryFolder = t => {
     return folder;
 };
 const messages = page => page.events("dialog-show-message-box").map(({ info }) => [...info.humanReadableMessages, ...info.rawMessages].join("\n"));
-/** The answer to the last request is here when the answer to a later ping is here. Reading a file takes a few turns more. */
-const settle = async page => {
+/** Also for work that goes on after a request is handled, e.g. a window that was opened reads its file. */
+const settle = async (web, page) => {
     for (let ii = 0; ii < 3; ii++) {
-        const count = page.events("pong").length;
-        page.send("ping", { displayWindowId: page.id, id: "0", time: 1 });
-        await until("the pong", () => page.events("pong").length > count);
+        await web.isAnswered(page);
         await delay(5);
     }
 };
@@ -86,7 +84,7 @@ test("a web page cannot start programs or act on the server", async t => {
     page.send("profile-selected", { selectedProfileName: "Web" }, "0");
     page.send("open-default-display-windows", { windowId: page.id }, "0");
     page.send("open-tdl-file", openRequest(page, [join(web.displayFolder, "main.tdl")]), "0");
-    await settle(page);
+    await settle(web, page);
     assert.deepEqual(spies.map(spy => spy.mock.callCount()), [0, 0, 0, 0, 0]);
     assert.equal(messages(page).length, 4);
     assert.equal(web.isStopped(), false);
@@ -109,7 +107,7 @@ test("with --web-full-access a web page can run commands and use all files, but 
     page.send("save-tdl-file", { windowId: page.id, tdl: { Canvas: {} }, tdlFileName1: join(outside, "b.tdl"), saveId: 1 });
     await until("the saved file", () => page.events("tdl-file-saved").length === 1);
     page.send("quit-tdm-process", { confirmToQuit: true });
-    await settle(page);
+    await settle(web, page);
     assert.equal(web.isStopped(), false);
     assert.deepEqual(messages(page), []);
 });
@@ -260,9 +258,11 @@ test("a web page can neither read nor write files outside of the folders with di
     add("save-text-file", { ...ids, fileName: join(outside, "secret.txt"), fileContents: "x" });
 
     for (const [event, data] of requests) {
-        const answers = page.received.length;
+        const start = page.received.length;
         page.send(event, data);
-        if (event !== "save-text-file") await until(`the answer to ${event} ${JSON.stringify(data)}`, () => page.received.length > answers);
+        await web.isAnswered(page);
+        const answers = page.received.slice(start).filter(({ eventName }) => eventName !== "pong");
+        assert.ok(answers.length > 0 || event === "save-text-file", `no answer to ${event} ${JSON.stringify(data)}`);
     }
     // the prompt for a file name on the server
     for (const [event, data, name] of [
@@ -276,7 +276,7 @@ test("a web page can neither read nor write files outside of the folders with di
         page.send("input-file-path", { windowId: page.id, fileName: name });
         await until("the message", () => messages(page).length > errors);
     }
-    await settle(page);
+    await settle(web, page);
 
     // the TDL Viewer is opened, but without the script
     for (const [script, tdlFileName] of [["secret.py", join(outside, "a.tdl")], [join(outside, "secret.py"), ""], ["link/secret.py", join(folder, "main.tdl")]]) {
@@ -314,7 +314,7 @@ test("nobody can find out which files exist outside of the folders", async t => 
         page.send("get-media-content", { ...ids, fullFileName: join(outside, name + ".txt") });
         page.send("save-data-to-file", { displayWindowId: page.id, data: {}, preferredFileTypes: [], fileName: join(outside, name + ".txt") });
         page.send("fetch-folder-content", { ...ids, folderPath: join(outside, name + ".txt") });
-        await settle(page);
+        await settle(web, page);
         return page.received.slice(start).filter(({ eventName }) => eventName !== "pong").map(message => JSON.stringify(message).replaceAll(name, "?")).sort();
     };
     const existing = await answersFor("exists");

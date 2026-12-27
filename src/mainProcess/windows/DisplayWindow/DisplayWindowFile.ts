@@ -4,6 +4,7 @@ import path from "path";
 import { isRemotePath } from "../../../common/GlobalMethods";
 import { Log } from "../../../common/Log";
 import { DisplayWindowAgent } from "./DisplayWindowAgent";
+import { DbParser } from "../../file/DbParser";
 import { FileReader } from "../../file/FileReader";
 import { getFileRefusal, requireFileAccess } from "../../file/fileAccess";
 import { canWriteFile, writeFileSafely } from "../../file/writeFileSafely";
@@ -21,15 +22,24 @@ export type type_saveFileResult = {
     question?: string[],
 };
 
+/** What the user must know before a display or a text overwrites a file. */
+export const overwriteQuestions = {
+    exists: (fileName: string) => [`File ${fileName} already exists.`, "Its contents will be lost if you overwrite it."],
+    changed: (fileName: string) => [`File ${fileName} was changed after it was opened or saved in this window.`, "These changes will be lost if you overwrite it."],
+};
+
 /**
  * Handles file open and save flows for a display window in desktop and web modes.
  */
 export class DisplayWindowFile {
     private readonly _displayWindowAgent: DisplayWindowAgent;
     private readonly _fileAccess: WindowFileAccess;
-    private _lastMediaRead: Promise<void> = Promise.resolve();
+    // the last request of each widget, a file that takes long does not hold up the other widgets
+    private readonly _lastMediaReads = new Map<string, Promise<void>>();
     // tells whether the last part of a video was written
     private _lastVideoWrite: Promise<boolean> = Promise.resolve(true);
+    // the last video, and how much of it is in the file
+    private _video = { fileName: "", size: 0, isFinished: true };
     // number of the latest request to show another file in this window, or the same one again
     private _lastReplacement = 0;
     // how many of these requests have changed the display
@@ -60,7 +70,7 @@ export class DisplayWindowFile {
         }
 
         try {
-            if (tdl === undefined && inSameWindow === true && tdlFileNames?.length === 1 && ![".db", ".template"].includes(path.extname(tdlFileNames[0]))) {
+            if (tdl === undefined && inSameWindow === true && tdlFileNames?.length === 1 && !["db", "template"].includes(FileReader.tdlFileType(tdlFileNames[0]))) {
                 await this.openFileInThisWindow(data, tdlFileNames[0], selectedProfile);
             } else {
                 await this.getFileAccess().openDisplays(data, selectedProfile);
@@ -78,7 +88,8 @@ export class DisplayWindowFile {
     private openFileInThisWindow = async (data: IpcDispWinToMainProc["open-tdl-file"], tdlFileName: string, selectedProfile: Profile) => {
         const displayWindowAgent = this.getDisplayWindowAgent();
         const request = ++this._lastReplacement;
-        const tdlResult = await FileReader.readTdlFile(tdlFileName, selectedProfile, data.currentTdlFolder);
+        const wasModified = displayWindowAgent.isModified();
+        const tdlResult = await FileReader.readTdlFile(tdlFileName, selectedProfile, data.currentTdlFolder, false, [], data.macros);
         if (tdlResult === undefined) {
             throw new Error("The file was not found, or it is not a display file.");
         }
@@ -86,6 +97,7 @@ export class DisplayWindowFile {
             // the user has chosen another file while this one was being read
             return;
         }
+        this.requireNoNewChanges(wasModified);
         this._numReplacements++;
         displayWindowAgent.setTdl(tdlResult.tdl);
         displayWindowAgent.setTdlFileName(tdlResult.fullTdlFileName);
@@ -103,15 +115,18 @@ export class DisplayWindowFile {
         const { tdlFileName, mode, externalMacros } = data;
         const displayWindowAgent = this.getDisplayWindowAgent();
         const request = ++this._lastReplacement;
+        const presentTdl = displayWindowAgent.getTdl();
+        const wasModified = displayWindowAgent.isModified();
         try {
-            const tdlResult = await FileReader.readTdlFile(tdlFileName, selectedProfile);
+            const tdlResult = await FileReader.readTdlFile(tdlFileName, selectedProfile, undefined, false, [], externalMacros);
             if (tdlResult === undefined) {
                 throw new Error("The file was not found, or it is not a display file.");
             }
-            if (request !== this._lastReplacement) {
-                // the window shows another file by now, it must not get the contents of this one
+            if (request !== this._lastReplacement || displayWindowAgent.getTdl() !== presentTdl) {
+                // the window shows another file by now, or its display was saved: it must not get the older contents
                 return;
             }
+            this.requireNoNewChanges(wasModified);
             this._numReplacements++;
             displayWindowAgent.setTdl(tdlResult.tdl);
             displayWindowAgent.setInitialMode(mode);
@@ -126,48 +141,60 @@ export class DisplayWindowFile {
         await displayWindowAgent.getDisplayWindowLifeCycleManager().updateTdl();
     };
 
+    /**
+     * The page has asked the user about the changes of the display before it requested another one. Reading the file
+     * can take long, and the user can go on editing in the meantime.
+     *
+     * @param wasModified whether the user has already decided to give up the changes
+     * @throws when there are changes that the user was not asked about
+     */
+    private requireNoNewChanges = (wasModified: boolean) => {
+        if (!wasModified && this.getDisplayWindowAgent().isModified()) {
+            throw new Error("The display in this window was edited while the file was being read.");
+        }
+    };
+
     // ------------------------ save files ------------------------
 
     /**
      * Save a file, and let the user choose the file name when needed.
      *
      * In desktop mode an empty file name means save-as. A converted Phoebus, EDM or StripTool display is also
-     * saved as another file, because TDM cannot write these formats. In web mode the client must send a file name.
+     * saved as another file, because TDM cannot write these formats, and so is a display from a web server.
+     * In web mode the client must send a file name.
      *
-     * A display file is not overwritten if its contents would be lost without anybody knowing, see findOverwriteQuestion().
+     * A display or text file is not overwritten if its contents would be lost without anybody knowing, see findOverwriteQuestion().
      *
      * @param fileName absolute path, or `""`
      * @param dataType used to choose the defaults and filters of the save dialog
      * @param overwrite the user has already decided to overwrite the file
+     * @param widgetKey the Text Editor that the text comes from
      */
     saveFile = async (
-        fileName: string, fileContent: string, dataType: type_fileType, encoding: BufferEncoding = "utf-8", overwrite: boolean = false,
+        fileName: string, fileContent: string, dataType: type_fileType, encoding: BufferEncoding = "utf-8", overwrite: boolean = false, widgetKey: string = "",
     ): Promise<type_saveFileResult> => {
-        const mainProcessMode = this.getMainProcess().getMainProcessMode();
-        const isForeignFile = (name: string) => dataType === "tdl" && isForeignDisplayFile(name);
         const failure = (reason: string): type_saveFileResult => ({ status: false, fileName, reason });
-        fileName = fileName.trim();
+        const nameProblem = this.findNameProblem(fileName, dataType);
 
-        if (fileName === "" || isForeignFile(fileName)) {
-            if (mainProcessMode === "web") {
-                return failure(fileName === ""
-                    ? "Failed to save file: file name is empty."
-                    : `Failed to save file ${fileName}: TDM can only save it as a .tdl file.`);
+        if (nameProblem !== undefined) {
+            if (this.getMainProcess().getMainProcessMode() === "web") {
+                return failure(nameProblem);
             }
             const { defaultFileName, filters } = fileDialogOptionsByType[dataType];
             const selectedFileName = await this.getFileAccess().selectFileToSave({
                 title: "Select a file to save to",
-                defaultPath: fileName === "" ? defaultFileName : this.suggestTdlFileName(fileName),
+                defaultPath: fileName.trim() === "" ? defaultFileName : this.suggestTdlFileName(fileName),
                 filters: filters,
-            }, dataType === "tdl" || dataType === "text" ? dataType : undefined);
+            }, this.getDialogPurpose(dataType, widgetKey));
             if (selectedFileName === undefined) {
                 return failure("");
             }
             fileName = selectedFileName;
             // the dialog has asked the user
             overwrite = true;
-            if (isForeignFile(fileName)) {
-                return failure(`Failed to save file ${fileName}: TDM can only save it as a .tdl file.`);
+            const problem = this.findNameProblem(fileName, dataType);
+            if (problem !== undefined) {
+                return failure(problem);
             }
         }
 
@@ -178,7 +205,9 @@ export class DisplayWindowFile {
         if (!canWriteFile(fileName)) {
             return failure(`Failed to save file ${fileName}: cannot write.`);
         }
-        const question = dataType === "tdl" && !overwrite ? this.findOverwriteQuestion(fileName) : undefined;
+        const textEditor = dataType === "text" ? this.getDisplayWindowAgent().getDisplayWindowTextEditor() : undefined;
+        const question = overwrite ? undefined
+            : dataType === "tdl" ? this.findOverwriteQuestion(fileName) : textEditor?.findOverwriteQuestion(widgetKey, fileName);
         if (question !== undefined) {
             return { ...failure(""), question };
         }
@@ -188,9 +217,35 @@ export class DisplayWindowFile {
             Log.error(`Cannot save file ${fileName}`, e);
             return failure(`Failed to save file ${fileName}: failed to write`);
         }
+        textEditor?.rememberContents(widgetKey, fileName, fileContent, encoding);
         this._justWrittenContent = fileContent;
         setImmediate(() => { this._justWrittenContent = undefined; });
         return { status: true, fileName, reason: "" };
+    };
+
+    /** @returns why a file cannot be saved under this name, `undefined` if it can */
+    private findNameProblem = (fileName: string, dataType: type_fileType): string | undefined => {
+        if (fileName.trim() === "") {
+            return "Failed to save file: file name is empty.";
+        }
+        if (dataType === "tdl" && isForeignDisplayFile(fileName)) {
+            return `Failed to save file ${fileName}: TDM can only save it as a .tdl file.`;
+        }
+        if (dataType === "tdl" && isRemotePath(fileName)) {
+            return getFileRefusal(fileName, "write") ?? `Failed to save file ${fileName}: cannot write.`;
+        }
+        return undefined;
+    };
+
+    /**
+     * The same document can be saved again while its file dialog is open, see WindowFileAccess.selectFileToSave(). The
+     * dialog must not give its answer to the next display in this window, or to another Text Editor.
+     */
+    getDialogPurpose = (dataType: type_fileType, widgetKey: string): string | undefined => {
+        if (dataType === "tdl") {
+            return `tdl ${this._numReplacements}`;
+        }
+        return dataType === "text" ? `text ${widgetKey}` : undefined;
     };
 
     /**
@@ -205,50 +260,57 @@ export class DisplayWindowFile {
             return undefined;
         }
         if (path.resolve(fileName) !== path.resolve(displayWindowAgent.getTdlFileName())) {
-            return [`File ${fileName} already exists.`, "Its contents will be lost if you overwrite it."];
+            return overwriteQuestions.exists(fileName);
         }
         try {
             const content = fs.readFileSync(fileName, "utf-8");
             // the order of the widgets counts, white space does not
-            if (content === this._justWrittenContent || JSON.stringify(JSON.parse(content)) === JSON.stringify(displayWindowAgent.getTdl())) {
+            if (content === this._justWrittenContent || JSON.stringify(FileReader.parseJSON(fileName, content)) === JSON.stringify(displayWindowAgent.getTdl())) {
                 return undefined;
             }
         } catch (e) {
             Log.error(`Cannot compare file ${fileName} with its display`, e);
         }
-        return [`File ${fileName} was changed after it was opened or saved in this window.`, "These changes will be lost if you overwrite it."];
+        return overwriteQuestions.changed(fileName);
     };
 
     /** The TDL file beside the converted file, or only its name if that one is on a web server. */
-    private suggestTdlFileName = (foreignFileName: string): string => {
-        const tdlFileName = replaceForeignDisplayExtension(foreignFileName);
-        return isRemotePath(tdlFileName) ? path.basename(tdlFileName) : tdlFileName;
+    private suggestTdlFileName = (fileName: string): string => {
+        // the address on a web server may have a query
+        return replaceForeignDisplayExtension(isRemotePath(fileName) ? path.basename(fileName.replace(/[?#].*$/, "")) : fileName);
     };
 
     saveTdlFile = async (options: IpcDispWinToMainProc["save-tdl-file"]): Promise<void> => {
-        const { tdl, tdlFileName1, saveId, overwrite } = options;
+        const { tdl, tdlFileName1, saveId, overwrite, updateId } = options;
         const displayWindowAgent = this.getDisplayWindowAgent();
+        // the next display is on its way to the page
+        const isReplaced = updateId !== undefined && updateId !== displayWindowAgent.getDisplayWindowLifeCycleManager().getTdlUpdateId();
+        if (isReplaced && tdlFileName1 !== "") {
+            // the file can only be compared with the next display, so nobody would know what gets lost
+            this.showError([`Failed to save file ${tdlFileName1}`], ["Another display came into this window in the meantime."]);
+            return;
+        }
         const numReplacements = this._numReplacements;
         const { status, fileName, reason, question } = await this.saveFile(tdlFileName1, JSON.stringify(tdl, null, 4), "tdl", "utf-8", overwrite);
 
-        if (status === true && numReplacements !== this._numReplacements) {
+        if (status === true && (isReplaced || numReplacements !== this._numReplacements)) {
             // while the file dialog was open another display came into this window, it keeps its own file name
             Log.info(`File ${fileName} is saved, but its display is not in this window any more.`);
         } else if (status === true) {
-            // update agent info
-            displayWindowAgent.setTdlFileName(fileName);
-            displayWindowAgent.setTdl(tdl);
-
-            // update client's file name
-            displayWindowAgent.sendFromMainProcess("tdl-file-saved", {
-                newTdlFileName: fileName,
-                saveId: saveId,
-            });
+            this.handleTdlSaved(fileName, tdl, saveId);
         } else if (question !== undefined) {
             displayWindowAgent.sendFromMainProcess("ask-before-overwriting", { tdlFileName: fileName, messages: question, saveId });
         } else if (reason !== "") {
             this.showError([reason]);
         }
+    };
+
+    /** The display in this window belongs to this file from now on. */
+    handleTdlSaved = (fileName: string, tdl: Record<string, any>, saveId: number) => {
+        const displayWindowAgent = this.getDisplayWindowAgent();
+        displayWindowAgent.setTdlFileName(fileName);
+        displayWindowAgent.setTdl(tdl);
+        displayWindowAgent.sendFromMainProcess("tdl-file-saved", { newTdlFileName: fileName, saveId });
     };
 
     saveDataToFile = async (options: IpcDispWinToMainProc["save-data-to-file"]): Promise<void> => {
@@ -265,7 +327,7 @@ export class DisplayWindowFile {
      * Write one part of a video, one after the other, so that the parts keep their order in the file.
      */
     saveVideoFile = (options: IpcDispWinToMainProc["save-video-file"]): Promise<boolean> => {
-        const { fileName, fileContents, isFirstPart, isLastPart } = options;
+        const { fileName, isFirstPart, position } = options;
         this._lastVideoWrite = this._lastVideoWrite.then(async (isPreviousPartWritten) => {
             if (!isFirstPart && !isPreviousPartWritten) {
                 // the user already knows that this video cannot be saved
@@ -273,38 +335,66 @@ export class DisplayWindowFile {
             }
             try {
                 requireFileAccess(fileName, "write");
-                await fs.promises.writeFile(fileName, Buffer.from(fileContents, "base64"), { flag: isFirstPart ? "w" : "a" });
+                await this.writeVideoPart(options);
+                return true;
             } catch (e) {
                 this.getDisplayWindowAgent().showError([`Failed to save video to ${fileName}`], [`${e}`]);
                 return false;
             }
-            if (isLastPart) {
-                this.getDisplayWindowAgent().showInfo([`Video file saved to ${fileName}`]);
-            }
-            return true;
+        }).then((isSaved) => {
+            this.getDisplayWindowAgent().sendFromMainProcess("save-video-file-reply", { fileName, position, isSaved });
+            return isSaved;
         });
         return this._lastVideoWrite;
     };
 
+    private writeVideoPart = async ({ fileName, fileContents, isFirstPart, isLastPart, position }: IpcDispWinToMainProc["save-video-file"]) => {
+        const contents = Buffer.from(fileContents, "base64");
+        const { size, isFinished } = this._video;
+        const isSameVideo = this._video.fileName === fileName;
+        if (isSameVideo && position !== undefined && position + contents.length === size && isLastPart === isFinished) {
+            // the page did not get the answer because its connection broke off, so it has sent the part again
+            return;
+        }
+        if (!isFirstPart && (!isSameVideo || (position !== undefined && position !== size))) {
+            throw new Error("A part of the video is missing.");
+        }
+        // the name is the time, a file that exists already is another video
+        await fs.promises.writeFile(fileName, contents, { flag: isFirstPart ? "wx" : "a" });
+        this._video = { fileName, size: isFirstPart ? contents.length : size + contents.length, isFinished: isLastPart };
+        if (isLastPart) {
+            this.getDisplayWindowAgent().showInfo([`Video file saved to ${fileName}`]);
+        }
+    };
+
     /**
-     * Read the image or PDF of a Media widget, or a picture of a Symbol, one after the other, so that the answers keep the order of the requests.
+     * Read the image or PDF of a Media widget, or a picture of a Symbol. The files of one widget are read one after the
+     * other, so that its answers keep the order of the requests.
      */
     getMediaContent = (options: IpcDispWinToMainProc["get-media-content"]): Promise<void> => {
-        this._lastMediaRead = this._lastMediaRead.then(async () => {
-            const { fullFileName, displayWindowId, widgetKey } = options;
-            const refusal = fullFileName === "" ? undefined : getFileRefusal(fullFileName, "read");
-            // the page sends a relative name if the display has no folder, such a file is just not found
-            if (refusal !== undefined && path.isAbsolute(fullFileName)) {
-                this.showError([refusal]);
+        const { widgetKey } = options;
+        const previousRead = this._lastMediaReads.get(widgetKey) ?? Promise.resolve();
+        const read: Promise<void> = previousRead.then(() => this.sendMediaContent(options)).finally(() => {
+            if (this._lastMediaReads.get(widgetKey) === read) {
+                this._lastMediaReads.delete(widgetKey);
             }
-            const content = fullFileName === "" || refusal !== undefined ? "" : await fileToDataUri(fullFileName, 10240);
-            if (content === "") {
-                Log.error(`Cannot obtain media content from "${fullFileName}" for widget ${widgetKey} in display window ${displayWindowId}.`);
-            }
-            // an empty content clears the picture of the previous file
-            this.getDisplayWindowAgent().sendFromMainProcess("get-media-content-reply", { content, displayWindowId, widgetKey, fullFileName });
         });
-        return this._lastMediaRead;
+        this._lastMediaReads.set(widgetKey, read);
+        return read;
+    };
+
+    private sendMediaContent = async ({ fullFileName, displayWindowId, widgetKey }: IpcDispWinToMainProc["get-media-content"]) => {
+        const refusal = fullFileName === "" ? undefined : getFileRefusal(fullFileName, "read");
+        // the page sends a relative name if the display has no folder, such a file is just not found
+        if (refusal !== undefined && path.isAbsolute(fullFileName)) {
+            this.showError([refusal]);
+        }
+        const content = fullFileName === "" || refusal !== undefined ? "" : await fileToDataUri(fullFileName, 10240);
+        if (content === "") {
+            Log.error(`Cannot obtain media content from "${fullFileName}" for widget ${widgetKey} in display window ${displayWindowId}.`);
+        }
+        // an empty content clears the picture of the previous file
+        this.getDisplayWindowAgent().sendFromMainProcess("get-media-content-reply", { content, displayWindowId, widgetKey, fullFileName });
     };
 
     // ------------------------- db file -------------------------
@@ -330,7 +420,8 @@ export class DisplayWindowFile {
                 return;
             }
 
-            const dbFileContents = FileReader.parseDb(fileResult.fileContent);
+            // a link can have the alias of a record
+            const dbFileContents = new DbParser(fileResult.fileContent).parseWithAliases();
             this.getDisplayWindowAgent().sendFromMainProcess("load-db-file-contents-reply", {
                 dbFileName: fileResult.fileName,
                 displayWindowId: displayWindowId,

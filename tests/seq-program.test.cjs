@@ -6,6 +6,7 @@ require("../dist/rendererProcess/lazy/visNetwork");
 const { openDisplay, widgetTdl, editing, operating, fire, listenerCount } = require("./support/renderer.cjs");
 const { mount } = require("./support/mount.cjs");
 const { DisplayWindowFile } = require("../dist/rendererProcess/windows/DisplayWindow/DisplayWindowFile");
+const { SeqRun } = require("../dist/rendererProcess/widgets/SeqGraph/SeqRun");
 
 mock.timers.enable({ apis: ["setTimeout", "Date"] });
 // the fake time does not include this clock
@@ -22,7 +23,7 @@ const pass = async (seconds) => {
 
 /** A display with one Seq Graph. */
 async function open(seqContent, values = {}, text = {}, externalMacros = []) {
-    const display = openDisplay([widgetTdl("SeqGraph", "SeqGraph_1", { text: { seqContent, ...text } })], { values, externalMacros });
+    const display = openDisplay([widgetTdl("SeqGraph", "SeqGraph_1", { text: { seqContent, ...text } })], { values, externalMacros, mode: editing });
     const seq = display.get("SeqGraph_1");
     const puts = [], boxes = [], unhandled = [];
     display.root.getChannelsManager().put = async (name, value) => {
@@ -31,7 +32,7 @@ async function open(seqContent, values = {}, text = {}, externalMacros = []) {
         return true;
     };
     display.root.getDisplayWindowClient().getIpcManager().handleDialogShowMessageBox = ({ info }) => boxes.push(info.humanReadableMessages.join(" "));
-    // the display was opened before the put function was replaced
+    // the program is built when all functions are replaced
     display.setMode(operating);
     await nextTurn();
     const program = seq.getSeqProgram();
@@ -1044,4 +1045,193 @@ test("a Seq Graph adds no listener to the window", async () => {
     const seq = await open("");
     assert.equal(listenerCount("mousedown"), before);
     seq.root.dispose();
+});
+
+/** A promise that the user's code can wait for as "gate", and the function that ends the wait. */
+const openGate = t => {
+    const { promise, resolve } = Promise.withResolvers();
+    globalThis.gate = promise;
+    t.after(() => delete globalThis.gate);
+    return async value => { resolve(value); await nextTurn(); };
+};
+
+test("a function of the preamble works for the state set that has called it, also after delay() and caput()", async () => {
+    for (const wait of ["await delay(0.5);", 'await caput("slow", 1);', "const wait = async () => { await delay(0.5); }; await wait();"]) {
+        const seq = await open(`connect("x"); global.isChanged = async () => { ${wait} return value_is_changed("x"); };
+            ss a { state s { when (value_of("x") == 1 && await global.isChanged()) { caput("a", 1); } state t } state t { } }
+            ss b { state s { when (value_is_changed("x")) { caput("b", 1); } state t } state t { when (value_is_changed("x")) { caput("b", 2); } state s } }`, { x: 0 });
+        await seq.change({ x: 0 });
+        await seq.run();
+        await seq.change({ x: 1 });
+        await pass(2);
+        assert.deepEqual(seq.puts().filter(put => !put.startsWith("slow")), ["b=1", "a=1"], wait);
+        assert.deepEqual(seq.states(), ["t", "t"]);
+        seq.seq.stopSeqProgram();
+    }
+});
+
+test("the values in 'global' and the functions of the preamble survive Stop and Run", async () => {
+    const seq = await open(`global.count = 0; global.write = async () => { global.count++; await delay(0.1); caput("x", global.count); };
+        ss a { state s { entry { await global.write(); } } }`);
+    for (const expected of ["x=1", "x=2"]) {
+        await seq.run();
+        await pass(0.2);
+        assert.deepEqual(seq.puts(), [expected]);
+        seq.seq.stopSeqProgram();
+    }
+});
+
+test("the user's code runs as it is written", async () => {
+    const seq = await open(`global.later = async value => value;
+        ss a { state s { entry {
+            for await (const value of [1, global.later(2)]) print(value);
+            print(await 1 + await global.later(2) * 2);
+            print(\`\${[\`please await b now\`].join()}\`);
+            if (true) /await b/.test("await b") && print("found");
+        } } }`);
+    await seq.run();
+    await pass(0.1);
+    assert.deepEqual(seq.log().reverse(), ["1", "2", "5", "please await b now", "found"]);
+    seq.seq.stopSeqProgram();
+});
+
+test("a program that cannot be built does not run, and its preamble cannot write any more", async t => {
+    const release = openGate(t);
+    const preamble = 'void (async () => { await gate; caput("x", 1); })();';
+    const seq = await open(`${preamble} caput("early", 1); ss a { state s { entry { caput(; } } }`);
+    assert.deepEqual(seq.puts(), [], "the states are compiled before the preamble runs");
+    await seq.rebuild(`${preamble} missing(); ss a { state s { entry { caput("entry", 1); } } }`);
+    assert.equal(seq.boxes.length, 2);
+    await release();
+    await seq.run();
+    assert.deepEqual(seq.puts(), []);
+    assert.equal(seq.program.getStatus(), "stopped");
+    assert.equal(seq.boxes[2], seq.boxes[1], "Run tells why there is no program");
+    await seq.rebuild('ss a { state s { entry { caput("entry", 1); } } }');
+    await seq.run();
+    assert.deepEqual(seq.puts(), ["entry=1"]);
+    seq.seq.stopSeqProgram();
+});
+
+test("Run that waits for the preamble does not start the program after a change to the emulation mode", async t => {
+    const release = openGate(t);
+    const seq = await open('await gate; ss a { state s { entry { caput("x", 2); } } }');
+    await seq.run();
+    seq.seq.setEmulateMode(true);
+    await release();
+    assert.equal(seq.program.getStatus(), "stopped");
+    assert.deepEqual(seq.puts(), []);
+});
+
+test("Run tells in the log that the program was changed after the last build", async () => {
+    const seq = await open('ss a { state s { entry { caput("x", 2); } } }');
+    await seq.run();
+    assert.deepEqual(seq.log(), []);
+    seq.seq.stopSeqProgram();
+    seq.seq.getText().seqContent = 'ss a { state s { entry { caput("y", 8); } } }';
+    await seq.run();
+    assert.deepEqual(seq.puts(), ["x=2", "x=2"]);
+    assert.match(seq.log().join(), /changed after the last build/);
+    seq.seq.stopSeqProgram();
+});
+
+test("the log tells when two states of a state set have the same name", async () => {
+    const seq = await open(`ss a { state s { when (false) { } state t }  state s { when (true) { caput("x", 9); } state t }  state t { } }
+        ss b { state s { } }`);
+    assert.deepEqual(seq.boxes, []);
+    assert.deepEqual(seq.log(), ['State set a: there is more than one state "s", the first one gets the transitions of all of them']);
+    await seq.run();
+    assert.deepEqual(seq.puts(), ["x=9"]);
+    assert.deepEqual(seq.states(), ["t", "s"]);
+    seq.seq.stopSeqProgram();
+
+    const blocks = await open('ss a { state s { entry { caput("x", 1); } entry { caput("x", 2); } } }');
+    assert.match(blocks.log().join(), /State set a, state s: only the first entry block is used/);
+    await blocks.run();
+    assert.deepEqual(blocks.puts(), ["x=1"]);
+    blocks.seq.stopSeqProgram();
+});
+
+test("an alarm of a PV that a waiting action has written is not forgotten", async () => {
+    const seq = await open(`connect("x", "y"); ss a { state online {
+        when (severity_of("x") == 3) { caput("close", 1); } state alarm
+        when (value_is_changed("y")) { caput("x", 8); await delay(0.3); } state online } state alarm { } }`, { x: 0, y: 0 });
+    const update = connectPvs(seq, ["x"]);
+    const severities = { x: 0 };
+    seq.root.getChannelsManager().getWidgetSeverity = name => severities[name];
+    await update("x", 0);
+    await seq.run();
+    await update("y", 1);
+    await pass(0.1);
+    severities.x = 3;
+    await seq.change({ x: 0 });
+    await pass(3);
+    assert.deepEqual(seq.puts(), ["x=8", "close=1"]);
+    assert.deepEqual(seq.states(), ["alarm"]);
+    seq.seq.stopSeqProgram();
+});
+
+test("a change of a PV during an action counts when the write of the action was refused", async () => {
+    const seq = await open(`connect("x", "y"); ss a { state s {
+        when (value_of("x") == 5) { caput("close", 1); } state t
+        when (value_is_changed("y")) { caput("x", 8); await delay(0.3); } state s } state t { } }`, { x: 0, y: 0 });
+    const update = connectPvs(seq);
+    const write = seq.root.getChannelsManager().put;
+    seq.root.getChannelsManager().put = async (name, value) => name === "x" ? false : write(name, value);
+    await seq.run();
+    await update("y", 1);
+    await pass(0.1);
+    await update("x", 5);
+    await pass(3);
+    assert.deepEqual(seq.puts(), ["close=1"]);
+    seq.seq.stopSeqProgram();
+});
+
+test("the channel of the sidebar is saved, the channels of the program are not", async () => {
+    const seq = await open('connect("x", "y"); ss a { state s { } }');
+    seq.setMode(editing);
+    seq.seq.getChannelNamesLevel0().push("ALARM");
+    assert.deepEqual(seq.seq.getTdlCopy(false).channelNames, ["ALARM"]);
+    await seq.setMode(operating);
+    assert.deepEqual(seq.seq.getChannelNamesLevel0(), ["ALARM", "x", "y"]);
+    assert.deepEqual(seq.seq.getTdlCopy(false).channelNames, ["ALARM"]);
+    assert.deepEqual(seq.seq.getChannelNamesLevel0(), ["ALARM", "x", "y"]);
+});
+
+test("a macro without a name does not replace empty braces", async () => {
+    const seq = await open("");
+    seq.seq.getMacros().getArr().push(["", ""], ["N", "1"]);
+    assert.equal(seq.seq.replaceMacros("ss a{state t{}} {N}"), "ss a{state t{}} 1");
+});
+
+test("connect() in a state connects the PV", async () => {
+    const seq = await open(`connect("x"); ss a { state s { entry { connect("k", "x"); } when (value_is_changed("k")) { caput("y", 1); } state t } state t { } }`, { x: 0, k: 1 });
+    const channels = seq.root.getChannelsManager();
+    assert.equal(channels.findChannel("k"), undefined);
+    await seq.run();
+    assert.ok(channels.findChannel("k").getWidgetKeys().has("SeqGraph_1"));
+    await seq.change({ k: 2 });
+    assert.deepEqual(seq.puts(), ["y=1"]);
+    seq.seq.stopSeqProgram();
+    await seq.rebuild("ss a { state s { } }");
+    assert.deepEqual(seq.seq.getChannelNamesLevel0(), []);
+});
+
+test("a PV with the name delay does not repeat a condition", async () => {
+    const seq = await open(`connect("motor:delay"); ss a { state s { when ((caput("x", 1), value_of("motor:delay") === 1)) { } state s } }`, { "motor:delay": 1 });
+    await seq.run();
+    assert.deepEqual(seq.puts(), ["x=1"]);
+    seq.seq.stopSeqProgram();
+});
+
+test("delay() can be longer than a timer of the browser", async () => {
+    const run = new SeqRun();
+    let isOver = false;
+    void run.delay(30 * 24 * 3600).then(() => isOver = true);
+    const longest = 2 ** 31 - 1;
+    for (const [ms, expected] of [[longest, false], [30 * 24 * 3600 * 1000 - longest - 1, false], [1, true]]) {
+        mock.timers.tick(ms);
+        await nextTurn();
+        assert.equal(isOver, expected);
+    }
 });

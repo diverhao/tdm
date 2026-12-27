@@ -22,7 +22,7 @@ class Page {
     /** @param url webSocketDebuggerUrl of the page */
     static async connect(url) {
         const page = new Page();
-        const socket = page._socket = new WebSocket(url, { perMessageDeflate: false, maxPayload: 1 << 30 });
+        const socket = page._socket = new WebSocket(url, { perMessageDeflate: false, maxPayload: 1 << 30, handshakeTimeout: 10000 });
         socket.on("message", text => {
             const { id, result, error } = JSON.parse(text);
             const request = page._waiting.get(id);
@@ -68,6 +68,18 @@ class Page {
     }
 
     texts = () => this.run(readTexts);
+
+    /** Does the page show a picture of the camera? It has no size before the first one has arrived. */
+    hasVideo = () => this.run(() => document.querySelector('#root img[alt="Video camera"]')?.naturalWidth > 0);
+
+    /** Mark the widgets that are there now, see isRenewed() */
+    mark = () => this.run(() => { for (const element of document.querySelectorAll('#root div[style*="inline-flex"]')) element.isMarked = true; });
+
+    /** Does the page show a new display since mark()? */
+    isRenewed = () => this.run(() => {
+        const elements = [...document.querySelectorAll('#root div[style*="inline-flex"]')];
+        return elements.length > 0 && !elements.some(({ isMarked }) => isMarked);
+    });
 
     /** Milliseconds until the page has drawn its next picture and has nothing else to do */
     frameTime = () => this.run(() => new Promise(resolve => {

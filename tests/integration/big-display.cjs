@@ -55,8 +55,11 @@ runWithElectron("Big display", async () => {
     await check();
 
     // the browser places all children of an element again when the content of one changes
-    const largest = await display.run(() => Math.max(...[...document.querySelectorAll("#root *")].map(element => element.childElementCount)));
-    assert.ok(largest <= 100, `an element has ${largest} children`);
+    const checkElements = async () => {
+        const largest = await display.run(() => Math.max(...[...document.querySelectorAll("#root *")].map(element => element.childElementCount)));
+        assert.ok(largest <= 100, `an element has ${largest} children`);
+    };
+    await checkElements();
     // it needs seconds to create the input boxes of a large display if each one is in a form of its own
     assert.equal(await display.run(() => document.querySelectorAll("#root form").length), 0);
 
@@ -66,10 +69,16 @@ runWithElectron("Big display", async () => {
     assert.deepEqual([style.left, style.top], [7 * width + 20, 3 * height + 10]);
     await display.command("undo");
     assert.equal(Object.keys(await display.tdl()).length, count + 1);
+    // 500 widgets are sent to the back
+    await display.drag([[1305, 20 * height - 1], [700, 25 * height], [0, 30 * height]]);
+    await display.command("bring-widgets-to", "back");
+    const order = Object.keys(await display.tdl()).slice(1).map(key => Number(key.split("_")[1]));
+    assert.deepEqual(order.slice(0, 501), [...Array.from({ length: 500 }, (_, index) => 20 * columns + index), 0]);
     await display.command("select-all-widgets");
     await display.click(1305, 815);
     await display.operate();
     await check();
+    await checkElements();
     assert.deepEqual(display.problems, []);
     display.close();
 });

@@ -18,6 +18,8 @@ export const colorbarWidth = 50;
 export class Image extends BaseWidget {
     private _regionOfInterest: type_Image_roi[] = [];
     private readonly _plot: ImagePlot;
+    // the last frame arrived while nobody could see the image, it is shown when the widget is drawn again
+    private _hasWaitingFrame = false;
 
     forceUpdate: React.Dispatch<React.SetStateAction<{}>> = () => { };
 
@@ -43,6 +45,9 @@ export class Image extends BaseWidget {
         g_widgets1.removeFromForceUpdateWidgets(this.getWidgetKey());
 
         this.updateAllStyleAndText();
+        if (this._hasWaitingFrame && !this.isOutOfSight()) {
+            this.showNewFrame();
+        }
 
         return (
             <ErrorBoundary style={this.getStyle()} widgetKey={this.getWidgetKey()}>
@@ -110,7 +115,18 @@ export class Image extends BaseWidget {
             return;
         }
         if (plot.playing || !plot.hasImage()) {
-            plot.mapDbrDataWitNewData();
+            this.showNewFrame();
+        }
+    }
+
+    /** A page of a Group that is not selected, or a rule, hides the image. */
+    private isOutOfSight = () => this.isHidden() || this.isInvisible();
+
+    /** The calculation of the pixels takes long, so it waits until somebody can see the image. */
+    private showNewFrame = () => {
+        this._hasWaitingFrame = this.isOutOfSight();
+        if (!this._hasWaitingFrame) {
+            this.getPlot().mapDbrDataWitNewData();
         }
     }
 
@@ -179,6 +195,7 @@ export class Image extends BaseWidget {
 
     jobsAsEditingModeBegins(): void {
         super.jobsAsEditingModeBegins();
+        this._hasWaitingFrame = false;
         this.getPlot().resetScene();
     }
 
@@ -186,5 +203,11 @@ export class Image extends BaseWidget {
         super.jobsAsOperatingModeBegins();
         this.getPlot().resetScene();
         this.getPlot().applySettings();
+        // The image of an Embedded Display may be on the screen elsewhere already. Then the channel has the present
+        // frame, and an idle camera does not send another one.
+        const channel = g_widgets1.getChannelsManager().findChannel(this.getChannelNames()[0] ?? "");
+        if (channel?.isConnected() && this.getPlot().getImageValue() !== undefined) {
+            this.showNewFrame();
+        }
     }
 }

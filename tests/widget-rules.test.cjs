@@ -163,3 +163,23 @@ test("removing and moving rules is recorded and can be undone", () => {
     assert.equal(history.getModified(), true);
     assert.deepEqual([1, 2, 3].map(() => names(history.popTdl().TextUpdate_1.rules)), ["Y Width X", "Y X Width", "X Y Width"]);
 });
+
+test("a property that is true or false takes a number like a condition does", () => {
+    const rules = value => [rule("true", "Wrap Word", value), rule("true", "Invisible in Operation", value)];
+    const shown = (value, a) => {
+        const text = openDisplay([widgetTdl("Label", "Label_1", { text: { wrapWord: false }, rules: rules(value) })], { values: { a } }).get("Label_1").getAllText();
+        return [text.wrapWord, text.invisibleInOperation];
+    };
+    for (const [value, a] of [["true"], ["1"], ["[a]", 1], ["[a] > 0.5", 1], ["[a]", "true"]]) assert.deepEqual(shown(value, a), [true, true], value);
+    // no usable result leaves the property as it is
+    for (const [value, a] of [["false"], ["0"], ["2 / 0"], ["sqrt(-1)"], ["[a]", "abc"]]) assert.deepEqual(shown(value, a), [false, false], value);
+});
+
+test("a rule for a text without a usable value leaves the text as it is", () => {
+    const text = (...values) => {
+        const rules = values.map(propertyValue => ({ ...rule("true", "Text"), propertyValue }));
+        return openDisplay([widgetTdl("Label", "Label_1", { text: { text: "Original" }, rules })], { values: { x: 5 } }).get("Label_1").getAllText().text;
+    };
+    assert.deepEqual([text("[A"), text(undefined), text("before", "[A"), text("")], ["Original", "Original", "before", ""]);
+    assert.deepEqual([text("x = [x]"), text("[7] of [x]")], ["x = 5", "7 of 5"]);
+});

@@ -2,8 +2,8 @@
  * Split a list of channel names at separators that are not part of a name.
  *
  * A separator inside brackets, parentheses or quotes belongs to the name, and so do the spaces around the
- * "=" and after the ":" of a local or global channel, as in `loc://state: ["OFF", "ON"] = 1`. A line break
- * always ends a name.
+ * "=" and after the ":" of a local or global channel, as in `loc://state: ["OFF", "ON"] = 1`. The braces of a
+ * filter after a field name count as brackets, too: `A.VAL{"dbnd": {"abs": 1}}`. A line break always ends a name.
  *
  * @param separator Matches one separating character.
  * @returns the trimmed names, without empty ones
@@ -12,14 +12,22 @@ export function splitChannelNames(text: string, separator: RegExp = /[,|\s]/): s
     return text.split("\n").flatMap(line => splitLine(line, separator));
 }
 
+/** The end of a name that is followed by a filter: "." with an optional field, "$" and array range. */
+const beforeFilter = /\.\w*\$?(\[[^\]"']*\])?$/;
+
 function splitLine(line: string, separator: RegExp): string[] {
     const parts = [""];
     let depth = 0;
+    let filterDepth = 0;
     let insideQuotes = false;
     for (const character of line) {
-        if (depth === 0 && !insideQuotes && separator.test(character)) {
+        if (depth === 0 && filterDepth === 0 && !insideQuotes && separator.test(character)) {
             parts.push("");
             continue;
+        }
+        // other braces are a part of the name
+        if (!insideQuotes && character === "{" && (filterDepth > 0 || beforeFilter.test(parts[parts.length - 1]))) {
+            filterDepth++;
         }
         parts[parts.length - 1] += character;
         if (character === `"`) {
@@ -28,6 +36,8 @@ function splitLine(line: string, separator: RegExp): string[] {
             depth++;
         } else if (!insideQuotes && "])".includes(character)) {
             depth = Math.max(0, depth - 1);
+        } else if (!insideQuotes && character === "}") {
+            filterDepth = Math.max(0, filterDepth - 1);
         }
     }
 

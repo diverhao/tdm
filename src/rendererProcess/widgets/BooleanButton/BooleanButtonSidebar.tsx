@@ -25,7 +25,7 @@ export class BooleanButtonSidebar extends BaseWidgetSidebar {
     constructor(booleanButton: BooleanButton) {
         super(booleanButton);
         const text = this.getMainWidget().getText();
-        this._sidebarLEDBit = new SidebarNumberInput(this, text, "bit", "Bit");
+        this._sidebarLEDBit = new SidebarNumberInput(this, text, "bit", "Bit", false, {}, -Infinity, true);
         this._sidebarChoiceButtonUseChannelItems = new SidebarCheckBox(this, text, "useChannelItems", "Use channel items");
         this._sidebarBooleanButtonUsePictures = new SidebarCheckBox(this, text, "usePictures", "Use pictures");
         this._sidebarBooleanButtonShowLED = new SidebarCheckBox(this, text, "showLED", "Show LED");

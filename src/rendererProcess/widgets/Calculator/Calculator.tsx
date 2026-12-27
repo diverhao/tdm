@@ -99,7 +99,10 @@ const calculatorKeyRows: type_Calculator_keySpec[][] = [
 export class Calculator extends BaseWidget {
 
     inputLineHistory: string[] = [];
+    // 0 is the line that is being typed, 1 is the latest calculated line
     currentHistoryIndex = 0;
+    // the line that was being typed when the user went back in the history
+    private unfinishedInputLine = "";
     futureCursorPosition = -1;
     private readonly keyRows: type_Calculator_key[][];
 
@@ -562,10 +565,10 @@ export class Calculator extends BaseWidget {
                 this.handleClear(context.setInputLine, context.inputElementRef);
                 return;
             case "historyForward":
-                this.moveHistory(-1, context.setInputLine);
+                this.moveHistory(-1, context.setInputLine, context.inputElementRef);
                 return;
             case "historyBack":
-                this.moveHistory(1, context.setInputLine);
+                this.moveHistory(1, context.setInputLine, context.inputElementRef);
                 return;
             case "evaluate":
                 this.handleEvaluate(context);
@@ -581,14 +584,17 @@ export class Calculator extends BaseWidget {
     };
 
     private handlePaste = async (setInputLine: type_Calculator_inputSetter, inputElementRef: type_Calculator_inputRef) => {
-        if (g_widgets1.isEditing()) {
+        const inputElement = inputElementRef.current;
+        if (g_widgets1.isEditing() || inputElement === null) {
             return;
         }
 
+        const oldValue = inputElement.value;
         try {
             // the input box has one line only, a copied line or table cell often ends with a line break
             const text = (await navigator.clipboard.readText()).replace(/[\r\n]+/g, "");
-            if (text !== "") {
+            // a web browser may ask for the permission first: the text does not belong to what was typed since then
+            if (text !== "" && inputElement.value === oldValue) {
                 this.insertText(text, setInputLine, inputElementRef);
             }
         } catch (e) {
@@ -612,11 +618,13 @@ export class Calculator extends BaseWidget {
             return;
         }
         this.replaceInput("", 0, inputElement.value.length, setInputLine, inputElement);
+        this.unfinishedInputLine = "";
         inputElement.blur();
     };
 
-    private moveHistory = (delta: 1 | -1, setInputLine: type_Calculator_inputSetter) => {
-        if (g_widgets1.isEditing()) {
+    private moveHistory = (delta: 1 | -1, setInputLine: type_Calculator_inputSetter, inputElementRef: type_Calculator_inputRef) => {
+        const inputElement = inputElementRef.current;
+        if (g_widgets1.isEditing() || inputElement === null) {
             return;
         }
 
@@ -626,7 +634,11 @@ export class Calculator extends BaseWidget {
         }
         if (nextHistoryIndex === 0) {
             this.currentHistoryIndex = 0;
+            setInputLine(this.unfinishedInputLine);
             return;
+        }
+        if (this.currentHistoryIndex === 0) {
+            this.unfinishedInputLine = inputElement.value;
         }
 
         this.currentHistoryIndex = nextHistoryIndex;

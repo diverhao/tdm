@@ -5,6 +5,7 @@ import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
 import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarBlockBody } from "../SharedElements/SidebarBlocks";
 import { moveEntry } from "./moveEntry";
+import { selectSidebarFile } from "./selectSidebarFile";
 import { SidebarItemButtons } from "./SidebarItemButtons";
 
 export class SidebarSymbolItem {
@@ -66,7 +67,7 @@ export class SidebarSymbolItem {
                                         this.updateWidgetName(undefined, symbolContent);
                                     },
                                     mainWidget.getWidgetKey(),
-                                    fileName,
+                                    mainWidget.getPictureSource(fileName),
                                 )
                             }}
                             style={{
@@ -94,19 +95,7 @@ export class SidebarSymbolItem {
                                 justifyContent: "center",
                                 alignItems: "center",
                             }}
-                            onClick={() => {
-                                // get the file name
-                                const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                                const displayWindowId = displayWindowClient.getWindowId();
-                                displayWindowClient.getIpcManager().sendFromRendererProcess("select-a-file", {
-                                    options: {
-                                        displayWindowId: displayWindowId,
-                                        widgetKey: this.getMainWidget().getWidgetKey(),
-                                        filterType: "picture",
-                                        itemIndex: this.getIndex(),
-                                    }
-                                });
-                            }}
+                            onClick={() => selectSidebarFile(this, "picture")}
                         >
                             <img
                                 src={`${getBasePath()}/webpack/resources/webpages/open-file-symbol.svg`}
@@ -279,7 +268,7 @@ export class SidebarSymbolItem {
             event.preventDefault();
         }
         const mainWidget = this.getMainWidget();
-        if (mainWidget.getItemNames().length <= 1 && mainWidget.getWidgetKey().includes("Symbol")) {
+        if (mainWidget.getItemNames().length <= 1) {
             return;
         }
 

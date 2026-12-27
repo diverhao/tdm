@@ -73,8 +73,10 @@ async function check(name, display, step, { warmUp, times, limit }) {
 }
 
 const checkValues = async display => {
-    await display.load(everyWidget(), { canvas: { width: 1100, height: 800 } });
+    await display.load([...everyWidget(), widget("TextUpdate", "TextUpdate_last", { place: [900, 700, 150, 20], pvs: ["ca://TEXT"] })], { canvas: { width: 1100, height: 800 } });
     await check("new values", display, step => change(display, step), { warmUp: 60, times: 100, limit: 0.4 * kB });
+    // the display has not stopped somewhere on the way: this is the text of step 159
+    await display.until("the last value", async () => (await display.text()).includes("x".repeat(9) + "159"));
 };
 
 const checkDisplays = async display => {
@@ -140,6 +142,7 @@ const checkCameras = async display => {
 
 /** The page loses its connection to the main process. It looks for that every 10 s, here every 20 ms. */
 const checkConnections = async display => {
+    display.expected.push(/IPC websocket connection closed/);
     const connected = () => display.requests.some(({ event }) => event === "websocket-ipc-connected-on-display-window");
     await display.devtools("Page.enable");
     await display.devtools("Page.addScriptToEvaluateOnNewDocument", {
@@ -159,6 +162,8 @@ const checkConnections = async display => {
 
 runWithElectron("Memory", async () => {
     const display = await HiddenDisplay.open(pvs);
+    // it gets a single number, as every widget
+    display.expected.push(/Image data should have at least two dimensions/);
     // the browser keeps the last 1000 lines of the console, they do not count
     await display.run(() => {
         for (let i = 0; i < 1000; i++) console.log("a line of the log ".repeat(6) + i);

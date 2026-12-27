@@ -44,6 +44,15 @@ export class MouseSelectionRegion {
 	// (3) update widgets appearance according to the new "mouse selection region" dimension
 	private _handleMouseMove = (event: MouseEvent) => {
 		event.preventDefault();
+		if (event.buttons === 0) {
+			// the page has not seen the release
+			this._finish();
+		} else {
+			this._resize(event);
+		}
+	};
+
+	private _resize = (event: MouseEvent) => {
 		if (g_widgets1.getRendererWindowStatus() !== rendererWindowState.selectingWidget) {
 			return;
 		}
@@ -61,11 +70,17 @@ export class MouseSelectionRegion {
 		this._updateSelection();
 	};
 
+	// the release can be at another position than the last movement
+	private _handleMouseUp = (event: MouseEvent) => {
+		event.preventDefault();
+		this._resize(event);
+		this._finish();
+	};
+
 	// when mouse button up:
 	// (1) change window status to "editing"
 	// (2) remove the "mouse selection region" object in Widgets with its listeners, and flush (so that the "mouse selection region" disappears)
-	private _handleMouseUp = (event: MouseEvent) => {
-		event.preventDefault();
+	private _finish = () => {
 		// (1)
 		// the display may have started to run while the mouse button was down
 		if (g_widgets1.getRendererWindowStatus() === rendererWindowState.selectingWidget) {
@@ -125,15 +140,20 @@ export class MouseSelectionRegion {
 
 	// ---------------------- helper methods -----------------------
 
-	/** Whether the widget is completely inside this region. A rotated widget turns around its center. */
+	/**
+	 * Whether the widget is completely inside this region, also when it touches the edge: the region cannot begin outside
+	 * of the display. A rotated widget turns around its center.
+	 */
 	private _contains = (widget: BaseWidget): boolean => {
 		const region = this.getStyle();
 		const { left, top, width, height, transform } = widget.getStyle();
 		const [rotatedWidth, rotatedHeight] = calcRotatedSize(width, height, transform);
 		const rotatedLeft = left + (width - rotatedWidth) / 2;
 		const rotatedTop = top + (height - rotatedHeight) / 2;
-		return region.left < rotatedLeft && region.top < rotatedTop
-			&& region.left + region.width > rotatedLeft + rotatedWidth && region.top + region.height > rotatedTop + rotatedHeight;
+		const roundingError = 1e-6;
+		return region.left <= rotatedLeft + roundingError && region.top <= rotatedTop + roundingError
+			&& region.left + region.width >= rotatedLeft + rotatedWidth - roundingError
+			&& region.top + region.height >= rotatedTop + rotatedHeight - roundingError;
 	};
 
 	/**
@@ -146,8 +166,7 @@ export class MouseSelectionRegion {
 		const groupedWidgets = new Map<string, BaseWidget[]>();
 
 		for (const widget of g_widgets1.getWidgets2().values()) {
-			// a widget on a closed Group tab cannot be seen, it follows its Group
-			if (!(widget instanceof BaseWidget) || widget.isHidden()) {
+			if (!(widget instanceof BaseWidget)) {
 				continue;
 			}
 
@@ -159,11 +178,16 @@ export class MouseSelectionRegion {
 				continue;
 			}
 
+			// a widget on a closed Group tab cannot be seen, it follows its Group
+			if (widget.isHidden()) {
+				continue;
+			}
+
 			const isInside = this._contains(widget);
 			if (isInside !== widget.isSelected()) {
 				// do not flush, flush all widgets at the end
 				if (isInside) {
-					widget.selectOnMouseMove();
+					widget.simpleSelect(false);
 				} else {
 					widget.simpleDeselect(false);
 				}
@@ -172,13 +196,14 @@ export class MouseSelectionRegion {
 		}
 
 		for (const members of groupedWidgets.values()) {
-			const isInside = members.every(this._contains);
-			const isSelected = members[0].isSelected();
-			if (isInside && !isSelected) {
-				members[0].selectOnMouseMove();
-				selectionChanged = true;
-			} else if (!isInside && isSelected) {
-				members[0].simpleDeselectGroup(false);
+			// the members that can be seen decide, the others follow them
+			const visibleMembers = members.filter(member => !member.isHidden());
+			if (visibleMembers.length === 0) {
+				continue;
+			}
+			const isInside = visibleMembers.every(this._contains);
+			if (isInside !== visibleMembers[0].isSelected()) {
+				members.forEach(member => isInside ? member.simpleSelect(false) : member.simpleDeselect(false));
 				selectionChanged = true;
 			}
 		}

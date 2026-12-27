@@ -1,6 +1,6 @@
 const { createMain, built } = require("./main.cjs");
 const { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE } = built("common/Epics");
-const { Channel_STATES, ChannelMonitor_MASKS, TCPTransport_STATES } = built("mainProcess/epics-tca");
+const { Channel_STATES, ChannelMonitor_MASKS, ChannelMonitor_STATES, TCPTransport_STATES } = built("mainProcess/epics-tca");
 
 // Simulate epics-tca's DBR cache, of which every reader gets a copy, and independent PVA field requests.
 // The optional PVXS suite exercises the actual network library and IOC.
@@ -23,7 +23,7 @@ function network(dbd) {
             const monitors = new Map();
             const listen = (path, callback) => {
                 const monitor = {
-                    getChannel: () => channel, getPvaData: () => structuredClone(pva),
+                    getState: () => ChannelMonitor_STATES.SUBSCRIBED, getChannel: () => channel, getPvaData: () => structuredClone(pva), getPvaType: () => pvaType,
                     destroyHard() { monitors.delete(path); },
                 };
                 monitors.set(path, () => callback(monitor));

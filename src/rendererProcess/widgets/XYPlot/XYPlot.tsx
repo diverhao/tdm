@@ -152,12 +152,18 @@ export class XYPlot extends BaseWidget {
             Object.assign(this.getPlot().xAxis, xAxis);
             this.getPlot().yAxes.forEach((yAxis, index) => Object.assign(yAxis, yAxes[index]));
         }
+        // the editor shows no curves, long waveforms do not have to stay in the memory
+        this.getPlot().initRuntimeData();
     }
 
     jobsAsOperatingModeBegins() {
         super.jobsAsOperatingModeBegins();
         this._editedSettings ??= this.copySettings();
         this.getPlot().initRuntimeData();
+        // Another widget may have the channels already, for example if this one is in an Embedded Display. Then no
+        // event brings the present waveforms.
+        const channelsManager = g_widgets1.getChannelsManager();
+        this.mapDbrDataWitNewData(this.getChannelNames().map(name => channelsManager.keyFor(name) ?? ""));
         if (this.showSettings) {
             // left open before editing, the traces may be different now
             this.getPlot().getSettings().createComponents();

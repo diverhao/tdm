@@ -1,6 +1,6 @@
 import type { TCPTransport } from "../TCPTransport/TCPTransport";
 import { type_typeIndex, checkType } from "./PvaData_typeEncoding";
-import { ENDIAN, readInt16, readInt32, readSize, readString, readUInt8 } from "./PvaMethods";
+import { ENDIAN, readInt16, readInt32, readSize, readString, readUInt8, setField } from "./PvaMethods";
 
 
 // ---------------------- offset of decoding -----------------------
@@ -28,9 +28,19 @@ export const getDecodingTypeNewOffset = () => {
  * value: a PVA type. It is an object 
  */
 let typesRegistry: Record<string, any> = {};
+let isTypeMissing = false;
 export const setPvaTypesRegistry = (tcpTransport: TCPTransport) => {
     typesRegistry = tcpTransport.getPvaTypesRegistry();
+    isTypeMissing = false;
 }
+
+/**
+ * If the server has referred to a type that is not in the registry, since setPvaTypesRegistry() was called.
+ *
+ * The definition was in a message that could not be read, e.g. in the last update of a subscription that was closed already.
+ * The server does not send it again on this connection.
+ */
+export const isPvaTypeMissing = () => isTypeMissing;
 
 // ----------------------- decode size and string --------------------
 
@@ -99,11 +109,11 @@ const reduceFields = (fields: Record<string, any>, bits: Set<number>, firstBit: 
     let bit = firstBit;
     for (const [fieldName, fieldType] of Object.entries(fields)) {
         if (bits.has(bit)) {
-            result[fieldName] = fieldType;
+            setField(result, fieldName, fieldType);
         } else if (fieldType["typeIndex"] === "0x80") {
             const subFields = reduceFields(fieldType["fields"], bits, bit + 1);
             if (Object.keys(subFields).length > 0) {
-                result[fieldName] = { ...fieldType, fields: subFields };
+                setField(result, fieldName, { ...fieldType, fields: subFields });
             }
         }
         bit = bit + countBits(fieldType);
@@ -156,6 +166,7 @@ export const decodeType = (
         const idStr = id.toString();
         const result = typesRegistry[idStr];
         if (result === undefined) {
+            isTypeMissing = true;
             throw new Error(`Failed to decode the type with ID ${id}: the server has not sent this type`);
         } else {
             // update newOffset: offset + 0xfe (1 byte) + ID length (2 bytes)
@@ -243,7 +254,10 @@ const decodeNameAndFields = (buffer: Buffer, offset: number, endian: ENDIAN) => 
         if (Object.keys(fieldType).length === 0) {
             throw new Error(`Field ${fieldName} of type ${name} has no type`);
         }
-        fields[fieldName] = fieldType;
+        if (Object.hasOwn(fields, fieldName)) {
+            throw new Error(`Type ${name} has the field ${fieldName} twice`);
+        }
+        setField(fields, fieldName, fieldType);
     }
     return { name: name, fields: fields };
 }

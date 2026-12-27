@@ -114,7 +114,7 @@ export class SidebarEmbeddedDisplayItems extends SidebarComponent {
 		mainWidget.getDisplays().push({
 			tdlFileName: isWebpage ? path.join("../../../webpack/resources/tdls/blank.html") : "",
 			name: `Display-${newIndex}`,
-			macros: [["A", "a"]],
+			macros: [],
 			isWebpage,
 		});
 

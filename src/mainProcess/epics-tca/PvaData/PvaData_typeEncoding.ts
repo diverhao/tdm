@@ -44,7 +44,8 @@ export const obtainElementType = (arrayType: Record<string, any>, elementTypeInd
 export const UNSELECTED_UNION_INDEX = -1;
 
 /**
- * In our data an empty object {} stands for a null element of a structure, union or variant union array.
+ * In our data an empty object {} stands for a null element of a structure, union or variant union array, and for a variant
+ * union without a value.
  */
 export const isNullElement = (element: any) => typeof element === "object" && element !== null && Object.keys(element).length === 0;
 
@@ -92,9 +93,7 @@ export const checkDataAndType = (data: any, type: any) => {
     if (typeIndex === "0x8a") {
         if (Array.isArray(data)) {
             for (const element of data) {
-                if (!isNullElement(element)) {
-                    checkDataAndType(element, { typeIndex: "0x82" });
-                }
+                checkDataAndType(element, { typeIndex: "0x82" });
             }
             return;
         }
@@ -120,29 +119,6 @@ export const checkDataAndType = (data: any, type: any) => {
                 if (!isNullElement(element)) {
                     checkDataAndType(element, elementType);
                 }
-            }
-            return;
-        }
-        throw dataMismatch(data, type);
-    }
-
-    // complex_variableSizeArray_structure_no_null
-    if (typeIndex === "0x88a") {
-        if (
-            Array.isArray(data) &&
-            (
-                typeof type["elementId"] === "number" ||
-                typeof type["elementId"] === "undefined"
-            ) &&
-            (
-                typeof type["elementTag"] === "number" ||
-                typeof type["elementTag"] === "undefined"
-            )
-        ) {
-            const elementType = obtainElementType(type, "0x80");
-            for (const element of data) {
-                // null data is not allowed
-                checkDataAndType(element, elementType);
             }
             return;
         }
@@ -176,6 +152,10 @@ export const checkDataAndType = (data: any, type: any) => {
 
     // complex_scalar_variantUnion
     if (typeIndex === "0x82") {
+        // null data is allowed
+        if (isNullElement(data)) {
+            return;
+        }
         if (typeof data === "object" && data !== null) {
             checkDataAndType(data["value"], data["type"]);
             return;
@@ -463,10 +443,10 @@ export const checkDataAndType = (data: any, type: any) => {
 }
 
 /**
- * Go over all or randomly selected elements in an array, check if they belong to the provided type.
- * 
- * If the array is large, this function may be time consuming. So it is limited to do at most
- * 10 elements.
+ * Check if the first 10 elements of an array belong to the provided type.
+ *
+ * An image has millions of elements. A decoded array has only elements of one type, and the encoder checks each element
+ * that it writes.
  */
 const arrayElementsSameType = (data: any[], elementType: "number" | "bigint" | "string" | "boolean") => {
     // all elements in array must be of the same type
@@ -486,23 +466,7 @@ const arrayElementsSameType = (data: any[], elementType: "number" | "bigint" | "
         }
     }
 
-    const len = data.length;
-    if (len > 10) {
-        for (let ii = 0; ii < 10; ii++) {
-            const randomIndex = Math.round(Math.random() * (len - 1));
-            const elementType = typeof data[randomIndex];
-            if (elementType !== firstElementType) {
-                return false;
-            }
-        }
-    } else {
-        for (let element of data) {
-            if (typeof element !== firstElementType) {
-                return false;
-            }
-        }
-    }
-    return true;
+    return data.slice(0, 10).every(element => typeof element === firstElementType);
 }
 
 /**
@@ -758,7 +722,6 @@ export enum typeIndexEnum {
     // complex_variableSizeArray_boundedString = "0x8b",
     complex_variableSizeArray_variantUnion = "0x8a",
     complex_variableSizeArray_union = "0x89",
-    complex_variableSizeArray_structure_no_null = "0x88a",
     complex_variableSizeArray_structure = "0x88",
     complex_scalar_boundedString = "0x83",
     complex_scalar_variantUnion = "0x82",

@@ -13,6 +13,9 @@ export class PacketBuffer<Packet extends { msSinceEpoch: number }> {
     // running numbers of the packets that pass the filter, ascending
     private _shownNumbers: number[] = [];
     private _filter: (packet: Packet) => boolean = () => true;
+    // how far the clock of this computer is ahead of the one that gives the packets their time, a browser may run on
+    // another computer
+    private _clockOffset: number = 0;
 
     getPackets = (): Packet[] => {
         return this._packets;
@@ -54,6 +57,11 @@ export class PacketBuffer<Packet extends { msSinceEpoch: number }> {
         this.dropOldest(this._packets.length);
     }
 
+    /** Learn the difference of the clocks from the newest packet of a message that has just arrived. */
+    compareClocks = (packet: Packet) => {
+        this._clockOffset = Date.now() - packet.msSinceEpoch;
+    }
+
     private dropOldest = (count: number) => {
         this._packets.splice(0, count);
         this._firstNumber += count;
@@ -76,6 +84,13 @@ export class PacketBuffer<Packet extends { msSinceEpoch: number }> {
      */
     getShownPacketsAt = (indices: number[]): Packet[] => {
         return indices.map(index => this._packets[index]).filter(packet => packet !== undefined && this._filter(packet));
+    }
+
+    /**
+     * The time, by the clock of the packets, at which the last seconds have begun
+     */
+    getStartTime = (seconds: number): number => {
+        return Date.now() - this._clockOffset - seconds * 1000;
     }
 
     /**

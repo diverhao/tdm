@@ -5,7 +5,7 @@ import { mergePvaData } from "../../common/mergePvaData";
 import { canPutPvaField, pvaFieldType, pvaValueRequest } from "../../common/Epics";
 import type { type_pva_value, type_pva_value_pv_request } from "../../common/Epics";
 import type { ChannelAgentsManager, ChannelListener } from "./ChannelAgentsManager";
-import type { EpicsConnection } from "./EpicsConnection";
+import { ANSWER_TIMEOUT, type EpicsConnection } from "./EpicsConnection";
 import { EpicsMonitor } from "./EpicsMonitor";
 
 export class PvaChannelAgent {
@@ -54,7 +54,7 @@ export class PvaChannelAgent {
         const channel = await this.connection.connect(this, timeout, false, listener);
         if (!channel) return undefined;
         // The renderer walks the full type tree relative to its field request.
-        const pvaType = await channel.fetchPvaType("", timeout || undefined);
+        const pvaType = await this.connection.read(() => channel.fetchPvaType("", timeout || ANSWER_TIMEOUT));
         if (!pvaFieldType(pvaType, this.pvRequest)) return undefined;
         return { ...this.connection.getProperties(channel), pvaType };
     }
@@ -62,15 +62,18 @@ export class PvaChannelAgent {
     /** @param listener the request ends when this listener is detached */
     async get(timeout: number, listener: ChannelListener) {
         const channel = await this.connection.connect(this, timeout, false, listener);
-        return channel?.getPva(timeout || undefined, this.pvRequest);
+        return channel && this.connection.read(() => channel.getPva(timeout || ANSWER_TIMEOUT, this.pvRequest));
     }
 
+    /** @param timeout in second. The value is not sent after this time. */
     async put(value: type_pva_value, timeout: number, valueField?: type_pva_value_pv_request, log: Pick<typeof Log, "warn"> = Log) {
+        const endTime = performance.now() + timeout * 1000;
+        const remainingTime = () => Math.max(endTime - performance.now(), 0) / 1000;
         const channel = await this.connection.connect(this, timeout);
         if (!channel) return false;
         // Script clients may issue a PUT without first requesting metadata.
         // epics-tca caches the full introspection type on the connection.
-        const type = await channel.fetchPvaType("", timeout || undefined);
+        const type = await channel.fetchPvaType("", remainingTime());
         const field = pvaFieldType(type, this.pvRequest);
         const relative = valueField ?? pvaValueRequest(field);
         const target = pvaFieldType(field, relative);
@@ -82,7 +85,7 @@ export class PvaChannelAgent {
             if (Array.isArray(value) ? !value.every(Number.isSafeInteger) : !Number.isSafeInteger(value)) return false;
         }
         // epics-tca's declarations omit boolean values supported by its encoder.
-        const { type: status, message } = await channel.putPva(request, [value as LibraryPvaValue], timeout || undefined);
+        const { type: status, message } = await channel.putPva(request, [value as LibraryPvaValue], timeout, remainingTime());
         if (status === PVA_STATUS_TYPE.OK || status === PVA_STATUS_TYPE.OKOK) return true;
         log.warn("PVA PUT", this.name, PVA_STATUS_TYPE[status], message);
         // the server has written the value in spite of the warning
@@ -94,13 +97,17 @@ export class PvaChannelAgent {
         if (!channel || !this.windows.has(listener)) return false;
         return this.monitor.subscribe(
             listener,
-            () => channel.createMonitorPva(undefined, this.pvRequest, monitor => {
+            async onCreated => (await this.connection.connect(this, 0))?.createMonitorPva(undefined, this.pvRequest, monitor => {
                 const data = monitor.getPvaData();
-                if (data === undefined) return;
+                if (data === undefined) {
+                    // the subscription has to start again, the other fields of the PV may go on
+                    this.disconnected();
+                    return;
+                }
                 // After the first update the server sends only the changed fields.
-                const present = mergePvaData(channel.getPvaType(), this.monitor.getPresentSample(), data);
+                const present = mergePvaData(monitor.getPvaType(), this.monitor.getPresentSample(), data);
                 this.monitor.publish(data, present as type_pva_value);
-            }),
+            }, onCreated),
         );
     }
 }

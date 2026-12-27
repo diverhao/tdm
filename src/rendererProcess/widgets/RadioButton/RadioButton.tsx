@@ -5,6 +5,7 @@ import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { RadioButtonSidebar } from "./RadioButtonSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
+import { writeChosenItem } from "../BaseWidget/writeChosenItem";
 import { RadioButtonRule } from "./RadioButtonRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { deepMerge } from "../../../common/GlobalMethods";
@@ -107,6 +108,9 @@ export class RadioButton extends BaseWidget {
         const alignItems = isHorizontal ? allText["verticalAlign"] : allText["horizontalAlign"];
         const backgroundColor = this._getElementAreaRawBackgroundStyle();
         const formBackgroundColor = this.calcItemColor();
+        // the same for all items
+        const selectedIndex = this.calcItemIndex();
+        const itemValues = this.calcItemValues();
 
         return (
             <div
@@ -135,18 +139,22 @@ export class RadioButton extends BaseWidget {
                 >
 
                     {itemNames.map((name: string, index: number) => {
-                        return <this._ElementRadioButtonItem key={`${name}-${index}`} index={index} name={name} />;
+                        return <this._ElementRadioButtonItem
+                            key={`${name}-${index}`}
+                            index={index}
+                            name={name}
+                            isSelected={index === selectedIndex}
+                            itemValue={itemValues[index]}
+                        />;
                     })}
                 </div>
             </div>
         );
     };
 
-    _ElementRadioButtonItem = ({ index, name }: { index: number, name: string }) => {
-
-        const isSelected = this.calcIsSelected(index);
-        const itemValue = this.calcItemValues()[index];
-
+    _ElementRadioButtonItem = ({ index, name, isSelected, itemValue }: {
+        index: number, name: string, isSelected: boolean, itemValue: number | string | undefined,
+    }) => {
         return (
             <div
                 style={{
@@ -166,7 +174,7 @@ export class RadioButton extends BaseWidget {
                     id={`${this.getWidgetKey()}-${name}-${index}`}
                     onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
                         if (event.target.checked) {
-                            this.handleMouseClick(index);
+                            this.handleMouseClick(index, name);
                         }
                     }}
                     checked={isSelected}
@@ -194,33 +202,15 @@ export class RadioButton extends BaseWidget {
 
     // -------------------- helper functions ----------------
 
-    calcIsSelected = (index: number) => {
-        const selectedIndex = this.calcItemIndex();
-        return index === selectedIndex;
-    }
-
     /**
      * when the radio button is selected, send the corresponding value to channel
      */
-    handleMouseClick = (index: number) => {
-        // do nothing during editing
-        if (g_widgets1.isEditing()) {
-            return;
-        }
-
+    handleMouseClick = (index: number, name: string) => {
         // write permission
         if (this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.READ_WRITE) {
             return;
         }
-
-        const itemValues = this.calcItemValues();
-        const itemValue = itemValues[index];
-        if (typeof itemValue !== "number") {
-            return;
-        }
-
-        const channelName = this.getChannelNames()[0];
-        this.putChannelValue(channelName, itemValue);
+        writeChosenItem(this, index, name);
     };
 
     // -------------------------- tdl -------------------------------

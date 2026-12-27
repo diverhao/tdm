@@ -1,4 +1,5 @@
 import * as React from "react";
+import { parseNumberField } from "../SharedElements/parseNumberField";
 import { sidebarFormStyle } from "../SharedElements/SidebarBlocks";
 
 type type_props = {
@@ -9,8 +10,9 @@ type type_props = {
 };
 
 const parseInput = (name: type_props["name"], text: string): number | undefined => {
-    const value = name === "numGrids" ? parseInt(text) : parseFloat(text);
-    if (!Number.isFinite(value) || (name === "numGrids" && value < 0)) {
+    const number = parseNumberField(text);
+    const value = name === "numGrids" ? Math.trunc(number) : number;
+    if (isNaN(value) || (name === "numGrids" && value < 0)) {
         return undefined;
     }
     return value;

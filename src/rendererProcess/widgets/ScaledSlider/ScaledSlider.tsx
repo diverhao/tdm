@@ -8,13 +8,14 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ScaledSliderSidebar } from "./ScaledSliderSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { canWriteNow } from "../canWriteNow";
+import { findStepStart } from "../findStepStart";
 import { ScaledSliderRule } from "./ScaledSliderRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { parseCSSAngle } from "../../../common/GlobalMethods";
 import { Scale } from "../../helperWidgets/SharedElements/Scale";
 import { placeStepSettings, StepSettings, type_StepSettingsInput } from "../../helperWidgets/SharedElements/StepSettings";
 import { HoldRepeat } from "../../global/HoldRepeat";
-import { calcScaleFraction } from "../../global/PlotHelpers";
+import { calcScaleFraction, undoRotationOfMovement } from "../../global/PlotHelpers";
 import { defaultScaledSliderTdl, type_ScaledSlider_tdl } from "../../../common/types/type_widget_tdl";
 
 export class ScaledSlider extends BaseWidget {
@@ -34,7 +35,9 @@ export class ScaledSlider extends BaseWidget {
     private _dragThrottleTimer: ReturnType<typeof setTimeout> | undefined = undefined;
     private _dragReleaseTimer: ReturnType<typeof setTimeout> | undefined = undefined;
     // the scale at the beginning of the drag, defined only while the block is dragged
-    private _dragLimits: [number, number] | undefined = undefined;
+    private _dragScale: string | undefined = undefined;
+    // the mouse did not only click the block
+    private _isBlockMoved: boolean = false;
     // removes the window listeners of the drag, defined only while the block is dragged
     private _removeDragListeners: (() => void) | undefined = undefined;
 
@@ -54,11 +57,20 @@ export class ScaledSlider extends BaseWidget {
         this.showSettings = false;
     }
 
-    /** The PV may come back with another value and other limits, so the way of the mouse means nothing any more. */
+    /** The PV may come back with another value and other limits, so a held key and the way of the mouse mean nothing any more. */
     handleChannelDisconnected() {
-        if (this._dragLimits !== undefined && !this._hasFirstChannelValue()) {
+        if (!this._hasFirstChannelValue()) {
+            this.stopRepeat();
             this.stopDrag();
         }
+    }
+
+    handleWriteProblem() {
+        this.stopRepeat();
+        this.stopDrag();
+        // the block shows the PV again
+        g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
+        g_flushWidgets();
     }
 
     // ------------------------------- elements -------------------------------
@@ -531,9 +543,7 @@ export class ScaledSlider extends BaseWidget {
         // the size along the slider, the rectangle above is larger when the slider is rotated
         const blockWidth = blockRef.current.offsetWidth;
 
-        const theta = (parseCSSAngle(this.getAllStyle()["transform"]) * 3.14159) / 180;
-
-        const x1 = dx * Math.cos(theta) + dy * Math.sin(theta);
+        const [x1] = undoRotationOfMovement(dx, dy, this.getAllStyle()["transform"]);
 
         if (x1 > blockWidth / 2) {
             return "positive";
@@ -589,7 +599,7 @@ export class ScaledSlider extends BaseWidget {
      *
      * @param direction "positive" moves the block to the right, where the smaller values are if the limits are reversed
      */
-    changeChannelValue = (direction: "positive" | "negative") => {
+    changeChannelValue = (direction: "positive" | "negative", isRepeat: boolean = false) => {
         const currentValue = this._getChannelValue();
         const stepSize = this.getAllText()["stepSize"];
         if (typeof currentValue !== "number" || typeof stepSize !== "number") {
@@ -597,18 +607,23 @@ export class ScaledSlider extends BaseWidget {
             this.stopRepeat();
             return;
         }
+        const channelName = this.getChannelNames()[0];
+        const start = findStepStart(channelName, currentValue, isRepeat);
+        if (start === undefined) {
+            return;
+        }
         const limits = this.calcPvLimits();
         const step = (direction === "positive") === (limits[0] <= limits[1]) ? stepSize : -stepSize;
         const targetValue = step > 0
-            ? Math.min(currentValue + step, Math.max(...limits))
-            : Math.max(currentValue + step, Math.min(...limits));
+            ? Math.min(start + step, Math.max(...limits))
+            : Math.max(start + step, Math.min(...limits));
         // the comparison is false if anything is not a number or if the step size is 0
-        const isStep = step > 0 ? targetValue > currentValue : step < 0 && targetValue < currentValue;
+        const isStep = step > 0 ? targetValue > start : step < 0 && targetValue < start;
         if (!isStep || !Number.isFinite(targetValue)) {
             this.stopRepeat();
             return;
         }
-        this.putChannelValue(this.getChannelNames()[0], targetValue);
+        this.putChannelValue(channelName, targetValue);
     };
 
     /**
@@ -640,7 +655,7 @@ export class ScaledSlider extends BaseWidget {
         }
         const direction = event.key === "ArrowRight" ? "positive" : "negative";
         this._heldKey = event.key;
-        this._holdRepeat.start(() => this.changeChannelValue(direction));
+        this._holdRepeat.start((isRepeat) => this.changeChannelValue(direction, isRepeat));
     }
 
     handleKeyUp = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -661,7 +676,7 @@ export class ScaledSlider extends BaseWidget {
             return;
         }
         this._heldKey = undefined;
-        this._holdRepeat.start(() => this.changeChannelValue(direction));
+        this._holdRepeat.start((isRepeat) => this.changeChannelValue(direction, isRepeat));
     };
 
     /**
@@ -734,8 +749,9 @@ export class ScaledSlider extends BaseWidget {
         // do not propagate up
         event.stopPropagation();
 
-        // shortly after another drag the PV may not be there yet
-        const channelValue = this._dragValue ?? this._getChannelValue(true);
+        // shortly after another drag the PV may not have answered yet
+        const isWaiting = g_widgets1.getChannelsManager().getWrittenWord(this.getChannelNames()[0]) !== undefined;
+        const channelValue = (isWaiting ? this._dragValue : undefined) ?? this._getChannelValue(true);
         if (typeof channelValue !== "number" || !Number.isFinite(channelValue)) {
             return;
         }
@@ -743,7 +759,8 @@ export class ScaledSlider extends BaseWidget {
         const channelValue0 = this.clampToScale(channelValue);
         this.stopDrag();
         this._dragValue = channelValue0;
-        this._dragLimits = this.calcPvLimits();
+        this._dragScale = this.describeScale();
+        this.placeBlock(blockRef, blockWidth);
 
         const clientX0 = getMouseEventClientX(event);
         const clientY0 = getMouseEventClientY(event);
@@ -756,10 +773,13 @@ export class ScaledSlider extends BaseWidget {
         const handleMouseUp = () => {
             this.handleMouseUpOnSlider(blockRef, blockWidth);
         };
+        const cancelDrag = () => {
+            this.stopDrag();
+            this.placeBlock(blockRef, blockWidth);
+        };
         const handleMouseMove = (event: MouseEvent) => {
-            if (this.isDragScaleChanged()) {
-                this.stopDrag();
-                this.placeBlock(blockRef, blockWidth);
+            if (this.isDragOver()) {
+                cancelDrag();
                 return;
             }
             if ((event.buttons & 1) === 0) {
@@ -772,19 +792,30 @@ export class ScaledSlider extends BaseWidget {
 
         window.addEventListener("mousemove", handleMouseMove);
         window.addEventListener("mouseup", handleMouseUp);
+        // another window takes the focus, the release of the button may not be seen
+        window.addEventListener("blur", cancelDrag);
         this._removeDragListeners = () => {
             window.removeEventListener("mousemove", handleMouseMove);
             window.removeEventListener("mouseup", handleMouseUp);
+            window.removeEventListener("blur", cancelDrag);
             if (blockRef.current !== null) {
                 blockRef.current.style["backgroundColor"] = blockColor;
             }
         };
     }
 
-    /** Whether the PV got other limits during the drag. The values that follow from the way of the mouse are wrong then. */
-    private isDragScaleChanged = (): boolean => {
-        const [min, max] = this.calcPvLimits();
-        return this._dragLimits !== undefined && (this._dragLimits[0] !== min || this._dragLimits[1] !== max);
+    /** What a way of the mouse means, a rule can change the size and the angle of the slider. */
+    private describeScale = (): string => {
+        const { width, transform } = this.getAllStyle();
+        return [...this.calcPvLimits(), width, transform].join(" ");
+    }
+
+    /**
+     * Whether the block must not be dragged further: the values that follow from the way of the mouse are wrong now, or the
+     * PV cannot be written. It must not get later what was collected in the meantime.
+     */
+    private isDragOver = (): boolean => {
+        return this._dragScale !== undefined && (this._dragScale !== this.describeScale() || !canWriteNow(this));
     }
 
     /**
@@ -802,9 +833,8 @@ export class ScaledSlider extends BaseWidget {
         const dX0 = clientX - clientX0;
         const dY0 = clientY - clientY0;
 
-        const theta = (parseCSSAngle(this.getAllStyle()["transform"]) * 3.14159) / 180;
-
-        const dX = dX0 * Math.cos(theta) + dY0 * Math.sin(theta);
+        // Without the last digits: the cosine of 90 degrees is not exactly 0, and an integer PV cuts 19.999999999999996 to 19.
+        const dX = Math.round(undoRotationOfMovement(dX0, dY0, this.getAllStyle()["transform"])[0] * 1e6) / 1e6;
 
         // (1) the limits may be reversed
         const [minChannelValue, maxChannelValue] = this.calcPvLimits();
@@ -826,6 +856,7 @@ export class ScaledSlider extends BaseWidget {
 
         // (2)
         this._dragValue = newChannelValue;
+        this._isBlockMoved = true;
         this.placeBlock(blockRef, blockSize);
 
         // (3)
@@ -843,7 +874,7 @@ export class ScaledSlider extends BaseWidget {
      * PV refused or limited the dropped value.
      */
     handleMouseUpOnSlider = (blockRef: React.RefObject<HTMLDivElement | null>, blockWidth: number) => {
-        if (this.isDragScaleChanged()) {
+        if (!this._isBlockMoved || this.isDragOver()) {
             this.stopDrag();
             this.placeBlock(blockRef, blockWidth);
             return;
@@ -852,6 +883,10 @@ export class ScaledSlider extends BaseWidget {
         // put the final pending value
         if (this._pendingDragValue !== undefined) {
             this.putDragValue(this._pendingDragValue);
+        }
+        if (this._dragScale === undefined) {
+            // see handleWriteProblem()
+            return;
         }
         this.stopDrag();
         this._dragValue = droppedValue;
@@ -873,7 +908,8 @@ export class ScaledSlider extends BaseWidget {
         this._dragReleaseTimer = undefined;
         this._pendingDragValue = undefined;
         this._dragValue = undefined;
-        this._dragLimits = undefined;
+        this._dragScale = undefined;
+        this._isBlockMoved = false;
     };
 
     /**
@@ -882,7 +918,7 @@ export class ScaledSlider extends BaseWidget {
     private putPendingDragValue = () => {
         const value = this._pendingDragValue;
         this._pendingDragValue = undefined;
-        if (value === undefined || this.isDragScaleChanged()) {
+        if (value === undefined || this.isDragOver()) {
             this._dragThrottleTimer = undefined;
             return;
         }
@@ -918,7 +954,11 @@ export class ScaledSlider extends BaseWidget {
     /**
      * Apply what the user edited in the settings. The PV is written only if its value was edited.
      */
-    applySettings = ({ value, stepSize }: type_StepSettingsInput) => {
+    applySettings = ({ value, stepSize, problem }: type_StepSettingsInput) => {
+        if (problem !== undefined) {
+            this.showWriteProblem(this.getChannelNames()[0], problem);
+            return;
+        }
         if (value !== undefined && canWriteNow(this, Channel_ACCESS_RIGHTS.WRITE_ONLY)) {
             this.putChannelValue(this.getChannelNames()[0], value);
         }

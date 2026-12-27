@@ -3,14 +3,17 @@ import { GroupSelection2 } from "../helperWidgets/GroupSelection/GroupSelection2
 import { MouseSelectionRegion } from "../helperWidgets/MouseSelectionRegion/MouseSelectionRegion";
 import { Root } from "../helperWidgets/Root/Root";
 import { BaseWidget } from "../widgets/BaseWidget/BaseWidget";
-import { type_base_widget_tdl, type_Canvas_tdl, type_GroupSelection2_tdl, type_MouseSelectionRegion_tdl } from "../../common/types/type_widget_tdl";
+import { type_base_widget_tdl, type_Canvas_tdl, type_GroupSelection2_tdl, type_MouseSelectionRegion_tdl, type_tdl } from "../../common/types/type_widget_tdl";
 import { type_widget, WidgetCreator } from "./WidgetCreator";
 import { WidgetEditor } from "./WidgetEditor";
 import { WidgetsSidebar } from "./WidgetsSidebar";
 import { rendererWindowState } from "../windows/DisplayWindow/WindowState";
 import { UtilityWindows } from "./UtilityWindows";
 import { Repeater } from "./Repeater/Repeater";
+import { Group } from "./Group/Group";
 
+/** The parts of the style that decide what a Group covers. */
+const geometryFields = ["left", "top", "width", "height", "transform"];
 
 /**
  * Own the widget registry and pending redraw marks for one display window.
@@ -262,7 +265,35 @@ export class WidgetsManager {
         return widgets;
     };
 
-    // --------------------------- repeaters ---------------------------
+    // ---------------------- groups and repeaters ---------------------
+
+    /**
+     * Let the Groups take the widgets that were moved onto them, and give away those that were moved out, before the
+     * definition of the display becomes a step of the history. Widgets that were not touched stay as they are.
+     *
+     * @param previousTdl The display before the edit.
+     */
+    refreshGroups = (previousTdl: type_tdl) => {
+        // a widget that is being drawn does not belong to the display yet
+        if (!this.isEditing() || this.getWidgetCreator().getMouseCreator().isDrawing()) {
+            return;
+        }
+        const groups: Group[] = [];
+        const movedKeys = new Set<string>();
+        for (const key of this._baseWidgets.keys()) {
+            const widget = this.getBaseWidget(key);
+            if (widget === undefined) continue;
+            if (widget instanceof Group && !widget.isHidden()) groups.push(widget);
+            const style = widget.getStyle();
+            const previousStyle: Record<string, any> | undefined = previousTdl[key]?.style;
+            if (geometryFields.some(field => style[field] !== previousStyle?.[field])) movedKeys.add(key);
+        }
+        if (movedKeys.size === 0) {
+            return;
+        }
+        // where Groups lie partly over each other, the one on top gets the widget
+        groups.reverse().forEach(group => group.updateCoverage(movedKeys));
+    };
 
     /**
      * Let the Repeaters find their template widgets again, before the display starts to operate and before its

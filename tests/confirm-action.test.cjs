@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { openDisplay, editing } = require("./support/renderer.cjs");
 const { openLiveDisplay, widgetTdl } = require("./support/live-display.cjs");
+const globals = require("../dist/rendererProcess/global/GlobalVariables");
 const { confirmAction } = require("../dist/rendererProcess/widgets/BaseWidget/confirmAction");
 
 test("a confirmed action does not run once the display is edited", () => {
@@ -97,4 +98,35 @@ test("the question about a bit names the bit, because the other bits can change 
     const state = await openAsking(t, "CheckBox", "ca://W", { type: "ENUM", value: 0, labels: ["Closed", "Open"] });
     clickBox(state);
     assert.equal(state.newDialogs()[0].humanReadableMessages[0], "You are about to change ca://W to Open");
+});
+
+test("an answer that comes after the display or the control was replaced writes nothing", async t => {
+    const box = labels => widgetTdl("CheckBox", "CheckBox", { channelNames: ["ca://M"], style, text: { confirmOnWrite: true, bit: -1 }, itemNames: labels });
+    for (const confirmOnWriteUsePassword of [false, true]) {
+        const display = await openAsking(t, "CheckBox", "ca://M", { type: "ENUM", value: 0, labels: ["Idle", "Run"] }, { confirmOnWriteUsePassword, confirmOnWritePassword: "secret" });
+        const { operator, find, newDialogs, writes, load, ioc, settle } = display;
+        const answer = ({ buttons }) => {
+            buttons[0].handleClick("secret");
+            return writes();
+        };
+        const ask = () => {
+            operator.click(find("CheckBox", "input"));
+            return newDialogs()[0];
+        };
+        const old = ask();
+        // the next display has the same PV, which has another state for this number now
+        ioc.disconnect("ca://M");
+        await load([box(["Idle", "Stop"])]);
+        ioc.reconnect("ca://M", { value: 0, labels: ["Idle", "Stop"] });
+        await settle();
+        assert.deepEqual([await answer(old), newDialogs()], [[], []]);
+
+        // the control is removed, but another one in the display still has the PV
+        await load([box(["Idle", "Stop"]), widgetTdl("TextUpdate", "TextUpdate", { channelNames: ["ca://M"], style: { left: 200, top: 30 } })]);
+        operator.click(find("CheckBox", "input"));
+        const [late] = newDialogs();
+        globals.g_widgets1.removeBaseWidget("CheckBox", false);
+        assert.deepEqual(await answer(late), []);
+        assert.match(newDialogs()[0].humanReadableMessages[0], /^Failed to change ca:\/\/M: the control is not on the display any more/);
+    }
 });

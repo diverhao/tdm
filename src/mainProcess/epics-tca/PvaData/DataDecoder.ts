@@ -1,5 +1,5 @@
 import { checkDataAndType, checkType, obtainElementType, SIZE_TYPE, type_typeIndex, typeIndexEnum, UNSELECTED_UNION_INDEX } from "./PvaData_typeEncoding";
-import { checkRemainingBytes, elementFormats, ENDIAN, NULL_SIZE, readElements, readSize, readString, readUInt8, type_elementReader } from "./PvaMethods";
+import { checkRemainingBytes, elementFormats, ENDIAN, NULL_SIZE, readElements, readSize, readString, readUInt8, setField, type_elementReader } from "./PvaMethods";
 import { decodeType, getDecodingTypeNewOffset } from "./TypeDecoder";
 
 // ---------------------- offset of decoding -----------------------
@@ -205,15 +205,15 @@ const decodeStrings = (count: number, buffer: Buffer, offset: number, endian: EN
 
 /**
  * Decode a value that is sent together with its type
- * 
- * @returns undefined when it is null, then there is neither a type nor a value
+ *
+ * @returns {} when it is null, then there is neither a type nor a value
  */
-const decodeVariantUnion = (buffer: Buffer, offset: number, endian: ENDIAN): { type: any, value: any } | undefined => {
+const decodeVariantUnion = (buffer: Buffer, offset: number, endian: ENDIAN): { type?: any, value?: any } => {
     const type = decodeType(buffer, offset, endian);
     // get the offset from TypeDecoder
     decodingNewOffset = getDecodingTypeNewOffset();
     if (Object.keys(type).length === 0) {
-        return undefined;
+        return {};
     }
     return { type: type, value: decodeCheckedType(type, buffer, decodingNewOffset, endian) };
 }
@@ -227,9 +227,8 @@ const DataDecoder: Partial<Record<type_typeIndex, type_dataDecoder>> = {
         const size = decodeSize(buffer, offset, endian, type["sizeType"]);
         const result: any[] = [];
         for (let ii = 0; ii < size; ii++) {
-            const union = decodePresenceFlag(buffer, endian) ? decodeVariantUnion(buffer, decodingNewOffset, endian) : undefined;
             // {} is a null element, an element without a type is the same
-            result.push(union ?? {});
+            result.push(decodePresenceFlag(buffer, endian) ? decodeVariantUnion(buffer, decodingNewOffset, endian) : {});
         }
         return result;
     },
@@ -265,8 +264,7 @@ const DataDecoder: Partial<Record<type_typeIndex, type_dataDecoder>> = {
 
     // complex_scalar_variantUnion
     "0x82": (type: { typeIndex: "0x82", id?: number, tag?: number, sizeType?: SIZE_TYPE }, buffer: Buffer, offset: number, endian: ENDIAN) =>
-        // null is replaced by a boolean, there is no data for it
-        decodeVariantUnion(buffer, offset, endian) ?? { type: { typeIndex: "0x0" }, value: false },
+        decodeVariantUnion(buffer, offset, endian),
 
     // complex_scalar_union
     "0x81": (type: { typeIndex: "0x81", name: string, id?: number, tag?: number, sizeType?: SIZE_TYPE, fields: Record<string, any> }, buffer: Buffer, offset: number, endian: ENDIAN) => {
@@ -291,7 +289,7 @@ const DataDecoder: Partial<Record<type_typeIndex, type_dataDecoder>> = {
         decodingNewOffset = offset;
         const result: Record<string, any> = {};
         for (const [fieldName, fieldType] of Object.entries(type["fields"])) {
-            result[fieldName] = decodeCheckedType(fieldType, buffer, decodingNewOffset, endian);
+            setField(result, fieldName, decodeCheckedType(fieldType, buffer, decodingNewOffset, endian));
         }
         return result;
     },

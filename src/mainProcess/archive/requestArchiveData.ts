@@ -25,6 +25,11 @@ const getArchiveName = (mainProcess: MainProcess, channelName: string): string |
     }
 }
 
+/** Whether the times from the first to the last sample overlap. An archive can be the continuation of another one. */
+const haveSameTimes = ([times1]: type_archiveData, [times2]: type_archiveData): boolean => {
+    return times1[0] <= times2[times2.length - 1] && times2[0] <= times1[times1.length - 1];
+}
+
 /**
  * Read the data of a channel from all archives in the profile.
  *
@@ -52,15 +57,17 @@ export const requestArchiveData = async (
     // a slow archive must not delay the others, so each result is sent when it arrives
     const received: (type_archiveData | undefined)[] = [];
     const sendResult = async (request: Promise<type_archiveData | undefined>, index: number) => {
-        received[index] = await request;
-        if (received[index] === undefined) {
+        const archiveData = await request;
+        if (archiveData === undefined || archiveData[0].length === 0) {
             return;
         }
+        received[index] = archiveData;
+        send(archiveData);
         // Where two archives have data for the same time, the plot shows the data that comes last. This must
         // not depend on their speed, so the archives further down in the list are sent again.
-        for (const archiveData of received.slice(index)) {
-            if (archiveData !== undefined) {
-                send(archiveData);
+        for (const later of received.slice(index + 1)) {
+            if (later !== undefined && haveSameTimes(archiveData, later)) {
+                send(later);
             }
         }
     };

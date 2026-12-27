@@ -18,6 +18,7 @@ import { EpicsDate } from "../../common/EpicsDate";
 import type { ChannelsManager } from "./ChannelsManager";
 import { parseEnumInput } from "./parseEnumInput";
 import { isWritablePvaType, parsePvaInput } from "./parsePvaInput";
+import { WRITE_ANSWER_TIMEOUT } from "./ReadWriteIos";
 import type { type_inputOptions } from "./type_inputOptions";
 
 
@@ -179,7 +180,7 @@ export class PvaChannel {
     put = async (input: type_IaValue, options: type_inputOptions = {}): Promise<boolean> => {
         try {
             const value = this.parseInput(input, options);
-            return await this._channelsManager.request<boolean>(this, 1, (ipc, ioId) => {
+            return await this._channelsManager.request<boolean>(this, WRITE_ANSWER_TIMEOUT, (ipc, ioId) => {
                 ipc.sendFromRendererProcess("pva-put", {
                     channelName: this.getChannelName(), ioId, value, valuePvRequest: this.getValuePvRequest(),
                 });
@@ -195,6 +196,10 @@ export class PvaChannel {
         // Reject writes until the channel has completed its initial connection.
         if (!this.isConnected()) {
             throw new Error("the PV is not connected");
+        }
+        // The first new value comes before the metadata, and the server may have restarted with another structure.
+        if (this._needsMetadata) {
+            throw new Error("the type of the PV is being read again");
         }
 
         if (this.isEnum()) {

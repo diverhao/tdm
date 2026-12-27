@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openDisplay, widgetTdl, fire } = require("./support/renderer.cjs");
+const { openDisplay, widgetTdl, fire, listenerCount } = require("./support/renderer.cjs");
 const globals = require("../dist/rendererProcess/global/GlobalVariables");
 const { Table } = require("../dist/rendererProcess/helperWidgets/Table/Table");
 const { mount } = require("./support/mount.cjs");
@@ -63,7 +63,6 @@ test("a click selects the clicked data although older lines were dropped since t
 
 test("a column follows the pointer and keeps a width that can be dragged again", t => {
     const { table } = openTable();
-    assert.equal(table.columnWidths.length, 200);
     let redraws = 0;
     table.updateForceUpdateTableFunc(() => redraws++);
     mount(t, table._ElementTableHeaderResizer, { columnIndex: 1 }).render()[0].props.onMouseDown({ button: 0, clientX: 400, preventDefault() {} });
@@ -77,6 +76,27 @@ test("a column follows the pointer and keeps a width that can be dragged again",
     fire("mousemove", { clientX: 390 });
     assert.equal(table.columnWidths[1], 50);
     assert.equal(redraws, 3);
+    // a column that was added later has a width, too
+    const width = () => table._ElementTableCell({ columnIndex: 205 }).props.style.minWidth;
+    assert.equal(width(), 70);
+    mount(t, table._ElementTableHeaderResizer, { columnIndex: 205 }).render()[0].props.onMouseDown({ button: 0, clientX: 400, preventDefault() {} });
+    fire("mousemove", { clientX: 410 });
+    assert.equal(width(), 80);
+    fire("mouseup");
+});
+
+test("a drag of a column ends when the table is removed or the window loses the focus", t => {
+    for (const end of [widget => widget.dispose(), () => fire("blur")]) {
+        const { table } = openTable();
+        const listeners = () => ["mousemove", "mouseup", "blur"].map(listenerCount);
+        const before = listeners();
+        mount(t, table._ElementTableHeaderResizer, { columnIndex: 1 }).render()[0].props.onMouseDown({ button: 0, clientX: 400, preventDefault() {} });
+        assert.notDeepEqual(listeners(), before);
+        end(table.getMainWidget());
+        assert.deepEqual(listeners(), before);
+        fire("mousemove", { clientX: 430 });
+        assert.equal(table.columnWidths[1], 100);
+    }
 });
 
 test("a long table draws only the lines around the view and keeps its end in view", t => {
@@ -123,6 +143,18 @@ test("a long table draws only the lines around the view and keeps its end in vie
     // the view does not move when lines are added below it
     assert.deepEqual(draw(10010), [990, 1118]);
     assert.equal(element.scrollTop, 1040 * 21);
+
+    // On a closed tab it has no size. It must not be drawn again and again there, and its end is shown when the tab opens.
+    redraws = 0;
+    element.scrollTop = 0;
+    Object.defineProperty(element, "scrollHeight", { value: 0, configurable: true, writable: true });
+    element.clientHeight = 0;
+    assert.deepEqual(draw(10020), [10020 - 29 - 50, 10019]);
+    element.clientHeight = 420;
+    element.scrollHeight = 10020 * 21;
+    layoutEffects.splice(0);
+    view.render();
+    assert.equal(redraws, 0);
 });
 
 test("a cell with the text of a large waveform gets only as much of it as can be seen", () => {

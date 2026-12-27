@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { existsSync, mkdirSync, readdirSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } = require("node:fs");
+const { homedir } = require("node:os");
 const { join } = require("node:path");
 const { startTdm, until, electron } = require("./support/tdm.cjs");
 const { app, desktopCapturer, dialog, clipboard } = electron;
@@ -99,6 +100,82 @@ test("the process list does not wait for a window that cannot be captured", asyn
     assert.equal(info.Thumbnail, "");
 });
 
+test("a graphics process that hangs gets only one request, and the process list goes on without a picture", async t => {
+    const { tdm, utilities, window, tick } = await startWithDisplay(t);
+    let count = 0;
+    const hang = () => { count++; return new Promise(() => {}); };
+    window.webContents.capturePage = hang;
+    const now = Date.now();
+    t.mock.method(Date, "now", () => now + 6000);
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const wait = async promise => {
+        for (let i = 0; i < 5; i++) await new Promise(setImmediate);
+        t.mock.timers.tick(2000);
+        return promise;
+    };
+    const old = utilities.getThumbnail();
+    assert.equal((await wait(utilities.getProcessInfo(true, 1, usage))).Thumbnail, old);
+    for (let i = 0; i < 10; i++) await tick();
+    await utilities.getProcessInfo(true, 1, usage);
+    assert.equal(count, 1);
+    // the request may be lost, for example with the graphics process
+    const start = performance.now();
+    t.mock.method(performance, "now", () => start + 61000);
+    tick();
+    assert.equal(count, 2);
+
+    tdm.mainWindow().webContents.capturePage = hang;
+    const info = await wait(tdm.windows.getMainWindowAgent().getMainWindowUtilities().getProcessInfo(true, 1, usage));
+    assert.equal(info.Thumbnail, "");
+});
+
+test("a picture that arrives late does not belong to the next display, or to a closed window", async t => {
+    const { tdm, display, window, tick } = await startWithDisplay(t);
+    const { capturePage } = window.webContents;
+    const gallery = () => tdm.mainWindow().page.events("new-thumbnail").map(({ data }) => data[display.getId()]);
+    const delayed = () => {
+        let finish;
+        window.webContents.capturePage = () => new Promise(resolve => { finish = () => resolve(capturePage()); });
+        const picture = tick();
+        window.webContents.capturePage = capturePage;
+        return async () => { finish(); await picture; };
+    };
+    const finishOld = delayed();
+    display.setTdlFileName("/b.tdl");
+    await display.getDisplayWindowLifeCycleManager().updateTdl();
+    await finishOld();
+    await tick();
+    await until("the picture", () => gallery().at(-1)?.tdlFileName === "/b.tdl");
+    const names = gallery().map(({ tdlFileName }) => tdlFileName);
+    assert.equal(names.includes("/a.tdl", names.indexOf("/b.tdl")), false);
+
+    const finishClosed = delayed();
+    window.destroy();
+    await finishClosed();
+    await until("the end of the picture", () => gallery().at(-1) === null);
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(gallery().at(-1), null);
+});
+
+test("the picture of the preview window has the right size without its sidebar", async t => {
+    const tdm = await startTdm(t);
+    await tdm.windows.createPreviewDisplayWindow();
+    const preview = tdm.windows.previewDisplayWindowAgent;
+    const sizes = [];
+    const imageOf = (width, height) => ({
+        getSize: () => ({ width, height }), toPNG: () => Buffer.from("png"),
+        crop: size => imageOf(size.width, size.height), resize: size => { sizes.push(size); return imageOf(1, 1); },
+    });
+    const capture = async (width, height) => {
+        preview.getBrowserWindow().webContents.capturePage = async () => imageOf(width, height);
+        await preview.getDisplayWindowUtilities().captureImage(800);
+    };
+    await capture(1000, 850);
+    await capture(1200, 850);
+    await capture(1000, 700);
+    assert.deepEqual(sizes, [{ height: 800 }, { width: 800 }]);
+});
+
 test("failed pictures are reported, a cancelled dialog is not", async t => {
     const { display, utilities, window } = await startWithDisplay(t);
     const messages = () => window.page.events("dialog-show-message-box").map(({ info }) => info.humanReadableMessages[0]);
@@ -136,7 +213,15 @@ test("pictures and PDF files are written", async t => {
         await until(name, () => existsSync(join(tdm.folder, name)));
     }
     await utilities.takeScreenshotToFolder();
-    await until("the screenshot", () => readdirSync(images).length === 1);
+    await until("the screenshot", () => readdirSync(images).some(name => readFileSync(join(images, name)).length > 0));
+    // the clock can show the same time again, for example at the end of summer time
+    const [first] = readdirSync(images);
+    writeFileSync(join(images, first), "older");
+    t.mock.timers.enable({ apis: ["Date"], now: new Date(first.replace(/^.*?(\d.*)_(\d\d)-(\d\d)-(\d\d)_(\d+).png$/, "$1T$2:$3:$4.$5")) });
+    await utilities.takeScreenshotToFolder();
+    t.mock.timers.reset();
+    await until("the message", () => window.page.events("dialog-show-message-box").some(({ info }) => info.rawMessages[0].includes("EEXIST")));
+    assert.equal(readFileSync(join(images, first), "utf8"), "older");
     let copied;
     clipboard.writeImage = image => { copied = image; };
     await utilities.takeScreenshotToClipboard();
@@ -148,4 +233,10 @@ test("pictures and PDF files are written", async t => {
     await display.startRecordVideo();
     await until("the start", () => window.page.events("start-record-video").length === 1);
     assert.deepEqual(window.page.events("start-record-video"), [{ sourceId: "window:12:0", folder: videos }]);
+
+    // a file cannot contain the video
+    folders["Video Saving Folder"] = join(tdm.folder, "a.pdf");
+    await display.startRecordVideo();
+    await until("the second start", () => window.page.events("start-record-video").length === 2);
+    assert.equal(window.page.events("start-record-video")[1].folder, homedir());
 });

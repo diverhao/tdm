@@ -90,6 +90,12 @@ export class CaswServer {
         this.udpServer.on('error', (err) => {
             Log.error(`Server error for casw:\n${err}`);
             this.closeServer();
+            for (const displayWindowId of this.getDisplayWindowIds()) {
+                const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
+                if (displayWindowAgent instanceof DisplayWindowAgent) {
+                    displayWindowAgent.showError([`casw service has stopped`], [err.message]);
+                }
+            }
         });
 
         this.udpServer.on("close", () => {

@@ -1,3 +1,4 @@
+import { takeOutLiterals } from "./SeqParser";
 import { SeqProgram } from "./SeqProgram";
 import type { type_seqCode } from "./SeqRun";
 import type { SeqState } from "./SeqState";
@@ -9,6 +10,7 @@ export class Condition {
     _booleanFuncText: string;
     _execFunc: type_seqCode;
     _execFuncText: string;
+    private readonly _usesDelay: boolean;
 
     constructor(nextState: SeqState, booleanFunc: type_seqCode, execFunc: type_seqCode, booleanFuncText: string, execFuncText: string) {
         this._nextState = nextState;
@@ -16,6 +18,8 @@ export class Condition {
         this._execFunc = execFunc;
         this._booleanFuncText = booleanFuncText;
         this._execFuncText = execFuncText;
+        // the name of a PV can contain this word, too
+        this._usesDelay = /\bdelay\b/.test(takeOutLiterals(booleanFuncText).structure);
     }
 
     getContentStr = () => {
@@ -50,7 +54,7 @@ export class Condition {
 
     /** Whether the code of the condition can call delay(). */
     usesDelay = () => {
-        return /\bdelay\b/.test(this._booleanFuncText);
+        return this._usesDelay;
     }
 
     getExecFunc = () => {

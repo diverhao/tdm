@@ -360,8 +360,12 @@ export class UDPTransport {
         const serverTcpPort = dataCount !== 0 ? dataCount : this.context.getEnv("EPICS_CA_SERVER_PORT");
         const server = `${ipInt2String(parameter2)}:${serverTcpPort}`;
 
-        const beacon = this.caBeacons.get(server) ?? new Beacon(serverCaMinorVersion, this.startTime);
-        this.caBeacons.set(server, beacon);
+        let beacon = this.caBeacons.get(server);
+        if (beacon?.serverCaMinorVersion !== serverCaMinorVersion) {
+            // the first beacon of this server, or another server took its place, which may not number its beacons
+            beacon = new Beacon(serverCaMinorVersion, this.startTime);
+            this.caBeacons.set(server, beacon);
+        }
         this.timeouts.start(`ca://${server}`, this.context.getEnv("EPICS_CA_BEACON_TIMEOUT") * 2, () => this.caBeacons.delete(server));
 
         const { isAnomaly, networkChanged } = beacon.update(beaconId);

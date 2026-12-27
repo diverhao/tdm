@@ -120,7 +120,7 @@ export class Meter extends BaseWidget {
         const angle = this.calcPointerAngle();
         const pointerLength = allText["pointerLengthPercentage"] / 100;
         const [minPvValue, maxPvValue] = this.calcPvLimits();
-        const angleRange = allText["angleRange"];
+        const angleRange = this.calcAngleRange();
         const numTickIntervals = allText["numTickIntervals"];
         const dialColor = this._getElementAreaRawDialStyle();
 
@@ -226,6 +226,11 @@ export class Meter extends BaseWidget {
 
     // ------------------ calculations -----------
 
+    /** The angle of the dial in degree. With more than a full turn, several values would be at the same place. */
+    calcAngleRange = (): number => {
+        return Math.min(this.getAllText()["angleRange"], 360);
+    };
+
     /**
      * Center and half axes of the arc, and its right and left end
      */
@@ -283,7 +288,7 @@ export class Meter extends BaseWidget {
             const value = this._getChannelValue(true);
             if (typeof value === "number") {
                 const [minPvValue, maxPvValue] = this.calcPvLimits();
-                const maxValueAngle = (180 - this.getAllText()["angleRange"]) / 2;
+                const maxValueAngle = (180 - this.calcAngleRange()) / 2;
                 const minValueAngle = 180 - maxValueAngle;
                 const angle = minValueAngle + (maxValueAngle - minValueAngle) * calcScaleFraction(value, minPvValue, maxPvValue);
                 return (angle * this.pi) / 180;

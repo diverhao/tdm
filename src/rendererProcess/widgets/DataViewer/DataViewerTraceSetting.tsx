@@ -30,7 +30,7 @@ export class DataViewerTraceSetting {
         const valMinComponent = new SidebarNumberInput(sidebar, yAxis, "valMin", "Min", false, extraStyle);
         const valMaxComponent = new SidebarNumberInput(sidebar, yAxis, "valMax", "Max", false, extraStyle);
         const lineWidthComponent = new SidebarNumberInput(sidebar, yAxis, "lineWidth", "Line width", false, extraStyle);
-        const bufferSizeComponent = new SidebarNumberInput(sidebar, yAxis, "bufferSize", "Buffer size", false, extraStyle);
+        const bufferSizeComponent = new SidebarNumberInput(sidebar, yAxis, "bufferSize", "Buffer size", false, extraStyle, 1);
         const showComponent = new SidebarCheckBox(sidebar, yAxis, "show", "Show");
         const yScaleComponent = new SidebarStringChoices(sidebar, yAxis, "displayScale", "Y scale", {
             Linear: "Linear",

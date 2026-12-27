@@ -148,6 +148,46 @@ test("the decimals of a number do not count for a multi-state LED", async t => {
     assert.equal((await open(t, "multi_state_led", properties, { "ca://A": { value: 1.75 } }, true)).shown()[0], "Other");
 });
 
+test("a symbol finds its picture or text by the number or the text of its PV", async t => {
+    const symbols = names => names.map(name => `<symbol>${name}</symbol>`).join("");
+    const showEach = async (display, read, cases) => {
+        for (const [value, expected] of cases) {
+            display.ioc.set("ca://A", { value });
+            await display.settle();
+            assert.equal(read(display), expected, `${value}`);
+        }
+    };
+    const picture = ({ page, element, widgetKey }) => {
+        const [image] = page.all("img", element(widgetKey));
+        return image?.getAttribute("src").split("/").at(-1) ?? (page.all("svg", element(widgetKey)).length > 0 ? "no image" : "nothing");
+    };
+    const properties = { pv_name: "A", symbols: symbols(["off.png", "on.png", ""]), fallback_symbol: "over.png" };
+    const symbol = await open(t, "symbol", properties, { "ca://A": { value: 0 } });
+    await showEach(symbol, picture, [[0, "off.png"], [1.9, "on.png"], [2, "nothing"], [7, "over.png"], [-1, "no image"], [1, "on.png"]]);
+    const text = await open(t, "symbol", properties, { "ca://A": { value: "1", type: "STRING" } });
+    await text.settle();
+    assert.equal(picture(text), "on.png");
+    // in a .tdl file only the exact value counts
+    const native = await open(t, "symbol", properties, { "ca://A": { value: 1 } }, true);
+    await showEach(native, picture, [[1, "on.png"], [1.9, "over.png"], [-1, "over.png"]]);
+
+    const shown = display => display.text(display.widgetKey);
+    const words = await open(t, "text-symbol", { pv_name: "A", symbols: symbols(["Closed", "Open"]) }, { "ca://A": { value: 0 } });
+    await showEach(words, shown, [[0, "Closed"], [1.9, "Open"], [5, "Open"], [-1, "Closed"]]);
+});
+
+test("a symbol without a PV shows the picture that the file selects", async t => {
+    const symbols = "<symbol>off.png</symbol><symbol>on.png</symbol>";
+    const lists = async properties => {
+        const { itemNames, itemValues } = await convert(t, "symbol", { symbols, ...properties });
+        return [itemNames, itemValues];
+    };
+    assert.deepEqual(await lists({ initial_index: 1 }), [["on.png", "off.png"], [1, 0]]);
+    for (const properties of [{}, { initial_index: 5 }, { initial_index: 1, pv_name: "A" }]) {
+        assert.deepEqual(await lists(properties), [["off.png", "on.png"], [0, 1]]);
+    }
+});
+
 test("the text of an LED has the color for the state that is shown", async t => {
     // white can be read on the first color, black on the second one
     const colors = { foreground_color: color(255, 255, 255), off_color: color(0, 0, 60), on_color: color(250, 250, 250) };
@@ -203,5 +243,35 @@ test("on and off take their names from the PV only if it has two states", async 
                 if (tdlTexts) assert.deepEqual(await show(true), tdlTexts, `${type}, bit ${bit}, ${labels}, .tdl`);
             }
         }
+    }
+});
+
+test("a spinner and a slider from a .bob file stay within the control limits of the PV, or within their own", async t => {
+    const pv = { value: 5, limits: [0, 100], controlLimits: [0, 5] };
+    const press = async (type, properties, fields, isTdl = false) => {
+        const display = await open(t, type, { pv_name: "X", increment: 2, ...properties }, { "ca://X": { ...pv, ...fields } }, isTdl);
+        const written = async action => {
+            action();
+            await display.settle();
+            return (await display.writes()).splice(0).map(write => write.at(-1));
+        };
+        return { display, up: () => written(() => display.widget().changeChannelValue("positive")), enter: text => written(() => display.operator.enter(display.find(display.widgetKey, "input"), text)) };
+    };
+    const own = { limits_from_pv: false, minimum: 1, maximum: 7 };
+    for (const [properties, fields, isTdl, step, typed] of [
+        [{}, {}, false, 5, [5, 0, 3]], [{}, { controlLimits: [0, 0] }, false, 7, [15, 0, 3]], [own, {}, false, 7, [7, 1, 3]],
+        [{ ...own, minimum: 9 }, {}, false, 7, [15, 0, 3]], [{}, {}, true, 7, [15, -4, 3]],
+    ]) {
+        const name = JSON.stringify([properties, fields, isTdl]);
+        assert.deepEqual(await (await press("spinner", properties, fields, isTdl)).up(), [step], name);
+        const { enter } = await press("spinner", properties, { ...fields, value: 2 }, isTdl);
+        assert.deepEqual([(await enter("15")).at(-1), (await enter("-4")).at(-1), (await enter("3")).at(-1)], typed, name);
+    }
+    for (const type of ["scaledslider", "scrollbar"]) {
+        // a slider at its end does not write again
+        assert.deepEqual(await (await press(type, {}, {})).up(), [], type);
+        assert.deepEqual(await (await press(type, {}, { controlLimits: [0, 6] })).up(), [6], type);
+        assert.deepEqual(await (await press(type, {}, { controlLimits: [0, 0] })).up(), [7], type);
+        assert.deepEqual(await (await press(type, {}, {}, true)).up(), [7], type);
     }
 });

@@ -20,7 +20,7 @@ export class DisplayWindowEmbeddedDisplay {
         const reply = { displayWindowId, widgetKey, requestNumber, tdlFileName, macros };
 
         try {
-            const tdlResult = await FileReader.readTdlFile(tdlFileName, selectedProfile, currentTdlFolder);
+            const tdlResult = await FileReader.readTdlFile(tdlFileName, selectedProfile, currentTdlFolder, false, [], macros);
             if (tdlResult === undefined) {
                 throw new Error("The file was not found, or it is not a display file.");
             }

@@ -1,6 +1,9 @@
 import type { WebSocket } from "ws";
-import { stringifyChannelData } from "../../../common/Epics";
+import { stringifyChannelData, type ChannelSample } from "../../../common/Epics";
+import { Log } from "../../../common/Log";
+import { CaChannelAgent } from "../../channel/CaChannelAgent";
 import type { ChannelListener, DisplayChannelAgent } from "../../channel/ChannelAgentsManager";
+import { PvaChannelAgent } from "../../channel/PvaChannelAgent";
 import type { DisplayWindowAgent } from "./DisplayWindowAgent";
 import { isReadyForData } from "./DisplayWindowIpc";
 import { SampleQueue } from "./SampleQueue";
@@ -14,10 +17,12 @@ interface Monitor {
 
 interface Connection {
     monitors: Map<string, Monitor>;
+    /** The reads that wait for their answers. */
+    reads: Set<Pick<Monitor, "agent" | "listener">>;
     queue: SampleQueue;
 }
 
-/** The PVs that the scripts of one display monitor. Each script connection gets the PVs that it asked for. */
+/** The PVs that the scripts of one display monitor and read. Each script connection gets the PVs that it asked for. */
 export class ScriptMonitors {
     private readonly connections = new Map<WebSocket, Connection>();
 
@@ -34,12 +39,12 @@ export class ScriptMonitors {
             existing.names.add(name);
             return;
         }
-        const agents = this.window.getWindowAgentsManager().getMainProcess().getChannelAgentsManager();
-        const agent = agents.createChannelAgent(key, this.window.getId());
+        const agent = this.createAgent(key);
         if (!agent) return;
         const listener: ChannelListener = {
-            onData: sample => queue.add(key, sample),
-            onDisconnect: () => queue.remove(key),
+            // a PVA server sends only the changed fields, a script cannot know the others
+            onData: sample => queue.add(key, agent instanceof PvaChannelAgent ? agent.getPresentSample() ?? sample : sample),
+            onDisconnect: () => queue.finish(key),
             onAccessRight: () => {},
         };
         const monitor = { agent, listener, names: new Set([name]) };
@@ -53,15 +58,46 @@ export class ScriptMonitors {
         }
     }
 
+    /** Read a PV once. The widgets of the display may release the same PV meanwhile. */
+    async get(client: WebSocket, key: string, timeout: number): Promise<ChannelSample | undefined> {
+        const agent = this.createAgent(key);
+        if (!agent) return undefined;
+        const { reads } = this.connect(client);
+        const listener: ChannelListener = { onData: () => {}, onDisconnect: () => {}, onAccessRight: () => {} };
+        const read = { agent, listener };
+        reads.add(read);
+        agent.attach(listener);
+        try {
+            if (!(agent instanceof CaChannelAgent || agent instanceof PvaChannelAgent)) return agent.get();
+            return await agent.get(timeout, listener);
+        } catch (error) {
+            Log.error("Channel operation failed", key, error);
+            return undefined;
+        } finally {
+            reads.delete(read);
+            agent.detach(listener);
+        }
+    }
+
+    private createAgent(key: string) {
+        const agents = this.window.getWindowAgentsManager().getMainProcess().getChannelAgentsManager();
+        return agents.createChannelAgent(key, this.window.getId());
+    }
+
     private connect(client: WebSocket) {
         let connection = this.connections.get(client);
         if (!connection) {
             const monitors = new Map<string, Monitor>();
-            const queue = new SampleQueue({
+            const queue: SampleQueue = new SampleQueue({
                 isReady: () => isReadyForData(client),
                 getPresentSample: key => monitors.get(key)?.agent.getPresentSample(),
                 send: batch => {
                     for (const [key, samples] of Object.entries(batch)) {
+                        if (!isReadyForData(client)) {
+                            // the large samples before this one have filled the connection
+                            queue.repeat(key);
+                            continue;
+                        }
                         for (const channelName of monitors.get(key)?.names ?? []) {
                             for (const sample of samples) {
                                 const fields = typeof sample === "object" && !Array.isArray(sample) ? sample : { value: sample };
@@ -72,7 +108,7 @@ export class ScriptMonitors {
                     }
                 },
             });
-            connection = { monitors, queue };
+            connection = { monitors, reads: new Set(), queue };
             this.connections.set(client, connection);
         }
         return connection;
@@ -84,7 +120,7 @@ export class ScriptMonitors {
         if (!connection) return;
         this.connections.delete(client);
         connection.queue.stop();
-        for (const { agent, listener } of connection.monitors.values()) agent.detach(listener);
+        for (const { agent, listener } of [...connection.monitors.values(), ...connection.reads]) agent.detach(listener);
         connection.monitors.clear();
     }
 

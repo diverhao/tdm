@@ -52,9 +52,9 @@ const actions = {
         settings: (_, widget) => widget.applySettings({ value: 5 }),
         step,
     },
-    ChoiceButton: { click: (_, widget) => widget.handleMouseClick(mouse(0), 1) },
-    RadioButton: { click: (_, widget) => widget.handleMouseClick(1) },
-    ComboBox: { choice: (_, widget) => widget.handleMouseClick({ ...mouse(0), target: { value: "1" } }) },
+    ChoiceButton: { click: (_, widget) => widget.handleMouseClick(mouse(0), 1, widget.calcItemTexts()[1]) },
+    RadioButton: { click: (_, widget) => widget.handleMouseClick(1, widget.calcItemTexts()[1]) },
+    ComboBox: { choice: (_, widget) => widget.handleMouseClick({ ...mouse(0), target: { value: "1" } }, widget.calcItemTexts()) },
     BooleanButton: { toggle: press("Toggle"), push: press("Push"), "inverted push": press("Push (inverted)") },
     CheckBox: { click: (_, widget) => widget.handleMouseClick(mouse(0)) },
     SlideButton: { click: (_, widget) => widget.handleMouseClick(mouse(0)) },
@@ -149,7 +149,7 @@ test("this holds for the rows of a Repeater and in an Embedded Display, whose ma
         Object.assign(root.getDisplayWindowClient(), { getTdlFileName: () => "/a/window.tdl", getTdlFolder: () => "/a" });
         const channels = root.getChannelsManager(), writes = [];
         channels.connectAllChannels = () => {};
-        channels.findChannel = name => ["a", "b"].includes(name) ? { isConnected: () => true, getEnumChoices: () => [] } : undefined;
+        channels.findChannel = name => ["a", "b"].includes(name) ? { isConnected: () => true, parseInput: input => input, getEnumChoices: () => [] } : undefined;
         channels.getAccessRight = () => Channel_ACCESS_RIGHTS.READ_WRITE;
         channels.getNumerOfStringsUsed = () => undefined;
         channels.put = async (name, value) => { writes.push([name, value]); return true; };

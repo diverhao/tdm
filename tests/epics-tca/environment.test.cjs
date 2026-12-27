@@ -67,6 +67,18 @@ test("numbers outside of the limits of EPICS are refused or replaced by the limi
         ["EPICS_CA_REPEATER_PORT", "5000", 5065, 1],
         ["EPICS_CA_REPEATER_PORT", "5065.5", 5065, 1],
         ["EPICS_CA_MAX_UDP_BUFFER", "1400", 1400],
+        ["EPICS_CA_SERVER_PORT", "4000", 5064, 1],
+        // PVXS accepts any port and refuses a text after the number
+        ["EPICS_PVA_BROADCAST_PORT", "4000", 4000],
+        ["EPICS_PVA_BROADCAST_PORT", " 5086 ", 5086],
+        ["EPICS_PVA_BROADCAST_PORT", "5086junk", 5076, 1],
+        ["EPICS_PVA_BROADCAST_PORT", "0", 5076, 1],
+        ["EPICS_PVA_BROADCAST_PORT", "65536", 5076, 1],
+        ["EPICS_PVA_CONN_TMO", "20 s", 40, 1],
+        ["EPICS_PVA_AUTO_ADDR_LIST", "0", "No"],
+        ["EPICS_PVA_AUTO_ADDR_LIST", "1", "Yes"],
+        ["EPICS_PVA_AUTO_ADDR_LIST", "2", "Yes", 1],
+        ["EPICS_CA_AUTO_ADDR_LIST", "0", "Yes", 1],
     ]) {
         const [value, , reported] = read(t, name, text);
         assert.deepEqual([value, reported], [expected, problems], name + "=" + text);

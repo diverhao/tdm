@@ -140,6 +140,10 @@ test("a Binary Image draws a picture only when it has one", t => {
     assert.deepEqual(pictures(), []);
     values.a = [];
     assert.deepEqual(pictures(), []);
+    for (const number of [0, 137, [137, 80, 78, 71]]) {
+        values.a = number;
+        assert.deepEqual(pictures(), []);
+    }
     values.a = "iVBORw0KGgo=";
     assert.deepEqual(pictures(), ["data:image/png;base64,iVBORw0KGgo="]);
     delete values.a;

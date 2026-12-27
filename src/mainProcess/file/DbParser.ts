@@ -6,6 +6,10 @@
 export class DbParser {
     private readonly _text: string;
     private _index: number = 0;
+    /** The records by their names */
+    private readonly _records = new Map<string, Record<string, string>>();
+    /** The other names of the records, with the name of the record */
+    private readonly _aliases = new Map<string, string>();
 
     constructor(text: string) {
         this._text = text;
@@ -15,9 +19,8 @@ export class DbParser {
      * @returns one object for each record, with its type in RTYP, its name in NAME, and all its fields.
      */
     parse = (): Record<string, string>[] => {
-        const result: Record<string, string>[] = [];
         while (this.skipBlanks()) {
-            if (this.current() === `"`) {
+            if (this.isQuote()) {
                 this.readQuoted();
                 continue;
             }
@@ -26,25 +29,59 @@ export class DbParser {
                 this._index++;
                 continue;
             }
-            const args = this.readArguments();
-            if ((keyword === "record" || keyword === "grecord") && args !== undefined) {
-                const fields = this.readRecordBody();
+            const isRecord = keyword === "record" || keyword === "grecord";
+            const args = this.readArguments(!isRecord);
+            if (isRecord && args !== undefined) {
+                const { fields, aliases } = this.readRecordBody();
                 if (args.length === 2) {
-                    result.push({ RTYP: args[0], NAME: args[1], ...fields });
+                    this.addRecord(args[0], args[1], fields);
+                    aliases.forEach(alias => this._aliases.set(alias, args[1]));
                 }
+            } else if (keyword === "alias" && args?.length === 2) {
+                this._aliases.set(args[1], args[0]);
             }
         }
-        return result;
+        return [...this._records.values()];
     };
 
     /**
-     * Read {field(NAME, value) ...}. Other entries, e.g. info() and alias(), are skipped. The body is optional.
+     * @returns the same as parse(), and one more object for each alias: the record under its other name.
      */
-    private readRecordBody = () => {
+    parseWithAliases = (): Record<string, string>[] => {
+        this.parse();
+        for (const [alias, name] of this._aliases) {
+            const record = this._records.get(name);
+            if (record !== undefined && !this._records.has(alias)) {
+                this._records.set(alias, { ...record, NAME: alias });
+            }
+        }
+        return [...this._records.values()];
+    };
+
+    /**
+     * A record can be there several times, EPICS base takes them in this order: one with the same type, or with "*" for the
+     * type, changes the fields of the first one. "#" deletes the record. One with another type is an error.
+     */
+    private addRecord = (type: string, name: string, fields: Record<string, string>) => {
+        const record = this._records.get(name);
+        if (type === "#") {
+            this._records.delete(name);
+        } else if (record === undefined) {
+            this._records.set(name, { RTYP: type, NAME: name, ...fields });
+        } else if (type === "*" || type === record["RTYP"]) {
+            Object.assign(record, fields);
+        }
+    };
+
+    /**
+     * Read {field(NAME, value) alias(name) ...}. Other entries, e.g. info(), are skipped. The body is optional.
+     */
+    private readRecordBody = (): { fields: Record<string, string>, aliases: string[] } => {
         const fields: Record<string, string> = {};
+        const aliases: string[] = [];
         this.skipBlanks();
         if (this.current() !== "{") {
-            return fields;
+            return { fields, aliases };
         }
         this._index++;
         while (this.skipBlanks()) {
@@ -57,12 +94,19 @@ export class DbParser {
                 this._index++;
                 continue;
             }
-            const args = this.readArguments();
-            if (keyword === "field" && args?.length === 2) {
+            const args = this.readArguments(true);
+            // the head of the record tells its name and its type, EPICS base refuses these two fields
+            if (keyword === "field" && args?.length === 2 && args[0] !== "NAME" && args[0] !== "RTYP") {
                 fields[args[0]] = args[1];
+            } else if (keyword === "alias" && args?.length === 1) {
+                aliases.push(args[0]);
             }
         }
-        return fields;
+        return { fields, aliases };
+    };
+
+    private isQuote = () => {
+        return this.current() === `"` || this.current() === "'";
     };
 
     private current = () => {
@@ -103,18 +147,20 @@ export class DbParser {
     /**
      * Read "(a)" or "(a, b)". Only the first comma separates, all others belong to b.
      *
+     * @param hasLists whether b can be a list such as [1, 2]. In the name of a record "[" is an ordinary character.
+     *
      * @returns undefined if there is no bracket
      */
-    private readArguments = (): string[] | undefined => {
+    private readArguments = (hasLists: boolean): string[] | undefined => {
         this.skipBlanks();
         if (this.current() !== "(") {
             return undefined;
         }
         this._index++;
-        const result = [this.readArgument(true)];
+        const result = [this.readArgument(true, hasLists)];
         if (this.current() === ",") {
             this._index++;
-            result.push(this.readArgument(false));
+            result.push(this.readArgument(false, hasLists));
         }
         if (this.current() === ")") {
             this._index++;
@@ -126,9 +172,9 @@ export class DbParser {
      * Read a quoted text, or a bare one: a macro such as $(P)A, or a JSON link such as {pva:{pv:"x"}},
      * which may extend over several lines and is returned as one line.
      */
-    private readArgument = (stopAtComma: boolean): string => {
+    private readArgument = (stopAtComma: boolean, hasLists: boolean): string => {
         this.skipBlanks();
-        if (this.current() === `"`) {
+        if (this.isQuote()) {
             const quoted = this.readQuoted();
             this.skipBlanks();
             return quoted.trim();
@@ -137,7 +183,7 @@ export class DbParser {
         let depth = 0;
         while (this._index < this._text.length) {
             const char = this.current();
-            if (char === `"`) {
+            if (this.isQuote()) {
                 // a string in a JSON link stays as it is
                 const start = this._index;
                 this.readQuoted();
@@ -155,9 +201,9 @@ export class DbParser {
             if (depth === 0 && (char === ")" || (char === "," && stopAtComma))) {
                 break;
             }
-            if ("([{".includes(char)) {
+            if ("({".includes(char) || (hasLists && char === "[")) {
                 depth++;
-            } else if (")]}".includes(char)) {
+            } else if (")}".includes(char) || (hasLists && char === "]")) {
                 depth--;
             }
             result += char;
@@ -167,21 +213,22 @@ export class DbParser {
     };
 
     /**
-     * Read "..." without the quotes. It ends at the end of the line at the latest.
+     * Read "..." or '...' without the quotes. It ends at the end of the line at the latest.
      */
     private readQuoted = (): string => {
         let result = "";
+        const quote = this.current();
         this._index++;
         while (this._index < this._text.length && this.current() !== "\n") {
             const char = this.current();
             const next = this._text[this._index + 1];
-            if (char === `"`) {
+            if (char === quote) {
                 this._index++;
                 break;
             }
             if (char === "$" && (next === "(" || next === "{")) {
                 result += this.readMacro();
-            } else if (char === "\\" && (next === `"` || next === "\\")) {
+            } else if (char === "\\" && (next === quote || next === `"` || next === "\\")) {
                 result += next;
                 this._index += 2;
             } else {

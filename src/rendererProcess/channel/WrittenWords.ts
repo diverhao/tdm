@@ -1,8 +1,11 @@
 import type { RendererChannel } from "./ChannelsManager";
 
+/** An object, so that two writes of the same number can be told apart. */
+type type_written_word = { readonly value: number };
+
 type type_written_words = {
-    // The numbers in the order of the writes. All but the last one were replaced before the PV answered.
-    words: number[];
+    // In the order of the writes. All but the last one were replaced before the PV answered.
+    words: type_written_word[];
     // by performance.now(), which does not follow the clock of the computer
     endTime: number;
 };
@@ -21,20 +24,38 @@ const maxWords = 20;
 export class WrittenWords {
     private readonly _writtenWords = new WeakMap<RendererChannel, type_written_words>();
 
-    /** Call this for each write. Undefined, for anything else than a number, ends the waiting. */
-    add(channel: RendererChannel, value: number | undefined) {
+    /**
+     * Call this for each write. Undefined, for anything else than a number, ends the waiting.
+     *
+     * @returns what to give to removeWord() if the write fails
+     */
+    add(channel: RendererChannel, value: number | undefined): type_written_word | undefined {
         if (value === undefined) {
             this.remove(channel);
-            return;
+            return undefined;
         }
+        const word = { value };
         const earlierWords = this.get(channel) === undefined ? [] : this._writtenWords.get(channel)?.words ?? [];
         this._writtenWords.set(channel, {
-            words: [...earlierWords, value].slice(-maxWords),
+            words: [...earlierWords, word].slice(-maxWords),
             endTime: performance.now() + maxWaitTime,
         });
+        return word;
     }
 
-    remove(channel: RendererChannel) {
+    /** The PV did not take this word. Others that were written before or after it may still be on their way. */
+    removeWord(channel: RendererChannel, word: type_written_word | undefined) {
+        const writtenWords = this._writtenWords.get(channel);
+        if (writtenWords === undefined) {
+            return;
+        }
+        writtenWords.words = writtenWords.words.filter((other) => other !== word);
+        if (writtenWords.words.length === 0) {
+            this.remove(channel);
+        }
+    }
+
+    private remove(channel: RendererChannel) {
         this._writtenWords.delete(channel);
     }
 
@@ -47,7 +68,9 @@ export class WrittenWords {
         if (words === undefined) {
             return;
         }
-        const index = words.indexOf(channel.getValueForDisplay(true) as number);
+        const rawValue = channel.getValueForDisplay(true);
+        const value = typeof rawValue === "boolean" ? Number(rawValue) : rawValue;
+        const index = words.findIndex((word) => word.value === value);
         if (index < 0 || index === words.length - 1) {
             this.remove(channel);
         } else {
@@ -62,6 +85,6 @@ export class WrittenWords {
             this.remove(channel);
             return undefined;
         }
-        return writtenWords.words.at(-1);
+        return writtenWords.words.at(-1)?.value;
     }
 }

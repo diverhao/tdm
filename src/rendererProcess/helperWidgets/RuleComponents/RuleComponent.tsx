@@ -32,9 +32,10 @@ export abstract class RuleComponent {
 
     /**
      * @param input the property value with the PV values filled in, as a text
-     * @param expression the same for a property that is calculated: negative PV values are in parentheses
+     * @param calculate for a property that is not a text: the result of the property value as an expression. It throws
+     *                  if there is none.
      */
-    abstract evaluatePropertyValue: (input: string, expression: string) => { style?: Record<string, any>, text?: Record<string, any> };
+    abstract evaluatePropertyValue: (input: string, calculate: () => unknown) => { style?: Record<string, any>, text?: Record<string, any> };
 
     // ------------------- getters ------------------
 

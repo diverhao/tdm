@@ -5,6 +5,9 @@ const { test } = require("node:test");
 const { openWindow } = require("./support/browser-window.cjs");
 const { openLiveDisplay, widgetTdl } = require("./support/live-display.cjs");
 const { startWeb, until } = require("./support/web.cjs");
+const { createServer } = require("./support/display.cjs");
+const { createIoc } = require("./support/ioc.cjs");
+const { Channel_ACCESS_RIGHTS } = require("../dist/common/Epics");
 
 const press = { button: 0, buttons: 1, preventDefault() {} }, letGo = { button: 0, buttons: 0 };
 const pushButton = (channelName, text = {}, fields = {}) => widgetTdl("BooleanButton", "BooleanButton_1", {
@@ -29,6 +32,8 @@ test("the main process writes the release value of a held button once, when the 
         ["ca://A", { type: "LONG" }, { bit: 2 }, 3, 7, 7 + 16, 3 + 16],
         ["pva://A", { type: "LONG" }, { bit: 0 }, -8, -7, -5, -6],
         ["ca://A", { type: "LONG" }, { bit: 31 }, 5, 5 - 2 ** 31, 4 - 2 ** 31, 4],
+        ["pva://A", { type: "BOOLEAN" }, { bit: 0 }, false, true, true, false],
+        ["pva://A", { type: "BOOLEAN" }, { bit: 0, mode: "Push (inverted)" }, true, false, false, true],
     ]) {
         for (const isWindowClosed of [false, true]) {
             const display = await openLiveDisplay(t, { [name]: { ...pv, value: before } }, [pushButton(name, text)]);
@@ -63,6 +68,129 @@ test("nothing is written when the word of the released bit is not known", async 
     await display.settle();
     server.getHeldPushButtons().releaseAll();
     assert.deepEqual(await writes(), []);
+
+    const other = await openLiveDisplay(t, { "ca://A": { value: 4 } }, [pushButton("ca://A", { bit: 0 })]);
+    await hold(other);
+    other.ioc.set("ca://A", { value: NaN });
+    await other.settle();
+    other.server.getHeldPushButtons().releaseAll();
+    // there are no other bits to keep
+    assert.deepEqual((await other.writes()).map(write => write.at(-1)), [5, 0]);
+});
+
+test("a button in the page goes down with the mouse button and stays down until it goes up", async t => {
+    const { page, element, writes, server } = await openLiveDisplay(t, { "ca://A": { type: "LONG", value: 21 } }, [pushButton("ca://A", { bit: 3 })]);
+    page.send(page.all("div", element("BooleanButton_1")).at(-1), "mousedown", press);
+    assert.deepEqual((await writes()).map(write => write.at(-1)), [29]);
+    page.send(document.body, "mouseup", letGo);
+    assert.deepEqual((await writes()).map(write => write.at(-1)), [21]);
+    server.getHeldPushButtons().releaseAll();
+    assert.deepEqual(await writes(), []);
+});
+
+test("a push button does not go down if one of its two values does not fit the PV, or is not known yet", async t => {
+    for (const [pv, text, itemValues, problem] of [
+        [{ type: "INT", value: 13 }, {}, [40000, 1], /40000 is not in the range/],
+        [{ type: "INT", value: 13 }, {}, [0, 40000], /40000 is not in the range/],
+        [{ type: "ENUM", labels: ["Off", "On"] }, { useChannelItems: false }, ["Out", "On"], /no state "Out"/],
+        [{ type: "LONG", value: 8 }, { bit: 2 }, [0, 1], /it has not sent its value yet/],
+    ]) {
+        const display = await openLiveDisplay(t, { "ca://A": pv }, [pushButton("ca://A", text, { itemValues })]);
+        // the metadata has arrived, the first sample has not
+        if (text.bit === 2) display.channels.findChannel("ca://A").hasMonitorData = () => false;
+        await hold(display);
+        display.page.send(document.body, "mouseup", letGo);
+        assert.deepEqual([await display.writes(), display.sent.filter(event => event.startsWith("push-button"))], [[], []]);
+        assert.deepEqual(display.dialogs.map(({ humanReadableMessages: [text] }) => problem.test(text)), [true], String(problem));
+    }
+});
+
+test("a release that does not reach the PV is told", async t => {
+    const { READ_ONLY } = Channel_ACCESS_RIGHTS;
+    const warning = "The push button is released, but the PV may still have the value of the pressed button";
+    for (const name of ["ca://A", "pva://A"]) {
+        for (const [bit, change, problem] of [
+            [0, ({ ioc }) => ioc.disconnect(name), "the PV is not connected"],
+            [-1, ({ ioc }) => ioc.disconnect(name), "the PV is not connected"],
+            ...name === "ca://A" ? [[0, ({ ioc }) => ioc.setAccess(name, READ_ONLY), "the PV did not accept the value or did not answer"]] : [],
+            [0, async ({ ioc, settle }) => {
+                ioc.disconnect(name);
+                await settle();
+                ioc.reconnect(name, { type: "STRING", value: "RUN" });
+            }, "the PV has another type now"],
+            [0, async ({ ioc, settle }) => {
+                ioc.disconnect(name);
+                await settle();
+                ioc.reconnect(name, { type: "ENUM", labels: ["Reset", "Go"], value: 1 });
+            }, "the PV has another type now"],
+        ]) {
+            const display = await openLiveDisplay(t, { [name]: { type: "LONG", value: 8 } }, [pushButton(name, { bit })]);
+            await hold(display);
+            await display.writes();
+            await change(display);
+            await display.settle();
+            display.page.send(document.body, "mouseup", letGo);
+            assert.deepEqual(await display.writes(), [], `${name}, ${problem}`);
+            assert.deepEqual(display.dialogs.map(({ humanReadableMessages: [text] }) => text), [`Failed to change ${name}: ${problem}. ${warning}.`]);
+        }
+        // the same PV is there again
+        const display = await openLiveDisplay(t, { [name]: { type: "LONG", value: 8 } }, [pushButton(name, { bit: 0 })]);
+        await hold(display);
+        display.ioc.disconnect(name);
+        await display.settle();
+        display.ioc.reconnect(name);
+        await display.settle();
+        display.page.send(document.body, "mouseup", letGo);
+        assert.deepEqual((await display.writes()).map(write => write.at(-1)), [9, 8]);
+        assert.deepEqual(display.dialogs, []);
+    }
+    const states = await openLiveDisplay(t, { "ca://A": { type: "ENUM", labels: ["Off", "On"] } }, [pushButton("ca://A")]);
+    await hold(states);
+    states.ioc.disconnect("ca://A");
+    await states.settle();
+    states.ioc.reconnect("ca://A", { labels: ["Reset", "Go"] });
+    await states.settle();
+    states.page.send(document.body, "mouseup", letGo);
+    assert.deepEqual((await states.writes()).map(write => write.at(-1)), [1]);
+    assert.match(states.dialogs[0].humanReadableMessages[0], /this would now set it to Reset instead of Off/);
+});
+
+test("the pages of two windows that hold two bits of a word go away at the same time", async t => {
+    for (const name of ["ca://A", "pva://A"]) {
+        const ioc = createIoc({ [name]: { type: "LONG", value: 7 } });
+        const servers = ["1-1", "1-2"].map(id => createServer(ioc, id, () => {}).server);
+        t.after(() => servers.forEach(server => server.handleWindowClosed()));
+        const buttons = servers.map(server => server.getHeldPushButtons());
+        const holdBit = bit => buttons[bit].hold({ widgetKey: "BooleanButton_1", channelName: name, valuePvRequest: "value", value: 0, bit, signedSize: 32 });
+        for (const server of servers) {
+            await server.getMeta(name, 1);
+            await server.monitor(name);
+        }
+        const releaseBoth = async () => {
+            for (const heldButtons of buttons) heldButtons.releaseAll();
+            await new Promise(setImmediate);
+            return ioc.writes.splice(0).map(write => write.at(-1));
+        };
+        ioc.acceptsWrites = false;
+        for (const bit of [0, 1]) holdBit(bit);
+        assert.deepEqual(await releaseBoth(), [6, 4], name);
+        // a new value of the PV counts, not what was written before
+        ioc.set(name, { value: 3 + 32 });
+        for (const bit of [0, 1]) holdBit(bit);
+        assert.deepEqual(await releaseBoth(), [34, 32], name);
+    }
+});
+
+test("a field of a PVA structure is found with points and with slashes in its name", t => {
+    const { server } = createServer(createIoc({}), "1-1", () => {});
+    const writes = [];
+    server.getChannelAgent = () => ({ getPresentSample: () => ({ inner: { value: 7 } }) });
+    server.put = async (...args) => writes.push(args);
+    for (const [channelName, valuePvRequest] of [["pva://S/inner.value", ""], ["pva://S/inner/value", ""], ["pva://S/inner", "value"]]) {
+        server.getHeldPushButtons().hold({ widgetKey: "BooleanButton_1", channelName, valuePvRequest, value: 0, bit: 0 });
+        server.getHeldPushButtons().releaseAll();
+        assert.deepEqual(writes.splice(0), [[channelName, 6, valuePvRequest]]);
+    }
 });
 
 test("a page that comes back does not write the release value a second time", t => {
@@ -141,4 +269,5 @@ test("a page that does not answer any more is given up while a button is held", 
     const count = client.pings;
     wait(60, false);
     assert.deepEqual([client.pings, client.ended], [count, 1]);
+    assert.equal(client.listenerCount("pong"), 0);
 });

@@ -1,5 +1,6 @@
 import { isAbsoluteFilePath } from "../../common/filePath";
 import type { IpcDispWinToMainProc } from "../../common/types/IpcEventArgType";
+import { findFirstChannelName } from "../channel/findFirstChannelName";
 import { findStartFolder } from "./FileBrowser/findStartFolder";
 import type { WidgetsManager } from "./WidgetsManager";
 
@@ -50,6 +51,12 @@ export class UtilityWindows {
         return widget?.getChannelNames() ?? [];
     };
 
+    /** For a window that shows one channel: the first one of the clicked widget, or none. */
+    private getFirstChannelName = (widgetKeys: string[]): string[] => {
+        const channelName = findFirstChannelName(this.getChannelNames(widgetKeys));
+        return channelName === "" ? [] : [channelName];
+    };
+
     // ---------------------------- Open utility windows -----------------------------
     //
     // They are invoked in a regular display window. The first widget key is the widget on
@@ -57,12 +64,11 @@ export class UtilityWindows {
 
     /** @param channelName The channel to probe when no widget is given. */
     openProbeWindow = (widgetKeys: string[] = [], channelName?: string) => {
-        const channelNames = widgetKeys.length === 0 && channelName !== undefined ? [channelName] : this.getChannelNames(widgetKeys);
-        this.open("Probe", { channelNames: channelNames.slice(0, 1) });
+        this.open("Probe", { channelNames: widgetKeys.length === 0 && channelName !== undefined ? [channelName] : this.getFirstChannelName(widgetKeys) });
     };
 
     openPvMonitorWindow = (widgetKeys: string[]) => {
-        this.open("PvMonitor", { channelNames: this.getChannelNames(widgetKeys).slice(0, 1) });
+        this.open("PvMonitor", { channelNames: this.getFirstChannelName(widgetKeys) });
     };
 
     openFileBrowserWindow = (data: [string, boolean]) => {
@@ -86,7 +92,7 @@ export class UtilityWindows {
     };
 
     openDataViewerWindow = (widgetKeys: string[]) => {
-        this.open("DataViewer", { channelNames: this.getChannelNames(widgetKeys).slice(0, 1) });
+        this.open("DataViewer", { channelNames: this.getFirstChannelName(widgetKeys) });
     };
 
     // in web mode, it reads the file on server, not the local computer
@@ -109,7 +115,7 @@ export class UtilityWindows {
      * Try to get the channel name from widget. If the widget does not hold a channel, then use the provided channel name.
      */
     openChannelGraphWindow = (widgetKeys: string[] = [], channelName: string = "") => {
-        const graphChannelName = this.getChannelNames(widgetKeys)[0] ?? channelName;
+        const [graphChannelName = channelName] = this.getFirstChannelName(widgetKeys);
         this.open("ChannelGraph", { channelNames: graphChannelName === "" ? [] : [graphChannelName] });
     };
 

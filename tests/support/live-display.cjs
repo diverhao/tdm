@@ -89,11 +89,12 @@ async function openLiveDisplay(t, pvs, widgets, options = {}) {
         page.act(() => void manager().getRoot().getWindowModeController().setMode(mode, true, true));
         await settle();
     };
-    /** The main process sends another display, or the same one again. */
+    /** The main process sends another display, or the same one again. Each one has its number. */
+    let updateId = 0;
     const load = async newWidgets => {
         const newTdl = structuredClone({ Canvas: definitions.defaultCanvasTdl, ...Object.fromEntries(newWidgets.map(widget => [widget.widgetKey, widget])) });
         page.act(() => ipc.handleNewTdl({
-            newTdl, tdlFileName: "/displays/a.tdl", initialModeStr: "operating", editable: true, externalMacros: [], updateId: 1,
+            newTdl, tdlFileName: "/displays/a.tdl", initialModeStr: "operating", editable: true, externalMacros: [], updateId: ++updateId,
         }));
         await settle();
     };

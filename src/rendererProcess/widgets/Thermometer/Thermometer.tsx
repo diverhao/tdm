@@ -122,8 +122,7 @@ export class Thermometer extends BaseWidget {
     };
 
     _ElementMercuryContainer = () => {
-        const rBulb = this.calcBulbRadius();
-        const widthTube = this.getAllText()["tubeWidth"];
+        const { widthTube, rBulb } = this.calcTubeAndBulb();
         // where the tube meets the bulb
         const height = this.calcTubeLength();
 
@@ -148,8 +147,7 @@ export class Thermometer extends BaseWidget {
     };
 
     _ElementMercury = () => {
-        const rBulb = this.calcBulbRadius();
-        const widthTube = this.getAllText()["tubeWidth"];
+        const { widthTube, rBulb } = this.calcTubeAndBulb();
         const wallThickness = this.containerWallThickness;
         const distance = 2;
         // a narrow tube has only a thin column
@@ -195,7 +193,7 @@ export class Thermometer extends BaseWidget {
     _ElementScale = () => {
         const allText = this.getAllText();
         const allStyle = this.getAllStyle();
-        const widthTube = allText["tubeWidth"];
+        const { widthTube } = this.calcTubeAndBulb();
         const [minPvValue, maxPvValue] = this.calcPvLimits();
 
         return (
@@ -217,19 +215,23 @@ export class Thermometer extends BaseWidget {
     // ------------------ calculations -----------
 
     /**
-     * The bulb is at least as wide as the tube, and not higher than the widget.
+     * Width of the tube and radius of the bulb, in pixel. The bulb is at least as wide as the tube. If the widget is
+     * not higher than the bulb, both are smaller than their settings: the column needs some way to move.
      */
-    calcBulbRadius = (): number => {
+    calcTubeAndBulb = (): { widthTube: number; rBulb: number } => {
         const { bulbDiameter, tubeWidth } = this.getAllText();
-        return Math.min(Math.max(bulbDiameter, tubeWidth), this.getAllStyle()["height"]) / 2;
+        const { height } = this.getAllStyle();
+        const diameter = Math.max(bulbDiameter, tubeWidth);
+        const factor = diameter >= height && diameter > 0 ? height / 2 / diameter : 1;
+        return { widthTube: tubeWidth * factor, rBulb: diameter * factor / 2 };
     };
 
     /**
      * Length of the tube above the bulb, in pixel. The scale has the same length.
      */
     calcTubeLength = (): number => {
-        const rBulb = this.calcBulbRadius();
-        return this.getAllStyle()["height"] - 2 * rBulb + calcBulbAdjustment(rBulb, this.getAllText()["tubeWidth"]);
+        const { widthTube, rBulb } = this.calcTubeAndBulb();
+        return this.getAllStyle()["height"] - 2 * rBulb + calcBulbAdjustment(rBulb, widthTube);
     };
 
     /**

@@ -27,7 +27,7 @@ import { LogViewers } from "./LogViewers";
 import { SymbolGallery } from "./SymbolGallery";
 import { Rpc } from "./Rpc";
 import { ArchiverAppliances } from "../archive/ArchiverAppliances";
-import { type_MainProcessMode } from "../../common/types/type_widget_tdl";
+import { type_macros_tdl, type_MainProcessMode } from "../../common/types/type_widget_tdl";
 import { Macros } from "../../common/Macros";
 import { readProcessUsages, unknownProcessUsage } from "./processUsage";
 
@@ -45,6 +45,9 @@ export const getNewInstanceArgs = (argv: string[]): string[] => {
 
 /** A log file that had an error is opened again at the earliest after this time [ms]. */
 const logFileRetryDelay = 60 * 1000;
+
+/** The text that may wait for the disk of the log file [bytes]. */
+const maxLogBacklog = 16 * 1024 * 1024;
 
 /**
  * Represents a main process.
@@ -111,9 +114,11 @@ export class MainProcess {
 
     // set while a profile is being started, and after that
     private _profileStarted: boolean = false;
+    // true when the EPICS context of the profile is ready, false when it could not be started
+    private _profileReady: Promise<boolean> = Promise.resolve(false);
 
-    // the windows in the question that the user is asked before TDM quits
-    private _windowsToDiscard: DisplayWindowAgent[] = [];
+    // the modified windows in the question before TDM quits, the keys are the IDs of the windows that ask the user
+    private readonly _windowsToDiscard: Map<string, DisplayWindowAgent[]> = new Map();
 
     private _servicesStopped: boolean = false;
 
@@ -131,6 +136,8 @@ export class MainProcess {
     private _isStdoutCopiedToLog: boolean = false;
     // the log file that had an error, for example because the disk was full, and when, on the clock of performance.now()
     private _failedLogFile: { name: string, time: number } | undefined = undefined;
+    // the lines that are not in the log file since its disk is too slow
+    private _skippedLogLines: number = 0;
 
     // the Log Viewer widgets that show the log
     private readonly _logViewers: LogViewers = new LogViewers(this);
@@ -220,6 +227,8 @@ export class MainProcess {
     private startDesktopMode = async () => {
         // (1)
         await app.whenReady();
+        // the address of the page has the port
+        await this.getIpcManager().portPromise;
         this._cameraStreams.startToListen();
         const mainWindowAgent = await this.getWindowAgentsManager().createMainWindow();
         if (!this.getWindowAgentsManager().hasRegularWindow()) {
@@ -237,7 +246,7 @@ export class MainProcess {
         }
         // (4)
         const args = this.getRawArgs();
-        if (args["profile"] !== "" && this.getProfiles().getProfile(args["profile"]) === undefined) {
+        if (args["profile"] !== "" && !this.getProfiles().canBeSelected(args["profile"])) {
             Log.error(`The profile ${args["profile"]} in the command line does not exist. You can select a profile from the main window.`);
         } else if (args["profile"] !== "" || args["fileNames"].length > 0) {
             await openTdlFilesAsRequestedByAnotherInstance([], this, args);
@@ -254,7 +263,7 @@ export class MainProcess {
             app.exit(1);
             return;
         }
-        if (this.getProfiles().getProfile(profileName) === undefined) {
+        if (!this.getProfiles().canBeSelected(profileName)) {
             // any other profile may allow the visitors more, for example to write PVs
             Log.fatal(`The profile ${profileName} in the command line does not exist, quit TDM. ${this._profilesFileError}`);
             app.exit(1);
@@ -263,9 +272,14 @@ export class MainProcess {
         await this.initializeFromProfile(profileName, undefined);
 
         const profile = this.getProfiles().getSelectedProfile();
+        if (profile === undefined) {
+            Log.fatal(`The web server cannot run without the profile ${profileName}, quit TDM.`);
+            app.exit(1);
+            return;
+        }
         if (this.getRawArgs()["webFullAccess"] === true) {
             Log.warn(`Because of ${webFullAccessOption}, everybody who can open the web page can run commands and use all files of this account.`);
-        } else if (profile !== undefined) {
+        } else {
             Log.info("The web pages can use the files in", getAllowedFolders(profile), "and their subfolders.");
         }
     }
@@ -315,15 +329,24 @@ export class MainProcess {
             return;
         }
         this._profileStarted = true;
+        let setReady: (isReady: boolean) => void = () => { };
+        this._profileReady = new Promise((resolve) => {
+            setReady = resolve;
+        });
         try {
             // (1)
             this.getProfiles().setSelectedProfileName(profileName);
             Log.info("Main process for", this.getMainProcessMode(), "mode started. Profile is", profileName);
             // (2)
             await this.getChannelAgentsManager().createAndInitContext();
+            if (this._servicesStopped) {
+                // the last window was closed in the meantime
+                return;
+            }
             // (3)
             this.createSql();
             this.createArchiverAppliances();
+            setReady(true);
             // (4)
             if (this.getMainProcessMode() === "desktop") {
                 await this.startProfileInDesktopMode(profileName, args);
@@ -334,7 +357,36 @@ export class MainProcess {
             this.getProfiles().clearSelectedProfileName();
             Log.error(`Failed to start profile ${profileName}`, e);
             this.getWindowAgentsManager().getMainWindowAgent()?.showError([`Failed to start profile ${profileName}`], [`${e}`]);
+        } finally {
+            // it stays true for a profile that was ready
+            setReady(false);
         }
+    }
+
+    /**
+     * Wait for the profile that is being started.
+     *
+     * @returns false if no profile is selected, or if it could not be started
+     */
+    isProfileReady = (): Promise<boolean> => {
+        return this._profileReady;
+    }
+
+    /**
+     * The macros for the displays that do not come from another display: the ones of the command line come before the
+     * ones of the profile.
+     *
+     * @param requestedMacros the macros of another TDM instance that asks for the displays, they come first
+     */
+    getProfileMacros = (requestedMacros: type_macros_tdl = []): type_macros_tdl => {
+        const commandLineMacros = this.getRawArgs()["macros"];
+        // at the start this TDM asks for its own files
+        const isOwnRequest = JSON.stringify(requestedMacros) === JSON.stringify(commandLineMacros);
+        return Macros.fromMacros(
+            new Macros(isOwnRequest ? [] : requestedMacros),
+            new Macros(commandLineMacros),
+            new Macros(this.getProfiles().getSelectedProfile()?.getMacros() ?? []),
+        ).getArr();
     }
 
     /**
@@ -351,21 +403,17 @@ export class MainProcess {
         }
 
         // (1)
-        const defaultTdlFileNames = selectedProfile.getDefaultTdlFiles();
-        let tdlFileNames = defaultTdlFileNames;
-        let macros = selectedProfile.getMacros();
-        let currentTdlFolder: undefined | string = undefined;
-        if (args !== undefined) {
-            currentTdlFolder = args["cwd"] === "" ? undefined : args["cwd"];
-            tdlFileNames = args["alsoOpenDefaults"] ? [...defaultTdlFileNames, ...args["fileNames"]] : args["fileNames"];
-
-            // args["macros"] overrides profile-defined macros
-            macros = Macros.fromMacros(new Macros(args["macros"]), new Macros(macros)).getArr();
-        }
-
+        const macros = this.getProfileMacros(args?.["macros"]);
         const mode = selectedProfile.getMode() as "editing" | "operating";
         const editable = selectedProfile.getEditable();
-        windowAgentsManager.createDisplayWindows(tdlFileNames, mode, editable, macros, currentTdlFolder, mainWindowAgent?.getId());
+        if (args === undefined || args["alsoOpenDefaults"]) {
+            windowAgentsManager.createDisplayWindows(selectedProfile.getDefaultTdlFiles(), mode, editable, macros, undefined, mainWindowAgent?.getId());
+        }
+        if (args !== undefined) {
+            // only these files are searched in the folder of the caller first
+            const currentTdlFolder = args["cwd"] === "" ? undefined : args["cwd"];
+            windowAgentsManager.createDisplayWindows(args["fileNames"], mode, editable, macros, currentTdlFolder, mainWindowAgent?.getId());
+        }
 
         /**
          * (2) For Main Window:
@@ -485,10 +533,12 @@ export class MainProcess {
 
         // we have confirmed in the message box to quit
         if (confirmToQuit === true) {
-            for (const displayWindowAgent of this._windowsToDiscard) {
+            // only the ones that this user has seen, any other window asks by itself
+            const windowsToDiscard = this._windowsToDiscard.get(windowId) ?? [];
+            this._windowsToDiscard.clear();
+            for (const displayWindowAgent of windowsToDiscard) {
                 displayWindowAgent.getDisplayWindowLifeCycleManager().destroyBrowserWindow();
             }
-            this._windowsToDiscard = [];
             this.quit();
             return;
         }
@@ -498,13 +548,14 @@ export class MainProcess {
         if (windowAgent === undefined) {
             return;
         }
-        this._windowsToDiscard = windowAgentsManager.getModifiedDisplayWindows();
-        if (this._windowsToDiscard.length === 0) {
+        const modifiedWindows = windowAgentsManager.getModifiedDisplayWindows();
+        if (modifiedWindows.length === 0) {
             this.quit();
             return;
         }
+        this._windowsToDiscard.set(windowId, modifiedWindows);
 
-        const windowNames = this._windowsToDiscard.map((displayWindowAgent) => {
+        const windowNames = modifiedWindows.map((displayWindowAgent) => {
             return displayWindowAgent.getTdlFileName() === "" ? displayWindowAgent.getId() : displayWindowAgent.getTdlFileName();
         });
         const isOne = windowNames.length === 1;
@@ -551,19 +602,40 @@ export class MainProcess {
         }
 
         if (this.getMainProcessMode() === "web" || !windowAgentsManager.hasRegularWindow()) {
-            this.stopServices();
+            void this.stopServices();
         }
     };
 
     /**
+     * The last window may have written to a PV just before it was closed, for example the release value of a push button
+     * that was held down. Each write has a time limit.
+     *
+     * @returns whether Electron wanted to end the program in the meantime, it does this after the last window is closed
+     */
+    private finishLastWrites = async (writes: Promise<void>[]): Promise<boolean> => {
+        let isQuitting = false;
+        const holdProgram = (event: Electron.Event) => {
+            isQuitting = true;
+            event.preventDefault();
+        };
+        app.on("will-quit", holdProgram);
+        await Promise.allSettled(writes);
+        app.off("will-quit", holdProgram);
+        return isQuitting;
+    }
+
+    /**
      * Release everything that is shared by the windows. It cannot be started again.
      */
-    private stopServices = () => {
+    private stopServices = async () => {
         if (this._servicesStopped) {
             return;
         }
         this._servicesStopped = true;
         Log.info("All windows are closed, stop the services");
+
+        const lastWrites = this.getChannelAgentsManager().getLastWrites();
+        const isQuitting = lastWrites.length > 0 && await this.finishLastWrites(lastWrites);
 
         const stops: (() => unknown)[] = [
             () => this.getCaSnooperServer()?.stopCaSnooperServer("", true),
@@ -580,6 +652,9 @@ export class MainProcess {
             } catch (e) {
                 Log.error("Failed to stop a service", e);
             }
+        }
+        if (isQuitting) {
+            app.quit();
         }
     }
 
@@ -605,18 +680,35 @@ export class MainProcess {
             }
 
             const logFileNameInTdm = profilesJson["For All Profiles"]?.["Log"]?.["General Log File"]?.["value"];
-            if (typeof logFileNameInTdm === "string" && this.verifyLogFile(logFileNameInTdm)) {
-                return logFileNameInTdm;
+            if (typeof logFileNameInTdm !== "string" || !this.verifyLogFile(logFileNameInTdm)) {
+                return "";
             }
+            // the first line of the log would destroy the profiles
+            if (this.isSameFile(logFileNameInTdm.trim(), profilesFileName)) {
+                Log.error(`${logFileNameInTdm} is the profiles file, it cannot be the log file`);
+                return "";
+            }
+            return logFileNameInTdm;
         } catch (e) {
             Log.error(e);
         }
         return "";
     }
 
+    /** Whether two names belong to the same file, for example because one is a link to the other. */
+    private isSameFile = (fileName1: string, fileName2: string): boolean => {
+        if (!fs.existsSync(fileName1) || !fs.existsSync(fileName2)) {
+            return false;
+        }
+        const stats1 = fs.statSync(fileName1);
+        const stats2 = fs.statSync(fileName2);
+        return stats1.dev === stats2.dev && stats1.ino === stats2.ino;
+    }
+
     /**
-     * Verify if the log file is accessible, i.e., it is an absolute path and the directory is writable.
-     * 
+     * Verify if the log file is accessible, i.e., it is an absolute path and the directory is writable. A file that
+     * exists must be writable, too.
+     *
      * @returns true if the log file is accessible, false otherwise
      */
     private verifyLogFile = (logFile: string): boolean => {
@@ -627,6 +719,10 @@ export class MainProcess {
         }
         try {
             fs.accessSync(path.dirname(logFile), fs.constants.W_OK)
+            if (fs.existsSync(logFile.trim())) {
+                fs.accessSync(logFile.trim(), fs.constants.W_OK);
+                return !fs.statSync(logFile.trim()).isDirectory();
+            }
             return true;
         } catch (e) {
             return false;
@@ -650,6 +746,7 @@ export class MainProcess {
 
         this.setLogStream(undefined);
         this._failedLogFile = undefined;
+        this._skippedLogLines = 0;
         oldLogStream?.end();
         if (logFileName === "") {
             Log.info(`Log file is not defined or not accessible. Log will only be shown in standard output.`);
@@ -700,9 +797,30 @@ export class MainProcess {
         process.stdout.write = ((chunk: string | Uint8Array, ...encodingAndCallback: unknown[]): boolean => {
             this.reopenFailedLogFile();
             const encoding = encodingAndCallback[0];
-            this.getLogStream()?.write(chunk, typeof encoding === "string" ? encoding as BufferEncoding : "utf8");
+            this.writeToLogFile(chunk, typeof encoding === "string" ? encoding as BufferEncoding : "utf8");
             return writeStdout(chunk, ...encodingAndCallback);
         }) as typeof process.stdout.write;
+    }
+
+    /**
+     * A disk that hangs must not fill the memory: the lines that would wait too long are left out and counted.
+     */
+    private writeToLogFile = (chunk: string | Uint8Array, encoding: BufferEncoding) => {
+        const logStream = this.getLogStream();
+        if (logStream === undefined) {
+            return;
+        }
+        // after a gap, only go on when the file is up to date
+        const maxWaitingBytes = this._skippedLogLines > 0 ? 0 : maxLogBacklog;
+        if (logStream.writableLength > maxWaitingBytes) {
+            this._skippedLogLines++;
+            return;
+        }
+        if (this._skippedLogLines > 0) {
+            logStream.write(`[${new Date().toISOString()}] [warn] This file could not be written fast enough, ${this._skippedLogLines} lines are missing here.\n`);
+            this._skippedLogLines = 0;
+        }
+        logStream.write(chunk, encoding);
     }
 
     // ------------------------ processes ------------------------
@@ -774,6 +892,11 @@ export class MainProcess {
     }
 
     // ------------------- getters and setters --------------------
+
+    /** true after the last window was closed, displays that are still being read must not open any more */
+    isServicesStopped = () => {
+        return this._servicesStopped;
+    };
 
     getMainProcessMode = () => {
         return this._mainProcessMode;

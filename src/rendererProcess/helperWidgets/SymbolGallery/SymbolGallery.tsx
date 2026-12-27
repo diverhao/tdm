@@ -93,12 +93,14 @@ export class SymbolGallery {
         // Store the state setter so class methods can trigger re-renders
         this.forceUpdate = forceUpdate;
 
-        // On mount: request gallery data from main process for initial page (page 0)
+        // On mount: request gallery data from main process for initial page (page 0). The user may have added symbols to
+        // the folders since the gallery was read last.
         React.useEffect(() => {
             const ipcManager = this.displayWindowClient.getIpcManager();
             const displayWindowId = this.displayWindowClient.getWindowId();
             ipcManager.sendFromRendererProcess("get-symbol-gallery", {
                 page: 0,
+                update: true,
                 displayWindowId: displayWindowId,
                 widgetKey: this.getHolderWidgetKey(),
             })
@@ -331,6 +333,15 @@ export class SymbolGallery {
      */
     _ElementImage = ({ imageName, imageContent, selected, forceUpdateImages }: any) => {
         const border = selected ? "2px solid green" : "2px solid rgba(0,0,0,0)";
+        const [brokenContent, setBrokenContent] = React.useState("");
+        const isBroken = brokenContent === imageContent;
+
+        /** Select this image, or deselect it with an empty name */
+        const select = (newName: string) => {
+            this.setSelectedImageName(newName);
+            this.forceUpdateButtons({});
+            forceUpdateImages({});
+        };
 
         return (
             <div
@@ -356,15 +367,9 @@ export class SymbolGallery {
                 }}
                     onMouseDown={(event) => {
                         event.preventDefault();
-                        if (this.getSelectedImageName() === imageName) {
-                            // Deselect the image
-                            this.setSelectedImageName("");
-                        } else {
-                            // Select the image
-                            this.setSelectedImageName(imageName);
+                        if (!isBroken) {
+                            select(this.getSelectedImageName() === imageName ? "" : imageName);
                         }
-                        this.forceUpdateButtons({});
-                        forceUpdateImages({});
                     }}
                 >
                     {/* Base64 encoded image (SVG, PNG, JPG, etc.) */}
@@ -374,15 +379,18 @@ export class SymbolGallery {
                             maxWidth: "100%",
                             maxHeight: "100%",
                             objectFit: "contain",
-                            display: "block",
+                            // Fallback for broken/invalid images
+                            display: isBroken ? "none" : "block",
                             backgroundColor: "rgba(240, 240, 240, 1)",
                             border: border,
                             borderRadius: 4,
                             boxSizing: "border-box",
                         }}
-                        onError={(e) => {
-                            // Fallback for broken/invalid images
-                            (e.target as HTMLImageElement).style.display = "none";
+                        onError={() => {
+                            setBrokenContent(imageContent);
+                            if (this.getSelectedImageName() === imageName) {
+                                select("");
+                            }
                         }}
                     />
                     {/* Green checkmark indicator for selected image */}
@@ -549,6 +557,7 @@ export class SymbolGallery {
         this.setPageNames([]);
         this.setSelectedPage(0);
         this.setSelectedImageName("");
+        this.setCurrentImage("");
     }
 
     /**

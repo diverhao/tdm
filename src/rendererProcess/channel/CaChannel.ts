@@ -12,6 +12,7 @@ import { EpicsDate } from "../../common/EpicsDate";
 import type { type_dbr_value, type_IaValue } from "../../common/Epics";
 import type { ChannelsManager } from "./ChannelsManager";
 import { parseCaInput } from "./parseCaInput";
+import { WRITE_ANSWER_TIMEOUT } from "./ReadWriteIos";
 import type { type_inputOptions } from "./type_inputOptions";
 
 type LimitField = `${"upper" | "lower"}_${"display" | "ctrl" | "alarm"}_limit`;
@@ -128,7 +129,7 @@ export class CaChannel {
     put = async (input: type_IaValue, options: type_inputOptions = {}): Promise<boolean> => {
         try {
             const value = this.parseInput(input, options);
-            return await this._channelsManager.request<boolean>(this, 1, (ipc, ioId) => {
+            return await this._channelsManager.request<boolean>(this, WRITE_ANSWER_TIMEOUT, (ipc, ioId) => {
                 ipc.sendFromRendererProcess("ca-put", {
                     channelName: this.getChannelName(), ioId, dbrData: { value },
                 });
@@ -145,11 +146,11 @@ export class CaChannel {
         if (!this.isConnected()) {
             throw new Error("the PV is not connected");
         }
-        const type = this.getValueType();
-        if (this._needsMetadata && type % 7 === Channel_DBR_TYPE.DBR_ENUM) {
-            throw new Error("the names of its states are being read again");
+        // The first new value comes before the metadata, and the server may have restarted with another record.
+        if (this._needsMetadata) {
+            throw new Error("the type of the PV is being read again");
         }
-        return parseCaInput(input, { type, count: this.getValueCount(), labels: this.getUsedLabels(), unit: this.getUnit(), ...options });
+        return parseCaInput(input, { type: this.getValueType(), count: this.getValueCount(), labels: this.getUsedLabels(), unit: this.getUnit(), ...options });
     };
 
     destroy = (widgetKey: string) => {

@@ -1,6 +1,5 @@
 // The complete TDM in a process of its own, with hidden windows. See tdm-process.cjs for the other side.
 const { spawn } = require("node:child_process");
-const { once } = require("node:events");
 const { mkdirSync, readFileSync, writeFileSync } = require("node:fs");
 const { get } = require("node:http");
 const { join } = require("node:path");
@@ -9,10 +8,11 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { Page } = require("./Page.cjs");
 const { built } = require("../support/main.cjs");
 
-const readJson = url => new Promise((resolve, reject) => {
-    get(url, response => {
+/** @param limit milliseconds until the complete answer must be there */
+const readJson = (url, limit = 10000) => new Promise((resolve, reject) => {
+    get(url, { signal: AbortSignal.timeout(limit) }, response => {
         let text = "";
-        response.setEncoding("utf8").on("data", part => { text += part; }).on("end", () => {
+        response.on("error", reject).setEncoding("utf8").on("data", part => { text += part; }).on("end", () => {
             try {
                 resolve(JSON.parse(text));
             } catch (error) {
@@ -26,6 +26,7 @@ class Tdm {
     /** Number of times that each kind of line was in the log, without its numbers and names */
     problems = new Map();
     isRunning = false;
+    /** By window: { connecting, page }, a promise and the page when it is connected */
     _pages = new Map();
     _requests = new Map();
     _number = 0;
@@ -68,12 +69,14 @@ class Tdm {
         const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(EPICS|PVXS|ELECTRON)_|^PATH$/.test(name)));
         env.TDM_LONG_RUN = JSON.stringify({ home: this.home, attachPort, scriptPort, seconds });
         this.process = spawn(require("electron"), [join(__dirname, "tdm-process.cjs")], { env, stdio: ["ignore", "pipe", "pipe", "ipc"] });
-        this.exited = once(this.process, "exit").then(([code, signal]) => {
+        // a message to a process that is just ending is an error of the process, too
+        this.process.on("error", () => {});
+        this.exited = new Promise(resolve => this.process.once("exit", (code, signal) => {
             this.isRunning = false;
             for (const { reject } of this._requests.values()) reject(new Error("TDM has ended"));
             this._requests.clear();
-            return { code, signal };
-        });
+            resolve({ code, signal });
+        }));
         // the log file of TDM has the rest
         for (const stream of [this.process.stdout, this.process.stderr]) createInterface({ input: stream }).on("line", this._handleLine);
         const ready = new Promise(resolve => this.process.on("message", ({ ready, number, result, error }) => {
@@ -117,29 +120,45 @@ class Tdm {
     }
 
     /** @returns {Promise<Page>} the page of a window, "0" is the main window */
-    async page(id) {
+    page(id) {
         const known = this._pages.get(id);
-        if (known !== undefined && !known.isClosed) return known;
+        if (known !== undefined && !known.page?.isClosed) return known.connecting;
+        const entry = { connecting: undefined, page: undefined };
+        const isWanted = () => this._pages.get(id) === entry;
+        entry.connecting = this._connect(id).then(page => {
+            if (isWanted()) return entry.page = page;
+            page.close();
+            throw new Error(`window ${id} was closed`);
+        });
+        entry.connecting.catch(() => { if (isWanted()) this._pages.delete(id); });
+        this._pages.set(id, entry);
+        return entry.connecting;
+    }
+
+    async _connect(id) {
         const targets = await readJson(`http://127.0.0.1:${this._devtools}/json/list`);
         const target = targets.find(({ type, url }) => type === "page" && (id === "0" ? url.includes("MainWindow.html") : new URL(url).searchParams.get("displayWindowId") === id));
         if (target === undefined) throw new Error(`there is no page of window ${id}`);
-        const page = await Page.connect(target.webSocketDebuggerUrl);
-        this._pages.set(id, page);
-        return page;
+        return Page.connect(target.webSocketDebuggerUrl);
     }
 
     forget(id) {
-        this._pages.get(id)?.close();
+        this._pages.get(id)?.page?.close();
         this._pages.delete(id);
     }
 
-    /** Wait for something that becomes true. */
+    /** Wait for something that becomes true. A question without an answer does not make it longer. */
     async until(description, isReady, limit = 20000) {
-        for (const start = performance.now(); performance.now() - start < limit; await delay(20)) {
-            const result = await isReady();
-            if (result) return result;
+        let timer;
+        const end = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timed out waiting for " + description)), limit); });
+        try {
+            for (;; await Promise.race([delay(20), end])) {
+                const result = await Promise.race([isReady(), end]);
+                if (result) return result;
+            }
+        } finally {
+            clearTimeout(timer);
         }
-        throw new Error("timed out waiting for " + description);
     }
 
     /** @returns {Promise<{ window: any, milliseconds: number }>} the new window, as soon as its display is rendered */
@@ -166,13 +185,16 @@ class Tdm {
 
     /** Close a window. A window that has something to save asks, the user does not want to save it. */
     async close(id) {
-        await this.call("close", { id });
-        await this.until(`window ${id} to close`, async () => {
-            if (!(await this.call("windows")).some(window => window.id === id)) return true;
-            await this.answerDontSave(id);
-            return false;
-        });
-        this.forget(id);
+        try {
+            await this.call("close", { id });
+            await this.until(`window ${id} to close`, async () => {
+                if (!(await this.call("windows")).some(window => window.id === id)) return true;
+                await this.answerDontSave(id);
+                return false;
+            });
+        } finally {
+            this.forget(id);
+        }
     }
 
     /** A window asks whether it should save something before it closes. */

@@ -26,6 +26,8 @@ type type_record = Record<type_linkType, Record<string, string | undefined>> & {
     scan: string,
     calc: string,
     source: type_recordSource,
+    /** undefined for a record of an IOC */
+    dbFileName?: string,
 };
 
 // Define network options
@@ -83,6 +85,7 @@ const networkOptions = {
 
 export class ChannelGraph extends BaseWidget {
     _dbd: Dbd = new Dbd({}, {});
+    private _isDbdReceived = false;
 
     readonly networkData = new ChannelNetworkData();
 
@@ -91,10 +94,16 @@ export class ChannelGraph extends BaseWidget {
     /** The records that are expanded or are being read right now. */
     private readonly _expandedNames = new Set<string>();
 
+    /** What the user has entered before the record definitions have arrived. */
+    private readonly _waitingNames = new Set<string>();
+
+    /** The database files of the expanded records that were not read from an IOC */
+    private readonly _dbFileNames = new Map<string, string>();
+
     /** The nodes whose value is shown, by the key of the channel. */
     private readonly _monitoredNodes = new Map<string, string>();
 
-    /** Changes when the graph is cleared. What was read for the old graph is not used any more. */
+    /** Changes when the graph is cleared or removed. What was read for the old graph is not used any more. */
     private _graphId = 0;
 
     network: undefined | Network = undefined;
@@ -109,6 +118,8 @@ export class ChannelGraph extends BaseWidget {
         this.setReadWriteType("write");
 
         this._sidebar = new ChannelGraphSidebar(this);
+        // the next display has other channels
+        this.addCleanup(() => { this._graphId++; });
 
         this.registerUtilityWindowResizeCallback((_event: UIEvent) => {
             g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
@@ -392,70 +403,74 @@ export class ChannelGraph extends BaseWidget {
                         </div>
                         {Object.keys(this.dbFiles).length === 0 ? "No db file opened." : null}
                         <table>
-                            <col style={{ width: "80%" }}></col>
-                            <col style={{ width: "15%" }}></col>
-                            {Object.keys(this.dbFiles).map((dbFileName: string, index: number) => {
-                                return (
-                                    <tr key={`${dbFileName}-${index}`}
-                                        style={{
-                                            backgroundColor: index % 2 === 0 ? "rgba(210, 210, 210, 1)" : "white",
-                                        }}
-                                    >
-                                        <td>
-                                            {dbFileName}
-                                        </td>
-                                        <td>
-                                            <img
-                                                style={{
-                                                    width: defaultFontSize * 0.8,
-                                                    height: defaultFontSize * 0.8,
-                                                    cursor: "pointer",
-                                                }}
-                                                src={`${getBasePath()}/webpack/resources/webpages/delete-symbol.svg`}
-                                                onClick={() => {
-                                                    delete this.dbFiles[dbFileName];
-                                                    forceUpdate({});
-                                                }}
-                                            >
-                                            </img>
-                                            &nbsp;
-                                            <img
-                                                style={{
-                                                    width: defaultFontSize * 1,
-                                                    height: defaultFontSize * 1,
-                                                    cursor: "pointer",
-                                                }}
-                                                src={`${getBasePath()}/webpack/resources/webpages/modify-symbol.svg`}
-                                                onClick={() => {
-                                                    g_widgets1.getUtilityWindows().openTextEditorWindow({
-                                                        displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
-                                                        widgetKey: this.getWidgetKey(),
-                                                        manualOpen: false,
-                                                        openNewWindow: true,
-                                                        fileName: dbFileName,
-                                                        fileContent: "",
-                                                    })
-                                                }}
-                                            >
-                                            </img>
-                                            &nbsp;
-                                            <img
-                                                style={{
-                                                    width: defaultFontSize * 0.8,
-                                                    height: defaultFontSize * 0.8,
-                                                    cursor: "pointer",
-                                                }}
-                                                src={`${getBasePath()}/webpack/resources/webpages/refresh-symbol.svg`}
-                                                onClick={() => {
-                                                    this.openDbFile(dbFileName);
+                            <colgroup>
+                                <col style={{ width: "80%" }}></col>
+                                <col style={{ width: "15%" }}></col>
+                            </colgroup>
+                            <tbody>
+                                {Object.keys(this.dbFiles).map((dbFileName: string, index: number) => {
+                                    return (
+                                        <tr key={`${dbFileName}-${index}`}
+                                            style={{
+                                                backgroundColor: index % 2 === 0 ? "rgba(210, 210, 210, 1)" : "white",
+                                            }}
+                                        >
+                                            <td>
+                                                {dbFileName}
+                                            </td>
+                                            <td>
+                                                <img
+                                                    style={{
+                                                        width: defaultFontSize * 0.8,
+                                                        height: defaultFontSize * 0.8,
+                                                        cursor: "pointer",
+                                                    }}
+                                                    src={`${getBasePath()}/webpack/resources/webpages/delete-symbol.svg`}
+                                                    onClick={() => {
+                                                        delete this.dbFiles[dbFileName];
+                                                        forceUpdate({});
+                                                    }}
+                                                >
+                                                </img>
+                                                &nbsp;
+                                                <img
+                                                    style={{
+                                                        width: defaultFontSize * 1,
+                                                        height: defaultFontSize * 1,
+                                                        cursor: "pointer",
+                                                    }}
+                                                    src={`${getBasePath()}/webpack/resources/webpages/modify-symbol.svg`}
+                                                    onClick={() => {
+                                                        g_widgets1.getUtilityWindows().openTextEditorWindow({
+                                                            displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
+                                                            widgetKey: this.getWidgetKey(),
+                                                            manualOpen: false,
+                                                            openNewWindow: true,
+                                                            fileName: dbFileName,
+                                                            fileContent: "",
+                                                        })
+                                                    }}
+                                                >
+                                                </img>
+                                                &nbsp;
+                                                <img
+                                                    style={{
+                                                        width: defaultFontSize * 0.8,
+                                                        height: defaultFontSize * 0.8,
+                                                        cursor: "pointer",
+                                                    }}
+                                                    src={`${getBasePath()}/webpack/resources/webpages/refresh-symbol.svg`}
+                                                    onClick={() => {
+                                                        this.openDbFile(dbFileName);
 
-                                                }}
-                                            >
-                                            </img>
-                                        </td>
-                                    </tr>
-                                )
-                            })}
+                                                    }}
+                                                >
+                                                </img>
+                                            </td>
+                                        </tr>
+                                    )
+                                })}
+                            </tbody>
                         </table>
                     </div>
                     <ElementRectangleButton
@@ -548,6 +563,8 @@ export class ChannelGraph extends BaseWidget {
         });
         // (3)
         this._expandedNames.clear();
+        this._waitingNames.clear();
+        this._dbFileNames.clear();
         this._monitoredNodes.clear();
         this._graphId++;
 
@@ -581,6 +598,11 @@ export class ChannelGraph extends BaseWidget {
         if (!isPvLink(name) || !this.isEpicsChannel(name) || this._expandedNames.has(name)) {
             return;
         }
+        if (!this._isDbdReceived) {
+            // the links of a record are known only when its definition has arrived
+            this._waitingNames.add(name);
+            return;
+        }
         const graphId = this._graphId;
         this._expandedNames.add(name);
         try {
@@ -600,6 +622,9 @@ export class ChannelGraph extends BaseWidget {
 
     private addRecordToNetwork = (name: string, record: type_record) => {
         const calcText = record.rtyp.includes("calc") ? ` (${record.calc})` : "";
+        if (record.dbFileName !== undefined) {
+            this._dbFileNames.set(name, record.dbFileName);
+        }
         this.networkData.expandNode(name, `(${record.rtyp}) (${record.scan})${calcText}`, record.source);
 
         const center = this.network?.getViewPosition() ?? { x: 0, y: 0 }; // Current center in canvas coordinates
@@ -607,7 +632,10 @@ export class ChannelGraph extends BaseWidget {
             for (const [fieldName, linkValue] of Object.entries(record[linkType])) { // "INPA", "pv1.VAL3 NPP MS"
                 if (linkValue) {
                     const isPv = isPvLink(linkValue) && this.isEpicsChannel(getBaseName(linkValue));
-                    this.networkData.addLink(name, linkType, describeLink(fieldName, linkValue, isPv), center);
+                    const link = describeLink(fieldName, linkValue, isPv);
+                    // the same name as when this node is expanded
+                    const nodeName = isPv ? this.normalizeName(linkValue) : link.nodeName;
+                    this.networkData.addLink(name, linkType, { ...link, nodeName }, center);
                 }
             }
         }
@@ -644,17 +672,22 @@ export class ChannelGraph extends BaseWidget {
 
     /** Read a record from the loaded db files, or from the IOC. Returns undefined if there is no such record. */
     private readRecord = async (name: string): Promise<type_record | undefined> => {
-        const dbRecord = Object.values(this.dbFiles).flat().find(record => record["NAME"] === name);
-        if (dbRecord?.["RTYP"]) {
-            return {
-                rtyp: dbRecord["RTYP"],
-                scan: dbRecord["SCAN"] ?? "Passive",
-                calc: dbRecord["CALC"] ?? "",
-                source: "dbFile",
-                ...await this.readLinks(dbRecord["RTYP"], async fieldName => dbRecord[fieldName]),
-            };
+        for (const [dbFileName, records] of Object.entries(this.dbFiles)) {
+            // the type "*" is for the fields of a record that is not in this file
+            const dbRecord = records.find(record => record["NAME"] === name && record["RTYP"] !== "*");
+            if (dbRecord?.["RTYP"]) {
+                return {
+                    rtyp: dbRecord["RTYP"],
+                    scan: dbRecord["SCAN"] ?? "Passive",
+                    calc: dbRecord["CALC"] ?? "",
+                    source: "dbFile",
+                    dbFileName,
+                    ...await this.readLinks(dbRecord["RTYP"], async fieldName => dbRecord[fieldName]),
+                };
+            }
         }
 
+        const graphId = this._graphId;
         const readField = async (fieldName: string) => {
             const value = await g_widgets1.getChannelsManager().readChannel(`${name}.${fieldName}`, this.getWidgetKey(), readTimeout);
             return typeof value === "string" ? value : undefined;
@@ -665,10 +698,13 @@ export class ChannelGraph extends BaseWidget {
             return Array.isArray(value) ? decodeText(value as number[]) : undefined;
         };
         const [rtyp, scan] = await Promise.all([readField("RTYP"), this.readScan(name)]);
-        if (!rtyp) {
+        if (!rtyp || graphId !== this._graphId) {
             return undefined;
         }
         const readText = await this.canReadFullText(name) ? readFullText : readField;
+        if (graphId !== this._graphId) {
+            return undefined;
+        }
         const [calc, links] = await Promise.all([
             rtyp.includes("calc") ? readText("CALC") : undefined,
             this.readLinks(rtyp, readText),
@@ -776,6 +812,18 @@ export class ChannelGraph extends BaseWidget {
     loadDbFile = (fileName: string, db: Record<string, any>[]) => {
         this.dbFiles[fileName] = db;
         this.forceUpdateConfigPage();
+        void this.expandAgain([...this._dbFileNames.keys()].filter(name => this._dbFileNames.get(name) === fileName));
+    }
+
+    /** Show the present links of these records. The other nodes keep their places. */
+    private expandAgain = async (names: string[]) => {
+        const linkedNodeIds = names.flatMap(name => this.networkData.collapseNode(name));
+        for (const name of names) {
+            this._expandedNames.delete(name);
+            this._dbFileNames.delete(name);
+        }
+        await Promise.all(names.map(this.expandNode));
+        this.networkData.removeUnusedNodes(linkedNodeIds);
     }
 
     processDbd = (result: {
@@ -783,9 +831,12 @@ export class ChannelGraph extends BaseWidget {
         recordTypes: type_dbd_records,
     }) => {
         this._dbd = new Dbd(result["recordTypes"], result["menus"]);
+        this._isDbdReceived = true;
         if (!g_widgets1.isEditing()) {
             this.expandFirstNode();
+            this._waitingNames.forEach(name => void this.expandNode(name));
         }
+        this._waitingNames.clear();
     }
 
     getDbd = () => {

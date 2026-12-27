@@ -34,8 +34,9 @@ const createActionTdl = (type: type_newAction): type_action_tdl => {
             return {
                 type: "WritePV",
                 label: "Write PV",
-                channelName: "val5",
-                channelValue: "37",
+                // a number that nobody has chosen could reach a device
+                channelName: "",
+                channelValue: "",
                 confirmOnWrite: false,
                 confirmOnWriteUsePassword: false,
                 confirmOnWritePassword: "",

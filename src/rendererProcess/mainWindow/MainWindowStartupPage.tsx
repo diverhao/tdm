@@ -3,7 +3,7 @@ import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight
 import { ElementDropDownMenu } from "../helperWidgets/SharedElements/DropDownMenu";
 import { Log } from "../../common/Log";
 import { MainWindowClient, mainWindowState } from "../windows/MainWindow/MainWindowClient";
-import { generateDefaultProfile } from "../../common/ProfileCategoryGenerators";
+import { generateDefaultProfile, generateForAllProfilesProfile } from "../../common/ProfileCategoryGenerators";
 import { getBasePath, mainWindowBackgroundStyle } from "../global/GlobalVariables";
 import { moveShownProperty } from "./moveShownProperty";
 
@@ -75,11 +75,8 @@ export class MainWindowStartupPage {
         if (newName === undefined) {
             return;
         }
-        if (this.setLogFileToProfile(newName)) {
-            this.saveProfilesAndUpdate();
-        } else {
-            Log.error("Failed to change the log file: the profiles do not have this setting.");
-        }
+        this.setLogFileToProfile(newName);
+        this.saveProfilesAndUpdate();
     };
 
     getLogFileFromProfiles = () => {
@@ -97,13 +94,12 @@ export class MainWindowStartupPage {
     }
 
     setLogFileToProfile = (newName: string) => {
-        try {
-            const profiles = this.getMainWindowClient().getProfiles();
-            profiles[FOR_ALL_PROFILES]["Log"]["General Log File"]["value"] = newName;
-            return true;
-        } catch (e) {
-            return false;
-        }
+        // a file that was written by hand may not have all levels of this setting
+        const defaultCategories = generateForAllProfilesProfile();
+        const categories = this.getMainWindowClient().getProfiles()[FOR_ALL_PROFILES] ??= {};
+        const category = categories["Log"] ??= defaultCategories["Log"];
+        const entry = category["General Log File"] ??= defaultCategories["Log"]["General Log File"];
+        entry["value"] = newName;
     }
 
     // ------------------------- elements -------------------------
@@ -343,11 +339,7 @@ export class MainWindowStartupPage {
                 <ElementDropDownMenu
                     callbacks={{
                         "Open profiles file": () => this.getMainWindowClient().getIpcManager().sendFromRendererProcess("open-profiles", {}),
-                        "Save profiles as": () => {
-                            this.getMainWindowClient().getIpcManager().sendFromRendererProcess("save-profiles-as", {
-                                modifiedProfiles: this.getMainWindowClient().getProfiles()
-                            })
-                        },
+                        "Save profiles as": () => this.getMainWindowClient().saveProfilesAs(),
                     }}
                     fontSize={15}
                 >
@@ -379,11 +371,7 @@ export class MainWindowStartupPage {
                             <span
                                 onMouseDown={(event: any) => {
                                     event.preventDefault();
-                                    this.getMainWindowClient()
-                                        .getIpcManager()
-                                        .sendFromRendererProcess("save-profiles-as", {
-                                            modifiedProfiles: this.getMainWindowClient().getProfiles()
-                                        });
+                                    this.getMainWindowClient().saveProfilesAs();
                                 }}
                             >
                                 here

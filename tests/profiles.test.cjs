@@ -1,11 +1,13 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { built } = require("./support/main.cjs");
 const { Profile } = built("mainProcess/profile/Profile");
 const { Profiles } = built("mainProcess/profile/Profiles");
+const { isCategoryDescription } = built("common/ProfileCategoryGenerators");
+const { startTdm, until, profilesJson, electron: { dialog } } = require("./support/tdm.cjs");
 
 const environment = entries => ({ "EPICS Custom Environment": Object.fromEntries(Object.entries(entries).map(([name, value]) => [name, { value }])) });
 
@@ -31,6 +33,45 @@ test("profile getters use the defaults when a category, an entry or a value is m
     assert.equal(profile.getManuallyOpenedTdlMode(), "editing");
     assert.equal(profile.getEditable(), true);
     assert.equal(profile.getManuallyOpenedTdlEditable(), true);
+});
+
+test("settings with an unexpected value do not stop displays from opening, and a blank does not allow writing", t => {
+    t.mock.method(process.stdout, "write", () => true);
+    const get = entries => new Profile("A", environment(entries));
+    assert.deepEqual(get({ "Default Search Paths": "/a" }).getSearchPaths(), ["/a"]);
+    assert.deepEqual(get({ "Default Search Paths": ["/a", ["/b"]] }).getSearchPaths(), ["/a"]);
+    assert.deepEqual(get({ Macros: ["SYS=RING", ["S", ""], ["A"]] }).getMacros(), [["S", ""]]);
+    assert.deepEqual(get({ Macros: "SYS=RING" }).getMacros(), []);
+    assert.equal(get({ "Default Mode": "Operating" }).getMode(), "operating");
+    assert.equal(get({ "Default Mode": "Editing " }).getMode(), "editing");
+    assert.equal(get({ "Manually Opened TDL Mode": "x" }).getManuallyOpenedTdlMode(), "operating");
+    assert.equal(get({ "Disable PUT": "YES " }).getDisablePut(), "YES");
+    assert.equal(get({}).getDisablePut(), "");
+    const logFile = value => new Profiles("", { "For All Profiles": { Log: { "General Log File": { value } } } }).getLogFile();
+    assert.deepEqual([logFile("/a.log"), logFile(["/a.log"]), new Profiles("", {}).getLogFile()], ["/a.log", "", ""]);
+});
+
+test("a profile keeps its effect, its order and its descriptions when all profiles are saved", () => {
+    const description = "DESCRIPTION_0b1c2d3e-0000-4000-8000-000000000000";
+    const custom = "EPICS Custom Environment", entry = value => ({ value, DESCRIPTION: "" });
+    const contents = () => ({ [custom]: { [description]: "Our settings", "Python Command": entry("py"), "Default Mode": entry("editing") }, Lab: {} });
+    const saved = new Profiles("", { Ops: contents(), Night: {} }).serialize();
+    for (const [name, json] of Object.entries({ Ops: contents(), Night: {} })) {
+        const [before, after] = [new Profile(name, json), new Profile(name, saved[name])];
+        assert.equal(saved[name]["EPICS CA Settings"].EPICS_CA_AUTO_ADDR_LIST.value, "DO NOT SET");
+        assert.deepEqual(after.getSearchPaths(), before.getSearchPaths() ?? []);
+        for (const getter of ["getManuallyOpenedTdlEditable", "getEditable", "getMode", "getManuallyOpenedTdlMode", "getMacros", "getDefaultTdlFiles"]) {
+            assert.deepEqual(after[getter](), before[getter](), `${name} ${getter}`);
+        }
+    }
+    assert.deepEqual(Object.keys(saved.Ops[custom]).slice(0, 4), [description, "Python Command", "Default Mode", "Default TDL Files"]);
+    assert.deepEqual(Object.keys(saved.Ops[custom]).filter(isCategoryDescription), [description]);
+    // the default text is better than none
+    const read = { Ops: { [custom]: {} } };
+    Profiles.validateProfiles(read);
+    const [name] = Object.keys(new Profiles("", read).serialize().Ops[custom]);
+    assert.match(read.Ops[custom][Object.keys(read.Ops[custom])[0]], /Put your description/);
+    assert.match(new Profiles("", read).serialize().Ops[custom][name], /^Application and EPICS-related settings/);
 });
 
 test("the EPICS settings are texts, entries without a value are not set", () => {
@@ -60,6 +101,11 @@ test("the first profile is never the one with the common settings", () => {
     assert.equal(first(["For All Profiles", "2025"]), "2025");
     assert.equal(first(["For All Profiles"]), "");
     assert.equal(first([]), "");
+    // an empty name means that no profile is selected
+    assert.equal(first(["", "A"]), "A");
+    const profiles = new Profiles("", { "": {}, A: {} });
+    assert.equal(profiles.getSelectedProfile(), undefined);
+    assert.throws(() => profiles.setSelectedProfileName(""), /No such a profile/);
 });
 
 test("a missing profiles file is created, an invalid one is reported and not changed", t => {
@@ -76,7 +122,8 @@ test("a missing profiles file is created, an invalid one is reported and not cha
     assert.deepEqual(profiles.getProfileNames(), ["For All Profiles"]);
 
     const invalid = join(path, "invalid.json");
-    for (const [contents, reason] of [[`{"A": {},}`, /JSON/], [`{"A": 5}`, /Profile A is not an object/], ["null", /not a valid profiles file/]]) {
+    for (const [contents, reason] of [[`{"A": {},}`, /JSON/], [`{"A": 5}`, /Profile A is not an object/], ["null", /not a valid profiles file/],
+        ["42", /are not an object/], ["[]", /are not an object/]]) {
         writeFileSync(invalid, contents);
         assert.throws(() => profiles.createProfiles(invalid), error => error.message.includes(invalid) && reason.test(error.message));
         assert.equal(readFileSync(invalid, "utf8"), contents);
@@ -86,4 +133,143 @@ test("a missing profiles file is created, an invalid one is reported and not cha
     const impossible = join(invalid, "below-a-file.json");
     assert.throws(() => profiles.createProfiles(impossible), /does not exist and cannot be created: /);
     assert.ok(!existsSync(impossible));
+});
+
+// ------------------------- the profiles file and the main window -------------------------
+
+const read = fileName => JSON.parse(readFileSync(fileName, "utf-8"));
+const settled = () => new Promise(resolve => setTimeout(resolve, 30));
+
+/** TDM before a profile is selected, and the messages that its main window shows */
+async function startWithProfiles(t, profiles = profilesJson("Ops")) {
+    const tdm = await startTdm(t, { profile: null, profiles });
+    const { page } = tdm.mainWindow();
+    return {
+        ...tdm, page, profiles: tdm.main.getProfiles(), files: tdm.windows.getMainWindowAgent().getMainWindowFile(),
+        errors: () => page.events("dialog-show-message-box").map(({ info }) => info.humanReadableMessages.join(" ")),
+        saved: count => until(`answer ${count}`, () => page.events("log-file-name").length === count),
+    };
+}
+
+test("a selected profile has the settings that the main window shows, whether or not they can be saved", async t => {
+    const { page, profiles, settings } = await startWithProfiles(t);
+    const old = readFileSync(settings, "utf-8");
+    t.mock.method(dialog, "showSaveDialog", async () => ({ canceled: true, filePath: "" }));
+    const { accessSync } = require("node:fs");
+    t.mock.method(require("node:fs"), "accessSync", (name, mode) => {
+        if (name === settings) throw new Error("EACCES");
+        return accessSync(name, mode);
+    });
+    const modifiedProfiles = { ...profilesJson(), Ops: environment({ "Disable PUT": "YES" }) };
+    page.send("save-profiles", { modifiedProfiles, filePath1: settings });
+    await until("the dialog", () => dialog.showSaveDialog.mock.callCount() === 1);
+    await settled();
+    assert.equal(profiles.getProfile("Ops").getDisablePut(), "YES");
+    assert.deepEqual([readFileSync(settings, "utf-8"), profiles.getFilePath(), page.events("log-file-name").length], [old, settings, 0]);
+});
+
+test("a profiles file that somebody else has changed is not overwritten", async t => {
+    const { page, settings, folder, errors, saved } = await startWithProfiles(t);
+    const save = (...names) => page.send("save-profiles", { modifiedProfiles: profilesJson(...names), filePath1: settings });
+    save("Ops", "Night");
+    await saved(1);
+    writeFileSync(settings, JSON.stringify(profilesJson("Ops", "Friday")));
+    save("Ops", "Night", "Late");
+    await until("the message", () => errors().length === 1);
+    assert.match(errors()[0], /The profiles are not saved: file .*profiles\.json was changed after it was opened or saved in this window\./);
+    assert.ok("Friday" in read(settings));
+
+    // the user keeps the own changes in another file, or opens the file again
+    const other = join(folder, "other.json");
+    t.mock.method(dialog, "showSaveDialog", async () => ({ canceled: false, filePath: other }));
+    page.send("save-profiles-as", { modifiedProfiles: profilesJson("Ops", "Night", "Late") });
+    await saved(2);
+    assert.ok("Late" in read(other));
+    page.send("open-profiles", { profilesFileName1: settings });
+    await until("the file", () => page.events("after-main-window-gui-created").length === 2);
+    save("Ops", "Friday", "Saturday");
+    await saved(3);
+    assert.deepEqual(Object.keys(read(settings)), ["For All Profiles", "Ops", "Friday", "Saturday"]);
+    assert.equal(errors().length, 1);
+});
+
+test("the profiles are saved under another name as they are when the file dialog is answered", async t => {
+    const { page, settings, folder, profiles, files, saved } = await startWithProfiles(t);
+    const other = join(folder, "other.json");
+    let answer;
+    t.mock.method(dialog, "showSaveDialog", () => new Promise(resolve => { answer = resolve; }));
+    const savedAs = files.saveProfilesAs({ modifiedProfiles: profilesJson("Ops") });
+    page.send("save-profiles", { modifiedProfiles: profilesJson("Ops", "Night"), filePath1: settings });
+    await saved(1);
+    answer({ canceled: false, filePath: other });
+    assert.equal(await savedAs, true);
+    assert.deepEqual([settings, other].map(name => "Night" in read(name)), [true, true]);
+    assert.deepEqual([profiles.getProfileNames(), profiles.getFilePath()], [["For All Profiles", "Ops", "Night"], other]);
+});
+
+test("each profiles file only gets its own profiles while another file is opened", async t => {
+    const { page, settings, folder, profiles, files, saved } = await startWithProfiles(t);
+    const [slow, fast] = ["slow.json", "fast.json"].map((name, index) => {
+        writeFileSync(join(folder, name), JSON.stringify(profilesJson(["Slow", "Fast"][index])));
+        return join(folder, name);
+    });
+    // the user chooses a second file while the first one is still read
+    const fileAccess = files.getFileAccess(), { openFile } = fileAccess;
+    let deliver;
+    fileAccess.openFile = async (name, ...others) => {
+        const file = await openFile(name, ...others);
+        if (name === slow) await new Promise(resolve => { deliver = resolve; });
+        return file;
+    };
+    const first = files.openProfiles({ profilesFileName1: slow });
+    await files.openProfiles({ profilesFileName1: fast });
+    await until("the first file", () => deliver);
+    deliver();
+    await first;
+    assert.deepEqual([profiles.getFilePath(), profiles.getProfileNames()], [fast, ["For All Profiles", "Fast"]]);
+
+    // the page still shows the profiles of the previous file
+    page.send("save-profiles", { modifiedProfiles: profilesJson("Ops", "Untitled-1"), filePath1: settings });
+    await saved(1);
+    assert.equal(page.events("log-file-name")[0].profilesFileName, fast);
+    assert.deepEqual([settings, fast].map(name => Object.keys(read(name)).slice(1)), [["Ops", "Untitled-1"], ["Fast"]]);
+    assert.deepEqual([profiles.getFilePath(), profiles.getProfileNames()], [fast, ["For All Profiles", "Fast"]]);
+});
+
+test("profiles that could not be read again are not written", async t => {
+    const { page, settings, errors } = await startWithProfiles(t);
+    const old = readFileSync(settings, "utf-8");
+    const name = "DESCRIPTION_0b1c2d3e-0000-4000-8000-000000000000";
+    page.send("save-profiles", { modifiedProfiles: { Ops: { Lab: { [name]: { value: "a" } } } }, filePath1: settings });
+    await until("the message", () => errors().length === 1);
+    assert.equal(readFileSync(settings, "utf-8"), old);
+});
+
+test("the profiles file cannot be the log file, also under another name", async t => {
+    const { main, settings, folder } = await startWithProfiles(t);
+    const setLogFile = value => {
+        writeFileSync(settings, JSON.stringify({ "For All Profiles": { Log: { "General Log File": { value, DESCRIPTION: "" } } } }));
+        return main.getLogFileName();
+    };
+    const link = join(folder, "link.log");
+    symlinkSync(settings, link);
+    for (const name of [settings, join(folder, ".", "profiles.json"), `${folder}//profiles.json`, link, `${settings} `]) assert.equal(setLogFile(name), "", name);
+    assert.equal(setLogFile(join(folder, "tdm.log")), join(folder, "tdm.log"));
+});
+
+test("a main window that hangs is not closed without a question until a profile is started", async t => {
+    const { mainWindow } = await startWithProfiles(t);
+    const window = mainWindow();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    window.webContents.hanging = true;
+    const close = async () => {
+        window.close();
+        t.mock.timers.tick(5100);
+        for (let i = 0; i < 4; i++) await new Promise(setImmediate);
+    };
+    await close();
+    assert.deepEqual([dialog.questions.length, window.isDestroyed()], [1, false]);
+    dialog.answer = 0;
+    await close();
+    assert.deepEqual([dialog.questions.length, window.isDestroyed()], [2, true]);
 });

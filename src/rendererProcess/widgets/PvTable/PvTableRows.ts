@@ -4,12 +4,23 @@ export type type_PvTableRow = {
     name: string;
     /** the value snapshot, undefined when there is none */
     value: number | undefined;
-    /** the PV that the saved value belongs to, with the macros filled in. Undefined if there is no value, or if it is not known yet. */
+    /**
+     * the PV that the saved value belongs to, with its protocol and with the macros filled in: "ca://x:a". Undefined if
+     * there is no value, or if it is not known yet.
+     */
     valueName: string | undefined;
     /** if the file or the snapshot tells the PV of the value. If not, it is the PV that the line had first. */
     isValueNameKnown: boolean;
     /** if "Restore value snapshot" writes this row */
     selected: boolean;
+};
+
+/** How a PV table finds the PV of a line. */
+export type type_PvTableNames = {
+    /** fills in the macros */
+    expandName: (name: string) => string;
+    /** adds the protocol to a name without macros: the default one can be another one when the file is opened again */
+    addProtocol: (channelName: string) => string;
 };
 
 /**
@@ -23,12 +34,13 @@ export class PvTableRows {
     /**
      * The lists may be shorter than the names: such lines have no saved value and are not checked.
      *
-     * @param valueNames the PVs of the saved values. Files of older versions do not have them.
+     * @param valueNames the PVs of the saved values. Files of older versions do not have them. In a file that has them a
+     *                   value without a PV belongs to no line.
      */
     constructor(names: string[], values: (number | undefined)[], selects: boolean[], valueNames: string[] = []) {
         this.rows = names.map((name, index) => {
-            const value = values[index];
-            const valueName = value === undefined ? undefined : valueNames[index] || undefined;
+            const value = valueNames.length > 0 && !valueNames[index] ? undefined : values[index];
+            const valueName = value === undefined ? undefined : valueNames[index];
             return { name, value, valueName, isValueNameKnown: valueName !== undefined, selected: selects[index] ?? false };
         });
     }
@@ -82,11 +94,17 @@ export class PvTableRows {
      * also at another position. If it was there more than once, the lines are reused in their old order.
      */
     replaceNames = (names: string[]) => {
+        // the last line of a name comes first, so that pop() takes them in their old order
         const oldRows = new Map<string, type_PvTableRow[]>();
-        for (const row of this.rows) {
-            oldRows.set(row.name, [...(oldRows.get(row.name) ?? []), row]);
+        for (const row of this.rows.toReversed()) {
+            const rowsOfName = oldRows.get(row.name);
+            if (rowsOfName === undefined) {
+                oldRows.set(row.name, [row]);
+            } else {
+                rowsOfName.push(row);
+            }
         }
-        this.rows = names.map(name => oldRows.get(name)?.shift() ?? this.createRow(name));
+        this.rows = names.map(name => oldRows.get(name)?.pop() ?? this.createRow(name));
     };
 
     /**
@@ -116,14 +134,12 @@ export class PvTableRows {
 
     /**
      * Save the present value of every PV. Only numbers can be saved.
-     *
-     * @param expandName fills in the macros
      */
-    takeSnapshot = (expandName: (name: string) => string, readValue: (channelName: string) => unknown) => {
+    takeSnapshot = ({ expandName, addProtocol }: type_PvTableNames, readValue: (channelName: string) => unknown) => {
         for (const row of this.rows) {
             const channelName = expandName(row.name);
             const value = row.name.trim() === "" ? undefined : readValue(channelName);
-            this.setValue(row, typeof value === "number" ? value : undefined, channelName);
+            this.setValue(row, typeof value === "number" ? value : undefined, addProtocol(channelName));
         }
     };
 
@@ -131,31 +147,33 @@ export class PvTableRows {
      * Forget the saved values of the lines that show another PV now, because a macro was changed. A value whose PV is not
      * known counts for the present one from now on.
      */
-    dropValuesOfOtherPvs = (expandName: (name: string) => string) => {
+    dropValuesOfOtherPvs = ({ expandName, addProtocol }: type_PvTableNames) => {
         for (const row of this.rows) {
             if (row.value === undefined) {
                 continue;
             }
-            const channelName = expandName(row.name);
+            const channelName = addProtocol(expandName(row.name));
             row.valueName ??= channelName;
-            if (row.valueName !== channelName) {
+            if (addProtocol(row.valueName) !== channelName) {
                 this.setValue(row, undefined);
             }
         }
     };
 
     /**
-     * The saved values to write back, with the PVs that they belong to: the checked lines that have a value.
+     * The saved values to write back, with the PVs that they belong to: the checked lines that have a value. A PV with
+     * several lines is there once, with the value of its last line.
      */
-    getSnapshot = (expandName: (name: string) => string): { channelName: string; value: number }[] => {
-        this.dropValuesOfOtherPvs(expandName);
-        const snapshot: { channelName: string; value: number }[] = [];
+    getSnapshot = (names: type_PvTableNames): { channelName: string; value: number }[] => {
+        this.dropValuesOfOtherPvs(names);
+        const snapshot = new Map<string, { channelName: string; value: number }>();
         for (const { name, value, selected } of this.rows) {
             if (selected && value !== undefined && Number.isFinite(value)) {
-                snapshot.push({ channelName: expandName(name), value });
+                const channelName = names.expandName(name);
+                snapshot.set(names.addProtocol(channelName), { channelName, value });
             }
         }
-        return snapshot;
+        return [...snapshot.values()];
     };
 
     private setValue = (row: type_PvTableRow, value: number | undefined, channelName?: string) => {

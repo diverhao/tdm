@@ -137,7 +137,8 @@ export class LogViewer extends BaseWidget {
                 paddingTop: 20,
                 paddingBottom: 20,
             }}>
-                You are viewing the TDM log.
+                {g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web" ?
+                    "The TDM log cannot be viewed in web mode." : "You are viewing the TDM log."}
             </div>
         </div>
         )

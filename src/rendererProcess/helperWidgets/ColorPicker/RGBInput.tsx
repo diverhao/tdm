@@ -12,22 +12,24 @@ const RGBInputRaw = ({ rgb, handleColorUpdate }: any) => {
 		setRgbColor([red, green, blue, opacity]);
 	}, [rgb]);
 
+	// an empty box shows 0 until the user leaves it, but the color changes only when a number is typed
+	const [emptyIndex, setEmptyIndex] = React.useState<number | undefined>(undefined);
+
 	const handleChange = (event: React.ChangeEvent<HTMLInputElement>, index: number) => {
-		const parsed = parseInt(event.target.value);
-		// an empty box shows 0, but the color changes only when a number is typed
-		const isEmpty = isNaN(parsed);
-		const value = isEmpty ? 0 : parsed;
+		const value = parseInt(event.target.value);
 		const maxValue = index === 3 ? 100 : 255;
 		if (value < 0 || value > maxValue) {
+			return;
+		}
+		if (isNaN(value)) {
+			setEmptyIndex(index);
 			return;
 		}
 
 		const newColor = [...rgbColor];
 		newColor[index] = value;
+		setEmptyIndex(undefined);
 		setRgbColor(newColor);
-		if (isEmpty) {
-			return;
-		}
 		handleColorUpdate(newColor);
 		const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
 		history.registerAction();
@@ -59,18 +61,17 @@ const RGBInputRaw = ({ rgb, handleColorUpdate }: any) => {
 				marginBottom: 3,
 			}}
 		>
-			<div style={_divStyle}>
-				<input value={rgbColor[0]} type="text" style={_inputStyle} onChange={(event) => handleChange(event, 0)}></input>R{" "}
-			</div>
-			<div style={_divStyle}>
-				<input value={rgbColor[1]} type="text" style={_inputStyle} onChange={(event) => handleChange(event, 1)}></input>G{" "}
-			</div>
-			<div style={_divStyle}>
-				<input value={rgbColor[2]} type="text" style={_inputStyle} onChange={(event) => handleChange(event, 2)}></input>B{" "}
-			</div>
-			<div style={_divStyle}>
-				<input value={rgbColor[3]} type="text" style={_inputStyle} onChange={(event) => handleChange(event, 3)}></input>A{" "}
-			</div>
+			{["R", "G", "B", "A"].map((name, index) => (
+				<div key={name} style={_divStyle}>
+					<input
+						value={index === emptyIndex ? 0 : rgbColor[index]}
+						type="text"
+						style={_inputStyle}
+						onChange={(event) => handleChange(event, index)}
+						onBlur={() => setEmptyIndex(undefined)}
+					></input>{name}{" "}
+				</div>
+			))}
 		</div>
 	);
 };

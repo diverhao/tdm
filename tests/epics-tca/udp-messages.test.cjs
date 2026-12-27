@@ -1,9 +1,13 @@
 // Search replies, beacons and damaged packets. Everybody on the network can send them.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const { isIP } = require("node:net");
+const { built } = require("../support/main.cjs");
 const {
     tca, pause, settle, until, connect, createContext, CA, CaServer, caMessage, PVA, PvaServer, pvaMessage, pvaSearchResponse, pvaAddress, pvaString, uint16,
 } = require("../support/epics-servers.cjs");
+
+const { ipv6NumberArrayToString } = built("mainProcess/epics-tca/Global/GlobalMethods");
 
 const from = address => ({ address, port: 1234 });
 
@@ -47,6 +51,17 @@ for (const [description, options, expected] of [
         assert.deepEqual(await resolvedAddress(t, "pva", id => pvaSearchResponse([id], 5075, options), "192.0.2.10"), expected);
     });
 }
+
+test("the IPv6 address of a PVA server is written with one group of zeros left out", () => {
+    for (const [bytes, expected] of [
+        ["20010db8000000000001000000000001", "2001:db8::1:0:0:1"], ["00000000000000000000000000000001", "::1"],
+        ["fe800000000000000000000000000000", "fe80::"], ["00000000000000000000000000000000", "::"],
+        ["20010db8000000010002000300040005", "2001:db8:0:1:2:3:4:5"], ["00000000000000000000ffffc0000214", "192.0.2.20"],
+    ]) {
+        assert.equal(ipv6NumberArrayToString([...Buffer.from(bytes, "hex")]), expected);
+        assert.notEqual(isIP(expected), 0);
+    }
+});
 
 for (const [description, options, expected] of [
     ["an IOC", { cid: 0xffffffff, payload: Buffer.from([0, 13, 0, 0, 0, 0, 0, 0]) }, ["192.0.2.10", 5070]],
@@ -122,6 +137,24 @@ test("the record of a server without beacons is removed", async t => {
     t.mock.timers.tick(181000);
     udp.messageHandler(pvaBeacon(1), from("192.0.2.1"));
     assert.equal(anomaly.mock.callCount(), 2, "it is a new server again");
+});
+
+test("the beacons of a server that replaces another one at the same address may have no numbers", async t => {
+    const context = await createContext(t);
+    const anomaly = t.mock.method(context, "beaconAnomalyCallback", () => {});
+    const udp = context.getUdpTransport();
+    const beacon = (type, cid, seconds) => {
+        t.mock.timers.tick(seconds * 1000);
+        udp.messageHandler(caMessage(CA.BEACON, { type, count: 5064, cid, id: 0xc000020a }), from("127.0.0.1"));
+    };
+    for (let id = 0; id < 5; id++) beacon(13, id, 15);
+    const before = anomaly.mock.callCount();
+    for (let i = 0; i < 5; i++) beacon(9, 0, 15);
+    const afterChange = anomaly.mock.callCount();
+    assert.equal(afterChange, before + 1, "it is a new server");
+    // the period of the new server is still watched
+    beacon(9, 0, 50);
+    assert.equal(anomaly.mock.callCount(), afterChange + 1);
 });
 
 test("a beacon without a port belongs to the default port", async t => {

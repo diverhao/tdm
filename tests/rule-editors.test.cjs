@@ -6,12 +6,16 @@ const { mount } = require("./support/mount.cjs");
 const rule = (propertyName, propertyValue, boolExpression = "true") => ({ id: propertyName, boolExpression, propertyName, propertyValue });
 
 test("the number of a rule can be calculated from PV values", () => {
-    const values = { "tdm:demo:02": 3, negative: -3, nan: NaN, text: "abc" };
+    const values = { "tdm:demo:02": 3, negative: -3, nan: NaN, text: "abc", 7: 99, "ca://7": 99, wf: [5, 6] };
     for (const [propertyValue, expected] of [
         ["200 + [tdm:demo:02] * 8", 224], ["[tdm:demo:02] * 15", 45], ["100 - [negative]", 103], ["[tdm:demo:02]", 3],
         ["12", 12], [" -1.5e1 ", -15], ["12px", 12],
         // the rule is ignored if there is no number to place the widget
         ["200 + [nan] * 8", 77], ["[nan]", 77], ["[text]", 77], ["", 77], ["1/0", 77], ["[missing] + 5", 77],
+        ["100 + [text]", 77], ["200 +", 77], ["200 + sqrt(-1)", 77], ["[missing", 77], ["12 cm", 12], ["[wf]", 5],
+        // a number in brackets is a constant, also if there is a PV with this name
+        ["[7] + 1", 8], ["[ca://7] + 1", 100],
+        ["2[tdm:demo:02]", 6], ["compareNumbers([tdm:demo:02], [negative])", 1],
     ]) {
         const display = openDisplay([widgetTdl("Rectangle", "Rectangle_1", { style: { left: 77 }, rules: [rule("X", propertyValue)] })], { values });
         assert.equal(display.get("Rectangle_1").getAllStyle().left, expected, propertyValue);

@@ -3,10 +3,10 @@
 // epics-tca context, so what arrives here is what would be sent to the network.
 const { createMain, built } = require("./main.cjs");
 const { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE } = built("common/Epics");
-const { Channel_STATES, ChannelMonitor_MASKS, TCPTransport_STATES } = built("mainProcess/epics-tca");
+const { Channel_STATES, ChannelMonitor_MASKS, ChannelMonitor_STATES, TCPTransport_STATES } = built("mainProcess/epics-tca");
 
 const pvaTypes = {
-    DOUBLE: "0x43", LONG: "0x22", INT: "0x21", STRING: "0x60", INT64: "0x23", INT64_ARRAY: "0x2b", DOUBLE_ARRAY: "0x4b", STRING_ARRAY: "0x68",
+    BOOLEAN: "0x00", FLOAT: "0x42", DOUBLE: "0x43", LONG: "0x22", INT: "0x21", STRING: "0x60", INT64: "0x23", INT64_ARRAY: "0x2b", DOUBLE_ARRAY: "0x4b", STRING_ARRAY: "0x68",
 };
 
 class Pv {
@@ -14,7 +14,7 @@ class Pv {
     channel = undefined;
     waiting = [];
 
-    /** @param key name with the protocol; fields: type is DOUBLE, LONG, INT, CHAR, STRING or ENUM, for PVA also INT64 and TABLE with labels, a value like { column: [1, 2] } and columnTypes like { column: "DOUBLE_ARRAY" }, count is for CA only */
+    /** @param key name with the protocol; fields: type is DOUBLE, FLOAT, LONG, INT, CHAR, STRING or ENUM, for PVA also BOOLEAN, INT64 and TABLE with labels, a value like { column: [1, 2] } and columnTypes like { column: "DOUBLE_ARRAY" }, count is for CA only */
     constructor(ioc, key, fields) {
         Object.assign(this, {
             ioc, key, type: "DOUBLE", count: 1, value: 0, severity: 0, status: 0, units: "", precision: 2, labels: [],
@@ -105,7 +105,7 @@ class Pv {
         const isReady = () => pv.online && pv.channel === channel;
         const listen = (callback, all = monitors, source = channel) => {
             if (!isReady()) return undefined;
-            const monitor = { getChannel: () => source, getPvaData: () => pv.sample(), destroyHard: () => all.delete(monitor) };
+            const monitor = { getState: () => ChannelMonitor_STATES.SUBSCRIBED, getChannel: () => source, getPvaData: () => pv.sample(), getPvaType: () => pv.pvaType(), destroyHard: () => all.delete(monitor) };
             all.set(monitor, () => callback(monitor));
             callback(monitor);
             return monitor;
@@ -133,12 +133,12 @@ class Pv {
                 ? listen(callback, propertyMonitors, { getDbrData: () => pv.metadata() }) : listen(callback),
             createMonitorPva: async (_, _path, callback) => listen(callback),
             async put(value) {
-                if (!isReady()) return undefined;
+                if (!isReady() || pv.ioc.refusesWrites) return undefined;
                 pv.write(value);
                 return 1;
             },
             async putPva(path, [value]) {
-                if (!isReady()) return { type: 2, message: "not connected" };
+                if (!isReady() || pv.ioc.refusesWrites) return { type: 2, message: "not connected" };
                 pv.write(value, path);
                 return { type: 0 };
             },
@@ -156,7 +156,8 @@ class Pv {
  * @param pvs the PVs by their name with the protocol, see Pv. A PV that is not in it is never found.
  */
 function createIoc(pvs) {
-    const ioc = { writes: [], time: 0, acceptsWrites: true };
+    // without acceptsWrites the PVs keep their values, with refusesWrites nothing can be sent to them
+    const ioc = { writes: [], time: 0, acceptsWrites: true, refusesWrites: false };
     const all = new Map(Object.entries(pvs).map(([key, fields]) => [key, new Pv(ioc, key, fields)]));
     const context = {
         getChannel: (name, protocol) => all.get(`${protocol}://${name}`)?.channel,

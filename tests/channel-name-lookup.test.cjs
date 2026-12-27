@@ -14,7 +14,7 @@ function createLookup(t) {
     t.mock.method(globalThis, "fetch", (query, { signal }) => new Promise((resolve, reject) => {
         signal.addEventListener("abort", () => reject(signal.reason));
         requests[query.split("/").at(-1)] = {
-            signal, answer: names => resolve({ json: async () => Object.fromEntries(names.map(name => [name, {}])) }), reject,
+            signal, answer: (names, status = 200) => resolve({ ok: status === 200, status, json: async () => Object.fromEntries(names.map(name => [name, {}])) }), reject,
         };
     }));
     const lookup = new ChannelNameLookup();
@@ -42,7 +42,10 @@ test("a short text, no match and a failed request give an empty list", async t =
     const failed = type("ab");
     requests.ab.reject(new Error("server is off"));
     await failed;
-    assert.deepEqual(shown, [[], [], []]);
+    const refused = type("cd");
+    requests.cd.answer(["message", "error"], 503);
+    await refused;
+    assert.deepEqual(shown, [[], [], [], []]);
 });
 
 test("an answer after the input was left is ignored", async t => {
@@ -74,7 +77,7 @@ test("a click on a suggested name shows this PV in every tool", async t => {
     const queries = [];
     t.mock.method(globalThis, "fetch", async query => {
         queries.push(query);
-        return { json: async () => ({ "psu1:volt": {}, "psu1:current": {} }) };
+        return { ok: true, json: async () => ({ "psu1:volt": {}, "psu1:current": {} }) };
     });
     for (const [type, label] of [["Probe", "Probe for"], ["PvMonitor", "PV Monitor for"], ["ChannelGraph", "Channel Graph for"], ["PvTable", undefined]]) {
         load([widgetTdl(type, `${type}_1`, { channelNames: ["old"] })]);
@@ -90,4 +93,24 @@ test("a click on a suggested name shows this PV in every tool", async t => {
         assert.ok(isShown, type);
     }
     assert.deepEqual(new Set(queries), new Set(["http://lookup/search?keyword1=psu1"]));
+});
+
+test("while the next answer is awaited, only the names that fit the new text can be selected", async t => {
+    const { page, load, receive } = openWindow(t);
+    receive("selected-profile-contents", { contents: { "EPICS Custom Environment": { "Channel Lookup Server Address": { value: "http://lookup" } } } });
+    const answers = [];
+    t.mock.method(globalThis, "fetch", () => new Promise(resolve => answers.push(names => resolve({ ok: true, json: async () => Object.fromEntries(names.map(name => [name, {}])) }))));
+    load([widgetTdl("Probe", "Probe_1", { channelNames: ["old"] })]);
+    const box = page.inputOf("Probe for");
+    const shown = () => ["PSU:CURRENT", "PSU:VOLT", "VAC:PRESS"].filter(name => page.has(name));
+    const answer = async names => { answers.at(-1)(names); await page.settle(); };
+    page.type(box, "psu");
+    await answer(["PSU:CURRENT", "PSU:VOLT"]);
+    assert.deepEqual(shown(), ["PSU:CURRENT", "PSU:VOLT"]);
+    page.type(box, "psu:c");
+    assert.deepEqual(shown(), ["PSU:CURRENT"]);
+    page.type(box, "vac");
+    assert.deepEqual(shown(), []);
+    await answer(["VAC:PRESS"]);
+    assert.deepEqual(shown(), ["VAC:PRESS"]);
 });

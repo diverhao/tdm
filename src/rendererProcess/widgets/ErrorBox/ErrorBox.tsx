@@ -17,6 +17,7 @@ export class ErrorBox extends BaseWidget {
         this.initText(widgetTdl);
         this._originalTdl = widgetTdl["originalTdl"];
         this.updateGeometry();
+        this.getGroupNames().push(...this.getOriginalGroupNames());
         this.setReadWriteType("read");
     }
 
@@ -98,6 +99,12 @@ export class ErrorBox extends BaseWidget {
         return this.getOriginalTdl()["style"];
     }
 
+    /** The groups in the definition, as far as they are valid. */
+    private getOriginalGroupNames = (): string[] => {
+        const groupNames: unknown = this.getOriginalTdl()["groupNames"];
+        return Array.isArray(groupNames) ? groupNames.filter(name => typeof name === "string") : [];
+    }
+
     getMessage = () => {
         const widgetKey = this.getOriginalWidgetKey();
         return `Error in widget ${widgetKey}.`
@@ -155,6 +162,11 @@ export class ErrorBox extends BaseWidget {
             width: style["width"],
             height: style["height"],
             transform: style["transform"],
+        }
+        // the user can group it like any other widget, but what is wrong in the file stays until then
+        const groupNames = this.getGroupNames();
+        if (JSON.stringify(groupNames) !== JSON.stringify(this.getOriginalGroupNames())) {
+            result["groupNames"] = [...groupNames];
         }
         if (newKey) {
             const widgetKey = GlobalMethods.generateWidgetKey(this.getOriginalType() ?? this.getType());

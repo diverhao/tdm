@@ -87,6 +87,10 @@ export class Root {
     }
 
     dispose = () => {
+        // an answer or a command would reach the next display
+        this.getDisplayWindowClient().getPrompt().removeConfirmation();
+        this.getDisplayWindowClient().getContextMenu().hideElement();
+        this.getDisplayWindowClient().getSymbolGallery().removeElement();
         this.getWindowModeController().cancel();
         this.getWindowAttachedScript().terminateScript();
         const widgets = this.getWidgetsManager();
@@ -98,6 +102,18 @@ export class Root {
         this.getPeekComponents().removeChannelNamePeekDiv();
         widgets.getCanvasWidget().dispose();
         clearTimeout(this._dropDownsTimer);
+    };
+
+    /** Tell the main process that the TDL it has sent is on the page. */
+    reportNewTdl = () => {
+        const displayWindowClient = this.getDisplayWindowClient();
+        displayWindowClient.getIpcManager().sendFromRendererProcess("new-tdl-rendered", {
+            displayWindowId: displayWindowClient.getWindowId(),
+            windowName: this.getWidgetsManager().getCanvasWidget().getWindowName(),
+            tdlFileName: displayWindowClient.getTdlFileName(),
+            mode: this.getWindowState().isEditing() ? "editing" : "operating",
+            updateId: this._newTdlUpdateId,
+        });
     };
 
     /** Render the dropdown menus in small groups, all at once would block a page with many buttons. */
@@ -149,22 +165,7 @@ export class Root {
         React.useEffect(() => {
             if (this.isNewTdl) {
                 this.isNewTdl = false;
-                const displayWindowClient = this.getDisplayWindowClient();
-                const displayWindowId = displayWindowClient.getWindowId();
-                const ipcManager = displayWindowClient.getIpcManager();
-                const canvas = this.getWidgetsManager().getCanvasWidget();
-                const windowName = canvas.getWindowName();
-                const tdlFileName = displayWindowClient.getTdlFileName();
-                const mode = this.getWindowState().isEditing() ? "editing" : "operating";
-                ipcManager.sendFromRendererProcess("new-tdl-rendered",
-                    {
-                        displayWindowId: displayWindowId,
-                        windowName: windowName,
-                        tdlFileName: tdlFileName,
-                        mode: mode,
-                        updateId: this._newTdlUpdateId,
-                    }
-                );
+                this.reportNewTdl();
                 Log.info("New tdl", this.getDisplayWindowClient().getTdlFileName(), "rendered")
 
                 // lazy render ActionButtons

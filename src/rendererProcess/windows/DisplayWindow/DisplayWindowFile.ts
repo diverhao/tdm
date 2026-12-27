@@ -3,21 +3,21 @@ import { Log } from "../../../common/Log";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { rendererWindowState } from "./WindowState";
 import { Root } from "../../helperWidgets/Root/Root";
-import { TextEditor } from "../../widgets/TextEditor/TextEditor";
+import { decodeTextFile, TextEditor } from "../../widgets/TextEditor/TextEditor";
+import { DataViewer } from "../../widgets/DataViewer/DataViewer";
 import { DisplayWindowClient } from "./DisplayWindowClient";
 import { appendUtilityWidgetTdl } from "./appendUtilityWidgetTdl";
 import { Mouse } from "../../keyboard_mouse/Mouse";
 import { SeqGraph } from "../../widgets/SeqGraph/SeqGraph";
 import { lazyDomToImage } from "../../lazy/lazyLibraries";
 import { isDataUri, isRemotePath } from "../../../common/GlobalMethods";
-import path from "path";
-import { isAbsoluteFilePath, joinFilePath } from "../../../common/filePath";
+import { getLeafName, isAbsoluteFilePath, joinFilePath } from "../../../common/filePath";
 import { EpicsDate } from "../../../common/EpicsDate";
 import { Macros } from "../../../common/Macros";
 import type { type_utilityWindowType } from "../../../common/types/type_utilityWindow";
 import type { type_macros_tdl } from "../../../common/types/type_widget_tdl";
 import type { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
-import { isForeignDisplayFile, replaceForeignDisplayExtension } from "../../../common/types/type_Files";
+import { needsNewFileName, replaceForeignDisplayExtension } from "../../../common/types/type_Files";
 
 /** What a link to another display passes on to it. */
 type type_linkOptions = { macros?: type_macros_tdl; currentTdlFolder?: string; editable?: boolean };
@@ -30,6 +30,8 @@ export class DisplayWindowFile {
     // how many displays the main process has sent to this window
     private _numDisplays = 0;
     private _isPageClosing = false;
+    // in web mode, the file that the user has chosen last for each Text Editor
+    private readonly _latestTextFiles = new WeakMap<TextEditor, Blob>();
 
     constructor(displayWindowClient: DisplayWindowClient) {
         this._displayWindowClient = displayWindowClient;
@@ -68,12 +70,16 @@ export class DisplayWindowFile {
     ) => {
         const displayWindowClient = this.getDisplayWindowClient();
         this._numDisplays++;
+        this._afterSaving = undefined;
         displayWindowClient.setTdlFileName(tdlFileName);
         // (1)
         let initialMode: rendererWindowState.editing | rendererWindowState.operating =
             initialModeStr === "editing" ? rendererWindowState.editing : rendererWindowState.operating;
         if (utilityType !== undefined && utilityOptions !== undefined) {
-            appendUtilityWidgetTdl(newTdl, utilityType, utilityOptions);
+            // the widget is already there if the settings of this window were saved
+            if (Object.keys(newTdl).length === 1) {
+                appendUtilityWidgetTdl(newTdl, utilityType, utilityOptions);
+            }
             initialMode = rendererWindowState.operating;
         }
         // (2)
@@ -94,16 +100,22 @@ export class DisplayWindowFile {
     };
 
     /**
-     * Make undo steps of the edits that have not reached the history yet: program code while its text area has the
-     * focus, and a resize of the window that has just ended. Call it before anything that depends on the history.
+     * Make undo steps of the edits that have not reached the history yet: program code and the title of a Data Viewer
+     * while their field has the focus, and a resize of the window that has just ended. Call it before anything that
+     * depends on the history.
      */
     registerPendingEdits = () => {
         SeqGraph.registerAllSeqContents();
         g_widgets1.getCanvasWidget().registerResize();
+        for (const widget of g_widgets1.getWidgets2().values()) {
+            if (widget instanceof DataViewer) {
+                widget.getPlot().registerTitle();
+            }
+        }
     };
 
     /**
-     * Close the page in web mode. The user has already decided what to do with the changes of the display, so the web
+     * Close the page in web mode. The user has already decided what to do with the changes in this window, so the web
      * browser must not ask again.
      */
     closePage = () => {
@@ -113,17 +125,20 @@ export class DisplayWindowFile {
         setTimeout(() => { this._isPageClosing = false; }, 1000);
     };
 
+    getModifiedTextEditors = (): TextEditor[] => {
+        return [...g_widgets1.getWidgets2().values()].filter((widget): widget is TextEditor => widget instanceof TextEditor && widget.getModified());
+    };
+
     /** Whether something is lost when the page goes away: a change of the display, or of the text in a Text Editor. */
     hasUnsavedChanges = (): boolean => {
-        if (g_widgets1 === undefined) {
+        if (g_widgets1 === undefined || this._isPageClosing) {
             return false;
         }
-        if ([...g_widgets1.getWidgets2().values()].some(widget => widget instanceof TextEditor && widget.getModified())) {
+        if (this.getModifiedTextEditors().length > 0) {
             return true;
         }
         const displayWindowClient = this.getDisplayWindowClient();
-        if (this._isPageClosing || displayWindowClient.getIsUtilityWindow()) {
-            // a utility window cannot be edited
+        if (!this.canHaveChanges()) {
             return false;
         }
         try {
@@ -134,6 +149,15 @@ export class DisplayWindowFile {
             return true;
         }
         return displayWindowClient.getActionHistory().getModified();
+    };
+
+    /**
+     * Some tools can be changed and saved like a display, for example the program of a Seq Graph. The data of a Data
+     * Viewer is asked for only when its window is closed.
+     */
+    private canHaveChanges = (): boolean => {
+        return !this.getDisplayWindowClient().getIsUtilityWindow()
+            || (g_widgets1.getRoot().getEditable() && ![...g_widgets1.getWidgets2().values()].some(widget => widget instanceof DataViewer));
     };
 
     undo = () => {
@@ -161,7 +185,14 @@ export class DisplayWindowFile {
         }
         const displayWindowClient = this.getDisplayWindowClient();
         const root = g_widgets1.getRoot();
+        const previousWidgets = g_widgets1.getWidgets2();
         const rootElement = new Root(tdl, displayWindowClient, rendererWindowState.editing, root.getEditable(), root.getExternalMacros());
+        for (const [widgetKey, widget] of g_widgets1.getWidgets2()) {
+            const previousWidget = previousWidgets.get(widgetKey);
+            if (widget instanceof TextEditor && previousWidget instanceof TextEditor) {
+                widget.takeOverText(previousWidget);
+            }
+        }
         displayWindowClient.getRoot().render(rootElement.getElement());
         // the window is resized to fit the Canvas size
         rootElement.getWindowModeController().setMode(rendererWindowState.editing, true, false);
@@ -175,15 +206,23 @@ export class DisplayWindowFile {
      * Generate JSON object for this display window. <br>
      * 2 special widgets, GroupSelection2 and MouseSelectionRegion, are not included. <br>
      *
+     * @param previousTdl The display before an edit that is complete now, the Groups follow this edit.
      * @returns {Record<string, any>} JSON object that represent this display.
      * @throws {Error<string>} when there is an error
      */
-    generateTdl = (): Record<string, any> => {
+    generateTdl = (previousTdl?: type_tdl): Record<string, any> => {
         let result: Record<string, any> = {};
         try {
+            if (previousTdl !== undefined) {
+                g_widgets1.refreshGroups(previousTdl);
+            }
             g_widgets1.refreshRepeaters();
+            // a widget that is still being drawn can be cancelled
+            const unfinishedKey = g_widgets1.getWidgetCreator().getMouseCreator().getUnfinishedWidgetKey();
             for (const [widgetKey, widget] of g_widgets1.getWidgetsForSave()) {
-                result[widgetKey] = widget.getTdlCopy(false);
+                if (widgetKey !== unfinishedKey) {
+                    result[widgetKey] = widget.getTdlCopy(false);
+                }
             }
         } catch (e) {
             Log.error(e);
@@ -204,6 +243,8 @@ export class DisplayWindowFile {
                     tdl: tdl,
                     externalMacros: externalMacros,
                     tdlFileName: tdlFileName,
+                    // a display without a file can have one, too
+                    tdlFolder: this.getDisplayWindowClient().getTdlFolder(),
                 },
                 windowId: this.getDisplayWindowClient().getWindowId(),
             }
@@ -223,13 +264,14 @@ export class DisplayWindowFile {
         const displayNumber = this._numDisplays;
         if (this.getDisplayWindowClient().getMainProcessMode() === "web") {
             // a converted .bob, .plt, .edl or .stp display must not replace the original file
-            if (tdlFileName === "" || isForeignDisplayFile(tdlFileName)) {
+            if (needsNewFileName(tdlFileName)) {
                 // user input file name
                 const prompt = this.getDisplayWindowClient().getPrompt();
-                tdlFileName = await prompt.showInputBox({
+                tdlFileName = (await prompt.showInputBox({
                     text: "Input full path for the file",
-                    defaultContent: replaceForeignDisplayExtension(tdlFileName),
-                });
+                    // the server cannot write to a web address
+                    defaultContent: isRemotePath(tdlFileName) ? "" : replaceForeignDisplayExtension(tdlFileName),
+                }))?.trim();
                 // canceled
                 if (tdlFileName === undefined) {
                     return undefined;
@@ -247,17 +289,29 @@ export class DisplayWindowFile {
         try {
             // otherwise the display would become "modified" when they are registered after it is saved
             this.registerPendingEdits();
+            // A resize of the window while the display runs changes the size of the display without an undo step. The
+            // history must have what the file gets, otherwise an undo shows another size as the saved one. While it runs
+            // there is no undo, and a cancelled "Save As" must not make it look modified.
+            if (g_widgets1.isEditing()) {
+                this.getDisplayWindowClient().getActionHistory().registerAction();
+            }
             const tdl = this.generateTdl() as type_tdl;
             const saveId = this.getDisplayWindowClient().getActionHistory().startSaving();
-            ipcManager.sendFromRendererProcess("save-tdl-file",
+            const isSent = ipcManager.sendFromRendererProcess("save-tdl-file",
                 {
                     windowId: this.getDisplayWindowClient().getWindowId(),
                     tdl: tdl,
                     tdlFileName1: tdlFileName,
                     saveId: saveId,
                     overwrite: overwrite,
+                    updateId: ipcManager.getNewTdlUpdateId(),
                 }
             );
+            if (isSent === false) {
+                this.getDisplayWindowClient().getActionHistory().cancelSaving(saveId);
+                ipcManager.showError(["Failed to save the display."], ["This window has no connection with TDM main service."]);
+                return undefined;
+            }
             return saveId;
         } catch (e) {
             Log.error(e);
@@ -291,6 +345,9 @@ export class DisplayWindowFile {
      */
     askBeforeOverwriting = ({ tdlFileName, messages, saveId }: IpcMainProcToDispWin["ask-before-overwriting"]) => {
         const displayNumber = this._numDisplays;
+        if (saveId !== undefined) {
+            this.getDisplayWindowClient().getActionHistory().cancelSaving(saveId);
+        }
         const saveAgain = async (fileName: string, overwrite: boolean) => {
             if (displayNumber !== this._numDisplays) {
                 // the question belongs to the previous display
@@ -305,7 +362,11 @@ export class DisplayWindowFile {
         this.showOverwriteQuestion(messages, {
             overwrite: () => saveAgain(tdlFileName, true),
             saveAs: () => saveAgain("", false),
-            cancel: () => { },
+            cancel: () => {
+                if (this._afterSaving?.saveId === saveId) {
+                    this._afterSaving = undefined;
+                }
+            },
         });
     };
 
@@ -337,15 +398,35 @@ export class DisplayWindowFile {
      * asked first, as when the window is closed.
      *
      * After "Save" it goes on when the file is written, and not at all if the file cannot be written or if the user
-     * cancels the file dialog.
+     * cancels the file dialog. The text of a Text Editor is not a part of the display, it can only be saved in the editor.
      *
      * @param question for example "Save changes to this display before opening another one?"
      */
     askBeforeReplacing = (question: string, proceed: () => void) => {
+        if (this.getModifiedTextEditors().length === 0) {
+            this.askBeforeReplacingDisplay(question, proceed);
+            return;
+        }
+        this.askBeforeLosingText(() => this.askBeforeReplacingDisplay(question, proceed));
+    };
+
+    private askBeforeLosingText = (proceed: () => void) => {
+        this.getDisplayWindowClient().getPrompt().createElement("dialog-message-box", {
+            messageType: "warning",
+            humanReadableMessages: ["This window has unsaved changes."],
+            rawMessages: [],
+            buttons: [
+                { text: "Don't Save", handleClick: proceed },
+                { text: "Cancel", handleClick: () => { } },
+            ],
+        });
+    };
+
+    private askBeforeReplacingDisplay = (question: string, proceed: () => void) => {
         const displayWindowClient = this.getDisplayWindowClient();
         this._afterSaving = undefined;
         this.registerPendingEdits();
-        if (displayWindowClient.getIsUtilityWindow() || !displayWindowClient.getActionHistory().getModified()) {
+        if (!this.canHaveChanges() || !displayWindowClient.getActionHistory().getModified()) {
             proceed();
             return;
         }
@@ -354,7 +435,7 @@ export class DisplayWindowFile {
             const saveId = await this.saveTdl(displayWindowClient.getTdlFileName());
             if (saveId !== undefined) {
                 // the user may edit the display while the file dialog is open, these changes are not in the file
-                this._afterSaving = { saveId, proceed: () => this.askBeforeReplacing(question, proceed) };
+                this._afterSaving = { saveId, proceed: () => this.askBeforeReplacingDisplay(question, proceed) };
             }
         };
         displayWindowClient.getPrompt().createElement("dialog-message-box", {
@@ -465,8 +546,12 @@ export class DisplayWindowFile {
 
         const ipcManager = this.getDisplayWindowClient().getIpcManager();
         try {
+            const tdl = JSON.parse(await fileBlob.text());
+            if (typeof tdl?.Canvas !== "object" || tdl.Canvas === null) {
+                throw new Error("It is not a display file.");
+            }
             ipcManager.sendFromRendererProcess("open-tdl-file", {
-                tdl: JSON.parse(await fileBlob.text()),
+                tdl: tdl,
                 // tdl file name is empty, otherwise it will be a file on server
                 tdlFileNames: [""],
                 mode: g_widgets1.isEditing() ? "editing" : "operating",
@@ -557,13 +642,19 @@ export class DisplayWindowFile {
             return;
         }
         Log.debug("TextEditor reads file", fileName);
+        this._latestTextFiles.set(widget, fileBlob);
         try {
-            widget.updateFileContents({
-                fileName: fileName,
-                fileContent: await fileBlob.text(),
-                readable: true,
-                writable: true,
-            });
+            const bytes = new Uint8Array(await fileBlob.arrayBuffer());
+            if (this._latestTextFiles.get(widget) !== fileBlob) {
+                // the user has chosen another file while this one was being read
+                return;
+            }
+            const file = { fileName, ...decodeTextFile(bytes), readable: true, writable: true };
+            if (widget.getModified()) {
+                this.askBeforeLosingText(() => widget.updateFileContents(file));
+            } else {
+                widget.updateFileContents(file);
+            }
         } catch (e) {
             Log.error("Failed to read local file", fileName, e);
             this.getDisplayWindowClient().getIpcManager().showError([`Failed to open file ${fileName}`], [`${e}`]);
@@ -581,7 +672,7 @@ export class DisplayWindowFile {
             try {
                 const tdl = this.generateTdl();
                 const blob = new Blob([JSON.stringify(tdl, null, 4)], { type: 'text/json' });
-                this.downloadData(blob, tdlFileName);
+                this.downloadData(blob, replaceForeignDisplayExtension(tdlFileName));
             } catch (e) {
                 Log.error(e);
                 this.getDisplayWindowClient().getIpcManager().showError(["Failed to save data or file."], [`${e}`]);
@@ -620,7 +711,7 @@ export class DisplayWindowFile {
             return false;
         }
         // the name may have the folder on the server
-        suggestedName = path.basename(suggestedName);
+        suggestedName = getLeafName(suggestedName);
         try {
             const accept: Record<string, any> = {};
             accept[applicationKey] = applicationValue;
@@ -695,8 +786,8 @@ export class DisplayWindowFile {
             return pathName;
         } else {
             // relative path name, w.r.t. the tdl file. In web mode this is a file on the server.
-            if (isAbsoluteFilePath(tdlFolder)) {
-                // if tdl file is located on hard drive
+            if (isAbsoluteFilePath(tdlFolder) || isRemotePath(tdlFolder)) {
+                // if tdl file is located on hard drive or on a web server
                 return joinFilePath(tdlFolder, pathName);
             } else {
                 // good luck

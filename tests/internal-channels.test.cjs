@@ -153,6 +153,23 @@ test("local values are isolated, globals keep the first live declaration and sur
     assert.equal(shared.agents.getChannelAgents().size, 0);
 });
 
+test("a declaration in the name counts for a single read, and does not turn .PROC into a write of the value", async t => {
+    const w = createDisplay(t, createMain());
+    const c = w.renderer;
+    for (const prefix of ["loc://", "glb://"]) {
+        assert.equal(await c.readChannel(`${prefix}PV = 5`, "terminal"), 5);
+        assert.equal(await c.readChannel(`${prefix}STATE:["Off", "On"] = 1`, "terminal"), 1);
+        c.connectChannel(`${prefix}PV = 5`, "a");
+        await w.flush();
+        assert.equal(await c.readChannel(`${prefix}PV = 9`, "terminal"), 5, "the first declaration counts");
+        for (const name of [`${prefix}PV.PROC`, `${prefix}PV.PROC = 6`]) {
+            assert.equal(await c.writeOnce(name, 12, "button"), undefined);
+            await w.flush();
+            assert.equal(c.getWidgetValue(`${prefix}PV`), 5, name);
+        }
+    }
+});
+
 test("batches preserve ordered samples and .PROC republishes without overwriting the stored value", async t => {
     const w = createDisplay(t, createMain());
     const c = w.renderer;

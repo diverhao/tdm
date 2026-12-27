@@ -49,15 +49,9 @@ class WsPvClient:
             command = message["command"]
             # -------------- GET ------------------
             if command == "GET":
-                channelName = self.stripChannelName(message["channelName"])
-                pending = self.getChannels.get(channelName, {})
-                request = pending.pop(message.get("id"), None)
-                if request is None:
-                    return
-                if not pending:
-                    del self.getChannels[channelName]
-                if request["callback"] != "":
-                    message["channelName"] = channelName
+                request = self.takeRequest(message)
+                if request is not None and request["callback"] != "":
+                    message["channelName"] = self.stripChannelName(message["channelName"])
                     request["callback"](message)
             # -------------- MONITOR ------------------
             elif command == "MONITOR":
@@ -68,12 +62,22 @@ class WsPvClient:
                 for channelNameRaw in dbrDataObj.keys():
                     channelName = self.stripChannelName(channelNameRaw)
                     if channelName in self.monitorChannels.keys():
-                        callback = self.monitorChannels[channelName][
-                            "callback"]
+                        monitor = self.monitorChannels[channelName]
+                        monitor["hasData"] = True
+                        callback = monitor["callback"]
                         if callback != "":
                             data = dbrDataObj[channelNameRaw]
                             data["channelName"] = channelName
                             callback(data)
+
+    # The read that this GET message belongs to. It is not waited for any more.
+    def takeRequest(self, message):
+        channelName = self.stripChannelName(message["channelName"])
+        pending = self.getChannels.get(channelName, {})
+        request = pending.pop(message.get("id"), None)
+        if request is not None and not pending:
+            del self.getChannels[channelName]
+        return request
 
     # also called for an error in a callback function of the script, then the connection is still there
     def on_error(self, ws, error):
@@ -104,10 +108,17 @@ class WsPvClient:
         if channelName in self.monitorChannels.keys():
             self.log("error", "There is already a monitor for " + channelName)
             return
-        # get a value and invoke callback first
-        self.get(channelName, 1, callback)
         # register callback function for this channel
-        self.monitorChannels[channelName] = {"callback": callback}
+        monitor = {"callback": callback, "hasData": False}
+        self.monitorChannels[channelName] = monitor
+
+        def handleFirstValue(message):
+            # when the monitor was faster, this value is an older one, or there is none
+            if callback != "" and not monitor["hasData"]:
+                callback(message)
+
+        # get a value and invoke callback first
+        self.get(channelName, 1, handleFirstValue)
         self.sendData(self.monitorRequest(channelName))
 
     def monitorRequest(self, channelName):
@@ -167,7 +178,10 @@ class WsPvClient:
             return
         self.dataTmp.append(data)
         if len(self.dataTmp) > self.dataTmpMax:
-            self.dataTmp.pop(0)
+            dropped = self.dataTmp.pop(0)
+            if dropped["command"] == "GET":
+                # there will be no answer
+                self.takeRequest(dropped)
 
     # Not done by the library: depending on its version, it gives up when the connection is closed properly.
     def reconnect(self):

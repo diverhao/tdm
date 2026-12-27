@@ -36,6 +36,8 @@ export class ChannelsManager {
     private readonly _connector = new ChannelConnector();
     private readonly _lastWrites = new Map<string, () => void>();
     private readonly _writtenWords = new WrittenWords();
+    private readonly _lastWriteIds = new WeakMap<RendererChannel, number>();
+    private _lastWriteId = 0;
     private _lastOwnerId = 0;
 
     private readonly _root: Root;
@@ -187,11 +189,31 @@ export class ChannelsManager {
      * Repeat what was lost while the window had no connection to the main process.
      *
      * Requests and their replies are gone, and the metadata has no timeout, so a channel would wait for ever.
-     * The main process keeps the subscriptions of the window and sends the present values by itself.
+     * The main process keeps the subscriptions of the window and sends the present values by itself. Meanwhile a server
+     * may have restarted with other types, units and states, so what is known about its PVs does not count any more.
      */
     handleIpcReconnected() {
         this._ios.rejectAllIos();
+        for (const channel of this._channels.values()) {
+            if (channel instanceof CaChannel || channel instanceof PvaChannel) channel.handleDisconnected();
+        }
         this._connector.restart();
+    }
+
+    /** The window gets no values from the main process any more, so nobody knows the present ones of its PVs. */
+    handleIpcLost() {
+        const widgets = this.getRoot().getWidgetsManager();
+        for (const channel of this._channels.values()) {
+            if (!(channel instanceof CaChannel || channel instanceof PvaChannel) || !channel.isConnected()) continue;
+            channel.handleDisconnected();
+            for (const key of channel.getWidgetKeys()) {
+                const widget = widgets.getBaseWidget(key);
+                if (widget === undefined) continue;
+                widget.handleChannelDisconnected();
+                widgets.markForRedraw(key);
+            }
+        }
+        this.getRoot().flushWidgets(["GroupSelection2"]);
     }
 
     /**
@@ -318,6 +340,10 @@ export class ChannelsManager {
             if (channel instanceof CaChannel && this.isSeverityView(name, channel)) {
                 return (await channel.get(timeout))?.severity;
             }
+            if ((channel instanceof LocChannel || channel instanceof GlbChannel) && channel.needsMetadata()) {
+                // it may not exist yet, only this request has the initial value and the choices in its name
+                await channel.getMeta(timeout);
+            }
             let sample = await channel.get(timeout);
             if (channel instanceof PvaChannel && sample !== undefined) {
                 // A GET returns data rooted at the PV, even for a field request.
@@ -343,11 +369,12 @@ export class ChannelsManager {
     put(name: string, value: type_IaValue, options: type_inputOptions = {}): Promise<boolean> {
         const channel = this.findChannel(name);
         if (!channel || this.isSeverityView(name, channel) || !this.getRoot().getDisplayWindowClient().allowPut()) return Promise.resolve(false);
+        this.startWrite(channel);
         const isInternal = channel instanceof LocChannel || channel instanceof GlbChannel;
         if (isInternal && this.isProcessField(name)) return channel.put(value, true);
-        this._writtenWords.add(channel, this.findWrittenNumber(channel, value, options));
+        const word = this._writtenWords.add(channel, this.findWrittenNumber(channel, value, options));
         return (isInternal ? channel.put(value, false, options) : channel.put(value, options)).then(isSent => {
-            if (!isSent) this._writtenWords.remove(channel);
+            if (!isSent) this._writtenWords.removeWord(channel, word);
             return isSent;
         });
     }
@@ -357,7 +384,8 @@ export class ChannelsManager {
         if (Array.isArray(input)) return undefined;
         try {
             const value = channel.parseInput(input, options);
-            return typeof value === "number" ? value : undefined;
+            // the widgets see a boolean as 0 or 1
+            return typeof value === "number" || typeof value === "boolean" ? Number(value) : undefined;
         } catch {
             return undefined;
         }
@@ -365,7 +393,7 @@ export class ChannelsManager {
 
     /** A write to the .PROC of an internal PV sends its value again, the written one does not matter. */
     private isProcessField(name: string) {
-        return this.expandName(name).endsWith(".PROC");
+        return stripIaDeclaration(this.expandName(name)).endsWith(".PROC");
     }
 
     /**
@@ -383,6 +411,19 @@ export class ChannelsManager {
         } catch (error) {
             return error instanceof Error ? error.message : String(error);
         }
+    }
+
+    /**
+     * Why a control for one value must not write to a PV: an array would lose all its elements.
+     *
+     * @returns undefined if the PV has one value, or if the input is an array, too, for example "1, 2"
+     */
+    findArrayProblem(name: string, input: type_IaValue): string | undefined {
+        const value = this.getWidgetValue(name, true);
+        const isOneValue = Array.isArray(input) ? input.length === 1 : !String(input).includes(",");
+        return isOneValue && Array.isArray(value) && value.length > 1
+            ? `it has ${value.length} elements, this would replace all of them by one value`
+            : undefined;
     }
 
     /**
@@ -408,18 +449,37 @@ export class ChannelsManager {
     async putText(name: string, text: string): Promise<string | undefined> {
         const channel = this.findChannel(name);
         const characterArray = channel && findCharacterArray(channel);
-        if (!channel || !characterArray) {
-            const problem = this.findInputProblem(name, text);
-            if (problem === undefined) await this.put(name, text);
-            return problem;
-        }
+        if (!channel || !characterArray) return this.write(name, text);
+        const writeId = this.startWrite(channel);
         const characters = encodeText(text, characterArray.isSigned);
         const size = characterArray.size ?? await this.readArraySize(channel, characters.length);
+        // the size may have come late: another write was newer, or the PV was replaced by another one with its name
+        if (this.findChannel(name) !== channel) return "the PV is not connected";
+        if (this._lastWriteIds.get(channel) !== writeId) return undefined;
         if (characters.length > size) {
             return `the text has ${characters.length - 1} bytes, but the PV has space for ${size - 1}`;
         }
-        await this.put(name, characters);
-        return undefined;
+        const padding = characterArray.isFixedSize ? Array<number>(size - characters.length).fill(0) : [];
+        return this.write(name, [...characters, ...padding]);
+    }
+
+    /**
+     * Write a value like {@link put}.
+     *
+     * @returns why nothing was written, as a part of a message to the user, or undefined
+     */
+    async write(name: string, value: type_IaValue, options: type_inputOptions = {}): Promise<string | undefined> {
+        const problem = this.findInputProblem(name, value, options);
+        if (problem !== undefined) return problem;
+        const wasConnected = this.findChannel(name)?.isConnected();
+        if (await this.put(name, value, options)) return undefined;
+        if (this.findChannel(name)?.isConnected()) return "the PV did not accept the value or did not answer";
+        return wasConnected ? "the connection was lost before the answer came, the value may have been written" : "the PV is not connected";
+    }
+
+    private startWrite(channel: RendererChannel): number {
+        this._lastWriteIds.set(channel, ++this._lastWriteId);
+        return this._lastWriteId;
     }
 
     /**
@@ -468,13 +528,17 @@ export class ChannelsManager {
         }
     }
 
-    /** Write the text of a terminal command and return the value that the PV has afterwards. */
-    async writeAndReadChannel(name: string, input: string, widgetKey: string, timeout = 1) {
+    /**
+     * Write the text of a terminal command and return the value that the PV has afterwards.
+     *
+     * @param isCancelled whether the user does not want the write any more, asked right before it is sent
+     */
+    async writeAndReadChannel(name: string, input: string, widgetKey: string, isCancelled = () => false, timeout = 1) {
         const owner = this.oneShotOwner(widgetKey, "write");
         const channel = this.createChannel(name, owner);
         if (!channel) return undefined;
         try {
-            if (!await this.prepareWrite(channel, timeout) || !await this.put(name, input)) return undefined;
+            if (!await this.prepareWrite(channel, timeout) || isCancelled() || !await this.put(name, input)) return undefined;
             if (await channel.get(timeout) === undefined) return undefined;
             return channel.getValue();
         } finally {
@@ -524,6 +588,15 @@ export class ChannelsManager {
         if (!channel?.isConnected()) return ChannelSeverity.NOT_CONNECTED;
         const severity = channel.getSeverity();
         return severity > 3 ? ChannelSeverity.INVALID : Number(severity);
+    }
+
+    /**
+     * A PVA channel knows its type before its first value, also after its server was away. Until the value arrives a plot
+     * still shows the old one.
+     */
+    isWithoutSample(name: string): boolean {
+        const channel = this.findChannel(name);
+        return channel instanceof PvaChannel && channel.isConnected() && channel.hasNoSample();
     }
 
     /** Copy data for the PV table without adding UI fields to a live channel cache. */

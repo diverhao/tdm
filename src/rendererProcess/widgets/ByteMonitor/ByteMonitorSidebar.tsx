@@ -28,8 +28,8 @@ export class ByteMonitorSidebar extends BaseWidgetSidebar {
                 Square: "square",
             }
         );
-        this._sidebarByteMonitorBitStart = new SidebarNumberInput(this, text, "bitStart", "Start");
-        this._sidebarByteMonitorBitLength = new SidebarNumberInput(this, text, "bitLength", "Length");
+        this._sidebarByteMonitorBitStart = new SidebarNumberInput(this, text, "bitStart", "Start", false, {}, -Infinity, true);
+        this._sidebarByteMonitorBitLength = new SidebarNumberInput(this, text, "bitLength", "Length", false, {}, -Infinity, true);
         this._sidebarByteMonitorBitValueColors = new SidebarByteMonitorBitValueColors(this);
         this._sidebarByteMonitorBitNamesTable = new SidebarByteMonitorBitNamesTable(this);
         this._sidebarByteMonitorSequence = new SidebarStringChoices(this, text, "sequence", "Sequence", {Positive: "positive", Reverse: "reverse"});

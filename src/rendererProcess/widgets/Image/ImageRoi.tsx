@@ -13,10 +13,11 @@
  * - **Resize**: mouseDown on an edge handle -> drag to resize
  * - On mouseUp the image-pixel positions/sizes that have changed are written to
  *   their EPICS PVs (x, y, width, height) defined in `regionsOfInterest`.
- * - Only the left button drags, and only after all PVs of the region have a value.
+ * - Only the left button drags, and only while all PVs of the region have a value.
  */
 import * as React from "react";
 import type { ImagePlot } from "./ImagePlot";
+import { stripIaDeclaration } from "../../../common/Epics";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { undoRotationOfMovement } from "../../global/PlotHelpers";
 import { type_Image_roi } from "../../../common/types/type_widget_tdl";
@@ -53,6 +54,8 @@ const dragHandles: Record<"move" | "top" | "right" | "bottom" | "left", (box: ty
         return { ...box, x: box.x + box.w - w, w };
     },
 };
+
+const isLeftButtonDown = (event: MouseEvent) => (event.buttons & 1) !== 0;
 
 export class ImageRoi {
     private readonly _plot: ImagePlot;
@@ -199,10 +202,9 @@ export class ImageRoi {
             // zoomed window these are not the pixels of the plot.
             let { clientX, clientY } = event;
             const onMove = (ev: MouseEvent) => {
-                if (ev.buttons === 0) {
+                if (!isLeftButtonDown(ev)) {
                     // the window did not notice that the button was released, nobody has seen this position
-                    stop();
-                    this.updateRoiFromPvs(roiData, setBox);
+                    cancel();
                     return;
                 }
                 const [dx, dy] = undoRotationOfMovement(ev.clientX - clientX, ev.clientY - clientY, plot.getMainWidget().getStyle().transform);
@@ -219,7 +221,21 @@ export class ImageRoi {
                 window.removeEventListener("mousemove", onMove);
                 window.removeEventListener("mouseup", onUp);
             };
-            const onUp = () => {
+            const cancel = () => {
+                stop();
+                setBox(start);
+                this.updateRoiFromPvs(roiData, setBox);
+            };
+            const onUp = (ev: MouseEvent) => {
+                if (isLeftButtonDown(ev)) {
+                    // another button was released, the drag goes on
+                    return;
+                }
+                // A PV may have disconnected during the drag. The values belong together, so none of them is written then.
+                if (ev.button !== 0 || !this.hasRoiValues(roiData)) {
+                    cancel();
+                    return;
+                }
                 stop();
                 this.writeRoiBox(roiData, start, current);
                 // the PVs may refuse the values, then the box goes back to the place that they have
@@ -351,9 +367,9 @@ export class ImageRoi {
         if (typeof val === "number") {
             return Number.isFinite(val) ? val : undefined;
         }
-        // Fallback: parse initial value from PV name  (e.g. "loc://roi_x=42")
-        const parts = name.split("=");
-        const parsed = parts.length >= 2 ? parseFloat(parts[parts.length - 1]) : NaN;
+        // Fallback: the initial value in the name of an internal PV  (e.g. "loc://roi_x=42")
+        const declaration = name.slice(stripIaDeclaration(name).length);
+        const parsed = parseFloat(declaration.slice(declaration.lastIndexOf("=") + 1));
         return isNaN(parsed) ? undefined : parsed;
     };
 
@@ -368,10 +384,11 @@ export class ImageRoi {
         };
     };
 
-    /** Whether each PV that is configured for this region has a value. */
+    /** Whether each PV that is configured for this region has a value. One whose name is not valid never has. */
     private hasRoiValues = (roi: type_Image_roi): boolean => {
+        const { expandRoiPvName } = this.getPlot().getMainWidget();
         return [roi.xPv, roi.yPv, roi.widthPv, roi.heightPv]
-            .every((pvName) => this.resolvePvName(pvName) === undefined || this.readRoiPvValue(pvName) !== undefined);
+            .every((pvName) => expandRoiPvName(pvName).trim() === "" || this.readRoiPvValue(pvName) !== undefined);
     };
 
     /**

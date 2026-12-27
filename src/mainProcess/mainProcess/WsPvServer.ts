@@ -131,7 +131,7 @@ export class WsPvServer {
 
         if (command === "GET") {
             // the script waits for a reply, also if there is nothing to read
-            const data = key !== undefined ? await channels?.get(key, getReadTimeout(message.timeout)) : undefined;
+            const data = key !== undefined ? await channels?.getScriptMonitors().get(wsClient, key, getReadTimeout(message.timeout)) : undefined;
             if (wsClient.readyState === WebSocket.OPEN) {
                 const sample = data && typeof data === "object" && !Array.isArray(data) ? data : { value: data };
                 wsClient.send(stringifyChannelData({ ...sample, command, id: message.id, displayWindowId, channelName }, { nonFinite: "null" }));

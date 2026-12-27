@@ -24,7 +24,7 @@ export class CheckBoxSidebar extends BaseWidgetSidebar {
         super(checkBox);
         const text = this.getMainWidget().getText();
         this._sidebarChoiceButtonUseChannelItems = new SidebarCheckBox(this, text, "useChannelItems", "Use channel items");
-        this._sidebarLEDBit = new SidebarNumberInput(this, text, "bit", "Bit");
+        this._sidebarLEDBit = new SidebarNumberInput(this, text, "bit", "Bit", false, {}, -Infinity, true);
         this._sidebarCheckBoxSize = new SidebarNumberInput(this, text, "size", "Size");
         this._sidebarTankShowLabels = new SidebarCheckBox(this, text, "showLabels", "Show labels");
         this._sidebarDiscreteStateItems = new SidebarDiscreteStateItems(this);

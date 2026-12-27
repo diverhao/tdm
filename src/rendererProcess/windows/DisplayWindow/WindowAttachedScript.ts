@@ -41,7 +41,7 @@ export class WindowAttachedScript {
     };
 
     private _scriptAction = (action: "run" | "terminate", script: string) => {
-        this.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("window-attached-script", {
+        this.getRoot().getDisplayWindowClient().getIpcManager().sendScriptAction({
             displayWindowId: this.getRoot().getDisplayWindowClient().getWindowId(),
             action: action,
             script: script,

@@ -16,10 +16,11 @@ new DisplayWindowEvent({
 }).startToListenMouseEvents();
 
 /** The PV name shown by the middle button and the widget of the menu of the right button at a place in the window. */
-function click(t, widgets, isUtility = false) {
+function click(t, widgets, isUtility = false, channels = {}) {
     isUtilityWindow = isUtility;
     shown = undefined;
     const { root } = openDisplay(widgets);
+    if (Object.keys(channels).length > 0) root.getChannelsManager().findChannel = channelName => channels[channelName];
     let name;
     t.mock.method(root.getPeekComponents(), "createChannelNamePeekDiv", (left, top, channelName) => { name = channelName; });
     for (const button of [1, 2]) fire("mousedown", { button, clientX: 10, clientY: 10, target: null });
@@ -29,7 +30,13 @@ function click(t, widgets, isUtility = false) {
 test("the middle and right buttons find a PV whose name starts with a digit", t => {
     assert.deepEqual(click(t, [text("TextUpdate_1", "13IDA:m1.VAL")]), ["13IDA:m1.VAL", "TextUpdate_1"]);
     assert.deepEqual(click(t, [text("TextUpdate_1", "SR:I"), text("TextUpdate_2", "13")]), ["SR:I", "TextUpdate_1"], "a number is not a PV");
+    const channel = { getWidgetKeys: () => new Set(), isConnected: () => true };
+    assert.deepEqual(click(t, [text("TextUpdate_1", "SR:I"), text("TextUpdate_2", "13")], false, { "13": channel }), ["13", "TextUpdate_2"], "unless there is such a PV");
     assert.deepEqual(click(t, [text("TextUpdate_1", " ")]), [undefined, "Canvas"]);
+});
+
+test("the middle button shows the whole name of a PV with @ in it", t => {
+    assert.deepEqual(click(t, [text("TextUpdate_1", "ca://PV@HOST")]), ["ca://PV@HOST", "TextUpdate_1"]);
 });
 
 test("the first widget of a utility window gets the menu, not the plot that it uses", t => {

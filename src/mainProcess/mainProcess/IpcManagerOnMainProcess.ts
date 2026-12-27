@@ -3,6 +3,7 @@ import { BrowserWindow } from "electron";
 import { MainProcess } from "../mainProcess/MainProcess";
 import { DisplayWindowAgent } from "../windows/DisplayWindow/DisplayWindowAgent";
 import path from "path";
+import { pathToFileURL } from "url";
 import { channelKey, ChannelProtocol } from "../../common/Epics";
 import { Log } from "../../common/Log";
 import { MainWindowAgent } from "../windows/MainWindow/MainWindowAgent";
@@ -41,6 +42,9 @@ export class IpcManagerOnMainProcess {
     private readonly _mainProcess: MainProcess;
     private _wsServer: WebSocketServer | undefined;
     private _port: number;
+    /** Settles when the port is final, in desktop mode. A window that gets an occupied port could never connect. */
+    readonly portPromise: Promise<void>;
+    private _portResolve: () => void = () => { };
     private clients: Record<string, WebSocket> = {};
     // only used in web mode
     private readonly _disconnectedDisplays: DisconnectedDisplays;
@@ -49,6 +53,9 @@ export class IpcManagerOnMainProcess {
         this._mainProcess = mainProcess;
         this._port = port;
         this._disconnectedDisplays = new DisconnectedDisplays(this.releaseDisplay);
+        this.portPromise = new Promise((resolve) => {
+            this._portResolve = resolve;
+        });
         this.createWebSocketIpcServer();
         this.startToListen();
     }
@@ -102,6 +109,8 @@ export class IpcManagerOnMainProcess {
                 this.createWebSocketIpcServer();
             } else {
                 Log.error("WebSocket for IPC error:", err)
+                // the windows tell that they have no connection
+                this._portResolve();
             }
         });
 
@@ -206,6 +215,7 @@ export class IpcManagerOnMainProcess {
         websocketServer.once("listening", () => {
             const address = websocketServer.address();
             if (typeof address === "object" && address) this.setPort(address.port);
+            this._portResolve();
         });
         return websocketServer;
     }
@@ -585,7 +595,7 @@ export class IpcManagerOnMainProcess {
      * opener server and the contents of the startup page, e.g. all profiles, to the main window.
      */
     handleWebsocketIpcConnectedOnMainWindow = (eventMeta: ipc_event_meta, data: IpcMainWinToMainProc["websocket-ipc-connected-on-main-window"]) => {
-        const { windowId, reconnect } = data;
+        const { windowId, reconnect, hasProfiles } = data;
 
         const windowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(windowId);
         if (!(windowAgent instanceof MainWindowAgent)) {
@@ -601,7 +611,10 @@ export class IpcManagerOnMainProcess {
         lifeCycleManager.websocketIpcConnectedResolve = undefined;
         if (resolve !== undefined) {
             resolve();
-        } else if (reconnect !== true) {
+        } else if (reconnect === true) {
+            // the messages in the meantime did not reach the window
+            lifeCycleManager.resendAfterReconnect(hasProfiles === true);
+        } else {
             Log.error(`Main window ${windowId} WebSocket IPC connected with no pending resolver.`);
         }
     };
@@ -1009,12 +1022,12 @@ export class IpcManagerOnMainProcess {
      * @param {string} fileName The file path entered by the user.
      */
     handleInputFilePath = (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["input-file-path"]) => {
-        const { windowId, fileName } = data;
+        const { windowId, fileName, questionId } = data;
         const windowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(windowId);
         if (windowAgent instanceof MainWindowAgent) {
-            windowAgent.getMainWindowFile().getFileAccess().answerPrompt(fileName);
+            windowAgent.getMainWindowFile().getFileAccess().answerPrompt(fileName, questionId);
         } else if (windowAgent instanceof DisplayWindowAgent) {
-            windowAgent.getDisplayWindowFile().getFileAccess().answerPrompt(fileName);
+            windowAgent.getDisplayWindowFile().getFileAccess().answerPrompt(fileName, questionId);
         } else {
             Log.error(`No such window ${windowId}. Cancel using the input file path ${fileName}.`);
         }
@@ -1138,13 +1151,12 @@ export class IpcManagerOnMainProcess {
             return;
         }
 
-        const epicsStats = channelAgentsManager.generateEpicsStats();
-
         const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(data["displayWindowId"]);
-        if (displayWindowAgent instanceof DisplayWindowAgent) {
+        // the page asks every second, also when it cannot receive the replies as fast
+        if (displayWindowAgent instanceof DisplayWindowAgent && displayWindowAgent.getDisplayWindowIpc().isReadyForChannelData()) {
             displayWindowAgent.sendFromMainProcess("epics-stats-reply", {
                 widgetKey: data["widgetKey"],
-                epicsStats: epicsStats as any,
+                epicsStats: channelAgentsManager.generateEpicsStats() as any,
             });
         }
     }
@@ -1298,8 +1310,9 @@ export class IpcManagerOnMainProcess {
      */
     handleOpenWebpage = async (eventMeta: ipc_event_meta, data: IpcDispWinToMainProc["open-webpage"]) => {
         let { url } = data;
-        // replace ${tdm_root} with the root path of TDM
-        url = url.replace("${tdm_root}", path.join(__dirname, "..", "..", ".."));
+        // replace ${tdm_root} with the root path of TDM. A "#" or "%" in this path belongs to it, not to the address.
+        const tdmRoot = path.join(__dirname, "..", "..", "..");
+        url = url.replace("file://${tdm_root}", () => pathToFileURL(tdmRoot).href).replace("${tdm_root}", () => tdmRoot);
         const windowAgentsManager = this.getMainProcess().getWindowAgentsManager();
         await windowAgentsManager.createWebDisplayWindow(url);
     };

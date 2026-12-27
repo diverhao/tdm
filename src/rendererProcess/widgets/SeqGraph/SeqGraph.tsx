@@ -34,9 +34,13 @@ const isSameValue = (a: unknown, b: unknown): boolean => {
 
 export class SeqGraph extends BaseWidget {
     _seqProgram: SeqProgram;
-    /** The build of the present program. Its preamble can take some time. */
-    private _building: Promise<void> = Promise.resolve();
+    /** The build of the present program, with the error message if it fails. Its preamble can take some time. */
+    private _building: Promise<string[] | undefined> = Promise.resolve(undefined);
     private _lastBuildId = 0;
+    /** What the present program was built from, see getSource(). */
+    private _builtSource = "";
+    /** The channels of the present program are connected, later ones must be connected one by one. */
+    private _hasConnectedChannels = false;
     /** How many of the channel names of this widget come from the program, they are the last ones. */
     private _numProgramChannelNames = 0;
     /** The program code in the last undo step */
@@ -44,9 +48,14 @@ export class SeqGraph extends BaseWidget {
 
     /** The channels of the program and their values and alarms in the last update, for value_is_changed(). */
     private _prevSamples = new Map<string, { value?: unknown, severity?: number, alarm?: unknown }>();
+    /** What was new in samples that were replaced before the program could see them. */
+    private readonly _replacedSamples = new Map<string, type_seqUpdate>();
     /** The channels whose value was new in the last update. */
     private _lastChangedChannelNames = new Set<string>();
-    /** The state set whose code was started last. A function of the preamble works for it, because it is not told who calls it. */
+    /**
+     * The state set whose code was started last, or has gone on after delay() or caput(). A function of the preamble works
+     * for it, because it is not told who calls it.
+     */
     private _callingStateSet: SeqStateSet | undefined = undefined;
 
     readonly networkData = new SeqNetworkData();
@@ -126,7 +135,7 @@ export class SeqGraph extends BaseWidget {
         this._seqProgram = new SeqProgram(this);
         // A display that is reloaded or edited must not leave a program behind that nobody can stop.
         this.addCleanup(() => {
-            this._building = Promise.resolve();
+            this._building = Promise.resolve(undefined);
             this.stopSeqProgram();
         });
     }
@@ -450,9 +459,9 @@ export class SeqGraph extends BaseWidget {
     /**
      * Build the program and its graph from the source code. A program that exists is stopped and removed first.
      *
-     * (1) run the preamble, it connects the channels and fills the "global" object
+     * (1) compile the preamble and all state sets, so that nothing runs if one of them has a syntax error
      *
-     * (2) add all state sets to the program
+     * (2) run the preamble, it connects the channels and fills the "global" object, then add the state sets to the program
      *
      * (3) add the channels to this widget and connect them
      *
@@ -463,38 +472,39 @@ export class SeqGraph extends BaseWidget {
         return this._building;
     }
 
-    private build = async () => {
+    /** @returns the messages for the user if the program cannot be built */
+    private build = async (): Promise<string[] | undefined> => {
         const buildId = ++this._lastBuildId;
         this.clearSeqProgram();
         const program = this.getSeqProgram();
         const run = program.getRun();
         try {
             const emulateMode = this.getEmulateMode();
+            this._builtSource = this.getSource();
             const { preamble, stateSets: stateSetsData } = parseSeq(this.replaceMacros(this.getText()["seqContent"]), emulateMode);
 
             // (1)
             const global: Record<string, unknown> = {};
-            if (!emulateMode) {
-                // A function that the preamble keeps in "global" is called by the states of all later runs. After the
-                // next build it still belongs to the first run, which is stopped then. Stop ends such a function when it waits
-                // for delay() or caput(). If it waits for something else, such as fetch(), it goes on when the program runs again.
-                const getRun = () => buildId === this._lastBuildId ? program.getRun() : run;
-                await this.compile(preamble, global, undefined, false, getRun)(run);
-                run.check();
-            }
-
-            // (2)
+            // A function that the preamble keeps in "global" is called by the states of all later runs. After the
+            // next build it still belongs to the first run, which is stopped then. Stop ends such a function when it waits
+            // for delay() or caput(). If it waits for something else, such as fetch(), it goes on when the program runs again.
+            const getRun = () => buildId === this._lastBuildId ? program.getRun() : run;
+            const runPreamble = emulateMode ? undefined : this.compile(preamble, global, undefined, false, getRun);
             const stateSets = buildStateSets(stateSetsData, program, (code, stateSet, isCondition) => {
                 // in emulation mode the code can be in another language
                 return emulateMode ? () => undefined : this.compile(code, global, stateSet, isCondition);
             });
+
+            // (2)
+            if (runPreamble !== undefined) {
+                await runPreamble(run);
+                run.check();
+            }
             stateSets.forEach(program.addStateSet);
 
             // (3)
-            this.getChannelNamesLevel0().push(...program.getChannelNames());
-            this._numProgramChannelNames = program.getChannelNames().length;
-            this.processChannelNames();
-            g_widgets1.getChannelsManager().connectAllChannels([this.getWidgetKey()]);
+            this.connectProgramChannels();
+            this._hasConnectedChannels = true;
 
             // (4)
             // vis finds places for the nodes only when it gets a whole graph, nodes that are added later lie on top of each other.
@@ -503,12 +513,30 @@ export class SeqGraph extends BaseWidget {
             this.networkData.addStateSets(stateSets);
             this.network?.setData(this.networkData);
         } catch (e) {
-            if (run.isStopped()) {
-                return; // the display was changed while the preamble was waiting
+            const messages = ["Error building the seq program.", `${e}`];
+            if (!run.isStopped()) { // otherwise the display was changed while the preamble was waiting
+                // what the preamble has started must not go on without the program
+                run.stop();
+                Log.error(e);
+                this.showErrorMessage(messages);
             }
-            Log.error(e);
-            this.showErrorMessage(["Error building the seq program.", `${e}`]);
+            return messages;
         }
+        return undefined;
+    }
+
+    /** Everything that the program is built from */
+    private getSource = () => {
+        return `${this.getEmulateMode()} ${this.replaceMacros(this.getText()["seqContent"])}`;
+    }
+
+    /** Add the channels of the program that this widget does not have yet, and connect them. */
+    private connectProgramChannels = () => {
+        const channelNames = this.getSeqProgram().getChannelNames();
+        this.getChannelNamesLevel0().push(...channelNames.slice(this._numProgramChannelNames));
+        this._numProgramChannelNames = channelNames.length;
+        this.processChannelNames();
+        g_widgets1.getChannelsManager().connectAllChannels([this.getWidgetKey()]);
     }
 
     /**
@@ -535,18 +563,32 @@ export class SeqGraph extends BaseWidget {
             const currentRun = getRun ?? (() => calledRun);
             this._callingStateSet = stateSet;
             const currentStateSet = () => stateSet ?? this._callingStateSet;
+            // Other state sets have worked while the code was waiting for this promise.
+            const goOnForSameStateSet = <T,>(run: SeqRun, promise: Promise<T>): Promise<T> => {
+                const caller = currentStateSet();
+                const goOn = () => {
+                    if (caller !== undefined && !run.isStopped()) {
+                        this._callingStateSet = caller;
+                    }
+                };
+                // it is registered before the "await" in the user's code, so this code goes on right after it
+                promise.then(goOn, goOn);
+                return promise;
+            };
             return createFunction(
                 (...channelNames: string[]) => currentRun().perform(() => this.connect(...channelNames)),
                 (channelName: string, value: type_IaValue) => {
                     const run = currentRun();
                     const written = run.perform(() => this.caput(channelName, value, currentStateSet()));
                     // a function of the preamble that waits for the write would belong to the next run afterwards
-                    return getRun === undefined ? written : run.whileRunning(written);
+                    return goOnForSameStateSet(run, getRun === undefined ? written : run.whileRunning(written));
                 },
                 this.value_of,
                 (seconds: number) => {
                     const run = currentRun();
-                    return isCondition && stateSet ? run.perform(() => stateSet.isDelayOver(seconds)) : run.delay(seconds);
+                    return isCondition && stateSet
+                        ? run.perform(() => stateSet.isDelayOver(seconds))
+                        : goOnForSameStateSet(run, run.delay(seconds));
                 },
                 global,
                 // without a state set, for example in a timer of the preamble, it is the last update that counts
@@ -559,7 +601,7 @@ export class SeqGraph extends BaseWidget {
     }
 
     replaceMacros = (code: string) => {
-        return code.replace(/(?<!\$)\{([^{}]*)\}/g, (_match, key) => {
+        return code.replace(/(?<!\$)\{([^{}]+)\}/g, (_match, key) => {
             for (const macro of this.getMacros().getArr()) {
                 if (macro[0] === key) {
                     return macro[1];
@@ -571,12 +613,20 @@ export class SeqGraph extends BaseWidget {
 
     startSeqProgram = async () => {
         const building = this._building;
-        await building;
-        // the program can have been removed or replaced in the meantime
-        if (building === this._building && !g_widgets1.isEditing()) {
-            Log.info("Start Seq program");
-            await this.getSeqProgram().start();
+        const errorMessages = await building;
+        // the program can have been removed or replaced in the meantime, or it shall only be shown
+        if (building !== this._building || g_widgets1.isEditing() || this.getEmulateMode()) {
+            return;
         }
+        if (errorMessages !== undefined) {
+            this.showErrorMessage(errorMessages);
+            return;
+        }
+        if (this._builtSource !== this.getSource()) {
+            this.getSeqProgram().prependLog("The code, the macros or the emulation mode were changed after the last build. The program runs without these changes until it is re-built.");
+        }
+        Log.info("Start Seq program");
+        await this.getSeqProgram().start();
     }
 
     /**
@@ -604,8 +654,10 @@ export class SeqGraph extends BaseWidget {
         // (1)
         this.getSeqProgram().clear();
         this._prevSamples.clear();
+        this._replacedSamples.clear();
         this._lastChangedChannelNames.clear();
         this._callingStateSet = undefined;
+        this._hasConnectedChannels = false;
 
         // (2)
         this.networkData.clear();
@@ -632,19 +684,47 @@ export class SeqGraph extends BaseWidget {
         this._numProgramChannelNames = 0;
     }
 
-    mapDbrDataWitNewData = (channelNames: string[]) => {
+    /** Compare the channels with their previous samples. */
+    private findUpdates = (channelNames: string[]): type_seqUpdate[] => {
         const updates: type_seqUpdate[] = [];
+        const keys = new Set(channelNames);
         for (const [channelName, prev] of this._prevSamples) {
-            if (channelNames.includes(this.keyOf(channelName))) {
-                const sample = { value: this.value_of(channelName), severity: this.severity_of(channelName), alarm: this.alarm_of(channelName) };
+            if (keys.has(this.keyOf(channelName))) {
+                const sample = {
+                    // a PV that is lost and comes back with the same value has not changed
+                    value: this.value_of(channelName) ?? prev.value,
+                    severity: this.severity_of(channelName),
+                    alarm: this.alarm_of(channelName),
+                };
+                const replaced = this._replacedSamples.get(channelName);
                 updates.push({
                     channelName,
-                    hasNewValue: !isSameValue(prev.value, sample.value),
-                    hasNewAlarm: prev.severity !== sample.severity || prev.alarm !== sample.alarm,
+                    hasNewValue: replaced?.hasNewValue === true || !isSameValue(prev.value, sample.value),
+                    hasNewAlarm: replaced?.hasNewAlarm === true || prev.severity !== sample.severity || prev.alarm !== sample.alarm,
                 });
                 this._prevSamples.set(channelName, sample);
             }
         }
+        return updates;
+    }
+
+    /** Called while a channel holds a sample that the next one replaces at once. A short pulse is a change, too. */
+    mapReplacedSample = (channelName: string) => {
+        for (const update of this.findUpdates([channelName])) {
+            this._replacedSamples.set(update.channelName, update);
+        }
+    }
+
+    /** A condition can ask for the severity of a PV that is not connected. */
+    handleChannelDisconnected() {
+        const channels = g_widgets1.getChannelsManager();
+        const isLost = (channelName: string) => !channels.findChannel(this.expandName(channelName))?.isConnected();
+        this.mapDbrDataWitNewData([...this._prevSamples.keys()].filter(isLost).map(this.keyOf));
+    }
+
+    mapDbrDataWitNewData = (channelNames: string[]) => {
+        const updates = this.findUpdates(channelNames);
+        this._replacedSamples.clear();
         this._lastChangedChannelNames = new Set(updates.filter(({ hasNewValue }) => hasNewValue).map(({ channelName }) => channelName));
         void this.getSeqProgram().checkCurrentStates(updates);
     }
@@ -705,23 +785,31 @@ export class SeqGraph extends BaseWidget {
     /** The state set whose code writes the PV learns that the program can get an update with the new value. */
     private caput = (channelName: string, value: type_IaValue, stateSet: SeqStateSet | undefined) => {
         const name = this.expandName(channelName);
+        let handleRefused: (() => void)[] = [];
         if (stateSet !== undefined && g_widgets1.getChannelsManager().findChannel(name)?.isConnected()) {
             const key = this.keyOf(channelName);
             // the name in connect() can be another one, for example with a macro
             const connectedNames = [...this._prevSamples.keys()].filter(connectedName => this.keyOf(connectedName) === key);
-            connectedNames.forEach(connectedName => stateSet.expectNewValue(connectedName, value));
+            handleRefused = connectedNames.map(connectedName => stateSet.expectNewValue(connectedName, value));
         }
-        return g_widgets1.getChannelsManager().put(name, value, { mayCutText: true });
+        return g_widgets1.getChannelsManager().put(name, value, { mayCutText: true }).then(isSent => {
+            if (!isSent) {
+                handleRefused.forEach(handle => handle());
+            }
+            return isSent;
+        });
     }
 
-    /** Can be called more than once. */
+    /** Can be called more than once, also by a state. */
     connect = (...channelNames: string[]) => {
         const connected = this.getSeqProgram().getChannelNames();
-        for (const name of channelNames) {
-            if (!connected.includes(name)) {
-                connected.push(name);
-                this._prevSamples.set(name, {});
-            }
+        const newNames = new Set(channelNames.filter(name => !connected.includes(name)));
+        for (const name of newNames) {
+            connected.push(name);
+            this._prevSamples.set(name, {});
+        }
+        if (this._hasConnectedChannels && newNames.size > 0) {
+            this.connectProgramChannels();
         }
     }
 
@@ -760,8 +848,8 @@ export class SeqGraph extends BaseWidget {
 
     getTdlCopy(newKey: boolean = true) {
         const result = super.getTdlCopy(newKey);
-        // channels names should be extracted from seq program
-        result.channelNames = [];
+        // the channel names of the program come from its code
+        result.channelNames.splice(result.channelNames.length - this._numProgramChannelNames);
         result.macros = structuredClone(this.getMacros().getArr());
         return result;
     }

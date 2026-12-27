@@ -189,6 +189,8 @@ export class ImagePlot {
     camera: OrthographicCamera | undefined = undefined;
     /** three.js WebGLRenderer that draws the scene onto an HTML canvas element. */
     renderer: WebGLRenderer | undefined = undefined;
+    /** The texture, the view and the size that are on the canvas, an empty text if it must be drawn again. */
+    private drawnView: string = "";
     private readonly webGlStarter = new WebGlStarter(() => this.getMainWidget().forceUpdate({}));
     /** React ref to the container div where the three.js canvas is imperatively appended. */
     mountRef: React.RefObject<HTMLDivElement | null> | undefined = undefined;
@@ -211,16 +213,9 @@ export class ImagePlot {
     /** Whether the image is live-updating (`true`) or frozen/paused (`false`). */
     playing: boolean = true;
 
-    /** Snapshot of the raw 1-D pixel array captured when playback is paused.
-     *  While `playing` is `false`, `getImageValue()` returns this array
-     *  instead of the live channel data so the frozen frame stays on screen. */
-    imageValueBackup: number[] | undefined = undefined;
-
-    /** Snapshot of the image dimensions captured alongside `imageValueBackup`
-     *  when playback is paused.  `extractImageInfo()` returns this object
-     *  while `playing` is `false` so the geometry, color mode, and binning
-     *  stay consistent with the frozen pixel data. */
-    imageDimensionsBackup: type_Image_dimensions | undefined = undefined;
+    /** Raw pixels and format of the frame on the screen. The channel can already have another one: while the
+     *  image is paused, or when the last frame could not be shown. */
+    private shownFrame: { dimensions: type_Image_dimensions, dataRaw: number[] } | undefined = undefined;
 
     constructor(mainWidget: Image) {
         this._mainWidget = mainWidget;
@@ -563,12 +558,18 @@ export class ImagePlot {
         if (!mount || this.textureData === undefined) {
             return;
         }
+        if (this.getPlotWidth() <= 0 || this.getPlotHeight() <= 0) {
+            // a small widget has no space for the image, another plot may need the WebGL context
+            this.disposeGl();
+            return;
+        }
         if (this.renderer === undefined) {
             this.createRenderer();
         }
         // the canvas moves along if the plot is mounted at another place
         if (this.renderer && this.renderer.domElement.parentNode !== mount) {
             mount.appendChild(this.renderer.domElement);
+            this.drawnView = "";
         }
         // the size of the image has changed, or this is the first image
         if (this.texture?.image.data !== this.textureData) {
@@ -577,7 +578,15 @@ export class ImagePlot {
         this.updateCameraFrustum();
         if (this.renderer && this.scene && this.camera) {
             this.updateCanvasSize(this.renderer);
-            this.renderer.render(this.scene, this.camera);
+            const { left, right, bottom, top } = this.camera;
+            const view = [
+                this.texture?.id, this.texture?.version, left, right, bottom, top, this.getPlotWidth(), this.getPlotHeight(), window.devicePixelRatio,
+            ].join(" ");
+            // a paused image is the same after each new frame of the camera
+            if (view !== this.drawnView) {
+                this.renderer.render(this.scene, this.camera);
+                this.drawnView = view;
+            }
         }
         // the pixel below the mouse can have another value now
         if (this.cursorPoint !== undefined) {
@@ -617,7 +626,10 @@ export class ImagePlot {
         canvas.style.position = "relative";
         canvas.style.zIndex = "0";
         // the graphics driver was restarted: the canvas comes back empty, and the camera may not send another image
-        canvas.addEventListener("webglcontextrestored", () => this.drawImage());
+        canvas.addEventListener("webglcontextrestored", () => {
+            this.drawnView = "";
+            this.drawImage();
+        });
     };
 
     /** Create the texture on top of `textureData` and the plane that shows it, in place of the previous ones. */
@@ -701,12 +713,15 @@ export class ImagePlot {
     };
 
     /**
-     * Forget the image. Call this when the display switches between editing and operating mode.
+     * Forget the image, also a paused one. Call this when the display switches between editing and operating mode.
      */
     resetScene = () => {
         this.disposeGl();
         this.textureData = undefined;
         this.textureDimensions = undefined;
+        this.shownFrame = undefined;
+        this.playing = true;
+        this._imageProblem = "";
         this.mountRef = undefined;
         this.handleMouseLeaveImage();
     };
@@ -725,6 +740,10 @@ export class ImagePlot {
     };
 
     private showRange = (xMin: number, xMax: number, yMin: number, yMax: number) => {
+        // zoomed so far in or out that the numbers have no more digits for the range
+        if (!(xMax > xMin && yMax > yMin && Number.isFinite(xMax - xMin) && Number.isFinite(yMax - yMin))) {
+            return;
+        }
         this.setImageInfo({
             ...this.getImageInfo(),
             imageShownXmin: xMin,
@@ -784,11 +803,10 @@ export class ImagePlot {
     /** Raw value of a pixel: a number, or "r,g,b" for a color image. */
     readPixel = (column: number, row: number): number | string => {
         const noValue = "–";
-        const dataRaw = this.getImageValue();
-        if (!Array.isArray(dataRaw)) {
+        if (this.shownFrame === undefined) {
             return noValue;
         }
-        const { colorMode, imageWidth, imageHeight } = this.getImageInfo();
+        const { dataRaw, dimensions: { colorMode, imageWidth, imageHeight } } = this.shownFrame;
         if (colorMode === NDArray_ColorMode.mono) {
             return dataRaw[row * imageWidth + column] ?? noValue;
         }
@@ -873,12 +891,9 @@ export class ImagePlot {
     // --------------- image data -------------------
 
     /**
-     * Get 1-D waveform data
+     * Get 1-D waveform data of the last frame in the channel
      */
     getImageValue = (): number[] | undefined => {
-        if (this.playing === false) {
-            return this.imageValueBackup;
-        }
         // a union: {index: number, value: number[]}
         return g_widgets1.getChannelsManager().getPvaFieldData(this.getMainWidget().getChannelNames()[0], "value")?.["value"];
     }
@@ -890,6 +905,8 @@ export class ImagePlot {
      * 1. Reads the image dimensions and the raw pixel array from the channel.
      * 2. Validates the data size against the image dimensions and color mode. A frame that
      *    cannot be shown is ignored, the previous one stays on the screen.
+     *
+     * mapShownFrame() then:
      * 3. Normalizes pixel values to 0–255 using the Z-range (`zMin`/`zMax`, or auto-computed
      *    from data when `autoZ` is true, for RGB images it is then 0 to 255).
      * 4. Applies the selected color map (for mono mode) or direct RGB mapping (for RGB modes),
@@ -914,7 +931,16 @@ export class ImagePlot {
         if (problem !== "" || dimensions === undefined || dataRaw === undefined) {
             return;
         }
+        this.shownFrame = { dimensions, dataRaw };
+        this.mapShownFrame();
+    };
 
+    /** Calculate the picture of the present frame with the present color map and Z-range. */
+    private mapShownFrame = () => {
+        if (this.shownFrame === undefined) {
+            return;
+        }
+        const { dimensions, dataRaw } = this.shownFrame;
         const { zMin, zMax, autoZ } = this.getImageInfo();
         const size = dimensions.imageWidth * dimensions.imageHeight;
         let zRange: [number, number] = [zMin, zMax];
@@ -931,16 +957,20 @@ export class ImagePlot {
     /** Why this frame cannot be shown, an empty text if it can. */
     private findImageProblem = (dimensions: type_Image_dimensions | undefined, dataRaw: number[] | undefined): string => {
         if (dimensions === undefined) {
-            return "Image data should have at least two dimensions, three for a color image";
+            return "Image data should have at least two dimensions, a color image three with one of size 3";
+        }
+        const codec = g_widgets1.getChannelsManager().getPvaFieldData(this.getMainWidget().getChannelNames()[0], "codec")?.["name"];
+        if (typeof codec === "string" && codec.trim() !== "") {
+            return `Image data is compressed (${codec}), we only support uncompressed data in Image widget`;
         }
         const { colorMode, imageWidth, imageHeight } = dimensions;
         if (colorMode !== NDArray_ColorMode.mono && colorMode !== NDArray_ColorMode.rgb1 && colorMode !== NDArray_ColorMode.rgb2 && colorMode !== NDArray_ColorMode.rgb3) {
             return "We only support MONO, RGB1, RGB2, and RGB3 format data in Image widget";
         }
-        const size = imageWidth * imageHeight;
-        if (size === 0) {
-            return "Image size is 0";
+        if (!(imageWidth > 0 && imageHeight > 0)) {
+            return "Image size is not above 0";
         }
+        const size = imageWidth * imageHeight;
         if (!Array.isArray(dataRaw)) {
             return "Image data should be an array";
         }
@@ -972,13 +1002,13 @@ export class ImagePlot {
      *
      * Invoked when the view is changed, not when the EPICS data is updated
      *
-     * 1. `mapDbrDataWitNewData()` — read the latest channel data, update
-     *    `imageInfo` (dimensions, Z-range), and rewrite `textureData`.
+     * 1. `mapShownFrame()` — update `imageInfo` (dimensions, Z-range) and rewrite `textureData`
+     *    from the frame that is on the screen.
      * 2. `forceUpdate()` — trigger a React re-render. It draws the image, the axes, and the
      *    toolbar readouts in the new state.
      */
     updateImageView = () => {
-        this.mapDbrDataWitNewData();
+        this.mapShownFrame();
         this.getMainWidget().forceUpdate({});
     };
 
@@ -1038,9 +1068,6 @@ export class ImagePlot {
      * @returns `undefined` if the channel has no value, or a value without the dimensions of an image
      */
     extractImageInfo = (): type_Image_dimensions | undefined => {
-        if (this.playing === false) {
-            return this.imageDimensionsBackup;
-        }
         const pvaData = g_widgets1.getChannelsManager().getPvaFieldData(this.getMainWidget().getChannelNames()[0]);
         const dimension = pvaData?.["dimension"];
         if (!Array.isArray(dimension)) {
@@ -1052,7 +1079,11 @@ export class ImagePlot {
         const isRgb = colorMode === NDArray_ColorMode.rgb1 || colorMode === NDArray_ColorMode.rgb2 || colorMode === NDArray_ColorMode.rgb3;
         const xDimension = dimension[colorMode === NDArray_ColorMode.rgb1 ? 1 : 0];
         const yDimension = dimension[colorMode === NDArray_ColorMode.rgb1 || colorMode === NDArray_ColorMode.rgb2 ? 2 : 1];
-        if (dimension.length < (isRgb ? 3 : 2) || typeof xDimension?.["size"] !== "number" || typeof yDimension?.["size"] !== "number") {
+        const colorDimension = dimension[colorMode === NDArray_ColorMode.rgb1 ? 0 : colorMode === NDArray_ColorMode.rgb2 ? 1 : 2];
+        if (isRgb && colorDimension?.["size"] !== 3) {
+            return undefined;
+        }
+        if (typeof xDimension?.["size"] !== "number" || typeof yDimension?.["size"] !== "number") {
             return undefined;
         }
         // some servers leave the binning at 0
@@ -1061,13 +1092,17 @@ export class ImagePlot {
         return { imageWidth: xDimension["size"], imageHeight: yDimension["size"], colorMode, xBinning, yBinning };
     };
 
-    /** The NTNDArray attributes are a list of names and values in any order. Without a color mode the image is mono. */
+    /**
+     * The NTNDArray attributes are a list of names and values in any order. Without a color mode the image is mono.
+     * A number that is not a color mode is returned, too: such an image must not look like a mono one.
+     */
     private extractColorMode = (attributes: unknown): NDArray_ColorMode => {
         if (Array.isArray(attributes)) {
             for (const attribute of attributes) {
                 if (`${attribute?.["name"]}`.toLowerCase() === "colormode") {
-                    const colorMode = attribute["value"]?.["value"];
-                    if (typeof colorMode === "number" && NDArray_ColorMode[colorMode] !== undefined) {
+                    // some servers send all attributes as text
+                    const colorMode = Number(attribute["value"]?.["value"]);
+                    if (!Number.isNaN(colorMode)) {
                         return colorMode;
                     }
                 }

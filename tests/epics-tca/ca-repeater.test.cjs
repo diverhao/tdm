@@ -1,14 +1,16 @@
 // The CA repeater forwards the beacons of the IOCs. TDM starts one if there is none, and registers with it.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { createSocket } = require("node:dgram");
-const { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { createSocket, Socket } = require("node:dgram");
+const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { delimiter, dirname, join } = require("node:path");
 const { built } = require("../support/main.cjs");
+const { isRunning, readProcessIds, stopAll } = require("../support/child-process.cjs");
 const { tca, host, pause, until, udpSocket, freePort, createContext, CA, caMessage, caMessages } = require("../support/epics-servers.cjs");
 const { CARepeater, GlobalMethods } = tca;
 const { portIsBoundInUdp } = built("mainProcess/epics-tca/UDPTransport/portIsBoundInUdp");
+const { CARepeaterClient } = built("mainProcess/epics-tca/CARepeater/CARepeaterClient");
 const { CARepeaterLauncher } = built("mainProcess/epics-tca/CARepeater/CARepeaterLauncher");
 
 const REPEATER_REGISTER = 0x18, REPEATER_CONFIRM = 0x11;
@@ -31,10 +33,9 @@ test("one CA repeater is started, gives us the beacons, and ends with the contex
         return !isRegistering(context);
     }, START_TIME);
 
-    const socket = await udpSocket();
-    socket.send(caMessage(CA.BEACON, { type: 13, count: 5064, cid: 1 }), port, host);
+    const ioc = await client(t);
+    ioc.socket.send(caMessage(CA.BEACON, { type: 13, count: 5064, cid: 1 }), port, host);
     await until("no beacon", () => context.getUdpTransport().getCaBeacon(host + ":5064") !== undefined);
-    socket.close();
 
     t.mock.timers.tick(20000);
     await pause(50);
@@ -81,7 +82,7 @@ test("the registration with another CA repeater is repeated, and goes on until i
 
 /** Stand-in for caRepeater: it takes the port, unless it is broken, and writes its process ID to a file. It ends after 20 s. */
 const programCode = isBroken => `#!${process.execPath}
-const report = () => require("fs").appendFileSync(__filename + ".started", process.pid + " ");
+const report = () => require("fs").appendFileSync(__filename + ".started", process.pid + "\\n");
 if (${isBroken}) {
     report();
     process.exit(1);
@@ -96,21 +97,14 @@ function installRepeater(t, code = programCode(false)) {
     const file = join(folder, "base", "bin", "arch", "caRepeater");
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, code, { mode: 0o755 });
-    const processes = () => existsSync(file + ".started") ? readFileSync(file + ".started", "utf8").trim().split(" ").map(Number) : [];
     t.after(() => {
-        processes().filter(isRunning).forEach(pid => process.kill(pid));
-        rmSync(folder, { recursive: true, force: true });
+        try {
+            stopAll(file + ".started");
+        } finally {
+            rmSync(folder, { recursive: true, force: true });
+        }
     });
-    return { base: join(folder, "base"), bin: dirname(file), processes };
-}
-
-/** Also true for a process that has ended, but was not waited for. */
-function isRunning(pid) {
-    try {
-        return process.kill(pid, 0);
-    } catch {
-        return false;
-    }
+    return { base: join(folder, "base"), bin: dirname(file), processes: () => readProcessIds(file + ".started") };
 }
 
 async function createLauncher(t, env) {
@@ -182,10 +176,28 @@ test("our thread takes over when the caRepeater of the installation does not wor
     assert.equal(processes().length, 1);
 });
 
+test("a port that cannot be checked is not taken for a running repeater, and the next check starts one", async t => {
+    const { launcher, port, threadAnswers } = await createLauncher(t);
+    const bind = t.mock.method(Socket.prototype, "bind", function () {
+        process.nextTick(() => this.emit("error", Object.assign(new Error("too many open files"), { code: "EMFILE" })));
+        return this;
+    });
+    await assert.rejects(portIsBoundInUdp(port), /too many/);
+    assert.equal(await CARepeaterClient.prototype.isAlive.call({ port }), true, "a client is not removed because of this");
+    await launcher.start();
+    assert.equal(launcher.thread, undefined);
+    bind.mock.restore();
+    await launcher.start();
+    await threadAnswers();
+});
+
 test("nothing is started while another repeater is running, or when TDM ends", async t => {
     const { bin, processes } = installRepeater(t);
     const running = await createLauncher(t, { PATH: bin });
     const repeater = createSocket("udp4");
+    let isOpen = true;
+    repeater.once("close", () => { isOpen = false; });
+    t.after(() => { if (isOpen) repeater.close(); });
     await new Promise(resolve => repeater.bind(running.port, resolve));
     await running.launcher.start();
 

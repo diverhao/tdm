@@ -7,7 +7,7 @@ import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor } from "../../helperWidgets/SharedElements/RectangleButton";
 import { DataViewer } from "../DataViewer/DataViewer";
-import { movePlotIntoTool } from "../CaSnooper/packetTool";
+import { isToolWindow, movePlotIntoTool } from "../CaSnooper/packetTool";
 import { EpicsEnvPage } from "./EpicsEnvPage";
 import { EpicsStatsPage, type type_epicsStats } from "./EpicsStatsPage";
 import { ProcessesPage } from "./ProcessesPage";
@@ -236,6 +236,9 @@ export class ProfilesViewer extends BaseWidget {
      * Give the plot the size of its area, if the area is shown
      */
     resizeDataViewer = () => {
+        if (!isToolWindow()) {
+            return;
+        }
         const wrapper = document.getElementById("DataViewerWrapper");
         if (wrapper === null || wrapper.offsetWidth === 0 || wrapper.offsetHeight === 0) {
             return;

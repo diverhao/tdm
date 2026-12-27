@@ -19,6 +19,10 @@ export class IpcManagerOnMainWindow {
     private _websocketClient: undefined | WebSocket = undefined;
     private readonly _lostConnectionMessage = new LostConnectionMessage();
     private _root: ReactDOM.Root | undefined = undefined;
+    // the profiles file that was opened while a profile of the previous one was being edited
+    private _waitingProfiles: IpcMainProcToMainWin["after-main-window-gui-created"] | undefined = undefined;
+    // the profile that was started, for example by a file from the file manager, while a profile was being edited
+    private _waitingRunProfileName: string | undefined = undefined;
     // object that stores the callback functions for events
     eventListeners: Record<string, (event: undefined, data: any) => any> = {};
 
@@ -56,6 +60,7 @@ export class IpcManagerOnMainWindow {
                     processId: this.getMainWindowClient().getProcessId(),
                     windowId: this.getMainWindowClient().getWindowId(),
                     reconnect: reconnect,
+                    hasProfiles: this._root !== undefined,
                 }
             )
         };
@@ -160,9 +165,38 @@ export class IpcManagerOnMainWindow {
 
     /**
      * After the main window GUI is created, the profiles and its file name are sent from main process. This function
-     * is also invoked when the Profiles is changed. <br>
+     * is also invoked when another profiles file is opened. <br>
      */
     private _handleAfterMainWindowGuiCreated = (event: undefined, data: IpcMainProcToMainWin["after-main-window-gui-created"]) => {
+        const mainWindowClient = this.getMainWindowClient();
+        if (mainWindowClient.getState() === mainWindowState.edit) {
+            if (mainWindowClient.getProfileEditPage()?.isModified() === true) {
+                // the user has edited a profile while the file was read from a slow disk
+                this._waitingProfiles = data;
+                return;
+            }
+            // the file may not have the profile that is shown in the editor
+            mainWindowClient.setState(mainWindowState.start);
+        }
+        this.showProfiles(data);
+    };
+
+    /**
+     * The user leaves the editor: show the profiles file that was opened in the meantime, if any, and the profile that
+     * was started.
+     */
+    showWaitingProfiles = () => {
+        const waitingProfiles = this._waitingProfiles;
+        this._waitingProfiles = undefined;
+        if (waitingProfiles !== undefined) {
+            this.showProfiles(waitingProfiles);
+        }
+        if (this._waitingRunProfileName !== undefined) {
+            this.showRunPage(this._waitingRunProfileName);
+        }
+    };
+
+    private showProfiles = (data: IpcMainProcToMainWin["after-main-window-gui-created"]) => {
         const { envDefault, envOs, profiles, profilesFileName, logFileName, site } = data;
         const mainWindowClient = this.getMainWindowClient();
         // in editing page, we need the env default and env os
@@ -180,10 +214,23 @@ export class IpcManagerOnMainWindow {
     };
 
     /**
-     * After the profile selected. The main process already prepared the EPICS context.
+     * After the profile selected. The main process already prepared the EPICS context. After a reconnection this event may
+     * come again.
      */
     private _handleAfterProfileSelected = (event: undefined, data: IpcMainProcToMainWin["after-profile-selected"]) => {
         const { profileName } = data;
+        const mainWindowClient = this.getMainWindowClient();
+        const state = mainWindowClient.getState();
+        if (state === mainWindowState.edit && mainWindowClient.getProfileEditPage()?.isModified() === true) {
+            // a file was opened from outside, the user can still save or discard the changes
+            this._waitingRunProfileName = profileName;
+        } else if (state !== mainWindowState.run) {
+            this.showRunPage(profileName);
+        }
+    };
+
+    private showRunPage = (profileName: string) => {
+        this._waitingRunProfileName = undefined;
         this.getMainWindowClient().setSelectedProfileName(profileName);
         this.getMainWindowClient().setProfileRunPage(new MainWindowProfileRunPage(this.getMainWindowClient()));
         this.getMainWindowClient().setState(mainWindowState.run);
@@ -221,6 +268,11 @@ export class IpcManagerOnMainWindow {
      */
     handleLogFileName = (event: undefined, data: IpcMainProcToMainWin["log-file-name"]) => {
         const { logFileName, profilesFileName } = data;
+        this.getMainWindowClient().handleProfilesSaved();
+        if (this._waitingProfiles !== undefined) {
+            // the names belong to the other file
+            return;
+        }
         this.getMainWindowClient().setLogFileName(logFileName);
         this.getMainWindowClient().setProfilesFileName(profilesFileName);
         // force update startup page, it contains the names of both files
@@ -252,38 +304,51 @@ export class IpcManagerOnMainWindow {
             this.sendFromRendererProcess("input-file-path", {
                 windowId: mainWindowClient.getWindowId(),
                 fileName: filePath,
+                questionId: data["info"]["questionId"],
             });
         });
     };
 
     /**
-     * The window is about to close. If a profile is being edited, ask whether to save the changes.
+     * The window is about to close. If a profile is being edited, or if the changes of the start page could not be
+     * saved, ask whether to save the changes.
      *
-     * The main process keeps the window open until it gets an answer, so every way out of here must send one.
+     * The main process keeps the window open until it gets an answer, so every way out of here must send one. After the
+     * changes were saved it asks again, because the user may have gone on editing in the meantime.
      */
     handleWindowWillBeClosed = () => {
         const mainWindowClient = this.getMainWindowClient();
-        const profileEditPage = mainWindowClient.getProfileEditPage();
-        const sendUserSelect = (
-            select: IpcMainWinToMainProc["main-window-will-be-closed-user-select"]["select"],
-            modifiedProfiles?: Record<string, any>
-        ) => {
-            this.sendFromRendererProcess("main-window-will-be-closed-user-select", { select, modifiedProfiles });
+        const state = mainWindowClient.getState();
+        const profileEditPage = state === mainWindowState.edit ? mainWindowClient.getProfileEditPage() : undefined;
+        const isProfileModified = profileEditPage?.isModified() === true;
+        const sendUserSelect = (select: "don't save" | "cancel") => {
+            this.sendFromRendererProcess("main-window-will-be-closed-user-select", { select });
         };
 
-        if (mainWindowClient.getState() !== mainWindowState.edit || profileEditPage?.isModified() !== true) {
+        // a running profile already uses the changes that the user did not want to save
+        if (!isProfileModified && (mainWindowClient.isSaved() || state === mainWindowState.run)) {
             sendUserSelect("don't save");
             return;
         }
 
         const save = () => {
-            const modifiedProfiles = profileEditPage.getEditedProfiles();
-            sendUserSelect(modifiedProfiles === undefined ? "cancel" : "save", modifiedProfiles);
+            const modifiedProfiles = isProfileModified ? profileEditPage.getEditedProfiles() : mainWindowClient.getProfiles();
+            if (modifiedProfiles === undefined) {
+                sendUserSelect("cancel");
+                return;
+            }
+            mainWindowClient.setClosingProfiles(
+                modifiedProfiles,
+                isProfileModified ? profileEditPage.getLocalProfileName() : mainWindowClient.getEditingProfileName()
+            );
+            this.sendFromRendererProcess("main-window-will-be-closed-user-select", {
+                select: "save", modifiedProfiles, filePath1: mainWindowClient.getProfilesFileName(),
+            });
         };
         mainWindowClient.getPrompt().createElement("dialog-message-box", {
             command: "window-will-be-closed-confirm",
             messageType: "warning",
-            humanReadableMessages: ["Save changes to this profile before closing?"],
+            humanReadableMessages: [isProfileModified ? "Save changes to this profile before closing?" : "Save changes to the profiles before closing?"],
             rawMessages: [],
             onDismiss: () => sendUserSelect("cancel"),
             buttons: [
@@ -336,7 +401,8 @@ export class IpcManagerOnMainWindow {
                 this.sendFromRendererProcess("open-tdl-file",
                     {
                         tdlFileNames: tdlFileNames,
-                        mode: modeEntry?.["value"] === "editing" ? "editing" : "operating",
+                        // in any spelling, as in Profile.getManuallyOpenedTdlMode()
+                        mode: `${modeEntry?.["value"]}`.trim().toLowerCase() === "editing" ? "editing" : "operating",
                         // manually opened, always editable
                         editable: true,
                         macros: [],

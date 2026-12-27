@@ -48,6 +48,8 @@ export class EdlFileConverterThread {
 
         let numFiles = 0;
         const problems: string[] = [];
+        // these are converted, but TDM does not have everything in them
+        const incompleteFiles: string[] = [];
 
         worker.on('message', (message: type_conversionReport | { type: "all-files-conversion-finished" }) => {
             if (this.getThread() !== worker) {
@@ -62,14 +64,16 @@ export class EdlFileConverterThread {
             if (message["type"] === "all-files-conversion-finished") {
                 this.stopThread("All files converted, quit file converter thread");
                 this.sendFinished(options, problems.length === 0 ? "success" : "failed");
-                this.showResult(displayWindowAgent, numFiles, problems);
+                this.showResult(displayWindowAgent, numFiles, problems, incompleteFiles);
                 return;
             }
-            const { reason, ...result } = message;
+            const { reason, missingParts = [], ...result } = message;
             if (result["type"] === "one-file-conversion-finished") {
                 numFiles++;
                 if (reason !== undefined) {
                     problems.push(`${result["srcFileName"]}: ${reason}`);
+                } else if (missingParts.length > 0) {
+                    incompleteFiles.push(`${result["srcFileName"]}: ${missingParts.slice(0, maxShownProblems).join("; ")}`);
                 }
             }
             displayWindowAgent.sendFromMainProcess("file-converter-command-reply", { ...result, widgetKey: options["widgetKey"] });
@@ -99,11 +103,16 @@ export class EdlFileConverterThread {
         }
     }
 
-    private showResult = (displayWindowAgent: DisplayWindowAgent, numFiles: number, problems: string[]) => {
+    private showResult = (displayWindowAgent: DisplayWindowAgent, numFiles: number, problems: string[], incompleteFiles: string[]) => {
         if (problems.length > 0) {
             displayWindowAgent.showError([`${problems.length} of ${numFiles} files failed.`], problems.slice(0, maxShownProblems));
         } else if (numFiles === 0) {
             displayWindowAgent.showInfo([`There is no .edl, .bob, .plt or .stp file to convert.`]);
+        } else if (incompleteFiles.length > 0) {
+            displayWindowAgent.showInfo([
+                `All files converted, but TDM does not have everything in ${incompleteFiles.length} of ${numFiles} files:`,
+                ...incompleteFiles.slice(0, maxShownProblems),
+            ]);
         } else {
             displayWindowAgent.showInfo([`All files successfully converted.`]);
         }

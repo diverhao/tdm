@@ -1,6 +1,7 @@
 import * as React from "react";
 import { BaseWidgetRule } from "../../widgets/BaseWidget/BaseWidgetRule";
 import { RuleComponent } from "./RuleComponent";
+import { toBoolean } from "../../widgets/BaseWidget/PvExpression";
 import { lazyMathjs } from "../../lazy/lazyLibraries";
 import { Log } from "../../../common/Log";
 
@@ -29,7 +30,7 @@ export class RuleCheckBoxComponent extends RuleComponent {
         try {
             const propertyValue = this.getRule().getPropertyValue();
             if (propertyValue !== undefined) {
-                booleanValue = lazyMathjs().evaluate(propertyValue);
+                booleanValue = toBoolean(lazyMathjs().evaluate(propertyValue)) ?? false;
             }
         } catch (e) {
             // not an expression, the box is not checked
@@ -53,15 +54,18 @@ export class RuleCheckBoxComponent extends RuleComponent {
 
     /**
      * Evaluate the expression, normally "true" or "false", then generate a style or text object
-     * with this property. The object is empty if the expression cannot be evaluated.
+     * with this property. The object is empty if the expression cannot be evaluated or is not true or false.
      */
-    evaluatePropertyValue = (_input: string, expression: string): Record<string, any> => {
+    evaluatePropertyValue = (_input: string, calculate: () => unknown): Record<string, any> => {
         const propertyName = this.getPropertyName();
         const objName = this.getObjName();
         const result: Record<string, any> = {};
         result[objName] = {};
         try {
-            const propertyValue = lazyMathjs().evaluate(expression);
+            const propertyValue = toBoolean(calculate());
+            if (propertyValue === undefined) {
+                return result;
+            }
             const result1: Record<string, any> = {};
             result1[propertyName] = this._choices === undefined ? propertyValue
                 : propertyValue ? this._choices.checked : this._choices.unchecked;

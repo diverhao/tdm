@@ -25,6 +25,7 @@ function createPage(t, action, { mode = "desktop", modified = false } = {}) {
     const prompt = {
         box: undefined,
         createElement(name, info) { prompt.box = info; },
+        removeConfirmation() {},
         press(text) {
             const { handleClick } = prompt.box.buttons.find(button => button.text === text);
             prompt.box = undefined;
@@ -169,6 +170,31 @@ test("the main process loads the other file into the same window", async t => {
     assert.equal(display.isUtilityWindow(), true);
 });
 
+test("a Phoebus display takes its settings from the macros that it is opened with", async t => {
+    const { tdm, display, page, link } = await openFiles(t);
+    const fileName = join(tdm.folder, "valve.bob");
+    writeFileSync(fileName, '<display version="2.0.0"><widget type="checkbox" version="2.0.0"><pv_name>A</pv_name><bit>$(BIT=4)</bit></widget></display>');
+    const bitOf = tdl => {
+        const { channelNames, text } = Object.values(tdl)[1];
+        return [channelNames[0], text.bit];
+    };
+    const shown = () => page.events("new-tdl").filter(({ tdlFileName }) => tdlFileName === fileName).map(({ newTdl }) => bitOf(newTdl));
+    link("valve.bob", { macros: [["BIT", "5"]] });
+    await until("the display", () => shown().length === 1);
+    page.send("reload-tdl-file", { displayWindowId: display.getId(), tdlFileName: fileName, mode: "operating", editable: false, externalMacros: [["BIT", "6"]] });
+    await until("the reloaded display", () => shown().length === 2);
+    assert.deepEqual(shown(), [["A", 5], ["A", 6]]);
+
+    page.send("read-embedded-display-tdl", {
+        displayWindowId: display.getId(), widgetKey: "EmbeddedDisplay_1", requestNumber: 1, tdlFileName: "valve.bob", currentTdlFolder: tdm.folder, macros: [["BIT", "7"]],
+    });
+    await until("the embedded display", () => page.events("read-embedded-display-tdl-reply").length === 1);
+    assert.deepEqual(bitOf(page.events("read-embedded-display-tdl-reply")[0].tdl), ["A", 7]);
+
+    await tdm.windows.createDisplayWindows([fileName], "operating", false, [], undefined, undefined);
+    assert.deepEqual(bitOf(tdm.windows.checkExistedDisplayWindow(fileName, []).getTdl()), ["A", 4]);
+});
+
 test("a file that cannot be read leaves the display as it is", async t => {
     const { tdm, display, page, link, first } = await openFiles(t);
     writeFileSync(join(tdm.folder, "broken.tdl"), "{ not a display");
@@ -237,6 +263,102 @@ test("a late Reload or Save As of the previous display does not reach the new on
     page.send("save-tdl-file", { windowId: display.getId(), tdl: display.getTdl(), tdlFileName1: second, saveId: 2 });
     await until("the reply", () => page.events("tdl-file-saved").length === 1);
     assert.deepEqual(page.events("tdl-file-saved")[0], { newTdlFileName: second, saveId: 2 });
+});
+
+test("a file that is read slowly replaces neither newer edits nor a display that was saved meanwhile", async t => {
+    const { tdm, display, page, link, first, second } = await openFiles(t);
+    const readTdlFile = FileReader.readTdlFile;
+    let finishReading;
+    t.mock.method(FileReader, "readTdlFile", async (name, ...rest) => {
+        const result = await readTdlFile(name, ...rest);
+        await new Promise(resolve => finishReading = resolve);
+        return result;
+    });
+    const reload = () => page.send("reload-tdl-file", { displayWindowId: display.getId(), tdlFileName: first, mode: "editing", editable: true, externalMacros: [] });
+    const updates = page.events("new-tdl").length;
+    for (const [request, message] of [[reload, `Failed to reload ${first}`], [() => link(second), `Failed to open file ${second}`]]) {
+        finishReading = undefined;
+        request();
+        await until("the file", () => finishReading);
+        page.edit();
+        await until("the modified mark", () => display.isModified());
+        finishReading();
+        await until("the message", () => page.events("dialog-show-message-box").length === 1);
+        assert.deepEqual(page.events("dialog-show-message-box")[0].info.humanReadableMessages, [message]);
+        assert.deepEqual([display.getTdlFileName(), page.events("new-tdl").length], [first, updates]);
+        page.received = page.received.filter(({ eventName }) => eventName === "new-tdl");
+        display.setModified(false);
+    }
+
+    const copy = join(tdm.folder, "copy.tdl");
+    t.mock.method(electron.dialog, "showSaveDialog", async () => ({ canceled: false, filePath: copy }));
+    finishReading = undefined;
+    reload();
+    await until("the file", () => finishReading);
+    const edited = FileReader.getBlankWhiteTdl();
+    edited.Canvas.windowName = "Edited";
+    page.send("save-tdl-file", { windowId: display.getId(), tdl: edited, tdlFileName1: "", saveId: 1 });
+    await until("the reply", () => page.events("tdl-file-saved").length === 1);
+    finishReading();
+    await settled();
+    assert.deepEqual([display.getTdlFileName(), display.getTdl().Canvas.windowName, page.events("new-tdl").length], [copy, "Edited", updates]);
+
+    // the user has decided to give up the changes
+    page.edit();
+    await until("the modified mark", () => display.isModified());
+    finishReading = undefined;
+    link(second);
+    await until("the file", () => finishReading);
+    finishReading();
+    await until("the display", () => display.getWindowName() === "Second");
+});
+
+test("a display that is saved while the next one is on its way to the page does not overwrite a file", async t => {
+    const { display, page, first, second, link, write } = await openFiles(t);
+    const save = (tdlFileName1, updateId, saveId) => {
+        const tdl = FileReader.getBlankWhiteTdl();
+        tdl.Canvas.windowName = "Old";
+        page.send("save-tdl-file", { windowId: display.getId(), tdl, tdlFileName1, saveId, updateId });
+    };
+    const oldUpdateId = page.events("new-tdl").at(-1).updateId;
+    write("first.tdl", "External");
+    page.send("reload-tdl-file", { displayWindowId: display.getId(), tdlFileName: first, mode: "editing", editable: true, externalMacros: [] });
+    await until("the new contents", () => page.events("new-tdl").at(-1).newTdl.Canvas.windowName === "External");
+    for (const [index, name] of [first, second].entries()) {
+        save(first, oldUpdateId, index);
+        await until("the message", () => page.events("dialog-show-message-box").length === index + 1);
+        assert.match(page.events("dialog-show-message-box")[index].info.humanReadableMessages[0], /^Failed to save file .*first\.tdl/);
+        assert.equal(JSON.parse(readFileSync(first, "utf-8")).Canvas.windowName, "External");
+        link(name === first ? second : first);
+        await until("the other display", () => display.getTdlFileName() !== name);
+    }
+    assert.deepEqual(page.events("ask-before-overwriting"), [], "the page would answer it with the contents of the new display");
+    save(first, page.events("new-tdl").at(-1).updateId, 5);
+    await until("the reply", () => page.events("tdl-file-saved").length === 1);
+    assert.equal(JSON.parse(readFileSync(first, "utf-8")).Canvas.windowName, "Old");
+});
+
+test("the file dialog of a display is not used for the next display in its window", async t => {
+    const { tdm, display, page, link, second } = await openFiles(t);
+    let finishSaving;
+    t.mock.method(electron.dialog, "showSaveDialog", () => new Promise(resolve => finishSaving = resolve));
+    const saveAs = (windowName, saveId) => {
+        const tdl = FileReader.getBlankWhiteTdl();
+        tdl.Canvas.windowName = windowName;
+        page.send("save-tdl-file", { windowId: display.getId(), tdl, tdlFileName1: "", saveId });
+    };
+    saveAs("First, edited", 1);
+    await until("the dialog", () => finishSaving);
+    link(second);
+    await until("the display", () => display.getWindowName() === "Second");
+    saveAs("Second, edited", 2);
+    await settled();
+    const copy = join(tdm.folder, "copy.tdl");
+    finishSaving({ canceled: false, filePath: copy });
+    await until("the copy", () => existsSync(copy));
+    await settled();
+    assert.equal(JSON.parse(readFileSync(copy, "utf-8")).Canvas.windowName, "First, edited");
+    assert.deepEqual([display.getTdlFileName(), page.events("tdl-file-saved").length], [second, 0]);
 });
 
 test("a database file opens its table in a new window", async t => {

@@ -70,6 +70,19 @@ test("the segments of a PVA message are put together, also with control messages
     assert.equal(tca.TCPTransport_STATES[transport.getState()], "NOT_CONNECTED");
 });
 
+test("the segments of a PVA message do not fill the memory without an end", async t => {
+    const { transport } = await receiver(t);
+    // 256 MB each, all of them are the same memory. The limit for one message is 1 GB.
+    const segment = Buffer.alloc(8 + 2 ** 28);
+    for (const [index, flags] of [0x50, 0x70, 0x70, 0x70, 0x70].entries()) {
+        assert.equal(tca.TCPTransport_STATES[transport.getState()], "NOT_CONNECTED", `after ${index} segments`);
+        pvaMessage(PVA.MONITOR, Buffer.alloc(0), flags).copy(segment);
+        segment.writeUInt32LE(2 ** 28, 4);
+        transport.messageHandler(segment);
+    }
+    assert.equal(tca.TCPTransport_STATES[transport.getState()], "DESTROYED");
+});
+
 for (const [description, ...messages] of [
     ["a header without the magic number", Buffer.alloc(8, 1)],
     ["a segment without the first one", pvaMessage(PVA.MONITOR, Buffer.alloc(4), 0x60)],

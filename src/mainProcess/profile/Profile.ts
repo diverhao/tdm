@@ -1,4 +1,5 @@
-import { validate as uuidValidate } from "uuid";
+import { isCategoryDescription } from "../../common/ProfileCategoryGenerators";
+import { Log } from "../../common/Log";
 
 export class Profile {
     private _contents: Record<string, any>;
@@ -21,7 +22,7 @@ export class Profile {
             const categoryCopy = contentsCopy[categoryName];
 
             for (const entryName of Object.keys(category)) {
-                if (entryName.includes("DESCRIPTION_") && uuidValidate(entryName.split("_")[1])) {
+                if (isCategoryDescription(entryName)) {
                     delete categoryCopy[entryName];
                     continue;
                 }
@@ -72,8 +73,15 @@ export class Profile {
         return this._name;
     };
 
+    /**
+     * @returns `undefined` if they are not set. A single path can also be a text instead of a list.
+     */
     getSearchPaths = (): string[] | undefined => {
-        return this.getEntry("EPICS Custom Environment", "Default Search Paths");
+        const searchPaths = this.getEntry("EPICS Custom Environment", "Default Search Paths");
+        if (searchPaths === undefined) {
+            return undefined;
+        }
+        return [searchPaths].flat().filter(searchPath => typeof searchPath === "string");
     };
 
     /**
@@ -88,16 +96,35 @@ export class Profile {
         return this._contents[categoryName];
     };
 
-    getMacros = () => {
-        return this.getEntry("EPICS Custom Environment", "Macros") ?? [];
+    /**
+     * @returns the pairs of a name and a value. Other rows would stop the display from opening, they are left out.
+     */
+    getMacros = (): [string, string][] => {
+        const macros: unknown = this.getEntry("EPICS Custom Environment", "Macros");
+        if (!Array.isArray(macros)) {
+            return [];
+        }
+        return macros.filter(macro => {
+            const isPair = Array.isArray(macro) && macro.length === 2 && macro.every(text => typeof text === "string");
+            if (!isPair) {
+                Log.error(`Macro ${JSON.stringify(macro)} of profile ${this.getName()} is ignored, it is not a name and a value.`);
+            }
+            return isPair;
+        });
     }
 
-    getMode = () => {
-        return this.getEntry("EPICS Custom Environment", "Default Mode") ?? "operating";
+    getMode = (): "editing" | "operating" => {
+        return this.getModeEntry("Default Mode");
     }
 
-    getManuallyOpenedTdlMode = () => {
-        return this.getEntry("EPICS Custom Environment", "Manually Opened TDL Mode") ?? "operating";
+    getManuallyOpenedTdlMode = (): "editing" | "operating" => {
+        return this.getModeEntry("Manually Opened TDL Mode");
+    }
+
+    /** A display can only be opened in one of the two modes, but the profile may have any text. */
+    private getModeEntry = (entryName: string): "editing" | "operating" => {
+        const mode = `${this.getEntry("EPICS Custom Environment", entryName)}`.trim().toLowerCase();
+        return mode === "editing" ? "editing" : "operating";
     }
 
     getEditable = () => {
@@ -120,8 +147,8 @@ export class Profile {
         return this.getEntry("EPICS Custom Environment", "EPICS Log Level");
     }
 
-    getDisablePut = () => {
-        return this.getEntry("EPICS Custom Environment", "Disable PUT");
+    getDisablePut = (): string => {
+        return `${this.getEntry("EPICS Custom Environment", "Disable PUT") ?? ""}`.trim();
     }
 
 }

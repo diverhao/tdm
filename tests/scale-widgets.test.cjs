@@ -4,7 +4,7 @@ const { test } = require("node:test");
 const { openDisplay, widgetTdl } = require("./support/renderer.cjs");
 const { calcScaleFraction, calcTickPositions } = require("../dist/rendererProcess/global/PlotHelpers");
 const { ThermometerScale } = require("../dist/rendererProcess/widgets/Thermometer/ThermometerScale");
-const { calcDialTicks } = require("../dist/rendererProcess/widgets/Meter/MeterDial");
+const { calcDialTicks, MeterDialNumbers } = require("../dist/rendererProcess/widgets/Meter/MeterDial");
 const { fixedLabelSpace, Scale } = require("../dist/rendererProcess/helperWidgets/SharedElements/Scale");
 const { elementsOf } = require("./support/mount.cjs");
 
@@ -30,6 +30,11 @@ test("the position of a value on a scale", () => {
         [0, 0, 100, 0], [10, 0, 100, 0.5], [100, -5, 100, 1], [-5, -5, 0, 0], [0.05, 0, 5, 1 / 3], [0.05, 5, 0, 2 / 3],
     ];
     for (const [value, min, max, expected] of log10) close(calcScaleFraction(value, min, max, "Log10"), expected, `log ${value} in ${min}..${max}`);
+    // the logarithms of these limits are the same number
+    for (const [value, expected] of [[1e9, 0], [1e9 + 5e-7, 0.5], [1e9 + 1e-6, 1], [0, 0], [2e9, 1]]) {
+        assert.ok(Math.abs(calcScaleFraction(value, 1e9, 1e9 + 1e-6, "Log10") - expected) < 0.1, `log ${value} in a narrow range`);
+        assert.ok(Math.abs(calcScaleFraction(value, 1e9 + 1e-6, 1e9, "Log10") - (1 - expected)) < 0.1, `log ${value} in a narrow reversed range`);
+    }
     assert.deepEqual(calcTickPositions([5, 5], 5, 5, 100, { scale: "Linear" }, "vertical"), [100, 100]);
 });
 
@@ -101,6 +106,15 @@ test("the pointer of a Meter points to the number of its value, also with revers
     close(noRange.calcPointerAngle() * 180 / Math.PI, 180);
 });
 
+test("a Meter with more than a full turn shows each value at one place", () => {
+    const angleOf = (value, angleRange) => open("Meter", value, { text: { angleRange, minPvValue: 0, maxPvValue: 100 } }).calcPointerAngle() * 180 / Math.PI;
+    for (const angleRange of [360, 400, 720]) {
+        assert.deepEqual([25, 50, 75].map(value => Math.round(angleOf(value, angleRange))), [180, 90, 0], `${angleRange}`);
+        const [ticks] = [...elementsOf(open("Meter", 0, { text: { angleRange } })._ElementMeter())].filter(({ type }) => type === MeterDialNumbers);
+        assert.equal(ticks.props.angleRange, 360);
+    }
+});
+
 test("a Meter has as many intervals as its setting says", () => {
     const values = (min, max, numIntervals) => calcDialTicks(min, max, numIntervals, 180).map(({ value }) => value);
     assert.deepEqual(values(0, 60, 4), [0, 20, 40, 60]);
@@ -118,6 +132,18 @@ test("a Thermometer whose tube is wider than its bulb is still drawn", () => {
             assert.doesNotMatch(element.props.children.props.d, /NaN/);
         }
     }
+});
+
+test("the column of a Thermometer that is not higher than its bulb moves with the value", () => {
+    for (const [height, bulbDiameter, tubeWidth] of [[20, 30, 30], [20, 30, 15], [30, 30, 15], [40, 40, 20], [20, 20, 30]]) {
+        const heights = [0, 20, 40, 60, 80, 100].map(value => {
+            const { d } = open("Thermometer", value, { style: { height }, text: { bulbDiameter, tubeWidth, showLabels: false } })._ElementMercury().props.children.props;
+            return Number(d.split(" ")[2]);
+        });
+        assert.ok(heights.every((top, index) => top > 0 && top < height && (index === 0 || top < heights[index - 1])), `${height}: ${heights}`);
+    }
+    // a higher one has the sizes of its settings
+    assert.equal(open("Thermometer", 5, { style: { height: 31 }, text: { bulbDiameter: 30, tubeWidth: 15 } })._ElementMercuryContainer().props.width, "15");
 });
 
 test("the column of a Thermometer ends at the tick of its value", () => {

@@ -98,7 +98,7 @@ test("a word that was written as a text counts, too", async t => {
     }
 });
 
-test("a write that was refused does not count", async t => {
+test("a write that was refused does not count, but a later one does", async t => {
     const { click, writes, settle, channels } = await openWord(t, "ca://WORD");
     const channel = channels.findChannel("ca://WORD"), { put } = channel;
     channel.put = async () => false;
@@ -107,6 +107,48 @@ test("a write that was refused does not count", async t => {
     channel.put = put;
     click(1);
     assert.deepEqual(await writes(), [2]);
+
+    let refuse;
+    channel.put = () => new Promise(resolve => { refuse = () => resolve(false); });
+    void channels.put("ca://WORD", 8);
+    channel.put = put;
+    void channels.put("ca://WORD", 1);
+    refuse();
+    await settle();
+    click(1);
+    assert.deepEqual(await writes(), [1, 3]);
+});
+
+test("a second click takes the first one back, although the PV has not answered", async t => {
+    for (const type of ["CheckBox", "SlideButton", "BooleanButton"]) {
+        for (const [name, pv, text, expected] of [
+            ["ca://A", { type: "LONG", value: 4 }, { bit: 0 }, [5, 4, 5]],
+            ["pva://A", { type: "LONG", value: 4 }, { bit: 0 }, [5, 4, 5]],
+            ["pva://A", { type: "BOOLEAN", value: false }, { bit: 0 }, [true, false, true]],
+            ["ca://A", { type: "ENUM", labels: ["No", "Yes"] }, { bit: -1 }, [1, 0, 1]],
+        ]) {
+            const display = await openLiveDisplay(t, { [name]: pv }, [widgetTdl(type, type, { channelNames: [name], text, style: { left: 10, top: 10 } })]);
+            display.ioc.acceptsWrites = false;
+            const widget = display.get(type), mouse = { button: 0, preventDefault() {} };
+            for (let i = 0; i < 3; i++) {
+                display.page.act(() => (widget.handleMouseDownOnButton ?? widget.handleMouseClick)(mouse));
+                display.page.act(() => display.page.send(document.body, "mouseup", mouse));
+            }
+            assert.deepEqual((await display.writes()).map(write => write.at(-1)), expected, `${type} ${name} ${pv.type}`);
+        }
+    }
+});
+
+test("an update without the value is no answer", async t => {
+    const { click, writes, settle, server } = await openWord(t, "pva://WORD");
+    click(0);
+    await settle();
+    const { monitor } = server.getChannelAgent("pva://WORD");
+    const alarm = { severity: 1, status: 0, message: "" };
+    monitor.publish({ alarm }, { ...monitor.getPresentSample(), alarm });
+    await settle();
+    click(1);
+    assert.deepEqual(await writes(), [1, 3]);
 });
 
 test("two quick clicks change two bits of a local PV", async t => {

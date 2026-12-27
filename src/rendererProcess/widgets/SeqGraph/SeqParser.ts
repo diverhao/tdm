@@ -147,10 +147,17 @@ const getParser = (emulationMode: boolean): Parser => {
 const literalOrComment = /"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|`(?:\\[^]|[^`\\])*`|\/\*[^]*?\*\/|\/\/.*|(?<=(?:[(\[{=,:;!&|?]|=>|\breturn)\s*)\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\//g;
 
 /** Remove the comments, and replace each literal by a number: its text can look like code or like a comment. */
-const takeOutLiterals = (code: string) => {
+export const takeOutLiterals = (code: string) => {
     const literals: string[] = [];
+    const takeOut = (match: string) => {
+        if (match.startsWith("//")) {
+            return "";
+        }
+        // the words around such a comment stay separate
+        return match.startsWith("/*") ? " " : `\0${literals.push(match) - 1}\0`;
+    };
     return {
-        structure: code.replace(literalOrComment, match => /^\/[/*]/.test(match) ? "" : `\0${literals.push(match) - 1}\0`),
+        structure: code.replace(literalOrComment, takeOut),
         restore: (text: string) => text.replace(/\0(\d+)\0/g, (_, index) => literals[Number(index)]),
     };
 };

@@ -1,10 +1,11 @@
 import { BrowserWindow, WebContents } from "electron";
 import * as path from "path";
-import * as url from "url";
+import { pathToFileURL } from "url";
 import { WebSocket } from "ws";
 import { Log } from "../../../common/Log";
 import type { IpcMainWinToMainProc } from "../../../common/types/IpcEventArgType";
 import { withTimeLimit } from "../../global/withTimeLimit";
+import { askToDiscardChanges } from "../askToDiscardChanges";
 import { getWebPreferences, getWindowIcon } from "../windowOptions";
 import { MainWindowAgent } from "./MainWindowAgent";
 import { Environment } from "../../epics-tca";
@@ -25,7 +26,9 @@ export class MainWindowLifeCycleManager {
     private _closeState: type_closeState = "open";
     // the connection of the page that got the question
     private _askedClient: WebSocket | undefined = undefined;
+    private _isNativeQuestionOpen = false;
     private _closed = false;
+    private _isPageLoaded = false;
     private _loadURLPromise: Promise<void> | undefined = undefined;
     websocketIpcConnectedResolve: ((value?: unknown) => void) | undefined = undefined;
     websocketIpcConnectedPromise: Promise<unknown> | undefined = undefined;
@@ -85,17 +88,10 @@ export class MainWindowLifeCycleManager {
             this.websocketIpcConnectedResolve = resolve;
         });
 
-        this._loadURLPromise = window.loadURL(
-            url.format({
-                pathname: path.join(__dirname, "MainWindow.html"),
-                protocol: "file:",
-                slashes: true,
-                query: {
-                    ipcServerPort: `${mainProcess.getIpcManager().getPort()}`,
-                    mainWindowId: `${mainWindowAgent.getId()}`,
-                },
-            }),
-        ).catch((e) => {
+        const url = pathToFileURL(path.join(__dirname, "MainWindow.html"));
+        url.searchParams.set("ipcServerPort", `${mainProcess.getIpcManager().getPort()}`);
+        url.searchParams.set("mainWindowId", mainWindowAgent.getId());
+        this._loadURLPromise = window.loadURL(url.href).catch((e) => {
             // a window that is closed while it is loading reports an error, too
             if (this._closeState !== "closing") {
                 Log.error(e);
@@ -107,9 +103,30 @@ export class MainWindowLifeCycleManager {
         if (this._closed) {
             return;
         }
+        this._isPageLoaded = true;
 
         this.refreshWebsocketOpener();
         this.sendBasicMainWindowInfo();
+    };
+
+    /**
+     * The page has a new connection. Send again what it may have missed: its first contents, and that a profile was started.
+     */
+    resendAfterReconnect = async (hasProfiles: boolean) => {
+        if (!this._isPageLoaded) {
+            // createBrowserWindow() sends everything when the page is loaded
+            return;
+        }
+        this.refreshWebsocketOpener();
+        if (!hasProfiles) {
+            this.sendBasicMainWindowInfo();
+        }
+        const mainWindowAgent = this.getMainWindowAgent();
+        const mainProcess = mainWindowAgent.getWindowAgentsManager().getMainProcess();
+        if (await mainProcess.isProfileReady()) {
+            // the page ignores it if it shows this profile already
+            mainWindowAgent.sendFromMainProcess("after-profile-selected", { profileName: mainProcess.getProfiles().getSelectedProfileName() });
+        }
     };
 
     refreshWebsocketOpener = () => {
@@ -162,17 +179,25 @@ export class MainWindowLifeCycleManager {
 
     /**
      * The window is asked to close. Only the page knows whether a profile is being edited, so the window stays
-     * until the page has answered. A page that cannot answer has nothing that could be saved.
+     * until the page has answered. A page that has crashed or is not loaded yet has nothing that could be saved, and
+     * the profiles can only be edited until one of them is started.
      */
     private handleWindowClose = (event: { preventDefault: () => void }) => {
         const mainWindowAgent = this.getMainWindowAgent();
-        const client = mainWindowAgent.getWindowAgentsManager().getMainProcess().getIpcManager().getClients()[mainWindowAgent.getId()];
-        const isPageReachable = client?.readyState === WebSocket.OPEN && this.getWebContents()?.isCrashed() === false;
-        if (this._closeState === "closing" || !isPageReachable) {
+        const mainProcess = mainWindowAgent.getWindowAgentsManager().getMainProcess();
+        const client = mainProcess.getIpcManager().getClients()[mainWindowAgent.getId()];
+        const isConnected = client?.readyState === WebSocket.OPEN;
+        const isPageAlive = this._isPageLoaded && this.getWebContents()?.isCrashed() === false;
+        const hasNothingToAsk = !isPageAlive || (!isConnected && mainProcess.getProfiles().getSelectedProfile() !== undefined);
+        if (this._closeState === "closing" || hasNothingToAsk) {
             this._closeState = "closing";
             return;
         }
         event.preventDefault();
+        if (!isConnected) {
+            this.askWithoutPage();
+            return;
+        }
         // a page that got a new connection may have lost the question or its answer
         if (this._closeState !== "asking" || client !== this._askedClient) {
             this._closeState = "asking";
@@ -181,7 +206,28 @@ export class MainWindowLifeCycleManager {
         }
     };
 
+    /** The page has lost its connection for a moment, or it hangs. It may show a profile that is being edited. */
+    private askWithoutPage = async () => {
+        const browserWindow = this.getBrowserWindow();
+        if (browserWindow === undefined || this._isNativeQuestionOpen) {
+            return;
+        }
+        this._isNativeQuestionOpen = true;
+        const isDiscarded = await askToDiscardChanges(browserWindow);
+        this._isNativeQuestionOpen = false;
+        if (browserWindow.isDestroyed()) {
+            return;
+        }
+        if (isDiscarded) {
+            this._closeState = "closing";
+            browserWindow.destroy();
+        } else {
+            this._closeState = "open";
+        }
+    };
+
     private askPage = async () => {
+        const askedClient = this._askedClient;
         this.getMainWindowAgent().sendFromMainProcess("window-will-be-closed", {});
         try {
             // a page that shows the question still runs code, a hanging page does not
@@ -189,8 +235,16 @@ export class MainWindowLifeCycleManager {
             const reply = Promise.resolve(this.getWebContents()?.mainFrame.executeJavaScript("true"));
             await withTimeLimit(reply, pageResponseTimeout, "The page of the main window");
         } catch (e) {
-            if (this._closeState === "asking") {
-                Log.error("Close the main window without an answer from its page.", e);
+            if (this._closeState !== "asking" || this._askedClient !== askedClient) {
+                // the user has cancelled, or the page got the question again over a new connection
+                return;
+            }
+            Log.error("The page of the main window does not answer.", e);
+            const profiles = this.getMainWindowAgent().getWindowAgentsManager().getMainProcess().getProfiles();
+            // the profiles can only be edited until one of them is started
+            if (profiles.getSelectedProfile() === undefined && this.getWebContents()?.isCrashed() === false) {
+                this.askWithoutPage();
+            } else {
                 this.getBrowserWindow()?.destroy();
             }
         }
@@ -200,7 +254,7 @@ export class MainWindowLifeCycleManager {
      * The answer of the page: the user has decided about the profile that is being edited, or there was nothing to ask.
      */
     handleWindowWillBeClosedUserSelect = async (data: IpcMainWinToMainProc["main-window-will-be-closed-user-select"]) => {
-        const { select, modifiedProfiles } = data;
+        const { select, modifiedProfiles, filePath1 } = data;
         if (select === "cancel") {
             this._closeState = "open";
             return;
@@ -208,11 +262,13 @@ export class MainWindowLifeCycleManager {
         if (select === "save") {
             // the user knows why the file is not saved: there was an error message, or no file was selected
             const isSaved = modifiedProfiles !== undefined
-                && await this.getMainWindowAgent().getMainWindowFile().saveProfiles({ modifiedProfiles });
-            if (!isSaved) {
-                this._closeState = "open";
-                return;
+                && await this.getMainWindowAgent().getMainWindowFile().saveProfiles({ modifiedProfiles, filePath1 }, false);
+            this._closeState = "open";
+            if (isSaved) {
+                // the user may have gone on editing while a file dialog was open, so the page is asked again
+                this.getBrowserWindow()?.close();
             }
+            return;
         }
         this._closeState = "closing";
         this.getBrowserWindow()?.close();

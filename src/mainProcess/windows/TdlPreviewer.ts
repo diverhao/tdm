@@ -1,3 +1,4 @@
+import { type_tdl } from "../../common/GlobalVariables";
 import { Log } from "../../common/Log";
 import { FileReader } from "../file/FileReader";
 import { withTimeLimit } from "../global/withTimeLimit";
@@ -11,7 +12,7 @@ export type type_previewRequest = {
     tdlFileName: string,
 };
 
-/** For each step. The preview window may hang, and the following requests must not wait for it forever. */
+/** For each step. A disk or the preview window may hang, and the following requests must not wait for it forever. */
 const TIME_LIMIT_MS = 10000;
 const MAX_IMAGE_SIZE = 800;
 
@@ -63,6 +64,10 @@ export class TdlPreviewer {
             const windowAgent = this._windowAgentsManager.getAgent(displayWindowId);
             return windowAgent instanceof DisplayWindowAgent ? windowAgent : undefined;
         };
+        if (getRequester() === undefined) {
+            // it was closed while the request was waiting
+            return;
+        }
         try {
             const image = await this.takePicture(tdlFileName);
             if (!this._waitingRequests.has(this.getRequesterKey(request))) {
@@ -70,23 +75,36 @@ export class TdlPreviewer {
             }
         } catch (e) {
             Log.error(`Cannot take a picture of ${tdlFileName}`, e);
-            getRequester()?.showError([`Failed to open file ${tdlFileName}`], [`${e}`]);
+            // the user has already selected another file
+            if (!this._waitingRequests.has(this.getRequesterKey(request))) {
+                getRequester()?.showError([`Failed to open file ${tdlFileName}`], [`${e}`]);
+            }
         }
     };
 
     /** @returns the picture as a data URI */
     private takePicture = async (tdlFileName: string): Promise<string> => {
         const selectedProfile = this._windowAgentsManager.getMainProcess().getProfiles().getSelectedProfile();
-        const tdlFileResult = await FileReader.readTdlFile(tdlFileName, selectedProfile);
+        const tdlFileResult = await withTimeLimit(FileReader.readTdlFile(tdlFileName, selectedProfile), TIME_LIMIT_MS, "Reading the file");
         if (tdlFileResult === undefined) {
             throw new Error("The file was not found, or it is not a display file.");
         }
 
+        try {
+            return await this.takePictureInPreviewWindow(tdlFileName, tdlFileResult["tdl"]);
+        } catch (e) {
+            // the window may hang for ever, the next request gets a new one
+            this._windowAgentsManager.previewDisplayWindowAgent?.getDisplayWindowLifeCycleManager().destroyBrowserWindow();
+            throw e;
+        }
+    };
+
+    private takePictureInPreviewWindow = async (tdlFileName: string, tdl: type_tdl): Promise<string> => {
         const previewAgent = await withTimeLimit(this._windowAgentsManager.createPreviewDisplayWindow(), TIME_LIMIT_MS, "The preview window");
         if (previewAgent === undefined) {
             throw new Error("The hidden preview display is not ready.");
         }
-        previewAgent.setTdl(tdlFileResult["tdl"]);
+        previewAgent.setTdl(tdl);
         previewAgent.setTdlFileName(tdlFileName);
         previewAgent.setInitialMode("editing");
         previewAgent.setEditable(false);

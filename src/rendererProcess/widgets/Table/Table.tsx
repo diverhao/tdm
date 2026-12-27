@@ -5,7 +5,7 @@ import { TableSidebar } from "./TableSidebar";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import { Log } from "../../../common/Log";
+import { copyText } from "../../global/copyText";
 import { Table as Tab } from "../../helperWidgets/Table/Table"
 import { defaultTableTdl, type_Table_tdl } from "../../../common/types/type_widget_tdl";
 
@@ -16,6 +16,7 @@ export class Table extends BaseWidget {
     _ElementTableCell: ({ children, columnIndex, additionalStyle }: any) => React.JSX.Element;
     _ElementTableLine: ({ children, additionalStyle, lineIndex }: any) => React.JSX.Element;
     _ElementTableHeaderResizer: ({ columnIndex }: any) => React.JSX.Element;
+    _ElementLinesInView: Tab["_ElementLinesInView"];
 
     constructor(widgetTdl: type_Table_tdl) {
         super(widgetTdl);
@@ -27,6 +28,15 @@ export class Table extends BaseWidget {
         this._ElementTableCell = this.getTab().getElementTableCell();
         this._ElementTableLine = this.getTab().getElementTableLine();
         this._ElementTableHeaderResizer = this.getTab().getElementTableHeaderResizer();
+        this._ElementLinesInView = this.getTab().getElementLinesInView();
+    }
+
+    // ------------------------------ life cycle -------------------------------
+
+    jobsAsOperatingModeBegins() {
+        super.jobsAsOperatingModeBegins();
+        // the table can show another PV now
+        this.getTab().clearSelectedLines();
     }
 
     // ------------------------------ elements ---------------------------------
@@ -139,7 +149,8 @@ export class Table extends BaseWidget {
         // the lines are higher for a large font
         this.getTab().lineHeight = 1.5 * Math.max(defaultFontSize, this.getAllStyle()["fontSize"]);
 
-        const data = this.processData();
+        const scrollRef = React.useRef<HTMLDivElement>(null);
+        const data = this.readData();
         if (data === undefined) {
             return (
                 <div>
@@ -150,6 +161,7 @@ export class Table extends BaseWidget {
 
         return (
             <div
+                ref={scrollRef}
                 style={{
                     width: "100%",
                     height: "100%",
@@ -161,46 +173,43 @@ export class Table extends BaseWidget {
                 }}
             >
                 {/* header row */}
-                {data.map((rowData: (string | number | boolean | undefined)[], index: number) => {
-                    if (index === 0) {
-                        return (
-                            <this._ElementTableLine selectable={false} lineIndex={index}>
-                                <div style={{
-                                    width: 3,
-                                    height: "100%",
-                                    boxSizing: "border-box",
-                                }}>
-                                </div>
+                <this._ElementTableLine selectable={false} lineIndex={0}>
+                    <div style={{
+                        width: 3,
+                        height: "100%",
+                        boxSizing: "border-box",
+                    }}>
+                    </div>
 
-                                {rowData.map((label: string | number | boolean | undefined, index1: number) => {
-                                    return (
-                                        <this._ElementTableCell columnIndex={index1} additionalStyle={{ justifyContent: "space-between" }}>
-                                            {/* content */}
-                                            {`${label ?? ""}`}
-                                            {/* resizer */}
-                                            <this._ElementTableHeaderResizer columnIndex={index1}></this._ElementTableHeaderResizer>
-                                        </this._ElementTableCell>
-
-                                    )
-                                })}
-                            </this._ElementTableLine>
-                        )
-                    } else {
+                    {data.labels.map((label: string | undefined, index: number) => {
                         return (
-                            <this._ElementTableLine selectable={true} lineIndex={index}>
-                                {rowData.map((cellData: string | number | boolean | undefined, index1: number) => {
-                                    return (
-                                        <this._ElementTableCell columnIndex={index1} additionalStyle={{ justifyContent: "space-between" }}>
-                                            {`${cellData ?? ""}`}
-                                        </this._ElementTableCell>
-                                    )
-                                })}
-                            </this._ElementTableLine>
+                            <this._ElementTableCell key={index} columnIndex={index} additionalStyle={{ justifyContent: "space-between" }}>
+                                {/* content */}
+                                {`${label ?? ""}`}
+                                {/* resizer */}
+                                <this._ElementTableHeaderResizer columnIndex={index}></this._ElementTableHeaderResizer>
+                            </this._ElementTableCell>
+
                         )
-                    }
-                }
-                )
-                }
+                    })}
+                </this._ElementTableLine>
+                {/* data rows, the first one is the line below the header */}
+                <this._ElementLinesInView
+                    scrollRef={scrollRef}
+                    lineCount={data.rowCount}
+                    followsEnd={false}
+                    drawLine={row => (
+                        <this._ElementTableLine key={row + 1} selectable={true} lineIndex={row + 1}>
+                            {data.columns.map((column, index) => {
+                                return (
+                                    <this._ElementTableCell key={index} columnIndex={index} additionalStyle={{ justifyContent: "space-between" }}>
+                                        {`${column?.[row] ?? ""}`}
+                                    </this._ElementTableCell>
+                                )
+                            })}
+                        </this._ElementTableLine>
+                    )}
+                ></this._ElementLinesInView>
             </div>
         )
     }
@@ -212,11 +221,11 @@ export class Table extends BaseWidget {
     // -------------------- helper functions ----------------
 
     /**
-     * Convert NTTable data to an array of array, the first element is an array of strings, which are
-     * the labels for each columns; the rest elements are arrays of row data.
+     * The labels and the columns of the NTTable. The columns can have different lengths, rowCount is the longest one.
+     *
+     * @returns undefined if there is no data
      */
-    processData = () => {
-        const result: (string | boolean | number | undefined)[][] = []
+    private readData = (): { labels: (string | undefined)[], columns: ((number | string | boolean)[] | undefined)[], rowCount: number } | undefined => {
         const channelName = this.getChannelNames()[0];
         if (channelName === undefined) {
             return undefined;
@@ -240,28 +249,22 @@ export class Table extends BaseWidget {
             for (const value of values) {
                 numRows = Math.max(numRows, value?.length ?? 0);
             }
-            const numCols = values.length;
-
-            // first array in result is label
-            const tmp: (string | undefined)[] = [];
-            for (let ii = 0; ii < numCols; ii++) {
-                tmp.push(labels[ii]);
-            }
-            result.push(tmp);
-
-            // rest arrays are row data
-            for (let ii = 0; ii < numRows; ii++) {
-                const tmp: (number | string | boolean | undefined)[] = [];
-                for (const value of values) {
-                    tmp.push(value?.[ii]);
-                }
-                result.push(tmp);
-            }
-
-            return result;
+            return { labels: values.map((_, index) => labels[index]), columns: values, rowCount: numRows };
         } catch (e) {
             return undefined;
         }
+    }
+
+    /**
+     * Convert NTTable data to an array of array, the first element is an array of strings, which are
+     * the labels for each columns; the rest elements are arrays of row data.
+     */
+    processData = (): (string | boolean | number | undefined)[][] | undefined => {
+        const data = this.readData();
+        return data && [
+            data.labels,
+            ...Array.from({ length: data.rowCount }, (_, row) => data.columns.map(column => column?.[row])),
+        ];
     }
 
     // -------------------- context menu ----------------
@@ -284,7 +287,7 @@ export class Table extends BaseWidget {
                             result.push(rowData.join(" "));
                         }
                     }
-                    navigator.clipboard.writeText(JSON.stringify(result, null, 4)).catch(Log.error);
+                    void copyText(JSON.stringify(result, null, 4));
                 }
             },
         };

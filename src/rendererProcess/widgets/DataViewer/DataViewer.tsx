@@ -37,6 +37,7 @@ export class DataViewer extends BaseWidget {
         this.createSidebar();
 
         this.startUpdateInterval();
+        this.addCleanup(() => clearInterval(this._updateInterval));
         // ensure there is one update after 1 second
         this.addSchedule(setTimeout(this.updateMovingPlot, 1000));
 
@@ -156,7 +157,6 @@ export class DataViewer extends BaseWidget {
         clearInterval(this._updateInterval);
         this._runningPeriod = this.calcUpdatePeriod();
         this._updateInterval = setInterval(this.updateMovingPlot, this._runningPeriod);
-        this.addSchedule(this._updateInterval);
     };
 
     /** Periodic update: a new sample does not redraw the plot on its own. */
@@ -164,12 +164,28 @@ export class DataViewer extends BaseWidget {
         if (g_widgets1 === undefined || g_widgets1.isEditing()) {
             return;
         }
+        if (this.isHidden()) {
+            // only the lines go on
+            this.getPlot().getPlotDataHelper().beginGaps();
+            this.getPlot().getPlotDataHelper().extendLines();
+            return;
+        }
+        this.moveAndUpdatePlot(true);
+    };
+
+    private moveAndUpdatePlot = (doFlush: boolean) => {
         const plot = this.getPlot();
         if (plot.traceIsMoving === true) {
             plot.moveXAxisToNow();
         }
-        this.updatePlot(true);
+        this.updatePlot(doFlush);
     };
+
+    /** The plot was not updated while it was hidden. */
+    unhide(flush: boolean) {
+        this.moveAndUpdatePlot(false);
+        super.unhide(flush);
+    }
 
     updatePlot = (doFlush: boolean = true) => {
         // the period can be changed on the settings page
@@ -186,9 +202,13 @@ export class DataViewer extends BaseWidget {
         super.processChannelNames(false);
     }
 
-    mapDbrDataWitNewData = (newDbrData: ChannelBatch) => {
-        this.getPlot().mapDbrDataWitNewData(newDbrData);
+    /** @param incomplete the channels that had more samples than these, which got lost on the way to this window */
+    mapDbrDataWitNewData = (newDbrData: ChannelBatch, incomplete?: string[]) => {
+        this.getPlot().mapDbrDataWitNewData(newDbrData, incomplete);
     };
+
+    /** The plot is drawn with its own period, not when new samples arrive. */
+    isChangedByNewData = () => false;
 
     mapDbrDataWitNewArchiveData = (data: {
         displayWindowId: string,
@@ -281,6 +301,8 @@ export class DataViewer extends BaseWidget {
 
     jobsAsEditingModeBegins() {
         super.jobsAsEditingModeBegins();
+        // the settings pages belong to the running plot
+        this.setSettingsIndex(settingsIndexChoices.NONE);
         this.clearData();
     }
 

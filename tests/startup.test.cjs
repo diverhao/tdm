@@ -81,6 +81,103 @@ test("a profile that cannot be started is reported and can be selected again", a
     await until("the profile", () => page.events("after-profile-selected").length === 1);
 });
 
+test("a profile keeps the settings that it was started with", async t => {
+    const visitors = disablePut => ({ "For All Profiles": {}, Visitors: environment({ "Disable PUT": entry(disablePut) }) });
+    const tdm = await startTdm(t, { profiles: visitors("YES"), profile: null });
+    const channels = tdm.main.getChannelAgentsManager();
+    const { createAndInitContext } = channels;
+    const other = join(tdm.folder, "other.json");
+    writeFileSync(other, JSON.stringify({ "For All Profiles": {}, Ops: {} }));
+    const file = tdm.windows.getMainWindowAgent().getMainWindowFile();
+    channels.createAndInitContext = async () => {
+        // the user has saved the profile again, and a file dialog was still open
+        assert.equal(await file.saveProfiles({ modifiedProfiles: visitors("NO"), filePath1: tdm.settings }), true);
+        await file.openProfiles({ profilesFileName1: other });
+        await createAndInitContext();
+    };
+    const { page } = tdm.mainWindow();
+    page.send("profile-selected", { selectedProfileName: "Visitors" });
+    await until("the profile", () => page.events("after-profile-selected").length === 1);
+    const profiles = tdm.main.getProfiles();
+    assert.equal(profiles.getSelectedProfile().getEntry("EPICS Custom Environment", "Disable PUT"), "YES");
+    assert.equal(profiles.getFilePath(), tdm.settings);
+    assert.equal(profiles.getProfile("Visitors").getEntry("EPICS Custom Environment", "Disable PUT"), "NO", "for the next start");
+});
+
+test("the macros of the command line also count when the default displays are opened again, and for a new display", async t => {
+    const { folder } = await startTdm(t, { profile: null });
+    const file = writeDisplay(folder, "default.tdl");
+    const profiles = { ...profilesJson("Ops"), Ops: environment({ "Default TDL Files": entry([file]), Macros: entry([["SYS", "common"]]) }) };
+    const macros = [["SYS", "call"], ["SYS", "common"]];
+    for (const args of [{ fileNames: [], profile: "Ops", alsoOpenDefaults: true }, {}]) {
+        const profile = args.profile === undefined ? "Ops" : null;
+        const tdm = await startTdm(t, { profiles, args: { ...args, macros: [["SYS", "call"]] }, profile });
+        await until("the default display", () => displays(tdm).length === 1);
+        assert.deepEqual(displays(tdm)[0].getMacros(), macros);
+        // it is the same display
+        await tdm.windows.openDefaultDisplayWindows("0");
+        assert.equal(displays(tdm).length, 1);
+        await tdm.windows.createBlankDisplayWindow("0");
+        assert.deepEqual(displays(tdm)[1].getMacros(), macros);
+    }
+});
+
+test("a main window that lost its connection gets what it has missed", async t => {
+    const tdm = await startTdm(t, { profile: null });
+    const { page } = tdm.mainWindow();
+    const clients = tdm.main.getIpcManager().getClients();
+    const reconnect = async hasProfiles => {
+        const { connect, send } = page;
+        page.send = (eventName, data) => send.call(page, eventName, { ...data, hasProfiles });
+        await connect(true);
+        delete page.send;
+    };
+    const lose = async () => {
+        page.socket.terminate();
+        await until("the lost connection", () => clients["0"] === undefined);
+        page.received.length = 0;
+    };
+    // the profiles got lost, or not: then the page may have changes
+    await lose();
+    await reconnect(false);
+    await until("the profiles", () => page.events("after-main-window-gui-created").length === 1);
+    await lose();
+    await reconnect(true);
+    await until("the port", () => page.events("update-ws-opener-port").length === 1);
+    await settled();
+    assert.deepEqual(page.received.map(({ eventName }) => eventName), ["update-ws-opener-port"]);
+
+    // the profile was started while there was no connection
+    await lose();
+    await tdm.main.initializeFromProfile("Ops", undefined);
+    await reconnect(true);
+    await until("the profile", () => page.events("after-profile-selected").length === 1);
+    assert.deepEqual(page.events("after-profile-selected"), [{ profileName: "Ops" }]);
+});
+
+test("the main window gets the port that the server has found", async t => {
+    const { IpcManagerOnMainProcess } = built("mainProcess/mainProcess/IpcManagerOnMainProcess");
+    const { createServer } = require("node:net");
+    const other = createServer().listen(0, "127.0.0.1");
+    await once(other, "listening");
+    t.after(() => other.close());
+    const occupied = other.address().port;
+    const main = { getMainProcessMode: () => "desktop" };
+    const ipcManager = new IpcManagerOnMainProcess(main, occupied);
+    await ipcManager.portPromise;
+    t.after(() => ipcManager.getWsServer().close());
+    assert.equal(ipcManager.getPort(), ipcManager.getWsServer().address().port);
+    assert.notEqual(ipcManager.getPort(), occupied);
+});
+
+test("New TDM in the Dock is the same as in the main window", { skip: process.platform !== "darwin" }, async t => {
+    const tdm = await startTdm(t);
+    const spawned = t.mock.method(tdm.main, "spawnNewTdmProcess", () => {});
+    tdm.windows.setDockMenu();
+    app.dockMenu.items.find(({ label }) => label === "New TDM").click();
+    assert.equal(spawned.mock.callCount(), 1);
+});
+
 test("a profile without archive settings and default displays can be started", async t => {
     const archive = { "Oracle database password": entry("secret"), "Oracle database username": entry("me") };
     const tdm = await startTdm(t, { profiles: { ...profilesJson("Ops"), Ops: { Archive: archive } } });
@@ -125,6 +222,19 @@ test("the web server uses the profile of the command line, and does not run when
     assert.deepEqual(app.exitCodes, []);
     // another profile may allow the visitors to write
     assert.equal(await start("Visitor"), "");
+    assert.deepEqual(app.exitCodes, [1]);
+    // these are only settings for the real ones
+    assert.equal(await start("For All Profiles"), "");
+    assert.deepEqual(app.exitCodes, [1]);
+});
+
+test("the web server does not run without EPICS", async t => {
+    const { Context } = built("mainProcess/epics-tca/Context/Context");
+    const module = built("mainProcess/epics-tca/Context/Context");
+    module.Context = class extends Context { initialize = async () => { throw new Error("no socket"); }; };
+    t.after(() => { module.Context = Context; });
+    await startTdm(t, { args: { mainProcessMode: "web" } });
+    await settled();
     assert.deepEqual(app.exitCodes, [1]);
 });
 
@@ -203,6 +313,39 @@ test("the log goes to the present log file only, and stops when it is removed", 
     assert.deepEqual(["one", "two", "three"].map(word => count(readFileSync(second, "utf8"), word)), [0, 1, 0]);
     assert.deepEqual(["one\n", "two\n", "three\n"].map(line => lines.filter(text => text === line).length), [1, 1, 1]);
     assert.equal(calls, 3);
+});
+
+test("a disk that hangs does not fill the memory with lines of the log", async t => {
+    const tdm = await startTdm(t);
+    const write = process.stdout.write;
+    t.after(() => { process.stdout.write = write; });
+    process.stdout.write = () => true;
+    writeFileSync(tdm.settings, JSON.stringify({ "For All Profiles": { Log: { "General Log File": entry(join(tdm.folder, "tdm.log")) } } }));
+    tdm.main.enableLogToFile();
+    const written = [];
+    const stream = { writableLength: 0, write(chunk) { written.push(chunk); this.writableLength += chunk.length; } };
+    const { getLogStream } = tdm.main;
+    tdm.main.getLogStream = () => stream;
+    t.after(() => { tdm.main.getLogStream = getLogStream; });
+    const megabyte = "x".repeat(1024 * 1024);
+    for (let i = 0; i < 100; i++) process.stdout.write(megabyte);
+    assert.ok(written.length >= 16 && written.length < 20, `${written.length}`);
+    const skipped = 100 - written.length;
+    stream.writableLength = 0;
+    process.stdout.write("again\n");
+    process.stdout.write("and again\n");
+    assert.match(written.at(-3), new RegExp(` ${skipped} lines are missing here\\.\n$`));
+    assert.deepEqual(written.slice(-2), ["again\n", "and again\n"]);
+});
+
+test("a folder or a read-only file is not a log file", { skip: process.getuid?.() === 0 }, async t => {
+    const tdm = await startTdm(t);
+    const file = join(tdm.folder, "old.log");
+    writeFileSync(file, "", { mode: 0o444 });
+    for (const [name, expected] of [[tdm.folder, ""], [file, ""], [join(tdm.folder, "new.log"), join(tdm.folder, "new.log")]]) {
+        writeFileSync(tdm.settings, JSON.stringify({ "For All Profiles": { Log: { "General Log File": entry(name) } } }));
+        assert.equal(tdm.main.getLogFileName(), expected);
+    }
 });
 
 test("a log file that could not be written goes on a minute later", async t => {

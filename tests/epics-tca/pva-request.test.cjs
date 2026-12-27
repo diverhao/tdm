@@ -90,6 +90,19 @@ test("requests for fields and record options have the bytes of pvAccess", () => 
         hex(node(field("field", name("abc") + node(options(["def"], ["jkl"])), field("def"))) + name("ghi") + name("mno")));
 });
 
+test("a request that is not complete does not ask for the whole PV", () => {
+    const encode = request => PvRequest.encodePvRequest(request, ENDIAN.LITTLE);
+    for (const request of [
+        "value[", "value{", "value]", "value}", "{value}", "a,,b", "a..b", ".a", ",", "a{b", "a{b]}", "field(value", "field(value)x", "field(a)field(b)",
+        "record[queueSize=8]value", "record[queueSize=8", "record[queueSize=8]field(value", "record[a=1]field(b[)", "(value)",
+    ]) {
+        assert.throws(() => encode(request), /is not valid/, request);
+    }
+    for (const request of ["", "field()", "record[queueSize=8]field()", "value,", "a{b,c{d}},e.f", "a.b{c}", "a[x=1]{b[y=2]},c[z=3]", "a[x=1].b", "NAME-1:x"]) {
+        assert.doesNotThrow(() => encode(request), request);
+    }
+});
+
 test("a field cannot be requested twice", () => {
     for (const request of ["abc.def,abc.def.ghi", "abc.def.ghi,abc", "abc,abc", "field(a{b,b})"]) {
         assert.throws(() => PvRequest.encodePvRequest(request, ENDIAN.LITTLE), /more than once/, request);

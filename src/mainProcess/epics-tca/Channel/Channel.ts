@@ -18,6 +18,9 @@ import { Dbr } from "./Dbr";
 // Without this pause, a server that answers the search but refuses the channel is asked several times per second.
 export const REFUSED_CHANNEL_DELAY = 10;
 
+// Seconds to wait until a PVA server has created a channel. A slow server needs some time for the channels of a large display.
+const PVA_CREATION_TIMEOUT = 60;
+
 // Seconds to wait for the type of a new PVA channel.
 const PVA_TYPE_TIMEOUT = 10;
 
@@ -237,8 +240,10 @@ export class Channel {
     private state: Channel_STATES = Channel_STATES.UNRESOLVED;
     // the running connection attempts, shared by everybody who waits for this channel
     private connecting: Promise<boolean> | undefined = undefined;
-    // server CA minor version, from 3 to 13
+    // server CA minor version, from 3 to 13, in the reply to the search
     private serverCaMinorVersion: number = -1;
+    // ends when the values of the last putPva() are sent, or will not be sent
+    private lastPut: Promise<void> = Promise.resolve();
 
     private readonly monitors: ChannelMonitor[] = [];
 
@@ -367,7 +372,7 @@ export class Channel {
         await this.createOnServer();
 
         // (5)
-        await this.fetchPvaType("", PVA_TYPE_TIMEOUT);
+        await this.fetchPvaType();
         this.requireState(Channel_STATES.CREATED);
     }
 
@@ -500,7 +505,7 @@ export class Channel {
      */
     private async createOnServer() {
         this.requireState(Channel_STATES.RESOLVED);
-        const reply = this.promises.append("CREATE_CHANNEL");
+        const reply = this.promises.append("CREATE_CHANNEL", true, this.protocol === "pva" ? PVA_CREATION_TIMEOUT : undefined);
         if (this.protocol === "ca") {
             const payload = encodePaddedString(this.name);
             this.requireTcpTransport().send(Buffer.concat([
@@ -585,14 +590,17 @@ export class Channel {
      * The monitor is subscribed again whenever the channel is connected again.
      * 
      * @param {string} pvRequest The desired fields, e.g. "value.index". An empty string means all of them.
-     * 
-     * @returns undefined if the channel is not connected, the server refuses the subscription, or the monitor is destroyed before 
+     *
+     * @param onCreated gets the monitor before its first value, which may never come. So it can be destroyed meanwhile.
+     *
+     * @returns undefined if the channel is not connected, the server refuses the subscription, or the monitor is destroyed before
      *          the first value. The state of the monitor is FAILED if the channel was lost.
      */
     async createMonitorPva(
         subscribeTimeout: number | undefined = undefined,
         pvRequest: string = "",
         listener: ((monitor: ChannelMonitor) => void) | undefined = undefined,
+        onCreated: ((monitor: ChannelMonitor) => void) | undefined = undefined,
     ): Promise<ChannelMonitor | undefined> {
         if (!this.isReady("pva")) {
             return undefined;
@@ -602,8 +610,15 @@ export class Channel {
             GlobalMethods.errorLog(`Cannot monitor ${this.name}: it does not have the field ${pvRequest}`);
             return undefined;
         }
+        // The server would wait for acknowledgments, which are not sent, and never send a value.
+        if (/\bpipeline\s*=\s*(?!false\b)/.test(pvRequest)) {
+            GlobalMethods.errorLog(`Cannot monitor ${this.name} with ${pvRequest}: the option "pipeline" is not supported`);
+            return undefined;
+        }
         const subscriptionId = this.context.getReadWriteIos().obtainAnId();
-        return await this.subscribeNewMonitor(new ChannelMonitor(this, subscriptionId, Channel_DBR_TYPES.NOT_AVAILABLE, pvRequest, -1, listener), subscribeTimeout);
+        const monitor = new ChannelMonitor(this, subscriptionId, Channel_DBR_TYPES.NOT_AVAILABLE, pvRequest, -1, listener);
+        onCreated?.(monitor);
+        return await this.subscribeNewMonitor(monitor, subscribeTimeout);
     }
 
     private async subscribeNewMonitor(monitor: ChannelMonitor, timeout: number | undefined): Promise<ChannelMonitor | undefined> {
@@ -631,7 +646,7 @@ export class Channel {
         if (fields === undefined || !/^\w+(\.\w+)*$/.test(pvRequest)) {
             return true;
         }
-        return fields[pvRequest.split(".")[0]] !== undefined;
+        return Object.hasOwn(fields, pvRequest.split(".")[0]);
     }
 
     removeMonitor(monitor: ChannelMonitor) {
@@ -722,6 +737,10 @@ export class Channel {
         if (!this.isReady("ca") || dbrType === Channel_DBR_TYPES.NOT_AVAILABLE) {
             return undefined;
         }
+        if (this.requireTcpTransport().isCongested()) {
+            GlobalMethods.debugLog(`Nothing is written to channel ${this.name}. The server does not read what is sent to it.`);
+            return undefined;
+        }
 
         const count = Array.isArray(newValue) ? newValue.length : 1;
         let payload: Buffer;
@@ -799,33 +818,49 @@ export class Channel {
      * 
      * @param {type_pva_value[]} newValues Array of new values
      * 
-     * @param {number | undefined} ioTimeout Time to wait for each of the two replies in second, undefined means forever
+     * The values of several calls are sent in the order of these calls. A call does not wait until the server has finished the one
+     * before.
+     *
+     * @param {number | undefined} ioTimeout Time to wait for the reply to the values in second, undefined means forever
+     *
+     * @param {number | undefined} typeTimeout Time to wait for the type of the fields. After that the values are not sent.
      */
     async putPva(
         pvRequest: string = "value",
         newValues: type_pva_value[],
         ioTimeout: number | undefined = undefined,
+        typeTimeout: number | undefined = ioTimeout,
     ): Promise<type_pva_status> {
         if (!this.isReady("pva")) {
             return { type: PVA_STATUS_TYPE.ERROR, message: `${this.getUrl()} is ${this.getStateStr()}, cannot putPva()`, callTree: "" };
         }
         const tcpTransport = this.requireTcpTransport();
+        if (tcpTransport.isCongested()) {
+            return { type: PVA_STATUS_TYPE.ERROR, message: "the server does not read what is sent to it", callTree: "" };
+        }
         const ios = this.context.getReadWriteIos();
         const ioID = ios.obtainAnId();
+        const previousPut = this.lastPut;
+        const { promise: isSent, resolve: finishSending } = Promise.withResolvers<void>();
+        this.lastPut = isSent;
         try {
             // The server decodes the values with this type, it may be different from the full type of the channel.
             const type = await ios.request(this, () => this.sendPvaRequest(
                 PVA_COMMANDS.PVA_PROTO_CHANNEL_PUT, ioID, Buffer.from([PVA_INIT]), PvRequest.encodePvRequest(pvRequest, tcpTransport.getEndian())
-            ), ioTimeout, ioID);
-            return await ios.request(this, () => this.sendPvaRequest(
+            ), typeTimeout, ioID);
+            await previousPut;
+            const reply = ios.request(this, () => this.sendPvaRequest(
                 PVA_COMMANDS.PVA_PROTO_CHANNEL_PUT, ioID, Buffer.from([PVA_PUT]),
                 PvRequest.encodePvRequestDataWithValue(pvRequest, type, newValues, tcpTransport.getEndian())
             ), ioTimeout, ioID);
+            finishSending();
+            return await reply;
         } catch (e: any) {
             GlobalMethods.debugLog(e);
             // the server may have refused it with a status
             return e["type"] !== undefined ? e : { type: PVA_STATUS_TYPE.ERROR, message: `${e}`, callTree: "" };
         } finally {
+            finishSending();
             this.releasePvaRequest(ioID, tcpTransport);
         }
     }
@@ -849,13 +884,13 @@ export class Channel {
      * @param {string} fieldName if it is an empty string "", get all fields
      *                           ! an IOC always returns the full type regardless the input field name
      * 
-     * @param {number | undefined} ioTimeout timeout of this IO in unit of second, if undefined, it never timeout
-     * 
+     * @param {number} ioTimeout timeout of this IO in unit of second. A server that does not reply has to be asked again.
+     *
      * @returns {Record<string, any> | undefined} The type of the data for this channel. undefined if cannot get the type.
      */
     async fetchPvaType(
         fieldName: string = "",
-        ioTimeout: number | undefined = undefined,
+        ioTimeout: number = PVA_TYPE_TIMEOUT,
     ): Promise<any> {
         if (this.protocol !== "pva" || !this.isReady("pva")) {
             return undefined;
@@ -1097,10 +1132,10 @@ export class Channel {
     }
 
     /**
-     * The minor version of the CA server, -1 if it is not known
+     * The minor version of the CA server, -1 if it is not known. The reply to the search may come from a name server with another one.
      */
     getServerCaMinorVersion(): number {
-        return this.serverCaMinorVersion;
+        return this.tcpTransport?.getServerCaMinorVersion() ?? this.serverCaMinorVersion;
     }
 
     // ---------------------------- ca data -------------------------

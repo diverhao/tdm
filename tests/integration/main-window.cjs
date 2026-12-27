@@ -230,7 +230,7 @@ async function checkEditor({ ask, until, move, click, type, choose, enter, sees,
     await click(() => ask("buttonIn", "List", "Add item"));
     await type(() => ask("input", "List"), "never kept");
     await click(() => ask("buttonIn", "List", "Cancel"));
-    await items("List", ["2", "one", ""].filter((_, i) => i < 2).concat(""));
+    await items("List", ["2", "one"]);
     await control("M", 0);
     await type(() => ask("input", "Pairs", 1), "22");
     await click(() => ask("buttonIn", "Pairs", "OK"));
@@ -257,7 +257,7 @@ async function checkEditor({ ask, until, move, click, type, choose, enter, sees,
     await until("the black name", async () => !await isRed());
     const { modifiedProfiles } = await request("save-profiles", () => click("Save and return"));
     const { List, Pairs, Mode, Text } = modifiedProfiles.Operation.Lab;
-    assert.deepEqual([List.value, Pairs.value, Mode.value, Mode.choices, Text.value], [["2", "one", ""], [["N", "1"], ["M", "22"]], "new-choice", ["A", "B", "new-choice"], "world"]);
+    assert.deepEqual([List.value, Pairs.value, Mode.value, Mode.choices, Text.value], [["2", "one"], [["N", "1"], ["M", "22"]], "new-choice", ["A", "B", "new-choice"], "world"]);
     await sees("Choose a TDM profile");
 
     await choose("Edit", 2);

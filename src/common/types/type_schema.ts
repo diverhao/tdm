@@ -78,7 +78,7 @@ export interface TypeSchema extends Record<string, FieldType> {
 type InferUnion<T extends TypeSchema> = T extends TypeSchema ? InferType<T> : never;
 
 // Maps each element of a primitive tuple schema to its inferred type
-type InferTuple<T extends readonly PrimitiveFieldType[]> = Array<MapSingle<T[number]>>;
+type InferTuple<T extends readonly PrimitiveFieldType[]> = { -readonly [Index in keyof T]: MapSingle<T[Index]> };
 
 type MapSingle<T> =
     T extends "string" ? string :

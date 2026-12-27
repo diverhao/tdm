@@ -1,7 +1,6 @@
 import * as React from "react";
 import { BaseWidgetRule } from "../../widgets/BaseWidget/BaseWidgetRule";
 import { RuleComponent } from "./RuleComponent";
-import { lazyMathjs } from "../../lazy/lazyLibraries";
 import { Log } from "../../../common/Log";
 
 export class RuleInputComponent extends RuleComponent {
@@ -56,7 +55,7 @@ export class RuleInputComponent extends RuleComponent {
      * Evaluate the input string to the type of the property, either a "number" or a "string", then
      * generate a style or text object with this property. The object is empty if the input does not fit.
      */
-    evaluatePropertyValue = (input: string, expression: string): Record<string, any> => {
+    evaluatePropertyValue = (input: string, calculate: () => unknown): Record<string, any> => {
         const propertyName = this.getPropertyName();
         const objName = this.getObjName();
         const propertyValueType = this.getPropertyValueType();
@@ -65,7 +64,7 @@ export class RuleInputComponent extends RuleComponent {
         try {
             let propertyValue: string | number = input;
             if (propertyValueType === "number") {
-                const propertyValueNum = this.evaluateNumber(input, expression);
+                const propertyValueNum = this.evaluateNumber(input, calculate);
                 if (isNaN(propertyValueNum)) {
                     return result;
                 }
@@ -81,22 +80,11 @@ export class RuleInputComponent extends RuleComponent {
     };
 
     /**
-     * The number in the text, which may also be an expression, e.g. "200 + (-3) * 8". The PV values are already filled in.
-     *
-     * Returns NaN if the text is not numeric.
+     * The number that a text such as "200 + [x] * 8" gives. Returns NaN if there is none.
      */
-    private evaluateNumber = (input: string, expression: string): number => {
-        // Number("") is 0
-        if (input.trim() === "") {
-            return NaN;
-        }
-        // most rules have a plain number, which does not need the expression parser
-        const num = Number(input);
-        if (Number.isFinite(num)) {
-            return num;
-        }
+    private evaluateNumber = (input: string, calculate: () => unknown): number => {
         try {
-            const result = lazyMathjs().evaluate(expression);
+            const result = calculate();
             if (typeof result === "number") {
                 // a PV that is NaN or Infinity cannot place or size a widget
                 return Number.isFinite(result) ? result : NaN;
@@ -104,8 +92,8 @@ export class RuleInputComponent extends RuleComponent {
         } catch (e) {
             // not an expression
         }
-        // a number with a unit, such as "12px"
-        return parseFloat(input);
+        // a number with a unit, such as "12px", or the first element of a waveform. In "100 +" something is missing.
+        return /^\s*[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?(\s*[a-zµ°]+\s*$|\s*,)/i.test(input) ? parseFloat(input) : NaN;
     };
 
     // --------------------- getters ------------------------

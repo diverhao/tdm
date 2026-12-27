@@ -1,7 +1,7 @@
 // The tabs of a Group and of an Embedded Display as the operator sees and uses them.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { widgetTdl, operating, editing } = require("./support/renderer.cjs");
+const { widgetTdl, definitions, operating, editing } = require("./support/renderer.cjs");
 const { openDisplayPage } = require("./support/display-page.cjs");
 
 const [gray, white] = ["rgba(180,180,180,1)", "rgba(250,250,250,1)"];
@@ -13,19 +13,50 @@ function openEmbedded(t, { text, displays, mode = operating, macros = [] }) {
         displays: displays.map(([name, tdlFileName, isWebpage = false]) => ({ name, tdlFileName, isWebpage, macros: [] })),
     })], { mode: editing, canvas: { macros } });
     display.page.act(() => { display.setMode(mode); display.manager().getRoot().flushWidgets(["EmbeddedDisplay_1"]); });
-    return { ...display, asked: () => display.requests.filter(({ event }) => event === "read-embedded-display-tdl").map(({ data }) => data.tdlFileName) };
+    /** The main process answers the last request, with an empty display or that it cannot be read. */
+    const answer = (canRead = true) => display.page.act(() => {
+        const { currentTdlFolder, ...request } = display.requests.findLast(({ event }) => event === "read-embedded-display-tdl").data;
+        const Canvas = structuredClone(definitions.defaultCanvasTdl);
+        display.manager().getWidget("EmbeddedDisplay_1").loadDisplayFromTdl({ ...request, ...canRead ? { tdl: { Canvas }, fullTdlFileName: `/a/${request.tdlFileName}` } : {} });
+    });
+    return { ...display, answer, asked: () => display.requests.filter(({ event }) => event === "read-embedded-display-tdl").map(({ data }) => data.tdlFileName) };
 }
 
-test("a click on a tab of an Embedded Display asks for its file and marks the tab", t => {
-    const { page, asked } = openEmbedded(t, { displays: [["A", "a.tdl"], ["B", "$(DIR)/b.tdl"], ["C", "c.tdl"]], macros: [["DIR", "sub"]] });
+test("a click on a tab of an Embedded Display asks for its file and marks the tab when it is there", t => {
+    const { page, asked, answer } = openEmbedded(t, { displays: [["A", "a.tdl"], ["B", "$(DIR)/b.tdl"], ["C", "c.tdl"]], macros: [["DIR", "sub"]] });
     const marked = () => ["A", "B", "C"].filter(name => page.find(name).style.backgroundColor === gray && page.find(name).style.fontWeight === "bold");
     assert.deepEqual([asked(), marked()], [["a.tdl"], ["A"]]);
+    answer();
     page.click("B");
-    assert.deepEqual([asked().at(-1), marked()], ["sub/b.tdl", ["B"]]);
+    assert.deepEqual([asked().at(-1), marked()], ["sub/b.tdl", ["A"]], "the widgets of A can still be operated");
+    answer();
+    assert.deepEqual(marked(), ["B"]);
     page.click("B");
     assert.equal(asked().length, 2, "the open tab is not read again");
     page.click("C");
-    assert.deepEqual([asked().at(-1), marked()], ["c.tdl", ["C"]]);
+    page.click("A");
+    page.click("C");
+    assert.deepEqual([asked().at(-1), marked()], ["c.tdl", ["B"]]);
+    answer();
+    assert.deepEqual(marked(), ["C"]);
+});
+
+test("a click on a tab whose file could not be read tries it again", t => {
+    const { page, asked, answer, manager } = openEmbedded(t, { displays: [["A", "a.tdl"], ["B", "b.tdl"]] });
+    answer();
+    page.click("B");
+    answer(false);
+    for (let i = 0; i < 3; i++) page.act(() => manager().getRoot().flushWidgets(["EmbeddedDisplay_1"]));
+    assert.deepEqual(asked(), ["a.tdl", "b.tdl"], "not without a click");
+    page.click("B");
+    answer();
+    page.click("B");
+    assert.deepEqual(asked(), ["a.tdl", "b.tdl", "b.tdl"]);
+});
+
+test("the name of a tab can have macros", t => {
+    const { page } = openEmbedded(t, { displays: [["$(M).tdl", "$(M).tdl"], ["B", "b.tdl"]], macros: [["M", "A"]] });
+    assert.ok(page.has("A.tdl"));
 });
 
 test("the tabs are beside the Embedded Display, on the side of the setting", t => {

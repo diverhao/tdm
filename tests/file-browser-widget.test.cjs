@@ -165,6 +165,46 @@ test("going to another folder ends the selection", () => {
     assert.deepEqual(take(), []);
 });
 
+test("what is chosen while the next folder is being read does not belong to that folder", () => {
+    const { browser, take, reply, pictures, press } = openFolder("/day", [file("unit.tdl")], { modal: true });
+    browser.goToFolder("/night");
+    browser.selectItem(browser.getFolderContent()[0]);
+    browser.changeSelectedItemName();
+    reply("/night", [file("unit.tdl")]);
+    assert.deepEqual([browser.getSelectedItem().name, browser.getItemNameBeingEdited()], ["", false]);
+    browser.updateThumbnail({ widgetKey: "FileBrowser_1", tdlFileName: "/day/unit.tdl", image: "day" });
+    assert.match(pictures.at(-1), /blank\.svg$/);
+    take();
+    press("Enter");
+    assert.deepEqual(take(), []);
+
+    // the present folder is read again
+    browser.selectItem(browser.getFolderContent()[0]);
+    reply("/night", [folder("unit.tdl")]);
+    assert.deepEqual([browser.getSelectedItem().name, browser.getSelectedItem().type], ["unit.tdl", "folder"]);
+    reply("/night", [file("other.tdl")]);
+    assert.equal(browser.getSelectedItem().name, "");
+});
+
+test("a new item only comes into the folder that is listed, and the path box shows this folder", () => {
+    const { browser, take, fail, reply } = openFolder("/a", [file("Untitled-1.tdl")]);
+    const shown = [];
+    browser.setFolderPathInput = text => shown.push(text);
+    browser.goToFolder("/b");
+    take();
+    browser.createTdlFile();
+    browser.createFolder();
+    assert.deepEqual(take(), [], "nobody knows the names in the next folder yet");
+    fail("/b");
+    browser.createTdlFile();
+    assert.deepEqual([take()[0].fullFileName, shown.at(-1)], ["/a/Untitled-2.tdl", "/a"]);
+    browser.goToFolder("/b");
+    reply("/b", []);
+    take();
+    browser.createFolder();
+    assert.equal(take()[0].fullFolderName, "/b/Untitled-Folder-1");
+});
+
 test("the arrow keys visit every visible row and do not scroll", () => {
     const { browser, press } = openFolder("/a", [file("a.tdl"), file("b.edl"), file("c.txt"), file("d.stp"), folder("e")]);
     const visited = [];
@@ -225,7 +265,7 @@ test("a new item gets a name that is free on every disk", () => {
 });
 
 test("a renamed item stays selected, also if the folder was read again", () => {
-    const { browser, reply } = openFolder("/a", [file("a.tdl"), file("b.tdl")]);
+    const { browser, reply, take } = openFolder("/a", [file("a.tdl"), file("b.tdl")]);
     browser.selectItem(browser.getFolderContent()[0]);
     reply("/a", [file("a.tdl"), file("b.tdl")]);
     const rename = { command: "change-item-name", folder: "/a", oldName: "a.tdl", newName: "c.tdl" };
@@ -236,6 +276,13 @@ test("a renamed item stays selected, also if the folder was read again", () => {
     browser.handleFileBrowserCommand({ ...rename, success: true });
     assert.equal(browser.getSelectedItem().name, "c.tdl");
     assert.deepEqual(browser.getFolderContent().map(item => item.name), ["c.tdl", "b.tdl"]);
+
+    // it is moved if the name has a path in it
+    take();
+    browser.handleFileBrowserCommand({ ...rename, oldName: "c.tdl", newName: "sub/c.tdl", success: true });
+    assert.deepEqual(take(), [readRequest("/a")]);
+    reply("/a", [file("b.tdl"), folder("sub")]);
+    assert.equal(browser.getSelectedItem().name, "");
 });
 
 test("the preview shows only the picture of the selected file", () => {
@@ -255,15 +302,25 @@ test("the preview shows only the picture of the selected file", () => {
 });
 
 test("a bookmarked folder may have a dot in its path", () => {
-    const bookmarks = [["/Users/john.smith/displays-v1.2", "yes"], ["/a/main.tdl", "no"], ["C:\\displays", "no"]];
+    const bookmarks = [["/Users/john.smith/displays-v1.2", "yes"], ["/a/main.tdl", "no"], ["C:\\displays", "no"], "/b/flat.tdl", null];
     const { browser, names, take } = openFileBrowser({ profile: { "File Browser Bookmarks": bookmarks } });
     browser.openStartFolder();
-    assert.deepEqual(browser.getFolderContent().map(item => item.type), ["folder", "file", "folder"]);
-    assert.equal(names().length, 3);
+    assert.deepEqual(browser.getFolderContent().map(item => item.type), ["folder", "file", "folder", "file"]);
+    assert.deepEqual(names().slice(3), ["/b/flat.tdl"], "only the path is written in this row");
     browser.openItem(browser.getFolderContent()[1]);
     assert.deepEqual(take()[0].tdlFileNames, ["/a/main.tdl"]);
     browser.openItem(browser.getFolderContent()[2]);
     assert.deepEqual(take(), [readRequest("C:\\displays")]);
+});
+
+test("a display that was saved as .json can be opened, but not every .json file is listed as a display", () => {
+    const { browser, take } = openFileBrowser({ profile: { "File Browser Bookmarks": [["/a/main.json", "yes"]] } });
+    browser.openStartFolder();
+    const [bookmark] = browser.getFolderContent();
+    assert.deepEqual([bookmark.type, browser.isRowVisible(bookmark)], ["file", true]);
+    browser.openItem(bookmark);
+    assert.deepEqual(take()[0].tdlFileNames, ["/a/main.json"]);
+    assert.deepEqual([isDisplayFile("data.json"), getFileKind("data.json", "file"), isDisplayFile("MAIN.TDL")], [false, "File", true]);
 });
 
 test("a file is opened as the profile says for files opened by hand", () => {
@@ -349,12 +406,17 @@ test("the list is sorted by the column that is clicked, and a second click turns
 });
 
 test("the filter and the check box choose the rows, a folder that is opened shows all of its rows", t => {
-    const { page, rows, filterBox, reply, take } = showFolder(t, "/a", [file("Main.tdl"), file("main.txt"), file("other.bob"), folder("mainframe")]);
+    const { page, browser, rows, filterBox, reply, take } = showFolder(t, "/a", [file("Main.tdl"), file("main.txt"), file("other.bob"), folder("mainframe")]);
     assert.deepEqual(rows(), ["Main.tdl", "mainframe", "other.bob"]);
     page.click(page.inputOf("Only show TDM related files:"));
     assert.deepEqual(rows(), ["Main.tdl", "main.txt", "mainframe", "other.bob"]);
+    page.click("other.bob");
     page.type(filterBox(), "MAIN");
     assert.deepEqual(rows(), ["Main.tdl", "main.txt", "mainframe"]);
+    assert.equal(browser.getSelectedItem().name, "", "nobody can see what would be opened");
+    page.click("main.txt");
+    assert.equal(browser.getSelectedItem().name, "main.txt");
+    take();
     page.doubleClick("mainframe");
     assert.deepEqual(take(), [readRequest("/a/mainframe")]);
     reply("/a/mainframe", [file("x.tdl")]);

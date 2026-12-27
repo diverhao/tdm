@@ -41,6 +41,8 @@ function normalizeListItems(input: type_base_widget_tdl): Record<string, unknown
     } else if (input.type === "XYPlot" && Array.isArray(input.yAxes)) {
         // the file has no runtime data; every axis needs its own data arrays
         result.yAxes = input.yAxes.map(yAxis => deepMerge(definitions.defaultXYPlotYAxis, yAxis));
+        // a trace without an x channel used to get null in some files
+        if (Array.isArray(input.channelNames)) result.channelNames = input.channelNames.map(name => name ?? "");
     } else if (input.type === "DataViewer" && Array.isArray(input.yAxes)) {
         result.yAxes = input.yAxes.map(yAxis => deepMerge(definitions.defaultDataViewerYAxis, yAxis));
     } else if (input.type === "Rectangle") {
@@ -52,7 +54,9 @@ function normalizeListItems(input: type_base_widget_tdl): Record<string, unknown
     } else if (input.type === "PvTable") {
         // a row without a saved value is undefined, which JSON turns into null
         if (Array.isArray(input.channelValues)) result.channelValues = input.channelValues.map(value => value ?? undefined);
-        if (Array.isArray(input.channelSelects)) result.channelSelects = input.channelSelects.map(select => select ?? true);
+        // a saved value is written back only if the file says so
+        const hasValue = (index: number) => typeof input.channelValues?.[index] === "number";
+        if (Array.isArray(input.channelSelects)) result.channelSelects = input.channelSelects.map((select, index) => select ?? !hasValue(index));
     } else if ((input.type === "PvMonitor" || input.type === "LogViewer") && input.text?.maxLineNum === null) {
         // an empty limit field used to be saved as null
         const { maxLineNum, ...text } = input.text;

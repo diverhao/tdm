@@ -15,7 +15,7 @@ const statefulUtilityWidgets = ["PvMonitor", "TextEditor"];
 const widgetsWithMenuTexts = ["LogViewer", "PvMonitor", "CaSnooper", "Casw", "FileConverter", "Table"];
 const widgetsWithSelectableText = ["TdlViewer", "TextEditor", "ProfilesViewer", "LogViewer", "CaSnooper", "Casw", "Canvas", "SeqGraph"];
 
-const includesAny = (widgetKey: string, widgetTypes: string[]) => widgetTypes.some(widgetType => widgetKey.includes(widgetType));
+const includesAny = (widgetType: string, otherTypes: string[]) => otherTypes.some(otherType => widgetType.includes(otherType));
 
 /**
  * The native context menu of a display window in desktop mode. <br>
@@ -50,21 +50,23 @@ export class ContextMenuDesktop {
         }
 
         const widgetKey = widgetKeys.length === 1 ? widgetKeys[0] : undefined;
-        const hiddenLabels = this.getHiddenLabels(isCanvas ? undefined : widgetKey);
+        // a file can give any key to a widget
+        const widgetType: string | undefined = options["widgetType"] ?? widgetKey;
+        const hiddenLabels = this.getHiddenLabels(isCanvas ? undefined : widgetType);
         const items = this.createOperatingMenu(isCanvas ? undefined : widgetKeys)
             .filter(({ label }) => label === undefined || !hiddenLabels.includes(label));
-        if (widgetKey === undefined) {
+        if (widgetKey === undefined || widgetType === undefined) {
             return items;
         }
         return [
-            ...this.createWidgetSpecificItems(widgetKey, options),
-            ...this.createSaveSettingsItems(widgetKey),
+            ...this.createWidgetSpecificItems(widgetKey, widgetType, options),
+            ...this.createSaveSettingsItems(widgetType),
             ...items,
         ];
     };
 
     /** The entries of the operating menu that make no sense for this window or widget. */
-    private getHiddenLabels = (widgetKey: string | undefined): string[] => {
+    private getHiddenLabels = (widgetType: string | undefined): string[] => {
         const result: string[] = [];
         if (!this.getDisplayWindowAgent().isEditable()) {
             result.push("Edit Display");
@@ -72,26 +74,26 @@ export class ContextMenuDesktop {
         if (!this.getDisplayWindowAgent().isReloadable()) {
             result.push("Reload Display");
         }
-        if (widgetKey === undefined) {
+        if (widgetType === undefined) {
             return result;
         }
-        if (this.isSavableUtilityWidget(widgetKey)) {
+        if (this.isSavableUtilityWidget(widgetType)) {
             result.push("Edit Display");
         }
-        if (includesAny(widgetKey, statelessUtilityWidgets)) {
+        if (includesAny(widgetType, statelessUtilityWidgets)) {
             result.push("Reload Display", "Save Display As", "Duplicate Display", "Copy PV Names", "Copy PV Values");
-        } else if (includesAny(widgetKey, statefulUtilityWidgets)) {
+        } else if (includesAny(widgetType, statefulUtilityWidgets)) {
             result.push("Reload Display", "Duplicate Display", "Copy PV Names", "Copy PV Values");
         }
         return result;
     };
 
-    private isSavableUtilityWidget = (widgetKey: string): boolean => {
-        return this.getDisplayWindowAgent().isUtilityWindow() && includesAny(widgetKey, savableUtilityWidgets);
+    private isSavableUtilityWidget = (widgetType: string): boolean => {
+        return this.getDisplayWindowAgent().isUtilityWindow() && includesAny(widgetType, savableUtilityWidgets);
     };
 
-    private createSaveSettingsItems = (widgetKey: string): type_menuItem[] => {
-        if (!this.isSavableUtilityWidget(widgetKey) || !this.getDisplayWindowAgent().isEditable()) {
+    private createSaveSettingsItems = (widgetType: string): type_menuItem[] => {
+        if (!this.isSavableUtilityWidget(widgetType) || !this.getDisplayWindowAgent().isEditable()) {
             return [];
         }
         return [this.commandItem("Save Display", { command: "save-display" }, "CmdOrCtrl+s")];
@@ -328,7 +330,7 @@ export class ContextMenuDesktop {
         ];
     };
 
-    private createWidgetSpecificItems = (widgetKey: string, options: Record<string, any>): type_menuItem[] => {
+    private createWidgetSpecificItems = (widgetKey: string, widgetType: string, options: Record<string, any>): type_menuItem[] => {
         const result: type_menuItem[] = [];
 
         // <input /> or <textarea /> element, show copy/paste/cut/redo/undo if they are focused
@@ -344,23 +346,23 @@ export class ContextMenuDesktop {
         }
 
         const contextMenuTexts: string[] | undefined = options["contextMenuTexts"];
-        if (includesAny(widgetKey, ["ScaledSlider", "Spinner"])) {
+        if (includesAny(widgetType, ["ScaledSlider", "Spinner"])) {
             result.push(this.widgetItem("Settings", widgetKey, "open-settings"), separator);
-        } else if (contextMenuTexts !== undefined && includesAny(widgetKey, widgetsWithMenuTexts)) {
+        } else if (contextMenuTexts !== undefined && includesAny(widgetType, widgetsWithMenuTexts)) {
             // Table: save data, copy data, ...
             result.push(...contextMenuTexts.map(text => this.widgetItem(text, widgetKey, text)), separator);
-        } else if (widgetKey.includes("Terminal")) {
+        } else if (widgetType.includes("Terminal")) {
             result.push(
                 this.widgetItem("Copy", widgetKey, "copy-terminal-text"),
                 this.widgetItem("Paste", widgetKey, "paste-terminal-text"),
                 separator,
             );
-        } else if (widgetKey.includes("Help") || widgetsWithSelectableText.some(widgetType => widgetKey.startsWith(widgetType))) {
+        } else if (widgetType.includes("Help") || widgetsWithSelectableText.some(otherType => widgetType.startsWith(otherType))) {
             // non-input area of widgets, we want to copy the selected text
             if (options["textSelected"] === true && typeof options["selectedText"] === "string") {
                 result.push({ label: "Copy", role: "copy", accelerator: "CmdOrCtrl+c" }, separator);
             }
-        } else if (widgetKey.includes("ChannelGraph") && options["showChannelGraphOptions"] === true) {
+        } else if (widgetType.includes("ChannelGraph") && options["showChannelGraphOptions"] === true) {
             result.push(
                 this.widgetItem("Clear graph", widgetKey, "clear-graph"),
                 this.widgetItem("Graph settings", widgetKey, "show-settings"),

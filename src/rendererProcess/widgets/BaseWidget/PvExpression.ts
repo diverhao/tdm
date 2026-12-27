@@ -18,36 +18,35 @@ export type type_pv_expression = {
 
 /**
  * Break the text to pieces. A text with unbalanced brackets gives an empty expression.
+ *
+ * A PV name can have brackets, too: `[wf.VAL[2:5]]` are some elements of a waveform.
  */
 export function parsePvExpression(text: string): type_pv_expression {
     const pvNames: string[] = [];
     const parts: (string | number)[] = [];
-    let inside = false;
     let pvName = "";
     let rest = "";
-    let bracketCount = 0;
+    let depth = 0;
 
     for (const c of text) {
-        if (c === "[") {
-            bracketCount++;
-            inside = true;
+        if (c === "[" && depth++ === 0) {
             if (rest !== "") {
                 parts.push(rest);
                 rest = "";
             }
-        } else if (c === "]") {
-            bracketCount--;
-            inside = false;
+        } else if (c === "]" && --depth === 0) {
             parts.push(pvNames.length);
             pvNames.push(pvName);
             pvName = "";
-        } else if (inside) {
+        } else if (depth < 0) {
+            break;
+        } else if (depth > 0) {
             pvName += c;
         } else {
             rest += c;
         }
     }
-    if (bracketCount !== 0) {
+    if (depth !== 0) {
         return { pvNames: [], parts: [] };
     }
     parts.push(rest);
@@ -60,12 +59,44 @@ function endsInsideQuotes(text: string): boolean {
 }
 
 /**
+ * A PV value as an operand of an expression. A text is only a number, true or false if all of it is, otherwise it is
+ * compared as a text: the state "pi" of a PV is not a number.
+ */
+function toOperand(value: unknown): string {
+    if (Array.isArray(value) && value.length !== 1) {
+        // the elements are the arguments of a function, as in "max([wf])"
+        return value.map((element) => (typeof element === "string" ? toOperand(element) : `${element}`)).join();
+    }
+    const text = `${value}`;
+    const isText = typeof value === "string" && text.trim() !== "" && !isNumericText(text) && !/^\s*(true|false)\s*$/.test(text);
+    // [x]^2 with x = -3 is (-3)^2, and 2[x] with x = 7 is 2(7), not 27
+    return isText ? JSON.stringify(text) : `(${text})`;
+}
+
+/** The indices of the PV names that stand in quotes, as in `equalText("[val1]", "On")`. */
+export function findQuotedPvs(parts: (string | number)[]): Set<number> {
+    const result = new Set<number>();
+    let text = "";
+    for (const part of parts) {
+        if (typeof part === "string") {
+            text += part;
+        } else if (endsInsideQuotes(text)) {
+            result.add(part);
+        }
+    }
+    return result;
+}
+
+/**
  * Add a PV value to the end of an expression that is being filled in.
  */
 export function appendPvValue(expression: string, value: unknown): string {
-    // [x]^2 with x = -3 is (-3)^2, not -3^2
-    const needsParentheses = typeof value === "number" && value < 0 && !endsInsideQuotes(expression);
-    return expression + (needsParentheses ? `(${value})` : `${value}`);
+    if (endsInsideQuotes(expression)) {
+        // a quotation mark or backslash in the value belongs to the text
+        return expression + `${value}`.replace(/[\\"']/g, "\\$&");
+    }
+    // the exponent in "1e[x]" is a part of the number
+    return expression + (/\d\.?e[-+]?$/i.test(expression) ? `${value}` : toOperand(value));
 }
 
 type type_compiled_expression = { evaluate: (scope: Record<string, unknown>) => unknown };
@@ -73,6 +104,11 @@ type type_compiled_expression = { evaluate: (scope: Record<string, unknown>) => 
 /** mathjs has complex numbers, for example as the root of -1. They are objects of its own class. */
 export const isComplexNumber = (value: unknown): value is { re: number; im: number } => {
     return typeof value === "object" && value !== null && "isComplex" in value && value.isComplex === true;
+};
+
+/** Whether a result means true or false: a finite number other than 0 is true. Undefined for anything else. */
+export const toBoolean = (result: unknown): boolean | undefined => {
+    return typeof result === "boolean" || Number.isFinite(result) ? Boolean(result) : undefined;
 };
 
 /** The expressions that are parsed already, undefined for one that needs the text of its values */
@@ -137,10 +173,17 @@ function compileText(text: string): type_compiled_expression | undefined {
  * "[val0a] == undefined" to determine if this channel exists, then apply the rule, e.g. hiding the widget.
  *
  * @param pvNames the names after the expansion of macros, one for each bracket
+ * @param getValue is also given the index of the bracket
  */
-export function evaluatePvExpression(parts: (string | number)[], pvNames: string[], getValue: (pvName: string) => unknown): unknown {
+export function evaluatePvExpression(parts: (string | number)[], pvNames: string[], getValue: (pvName: string, index: number) => unknown): unknown {
+    // most rules set a plain number
+    const textWithoutPv = pvNames.length === 0 ? parts.join("") : "";
+    if (isNumericText(textWithoutPv)) {
+        return Number(textWithoutPv);
+    }
+
     // in some cases the name is just a number
-    const values = pvNames.map((pvName) => isNumericText(pvName) ? Number(pvName) : getValue(pvName));
+    const values = pvNames.map((pvName, index) => isNumericText(pvName) ? Number(pvName) : getValue(pvName, index));
 
     // an expression is calculated for each new value of its PVs, and to parse it takes most of the time
     if (values.every((value) => typeof value === "number" || value === undefined)) {

@@ -136,5 +136,5 @@ if (args["attach"] === -1) {
 } else {
     // this situation should never happen because ArgParser has already handled wrong args["attach"] values
     Log.fatal('-1', `Wrong args["attach"] value ${args["attach"]}`);
-    process.exit()
+    process.exit(1)
 }

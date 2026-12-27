@@ -37,6 +37,10 @@ export class MainWindowClient {
     private _profilesFileName: string = "";
     private _selectedProfileName: string = "";
     private _editingProfileName: string = "";
+    // false from a change on the start page until the main process has saved it
+    private _isSaved: boolean = true;
+    // the profiles with the changes of the editor that the closing window has asked to save, and the name of the edited one
+    private _closingProfiles: { profiles: Record<string, any>, editingProfileName: string } | undefined = undefined;
 
     // 3 pages: start, edit, and run
     private _profileEditPage: MainWindowProfileEditPage | undefined = undefined;
@@ -149,16 +153,61 @@ export class MainWindowClient {
         return this._profiles;
     };
 
+    /**
+     * Show the profiles of a file.
+     */
     setProfiles = (newProfiles: Record<string, any>) => {
         this._profiles = structuredClone(newProfiles);
+        this._isSaved = true;
+        this._closingProfiles = undefined;
     };
 
     saveProfiles = () => {
+        this._isSaved = false;
+        this._closingProfiles = undefined;
         this.getIpcManager().sendFromRendererProcess("save-profiles",
+            {
+                modifiedProfiles: this.getProfiles(),
+                filePath1: this.getProfilesFileName(),
+            }
+        );
+    };
+
+    /**
+     * The user chooses another file for the profiles.
+     */
+    saveProfilesAs = () => {
+        this._closingProfiles = undefined;
+        this.getIpcManager().sendFromRendererProcess("save-profiles-as",
             {
                 modifiedProfiles: this.getProfiles()
             }
         );
+    };
+
+    /**
+     * Whether the file has all changes that were made on the start page.
+     */
+    isSaved = (): boolean => {
+        return this._isSaved;
+    };
+
+    setClosingProfiles = (profiles: Record<string, any>, editingProfileName: string) => {
+        this._closingProfiles = { profiles, editingProfileName };
+    };
+
+    /**
+     * The main process has saved the profiles that it got last. The editor only has newer changes from now on.
+     */
+    handleProfilesSaved = () => {
+        const closingProfiles = this._closingProfiles;
+        if (closingProfiles !== undefined) {
+            this.setProfiles(closingProfiles.profiles);
+            this.setEditingProfileName(closingProfiles.editingProfileName);
+            this.getProfileEditPage()?.setOrigProfileName(closingProfiles.editingProfileName);
+            this.forceUpdate({});
+        }
+        this._isSaved = true;
     };
 
     getProfilesFileName = () => {

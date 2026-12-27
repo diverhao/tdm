@@ -1,5 +1,5 @@
 import type { PvaFieldType, type_IaValue, type_pva_value } from "../../common/Epics";
-import { parseNumberWithUnit } from "./parseNumberText";
+import { checkUnderflow, parseNumberWithUnit } from "./parseNumberText";
 import { PVA_ARRAY_BITS, signedPvaIntegerSize } from "./signedIntegerSize";
 
 /** An array type has the index of its element type plus 0x08 (variable size), 0x10 (bounded) or 0x18 (fixed). */
@@ -80,6 +80,7 @@ function parseElement(input: string | number, index: number, { type, unit, isHex
     });
     if (index === BOOLEAN && Number.isFinite(value)) return value !== 0; // shown as 1 or 0
     if (index === FLOAT64 && Number.isFinite(value)) return value;
+    checkUnderflow(input, value, index === FLOAT32);
     if (index === FLOAT32 && Math.abs(value) <= 3.4028234663852886e38) return value;
     const range = INTEGER_RANGES.get(index) ?? LONG_RANGES.get(index);
     if (range && value >= range[0] && value <= range[1]) {

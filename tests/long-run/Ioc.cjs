@@ -3,13 +3,14 @@ const { spawn } = require("node:child_process");
 const { once } = require("node:events");
 const { writeFileSync } = require("node:fs");
 const { join } = require("node:path");
+const { setTimeout: delay } = require("node:timers/promises");
 const { createDatabase } = require("./records.cjs");
 
 const host = "127.0.0.1";
 
 class Ioc {
-    /** "running", "stopped" or "frozen" */
-    state = "stopped";
+    /** Its process has ended, or was never started. */
+    hasEnded = true;
     /** How often it was started before */
     generation = -1;
     output = "";
@@ -43,28 +44,32 @@ class Ioc {
         const ioc = this.process = spawn(this.program, ["-d", file], { cwd: this.folder, env: this.env, stdio: ["pipe", "pipe", "pipe"] });
         for (const stream of [ioc.stdout, ioc.stderr]) stream.setEncoding("utf8").on("data", text => { this.output = (this.output + text).slice(-200000); });
         ioc.stdin.on("error", () => {});
+        this._ended = new Promise(resolve => ioc.once("exit", (code, signal) => {
+            this.hasEnded = true;
+            this.ending = { code, signal };
+            resolve();
+        }));
         await once(ioc, "spawn");
-        this.state = "running";
+        this.hasEnded = false;
         await this.command("");
     }
 
-    /** Pull the plug. */
+    /** Pull the plug. An IOC that has ended by itself is no problem here, see hasEnded. */
     async kill() {
-        const exited = once(this.process, "exit");
         this.process.kill("SIGKILL");
-        await exited;
-        this.state = "stopped";
+        await Promise.race([this._ended, delay(10000, undefined, { ref: false })]);
+        if (!this.hasEnded) throw new Error(`IOC ${this.name} does not end`);
     }
 
     /** It keeps its connections but does not answer any more. */
     freeze() {
         this.process.kill("SIGSTOP");
-        this.state = "frozen";
     }
 
-    resume() {
-        this.process.kill("SIGCONT");
-        this.state = "running";
+    /** The IOC is there again, whatever has happened to it. */
+    async restore() {
+        if (this.hasEnded) await this.start();
+        else this.process.kill("SIGCONT");
     }
 
     /** @returns {Promise<string>} what the shell of the IOC prints for a command. One command waits for the other. */
@@ -77,7 +82,7 @@ class Ioc {
     async _run(text) {
         const end = `end-of-command-${++this._commands}`;
         this.process.stdin.write(`${text}\necho ${end}\n`);
-        for (const start = Date.now(); Date.now() - start < 20000; await new Promise(resolve => setTimeout(resolve, 5))) {
+        for (const start = Date.now(); Date.now() - start < 20000 && !this.hasEnded; await delay(5)) {
             const index = this.output.indexOf(end + "\n");
             if (index !== -1) {
                 const result = this.output.slice(0, index);

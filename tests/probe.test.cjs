@@ -148,12 +148,12 @@ test("a PV that is lost again while its type is read is waited for again", async
 
 test("Process writes to the record of the PV, and does nothing without a PV", async () => {
     const written = [];
-    for (const name of ["abc.VAL", "pva://abc", ""]) {
+    for (const name of ["abc.VAL", "pva://abc", "pva://abc/display/units", "loc://abc", ""]) {
         const { probe, channels } = openProbe(name);
         channels.writeOnce = async (...args) => { written.push(args); };
         await probe.processRecord();
     }
-    assert.deepEqual(written, [["abc.PROC", 1, "Probe_1"], ["pva://abc.PROC", 1, "Probe_1"]]);
+    assert.deepEqual(written, ["abc", "pva://abc", "pva://abc", "loc://abc"].map(name => [`${name}.PROC`, 1, "Probe_1"]));
 });
 
 test("another PV replaces the channels of the old one, and a late answer for the old one is ignored", async () => {
@@ -218,12 +218,50 @@ test("a record definition has the record name without protocol and field", async
     await connect("abc.VAL");
     const lines = probe.generateRecord(true).split("\n").slice(3);
     assert.deepEqual(lines, [
+        "# These fields are missing, because no value was received: DESC, INP, VAL",
         'record(ai, "abc") {',
         '    field(SCAN, "Event")                 # default "Passive"',
         '    field(SEVR, "MINOR")                 # default "NO_ALARM"',
         "}",
     ]);
     assert.match(probe.generateRecord(false), /^ {4}# field\(PREC, "0"\)$/m);
+    for (const name of ["DESC", "INP", "VAL"]) values[`ca://abc.${name}`] = "";
+    assert.doesNotMatch(probe.generateRecord(false), /missing/);
+});
+
+test("a record whose type is not known to TDM has no record definition", async () => {
+    const { probe, connect } = openProbe("abc", { recordType: "customADC" });
+    probe.processDbd(dbd);
+    await connect("abc");
+    assert.equal(probe.getRtyp(), "customADC");
+    assert.equal(probe.generateRecord(), undefined);
+});
+
+test("a PV that is away is asked for once, however often it is probed", async () => {
+    const { probe, channels, requests, connect } = openProbe("abc");
+    // another widget shows it, too
+    channels.connectChannel("abc", "TextUpdate_1");
+    probe.processDbd(dbd);
+    for (let i = 0; i < 5; i++) probe.probePresentChannel();
+    probe.newProbe("def");
+    probe.newProbe("abc");
+    assert.ok(requests.filter(({ event, data }) => event === "ca-get-meta" && data.channelName === "abc").length <= 2);
+    await connect("abc");
+    assert.equal(probe.getRtyp(), "ai");
+});
+
+test("the basic data belongs to the first PV of a formula, and to the severity for a .SEVR name", async () => {
+    const values = { "ca://abc": 3, "ca://def": 5, "ca://abc.SEVR": 2 };
+    const open = name => {
+        const { probe, channels } = openProbe(name, { values });
+        const meta = { value: [1, 2, 3], units: "mm", precision: 2, upper_alarm_limit: 9 };
+        channels.getChannel("ca://abc").handleGetMetaResult(meta, "", Channel_DBR_TYPE.DBR_DOUBLE, 3, Channel_ACCESS_RIGHTS.READ_WRITE);
+        probe.extractBasicInfo();
+        const info = probe.getBasicInfoData();
+        return ["Value", "Value count", "Access right", "Unit", "DBR type", "Precision", "Alarm upper limit"].map(name => info[name]);
+    };
+    assert.deepEqual(open("[ca://abc]*3+[ca://def]"), ["3", "3", "READ_WRITE", "mm", "DBR_DOUBLE", "2", "9"]);
+    assert.deepEqual(open("ca://abc.SEVR"), ["2", "1", "READ_ONLY", "", "", "", ""]);
 });
 
 test("link and text fields are read and written in full if the IOC can send them as characters", async () => {
@@ -278,12 +316,8 @@ test("PVA types are merged into the names of the fields", () => {
     assert.deepEqual(merge({ v: { typeIndex: "0x82" }, w: { typeIndex: "0x82" } }, { v: { type: string, value: "mm" }, w: {} }).data,
         { "string any v": "mm", "any w": "" });
     assert.deepEqual(merge({ v: { typeIndex: "0x8a" } }, { v: [{ type: double, value: 2 }, {}] }).data, { "any[] v": [2, ""] });
-    for (const suffix of ["", "a"]) {
-        assert.deepEqual(merge({ t: { ...struct, typeIndex: "0x88" + suffix } }, { t: [{ x: 1 }, null, {}] }).data,
-            { "struct[] T t": [{ "double x": 1 }, {}, {}] });
-        assert.deepEqual(merge({ u: { ...union, typeIndex: "0x89" + suffix } }, { u: [{ index: 0, value: 3 }, {}] }).data,
-            { "union[] U u": [{ index: 0, value: 3 }, ""] });
-    }
+    assert.deepEqual(merge({ t: { ...struct, typeIndex: "0x88" } }, { t: [{ x: 1 }, null, {}] }).data, { "struct[] T t": [{ "double x": 1 }, {}, {}] });
+    assert.deepEqual(merge({ u: { ...union, typeIndex: "0x89" } }, { u: [{ index: 0, value: 3 }, {}] }).data, { "union[] U u": [{ index: 0, value: 3 }, ""] });
 });
 
 test("every scalar and array type of PVA has its name", () => {
@@ -376,6 +410,19 @@ test("the choice of a menu field is written, and a value without a choice is sho
     assert.equal(menu("SCAN").value, "65535");
 });
 
+test("a menu has the choices of the IOC, and tells when one is refused", async t => {
+    const { page, menu, channels, values, redraw, messages } = await showProbe(t);
+    const strings = ["Passive", "Event", "Custom 2Hz", ...Array(13).fill("")];
+    channels.getChannel("ca://abc.SCAN").handleGetMetaResult({ value: 0, strings, number_of_string_used: 3 }, "", Channel_DBR_TYPE.DBR_ENUM, 1, Channel_ACCESS_RIGHTS.READ_WRITE);
+    values["ca://abc.SCAN"] = "Event";
+    redraw();
+    assert.deepEqual(menu("SCAN").options.map(({ value }) => value), ["Passive", "Event", "Custom 2Hz"]);
+    channels.put = async () => false;
+    page.choose(menu("SCAN"), "Custom 2Hz");
+    await page.settle();
+    assert.deepEqual(messages, ["Failed to change ca://abc.SCAN: the PV did not accept the value or did not answer."]);
+});
+
 test("the value of the PV is written after the Enter key, and the Escape key gives it up", async t => {
     const { page, probe, writes, input, channels } = await showProbe(t);
     probe.getChannelValueForMonitorWidget = () => 12;
@@ -395,13 +442,21 @@ test("the value of the PV is written after the Enter key, and the Escape key giv
 });
 
 test("a click on a link probes the linked PV, an empty link does nothing", async t => {
-    const { page, windows, values, redraw } = await showProbe(t, { "ca://abc.INP": "" });
+    const { page, windows, values, redraw, root } = await showProbe(t, { "ca://abc.INP": "" });
     page.click("INP");
     page.click("DESC");
     values["ca://abc.INP"] = "area:pv.VAL CP MS";
     redraw();
     page.click("INP");
-    assert.deepEqual(windows(), [["Probe", { channelNames: ["area:pv.VAL"] }]]);
+    // constants and hardware addresses are no PVs
+    for (const link of ["  1.234", "@Device 3", "#C0 S1", '{"const": 5}', "  other PP"]) {
+        values["ca://abc.INP"] = link;
+        redraw();
+        page.click("INP");
+    }
+    root.getDisplayWindowClient().getProfileEntry = () => "PVA";
+    page.click("INP");
+    assert.deepEqual(windows(), ["area:pv.VAL", "other", "ca://other"].map(name => ["Probe", { channelNames: [name] }]));
 });
 
 test("the filter shows the fields that contain one of the words", async t => {

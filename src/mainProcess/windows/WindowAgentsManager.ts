@@ -8,8 +8,6 @@ import { TdlPreviewer } from "./TdlPreviewer";
 import { type_tdl } from "../../common/GlobalVariables";
 import { FileReader } from "../file/FileReader";
 import { Log } from "../../common/Log";
-import { spawn } from "child_process";
-import path from "path";
 import { defaultCanvasTdl, type_macros_tdl } from "../../common/types/type_widget_tdl";
 
 export type type_options_createDisplayWindow = {
@@ -75,8 +73,9 @@ export class WindowAgentsManager {
     constructor(mainProcess: MainProcess) {
         this._mainProcess = mainProcess;
         if (mainProcess.getMainProcessMode() === "web") {
-            // a tab that is still open from before a restart of the server must not get the ID of a new display
-            this._newestWindowId = Math.floor(Date.now() / 1000);
+            // A tab that is still open from before a restart of the server must not get the ID of a new display. In
+            // milliseconds, the IDs of the previous server are always smaller: it opened less than one display in each.
+            this._newestWindowId = Date.now();
         }
         this._utilityWindowFactory = new UtilityWindowFactory(this);
         this._tdlPreviewer = new TdlPreviewer(this);
@@ -92,7 +91,7 @@ export class WindowAgentsManager {
         }
 
         const tdlFileNames = selectedProfile.getDefaultTdlFiles();
-        const macros = selectedProfile.getMacros();
+        const macros = this.getMainProcess().getProfileMacros();
         const mode = selectedProfile.getMode() as "editing" | "operating";
         const editable = selectedProfile.getEditable();
 
@@ -119,6 +118,10 @@ export class WindowAgentsManager {
     createDisplayWindows = async (tdlFileNames: string[], mode: "operating" | "editing", editable: boolean, macros: type_macros_tdl, currentTdlFolder: string | undefined, windowId: string | undefined) => {
         const failedFiles: string[] = [];
         const reasons: string[] = [];
+        const requester = windowId === undefined ? undefined : this.getAgent(windowId);
+        // a File Browser for one file is about to close, its user looks at the window that opened it
+        const utilityOptions = requester instanceof DisplayWindowAgent ? requester.getUtilityOptions() : undefined;
+        const parentWindowId = utilityOptions?.["modal"] === true ? utilityOptions["parentDisplayWindowId"] : undefined;
 
         await Promise.all(tdlFileNames.map(async (tdlFileName) => {
             try {
@@ -131,7 +134,7 @@ export class WindowAgentsManager {
         }));
 
         if (failedFiles.length > 0 && windowId !== undefined) {
-            this.getAgent(windowId)?.showError(failedFiles, reasons);
+            (this.getAgent(parentWindowId) ?? this.getAgent(windowId))?.showError(failedFiles, reasons);
         }
     }
 
@@ -140,11 +143,11 @@ export class WindowAgentsManager {
      */
     private openFile = async (tdlFileName: string, mode: "operating" | "editing", editable: boolean, macros: type_macros_tdl, currentTdlFolder: string | undefined, windowId: string | undefined) => {
         const selectedProfile = this.getMainProcess().getProfiles().getSelectedProfile();
-        const extension = path.extname(tdlFileName);
+        const fileType = FileReader.tdlFileType(tdlFileName);
 
         // the dialogs also offer .json as the name of a TDL file
-        if ([".tdl", ".json", ".bob", ".edl", ".stp", ".plt"].includes(extension)) {
-            const tdlResult = await FileReader.readTdlFile(tdlFileName, selectedProfile, currentTdlFolder);
+        if (["tdl", "json", "bob", "edl", "stp", "plt"].includes(fileType)) {
+            const tdlResult = await FileReader.readTdlFile(tdlFileName, selectedProfile, currentTdlFolder, false, [], macros);
             if (tdlResult === undefined) {
                 throw new Error("The file was not found, or it is not a display file.");
             }
@@ -158,7 +161,7 @@ export class WindowAgentsManager {
                 hide: false,
                 windowId: windowId,
             });
-        } else if (extension === ".db" || extension === ".template") {
+        } else if (fileType === "db" || fileType === "template") {
             if (windowId === undefined) {
                 Log.error(`Cannot open ${tdlFileName}: there is no window that asked for it.`);
                 return;
@@ -177,8 +180,11 @@ export class WindowAgentsManager {
             }
 
             this.getUtilityWindowFactory().createUtilityDisplayWindow("PvTable", { channelNames: channelNames }, windowId);
+        } else if (tdlFileName.trim() === "") {
+            // for example a new row in the default displays of the profile
+            Log.error("Cannot open a file without a name.");
         } else {
-            Log.error(`Cannot open ${tdlFileName}: unknown file type.`);
+            throw new Error("Unknown file type.");
         }
     }
 
@@ -187,19 +193,17 @@ export class WindowAgentsManager {
      * 
      * The window will be in editing mode and editable.
      * 
-     * It will inherit the profile's macros. The caller won't be able to provide any macros.
+     * It will inherit the macros of the command line and of the profile. The caller won't be able to provide any macros.
      */
     createBlankDisplayWindow = async (windowId: string) => {
         const tdl: type_tdl = FileReader.getBlankWhiteTdl();
-        const selectedProfile = this.getMainProcess().getProfiles().getSelectedProfile();
-        const macros = selectedProfile?.getMacros();
         const options: type_options_createDisplayWindow = {
             tdl: tdl,
             mode: "editing" as "operating" | "editing",
             editable: true,
             // empty tdl file name, means it is not saved
             tdlFileName: "",
-            macros: macros === undefined ? [] : macros,
+            macros: this.getMainProcess().getProfileMacros(),
             hide: false,
             windowId: windowId,
         };
@@ -242,6 +246,10 @@ export class WindowAgentsManager {
 
         if (!FileReader.verifyTdl(tdl)) {
             Log.error(`Cannot open ${tdlFileName === "" ? "this TDL" : tdlFileName}: it is not a display.`);
+            return undefined;
+        }
+        if (this.getMainProcess().isServicesStopped()) {
+            Log.info(`TDM ends, ${tdlFileName === "" ? "the display" : tdlFileName} is not opened any more.`);
             return undefined;
         }
 
@@ -291,11 +299,15 @@ export class WindowAgentsManager {
             return this.getAgent(displayWindowAgent.getId()) === displayWindowAgent ? displayWindowAgent : undefined;
         } catch (e) {
             Log.error(e);
-            if (displayWindowAgent !== undefined && displayWindowAgent.getBrowserWindow() === undefined) {
-                // there is no window that the user could close
-                displayWindowAgent.getDisplayWindowLifeCycleManager().handleWindowClosed();
-            }
+            this.removeAgentWithoutWindow(displayWindowAgent);
             return undefined;
+        }
+    };
+
+    /** The window of this agent could not be created, so there is nothing that the user could close. */
+    private removeAgentWithoutWindow = (displayWindowAgent: DisplayWindowAgent | undefined) => {
+        if (displayWindowAgent !== undefined && displayWindowAgent.getBrowserWindow() === undefined) {
+            displayWindowAgent.getDisplayWindowLifeCycleManager().handleWindowClosed();
         }
     };
 
@@ -443,7 +455,8 @@ export class WindowAgentsManager {
         displayWindowAgent.setUtilityType(utilityType);
         displayWindowAgent.setUtilityOptions(utilityOptions);
         displayWindowAgent.setIsUtilityWindow(tdl["Canvas"]["isUtilityWindow"] === true);
-        displayWindowAgent.setEditable(editable);
+        // as in the constructor of DisplayWindowAgent
+        displayWindowAgent.setEditable(editable || mode === "editing");
         if (utilityType !== undefined) {
             displayWindowAgent.setReloadable(false);
         }
@@ -489,8 +502,9 @@ export class WindowAgentsManager {
      * Create a window displaying webpage
      */
     createWebDisplayWindow = async (url: string) => {
+        let displayWindowAgent: DisplayWindowAgent | undefined = undefined;
         try {
-            const displayWindowAgent = this.createDisplayWindowAgent({
+            displayWindowAgent = this.createDisplayWindowAgent({
                 tdl: { Canvas: structuredClone(defaultCanvasTdl) },
                 mode: "operating",
                 editable: false,
@@ -501,6 +515,7 @@ export class WindowAgentsManager {
             await displayWindowAgent.createWebBrowserWindow(url);
         } catch (e) {
             Log.error(e);
+            this.removeAgentWithoutWindow(displayWindowAgent);
         }
     };
 
@@ -652,20 +667,7 @@ export class WindowAgentsManager {
 
             menuItems.push({
                 label: "New TDM",
-                click: () => {
-                    const appPath = process.execPath;
-                    Log.info("Open a new TDM instance from MacOS dock", appPath);
-                    if (appPath !== "" && typeof appPath === "string") {
-                        const newProcess = spawn(appPath, [], {
-                            detached: true,
-                            stdio: "ignore"
-                        });
-                        newProcess.on("error", (e) => {
-                            Log.error("Failed to create a new TDM instance", e);
-                        });
-                        newProcess.unref();
-                    }
-                }
+                click: () => { this.getMainProcess().spawnNewTdmProcess() }
             })
 
             app.dock?.setMenu(Menu.buildFromTemplate(menuItems));

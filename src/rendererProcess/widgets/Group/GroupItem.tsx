@@ -1,5 +1,4 @@
 import { type_Group_item_tdl } from "../../../common/types/type_widget_tdl";
-import { g_widgets1 } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { setWidgetsHidden } from "../setWidgetsHidden";
 import { v4 as uuidv4 } from "uuid";
@@ -48,9 +47,8 @@ export class GroupItem {
         }
     }
 
-    /** Forget the widgets that were deleted. */
-    cleanWidgetKeys = () => {
-        this._widgetKeys = this._widgetKeys.filter(widgetKey => g_widgets1.getBaseWidget(widgetKey) !== undefined);
+    setWidgetKeys = (newWidgetKeys: string[]) => {
+        this._widgetKeys = newWidgetKeys;
     }
 
     generateTdl = (): type_Group_item_tdl => {

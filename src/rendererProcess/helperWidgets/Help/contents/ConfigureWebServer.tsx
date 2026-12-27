@@ -107,10 +107,12 @@ const Element = ({ linkPath }: { linkPath: string }) => {
             uses a 10 Hz scheduler to periodically send all the new values in past 0.1 second
             from main process to renderer processes as a whole.
             In this way, the load on the main process is more predictable and manageable.
-            The down side is in the worst case the value shown on the display window is 0.1 second
-            behind the actual arrival time, and most widgets only show the last value of this time.
+            The down side is that a new value normally waits for up to 0.1 second until it is sent, and then for
+            the next redraw of the display window. Most widgets only show the last value of this time. It takes longer
+            when the computer or the network is too busy, or when the connection is interrupted. The display window then
+            gets the present value as soon as it is ready again, and values in between may be missing.
             Since the EPICS CA data package comes with its own
-            timestamp, the time for the PV is still correct.
+            timestamp, the time for the PV is still correct. It tells how old the value is, not when it was shown.
         </P>
 
 

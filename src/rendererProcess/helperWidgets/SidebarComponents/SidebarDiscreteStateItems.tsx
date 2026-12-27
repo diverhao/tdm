@@ -82,9 +82,14 @@ export class SidebarDiscreteStateItems extends SidebarComponent {
         }
         const mainWidget = this.getMainWidget() as DiscreteStateWidget;
 
-        const newIndex = mainWidget.getItemNames().length;
-        mainWidget.getItemNames().push(`item-${newIndex}`);
-        mainWidget.getItemValues().push(newIndex);
+        const names = mainWidget.getItemNames();
+        const values: (number | string)[] = mainWidget.getItemValues();
+        const newIndex = names.length;
+        // the next number can be in use after another item was removed
+        let newValue = newIndex;
+        while (values.includes(newValue) || names.includes(`item-${newValue}`)) newValue++;
+        names.push(`item-${newValue}`);
+        values.push(newValue);
         mainWidget.getItemColors().push(generateRgbaColor(newIndex));
         this.getMembers().push(new SidebarDiscreteStateItem(this, newIndex));
 

@@ -3,6 +3,7 @@ const { test } = require("node:test");
 const { openDisplay, widgetTdl, listenerCount } = require("./support/renderer.cjs");
 const { mount } = require("./support/mount.cjs");
 const { openPage } = require("./support/browser-page.cjs");
+const { openWindow } = require("./support/browser-window.cjs");
 const { lastSecondCountChannelName } = require("../dist/rendererProcess/global/GlobalVariables");
 
 // the plot of the tools looks for this class when it is closed
@@ -181,6 +182,45 @@ for (const type of Object.keys(tools)) {
         assert.equal(puts.length, numPuts);
         assert.equal(tool.getPackets().getPackets().length, 0);
     });
+
+    test(`${type} keeps only the newest packets as soon as their number is reduced`, t => {
+        const { page, tool, receive, names, act, saves } = showTool(t, type);
+        receive(...Array.from({ length: 80 }, (_, i) => `p${i}`));
+        tool.getTable().selectedLines.push(0, 79);
+        page.enter(page.inputOf("Number of entries:"), "12");
+        assert.deepEqual([names().length, names()[0]], [12, "p68"]);
+        act("Save selected data");
+        assert.deepEqual(saves(), [["p79"]]);
+    });
+
+    test(`${type} counts the packets of the last seconds also in a browser whose clock is wrong`, t => {
+        const { tool, act, tick } = openTool(t, type);
+        tool.bottomView = "counts-src-ip";
+        for (const difference of [20000, -20000]) {
+            const packet = { msSinceEpoch: Date.now() + difference, channelName: "a", ip: `${difference}`, port: 1 };
+            tool.handleNewData([packet]);
+            tick(9000);
+            assert.deepEqual([...tool.getCounts()], [[`${difference}`, 1]]);
+            tick(1000);
+            assert.deepEqual([...tool.getCounts()], []);
+            act("Clear data");
+        }
+    });
+
+    test(`each ${type} of a display gets the packets, until the last one is removed`, t => {
+        const { load, receive, widgets, take } = openWindow(t);
+        const keys = [`${type}_1`, `${type}_2`];
+        const [command, event] = type === "Casw" ? ["ca-sw-command", "ca-sw-data"] : ["ca-snooper-command", "ca-snooper-data"];
+        load(keys.map(key => widgetTdl(type, key)));
+        const [first, second] = keys.map(key => widgets().getBaseWidget(key));
+        receive(event, { data: [{ msSinceEpoch: 1, channelName: "a", ip: "10.0.0.1", port: 1 }] });
+        assert.deepEqual([first._newPackets.length, second._newPackets.length], [1, 1]);
+        first.dispose();
+        assert.deepEqual(take(command), []);
+        // another display is opened in this window
+        widgets().getRoot().dispose();
+        assert.deepEqual(take(command).map(({ command: action }) => action), ["stop"]);
+    });
 }
 
 test("the channel name filter ignores upper and lower case and stays right when packets are dropped or cleared", t => {
@@ -248,9 +288,12 @@ for (const [type, views] of Object.entries({
 }
 
 test("a click on a counted channel name opens a Probe for its record", t => {
-    const { page, receive, requests } = showTool(t, "CaSnooper");
+    const { page, receive, requests, root } = showTool(t, "CaSnooper");
     receive("a", "b.VAL");
     page.click("Channel name counts");
     page.click("b.VAL");
-    assert.deepEqual(requests.filter(({ event }) => event === "create-utility-display-window").map(({ data }) => data.utilityOptions.channelNames), [["b"]]);
+    // the packets are searches over Channel Access, whatever the profile says
+    root.getDisplayWindowClient().getProfileEntry = (_category, entry) => entry === "Default Protocol" ? "PVA" : undefined;
+    page.click("b.VAL");
+    assert.deepEqual(requests.filter(({ event }) => event === "create-utility-display-window").map(({ data }) => data.utilityOptions.channelNames), [["b"], ["ca://b"]]);
 });

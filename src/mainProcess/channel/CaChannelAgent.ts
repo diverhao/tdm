@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "util";
 import { Channel_ACCESS_RIGHTS, type Channel } from "../epics-tca";
 import { type type_dbrData, verifyDbrData } from "../../common/Epics";
 import type { ChannelAgentsManager, ChannelListener } from "./ChannelAgentsManager";
-import type { EpicsConnection } from "./EpicsConnection";
+import { ANSWER_TIMEOUT, type EpicsConnection } from "./EpicsConnection";
 import { EpicsMonitor } from "./EpicsMonitor";
 import { PropertyMonitor } from "./PropertyMonitor";
 
@@ -100,7 +100,8 @@ export class CaChannelAgent {
         const channel = await this.connection.connect(this, timeout, true, listener);
         if (!channel) return undefined;
         const { propertyEvents } = this;
-        const data = await channel.get(timeout || undefined, channel.getDbrType_CTRL(), this.requestedCount(channel));
+        const data = await this.connection.read(
+            () => channel.get(timeout || ANSWER_TIMEOUT, channel.getDbrType_CTRL(), this.requestedCount(channel)));
         if (!data) return undefined;
         // An event that came after the request is newer than the reply, or another one follows.
         if (propertyEvents === this.propertyEvents) this.updateProperties(channel, data);
@@ -148,7 +149,8 @@ export class CaChannelAgent {
 
     private async readSnapshot(channel: Channel, timeout = 1) {
         // One-shot reads also serve .SEVR, which needs the alarm fields.
-        const data = await channel.get(timeout || undefined, channel.getDbrType_TIME(), this.requestedCount(channel));
+        const data = await this.connection.read(
+            () => channel.get(timeout || ANSWER_TIMEOUT, channel.getDbrType_TIME(), this.requestedCount(channel)));
         return data && this.sample(channel, data);
     }
 
@@ -160,10 +162,9 @@ export class CaChannelAgent {
         this.followProperties(channel);
         return this.monitor.subscribe(
             listener,
-            () => channel.createMonitor(undefined, monitor => {
-                const isFirst = this.monitor.getPresentSample() === undefined;
+            async () => (await this.connection.connect(this, 0))?.createMonitor(undefined, monitor => {
                 this.monitor.publish(this.sample(channel, monitor.getChannel().getDbrData()));
-                if (isFirst) this.followProperties(channel);
+                this.followProperties(channel);
             }, channel.getDbrType_TIME(), this.requestedCount(channel)),
             () => this.readSnapshot(channel),
         );

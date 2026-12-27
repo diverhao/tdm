@@ -200,6 +200,18 @@ for (const [type, expected] of Object.entries(sidebars)) {
     });
 }
 
+test("a sidebar that was opened before the fonts of the computer were found offers them, too", t => {
+    const { FontsData } = require("../dist/rendererProcess/global/FontsData");
+    t.after(() => { FontsData.g_localFonts = []; });
+    const display = openDisplayPage(t, [widgetTdl("Label", "Label_1")]);
+    const choices = () => display.field("Font/Family").node.options.map(({ value }) => value);
+    display.select("Label_1");
+    const own = choices();
+    FontsData.g_localFonts = ["Zeta Sans"];
+    display.edit("Font/Style", "italic");
+    assert.deepEqual(choices(), [...own, "Zeta Sans"]);
+});
+
 test("the buttons of a Choice Button keep their colors when another style is chosen", t => {
     const color = "rgba(4,5,6,1)";
     const display = openDisplayPage(t, [widgetTdl("ChoiceButton", "ChoiceButton_1", { itemNames: ["A", "B"], text: { unselectedBackgroundColor: color, useChannelItems: false, appearance: "contemporary" } })]);

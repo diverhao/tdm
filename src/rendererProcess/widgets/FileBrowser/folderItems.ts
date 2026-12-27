@@ -11,9 +11,18 @@ const displayFileKinds: Record<string, string> = {
     ".plt": "CSS Phoebus Data Browser File",
 };
 
-/** Whether TDM can open the file. Only the name is tested, it does not tell a file from a folder. */
+const getDisplayFileExtension = (fileName: string): string | undefined => {
+    return Object.keys(displayFileKinds).find(extension => fileName.toLowerCase().endsWith(extension));
+};
+
+/** Whether this is a file for TDM. Only the name is tested, it does not tell a file from a folder. */
 export const isDisplayFile = (fileName: string): boolean => {
-    return Object.keys(displayFileKinds).some(extension => fileName.endsWith(extension));
+    return getDisplayFileExtension(fileName) !== undefined;
+};
+
+/** Whether TDM can open the file. A .json file can be a display, but most of them are not, so they are not listed as such. */
+export const isOpenableFile = (fileName: string): boolean => {
+    return isDisplayFile(fileName) || fileName.toLowerCase().endsWith(".json");
 };
 
 /** The text in the "Kind" column. */
@@ -21,7 +30,7 @@ export const getFileKind = (fileName: string, type: type_single_file_folder["typ
     if (type === "folder") {
         return "Folder";
     }
-    const extension = Object.keys(displayFileKinds).find(extension => fileName.endsWith(extension));
+    const extension = getDisplayFileExtension(fileName);
     return extension === undefined ? "File" : displayFileKinds[extension];
 };
 

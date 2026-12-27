@@ -35,12 +35,13 @@ const readBody = async (startUrl: string, signal: AbortSignal): Promise<string> 
         const response = await get(url, signal);
         const status = response.statusCode ?? 0;
         if (status >= 300 && status < 400 && response.headers.location !== undefined) {
-            response.resume();
+            // nobody reads the rest, which may never end
+            response.destroy();
             url = new URL(response.headers.location, url);
             continue;
         }
         if (status < 200 || status >= 300) {
-            response.resume();
+            response.destroy();
             throw new Error(`HTTP ${status} ${response.statusMessage}`);
         }
         const chunks: Buffer[] = [];

@@ -1,7 +1,10 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const React = require("react");
+const three = require("three");
 const { editing, operating, definitions, widgetTdl, openDisplay } = require("./support/renderer.cjs");
+const { openLiveDisplay } = require("./support/live-display.cjs");
+const { PvaChannel } = require("../dist/rendererProcess/channel/PvaChannel");
 const { SidebarXYPlotNumberInput } = require("../dist/rendererProcess/helperWidgets/SidebarComponents/SidebarXYPlotNumberInput");
 
 const trace = (label, fields = {}) => ({ ...structuredClone(definitions.defaultXYPlotYAxis), label, ...fields });
@@ -88,11 +91,16 @@ test("a plot follows a waveform that becomes empty, has one element or has bad e
     // one element arrives as a plain number
     update({ x: 25, y: 75 });
     assert.deepEqual(points(0), [-0.5, 0.5, 0]);
-    // no number: the last curve stays
-    update({ y: "text" });
+    // no value: the last curve stays
     update({ y: undefined });
-    update({ y: ["a", "b"] });
     assert.deepEqual(points(0), [-0.5, 0.5, 0]);
+    // the PV has no numbers any more, the old ones do not belong to the new x
+    for (const text of ["text", ["a", "b"]]) {
+        update({ x: 25, y: 75 });
+        update({ y: text });
+        update({ x: [0, 50, 100] });
+        assert.deepEqual(points(0), []);
+    }
 
     update({ x: [0, 25, 50, 75, 100], y: [0, 0, NaN, 100, 100] });
     assert.deepEqual(points(0), [-1, -1, 0, -0.5, -1, 0, 0.5, 1, 0, 1, 1, 0]);
@@ -118,6 +126,58 @@ test("a trace without x data is drawn against the index of its elements", () => 
     assert.deepEqual(points(1), againstIndex);
     update({ x: [100, 50, 0] });
     assert.deepEqual(points(1), [1, -1, 0, 0, 0, 0, -1, 1, 0]);
+    // a measured waveform, and not one value for all points
+    update({ x: [50] });
+    assert.deepEqual(points(1), [0, -1, 0]);
+    update({ x: "text" });
+    assert.deepEqual(points(1), []);
+});
+
+test("a plot of an embedded display starts with the present waveforms of channels that are in use already", async t => {
+    const xyPlot = key => widgetTdl("XYPlot", key, { style: { width: 560, height: 260 }, channelNames: ["pva://X", "pva://Y"], yAxes: [trace("Y", { lineStyle: "none", pointType: "none" })] });
+    const image = key => widgetTdl("Image", key, { style: { left: 600, width: 300, height: 300 }, text: { autoZ: true }, channelNames: ["pva://IMG"] });
+    const waveform = value => ({ structure: { value } });
+    const picture = { dimension: [{ size: 2, binning: 1 }, { size: 1, binning: 1 }], attribute: [], value: { index: 6, value: [6, 13] } };
+    const display = await openLiveDisplay(t, { "pva://X": waveform([20, 80]), "pva://Y": waveform([40, 60]), "pva://IMG": { structure: picture } }, [
+        xyPlot("XYPlot_1"), image("Image_1"),
+        widgetTdl("EmbeddedDisplay", "EmbeddedDisplay_e", { style: { top: 300, width: 900, height: 300 }, displays: [{ name: "a", tdlFileName: "a.tdl", macros: [], isWebpage: false }] }),
+    ]);
+    const { root, ioc, settle, requests } = display;
+    const manager = root.getWidgetsManager();
+    const { currentTdlFolder, ...request } = requests.find(({ event }) => event === "read-embedded-display-tdl").data;
+    manager.getWidget("EmbeddedDisplay_e").loadDisplayFromTdl({
+        ...request, fullTdlFileName: "/displays/a.tdl", tdl: { Canvas: structuredClone(definitions.defaultCanvasTdl), XYPlot_1: xyPlot("XYPlot_1"), Image_1: image("Image_1") },
+    });
+    const all = type => [...manager.getBaseWidgets().values()].filter(widget => widget?.getType() === type).map(widget => widget.getPlot());
+    const curves = () => all("XYPlot").map(plot => [...plot.mapXYsToPointsWebGl(0)].map(value => Math.round(value * 100) / 100));
+    assert.deepEqual(curves(), Array(2).fill([-0.6, -0.2, 0, 0.6, 0.2, 0]));
+    assert.deepEqual(all("Image").map(plot => [plot.hasImage(), plot.readPixel(1, 0)]), Array(2).fill([true, 13]));
+    ioc.set("pva://Y", { structure: { value: [50, 70] } });
+    await settle();
+    assert.deepEqual(curves(), Array(2).fill([-0.6, 0, 0, 0.6, 0.4, 0]));
+});
+
+test("a 64-bit integer that does not fit into a number does not hide its waveform", () => {
+    const { root, update, points } = openPlot([["", "y"]]);
+    let typeIndex = "0x2b";
+    root.getChannelsManager().findChannel = () => Object.assign(Object.create(PvaChannel.prototype), { getValuePvRequest: () => "value", getPvaFieldType: () => ({ typeIndex }) });
+    update({ y: ["50", "9007199254740993", "100"] });
+    const drawn = points(0);
+    assert.deepEqual([drawn[1], drawn.at(-2), drawn.at(-3)], [0, 1, Math.fround(-0.96)]);
+    typeIndex = "0x68";
+    update({ y: ["50", "7", "100"] });
+    assert.deepEqual(points(0), [], "a text PV");
+});
+
+test("the automatic range is that of the drawn points", () => {
+    const { plot, update } = openPlot([["x", "y", { autoScale: true }]]);
+    const range = () => [plot.yAxes[0].ticksInfo.yValMin, plot.yAxes[0].ticksInfo.yValMax];
+    update({ x: [2, 4], y: [1, 2, 1e8] });
+    assert.deepEqual(range(), [1, 2]);
+    update({ x: [2, 4, NaN] });
+    assert.deepEqual(range(), [1, 2]);
+    update({ x: [2, 4, 6] });
+    assert.deepEqual(range(), [1, 1e8]);
 });
 
 test("the automatic range handles constant, long and invalid waveforms", () => {
@@ -257,6 +317,33 @@ test("each trace can be removed with its own channels and settings", () => {
     }
 });
 
+test("the channels of each trace stay with it in a file that has more or less than two for each trace", () => {
+    const open = channelNames => {
+        const display = openDisplay([widgetTdl("XYPlot", "XYPlot_1", { channelNames, yAxes: [trace("a")] })], { mode: editing });
+        const widget = display.get("XYPlot_1");
+        return { ...display, widget, sidebar: widget.getSidebar(), names: () => widget.getTdlCopy(false).channelNames };
+    };
+    const empty = open([]);
+    empty.sidebar.getYAxes()[0].updateChannelName("y", "NewY");
+    assert.deepEqual(empty.names(), ["", "NewY"]);
+    empty.setMode(operating);
+    const missing = open([]);
+    missing.sidebar.getSidebarXYPlotXAxis().addTrace();
+    assert.deepEqual(missing.names(), ["", "", "", ""]);
+    const more = open(["X", "Y", "SpareX", "SpareY"]);
+    more.sidebar.getSidebarXYPlotXAxis().addTrace();
+    assert.deepEqual(more.names(), ["X", "Y", "", "", "SpareX", "SpareY"]);
+    // written by an older version
+    assert.deepEqual(open([null, "NewY"]).names(), ["", "NewY"]);
+});
+
+test("the editing mode keeps no waveforms", () => {
+    const { plot, update, setMode } = openPlot([["", "y"]]);
+    update({ y: Array(500).fill(1) });
+    setMode(editing);
+    assert.deepEqual([plot.yAxes[0].yData.length, plot._indices.length], [0, 0]);
+});
+
 test("the settings page of a running plot changes the plot and not the edit history", () => {
     const { widget, plot, history, setMode } = openPlot([["", "y"]]);
     plot.getSettings().createComponents();
@@ -359,7 +446,7 @@ test("a redraw releases the curves of the previous one and unmounting releases t
     t.after(() => { if (original) require.cache[path] = original; else delete require.cache[path]; });
     require.cache[path] = { id: path, filename: path, loaded: true, exports: {
         WebGLRenderer: Renderer, Scene: class { curves = []; add(curve) { this.curves.push(curve); } },
-        OrthographicCamera: class { position = {}; }, Color: class {}, Vector2: class {}, BufferAttribute: class {},
+        OrthographicCamera: class { position = {}; }, Color: three.Color, SRGBColorSpace: three.SRGBColorSpace, Vector2: class {}, BufferAttribute: class {},
         BufferGeometry: Resource, ShaderMaterial: Resource, LineSegmentsGeometry: Resource, LineMaterial: Resource,
         Points: Curve, LineSegments2: Curve,
     } };
@@ -395,10 +482,27 @@ test("a redraw releases the curves of the previous one and unmounting releases t
     assert.deepEqual(render(), ["render 0", ...Array(6).fill("dispose")]);
     update({ y1: [1, 2] });
     render();
+    // without space for the plot, another one can use the context
+    plot.setPlotWidth(0);
+    const released = ["dispose", "dispose", "dispose renderer", "release context", "remove"];
+    assert.deepEqual([render(), render()], [released, []]);
+    plot.setPlotWidth(500);
+    assert.equal(render()[0], "context");
     log.length = 0;
     canvas.unmount();
     assert.equal(live.size, 0);
-    assert.deepEqual(log, ["dispose", "dispose", "dispose renderer", "release context", "remove"]);
+    assert.deepEqual(log, released);
+
+    // the points have the color of the line, however it is written
+    const pointColor = lineColor => {
+        plot.yAxes = [trace("y1", { lineColor, pointType: "circle", lineStyle: "none" })];
+        plot.yAxes[0].yData = [1, 2];
+        plot.updateTicksInfo(0);
+        const [{ material }] = plot._webgl.createCurves();
+        return /gl_FragColor = vec4\((.*)\);/.exec(material.fragmentShader)[1].split(", ").map(value => Math.round(value * 255));
+    };
+    assert.deepEqual(["rgba(200, 30, 60, 1)", "rgba(200,30,60,0.2)", "#c81e3c", "red"].map(pointColor),
+        [[200, 30, 60, 255], [200, 30, 60, 51], [200, 30, 60, 255], [255, 0, 0, 255]]);
 });
 
 test("a plot that gets no WebGL is drawn again each second, until it gets one or for half a minute", t => {

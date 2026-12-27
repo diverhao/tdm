@@ -147,6 +147,69 @@ test("a window that was not in the question asks by itself", async t => {
     assertStopped(tdm);
 });
 
+test("the answer of a window counts only for the displays that it has shown", async t => {
+    const tdm = await startTdm(t);
+    const [first, second] = await openDisplays(tdm, 1, 1);
+    const mainPage = tdm.mainWindow().page;
+    mainPage.send("quit-tdm-process", { confirmToQuit: false });
+    await until("the question", () => mainPage.events("dialog-show-message-box").length === 1);
+    // another display is changed, and somebody quits TDM there, too
+    second.edit();
+    await until("the modified mark", () => tdm.windows.getAgent(second.id).isModified());
+    second.send("quit-tdm-process", { confirmToQuit: false });
+    await until("the second question", () => second.events("dialog-show-message-box").length === 1);
+
+    mainPage.send("quit-tdm-process", { confirmToQuit: true });
+    await until("the own question of the second display", () => second.isAsking);
+    assert.equal(first.window.isDestroyed(), true);
+    assert.equal(second.window.isDestroyed(), false);
+    second.answer("don't save");
+    await until("the end", () => tdm.isStopped());
+    assertStopped(tdm);
+});
+
+test("nothing is opened after the last window was closed", async t => {
+    const tdm = await startTdm(t);
+    let finishReading;
+    t.mock.method(FileReader, "readTdlFile", () => new Promise(resolve => { finishReading = resolve; }));
+    const opened = tdm.windows.createDisplayWindows(["/slow.tdl"], "operating", false, [], undefined, "0");
+    tdm.mainWindow().close();
+    await until("the end", () => tdm.isStopped());
+    const count = BrowserWindow.windows.length;
+    finishReading({ tdl: FileReader.getBlankWhiteTdl(), fullTdlFileName: "/slow.tdl" });
+    await opened;
+    await settled();
+    assert.equal(BrowserWindow.windows.length, count);
+
+    // the same while a profile is being started
+    const starting = await startTdm(t, { profile: null });
+    const channels = starting.main.getChannelAgentsManager();
+    let finishStart;
+    channels.createAndInitContext = () => new Promise(resolve => { finishStart = resolve; });
+    starting.main.initializeFromProfile("Ops", { fileNames: ["/slow.tdl"], macros: [], cwd: "", alsoOpenDefaults: false });
+    const created = t.mock.method(starting.windows, "createDisplayWindows");
+    const stopped = t.mock.method(starting.main.getWsOpenerServer(), "quit");
+    starting.mainWindow().close();
+    await until("the end", () => stopped.mock.callCount() === 1);
+    finishStart();
+    await settled();
+    assert.equal(created.mock.callCount(), 0);
+});
+
+test("a web page window that cannot be created does not keep TDM running", async t => {
+    const tdm = await startTdm(t);
+    const { createDisplayWindowAgent } = tdm.windows;
+    t.mock.method(tdm.windows, "createDisplayWindowAgent", (...args) => {
+        const agent = createDisplayWindowAgent(...args);
+        agent.createWebBrowserWindow = async () => { throw new Error("no window"); };
+        return agent;
+    });
+    await tdm.windows.createWebDisplayWindow("http://127.0.0.1:1/");
+    assert.deepEqual(Object.keys(tdm.windows.getAgents()), ["0"]);
+    tdm.mainWindow().close();
+    await until("the end", () => tdm.isStopped());
+});
+
 test("crashed and hanging windows do not keep TDM running", async t => {
     const tdm = await startTdm(t);
     const [crashed, , hanging] = await openDisplays(tdm, 1, 3);

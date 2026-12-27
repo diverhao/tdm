@@ -1,11 +1,12 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openDisplay, widgetTdl, editing, fire, Log } = require("./support/renderer.cjs");
+const { openDisplay, widgetTdl, editing, operating, fire, Log } = require("./support/renderer.cjs");
 const { openWindow } = require("./support/browser-window.cjs");
 const { verifyIpcDispWinToMainProcEvent } = require("../dist/common/types/IpcEventArgType");
 const { ActionHistory } = require("../dist/rendererProcess/history/ActionHistory");
 const { IpcManagerOnDisplayWindow } = require("../dist/rendererProcess/windows/DisplayWindow/IpcManagerOnDisplayWindow");
-const { g_setWidgets1 } = require("../dist/rendererProcess/global/GlobalVariables");
+const globals = require("../dist/rendererProcess/global/GlobalVariables");
+const { g_setWidgets1 } = globals;
 const { DisplayWindowFile } = require("../dist/rendererProcess/windows/DisplayWindow/DisplayWindowFile");
 
 /** A history whose display has one property, the text of a widget. */
@@ -113,6 +114,7 @@ function createPage(t) {
     const prompt = {
         box: undefined,
         createElement(name, info) { prompt.box = info; },
+        removeConfirmation() {},
         press(text) {
             const { handleClick } = prompt.box.buttons.find(button => button.text === text);
             prompt.box = undefined;
@@ -126,15 +128,16 @@ function createPage(t) {
     };
     const client = {
         getWindowId: () => "1-1", getTdlFileName: () => "/a/b.tdl", getActionHistory: () => history, getPrompt: () => prompt,
-        getIsUtilityWindow: () => false, getDisplayWindowFile: () => file,
+        getIsUtilityWindow: () => false, getDisplayWindowFile: () => file, getVideoRecorder: () => video,
     };
+    const video = { isBusy: () => false };
     const file = new DisplayWindowFile(client);
     const ipc = new IpcManagerOnDisplayWindow(client, 4000);
     ipc.sendFromRendererProcess = (event, data) => {
         verifyIpcDispWinToMainProcEvent(event, data);
         answers.push(data);
     };
-    return { prompt, answers, history, root, get, ipc, close: () => ipc.handleWindowWillBeClosed({}) };
+    return { prompt, answers, history, root, get, ipc, video, close: () => ipc.handleWindowWillBeClosed({}) };
 }
 
 test("closing asks only for a modified display, and every way out of the prompt answers", t => {
@@ -156,6 +159,42 @@ test("closing asks only for a modified display, and every way out of the prompt 
     assert.deepEqual(answers.map(answer => answer.select), ["cancel", "cancel", "don't save", "save"]);
     assert.equal(answers[3].fileName, "/a/b.tdl");
     assert.deepEqual(Object.keys(JSON.parse(answers[3].fileContent)), ["Canvas", "Label_1"]);
+});
+
+test("a window that records a video closes when the video is saved, or when the user gives it up", async t => {
+    const { prompt, answers, history, video, close } = createPage(t);
+    t.mock.timers.reset();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const selected = async () => { await new Promise(setImmediate); return answers.splice(0).map(answer => answer.select); };
+    let finish, count = 0;
+    Object.assign(video, { isBusy: () => true, finish: () => { count++; return new Promise(resolve => { finish = resolve; }); } });
+    history.getModified = () => true;
+    close();
+    prompt.press("Cancel");
+    assert.deepEqual([await selected(), count], [["cancel"], 0], "the recording goes on");
+    for (const button of ["Don't Save", "Save"]) {
+        close();
+        prompt.press(button);
+        assert.deepEqual(await selected(), []);
+        finish(true);
+        assert.deepEqual(await selected(), [button.toLowerCase()]);
+    }
+    close();
+    prompt.press("Save");
+    finish(false);
+    assert.deepEqual(await selected(), ["cancel"], "the window stays with the message that the video cannot be saved");
+
+    history.getModified = () => false;
+    for (const [button, answer] of [["Cancel", "cancel"], ["Don't Save", "don't save"]]) {
+        close();
+        t.mock.timers.tick(9999);
+        assert.deepEqual([await selected(), prompt.box], [[], undefined]);
+        t.mock.timers.tick(1);
+        assert.deepEqual(await selected(), []);
+        assert.match(prompt.box.humanReadableMessages[0], /video .* not saved yet/);
+        prompt.press(button);
+        assert.deepEqual(await selected(), [answer]);
+    }
 });
 
 test("reloading asks only for a modified display", t => {
@@ -258,12 +297,33 @@ test("closing the window of a Data Viewer asks for its data, a display with one 
     ]) {
         load([plot()], { canvas });
         Object.assign(get("DataViewer_1"), { hasData: () => hasData });
-        get("DataViewer_1").getPlot().prepareExportData = () => ({ a: [[1], [2]] });
         receive("window-will-be-closed", {});
         assert.equal(answers().length, isAsked ? 0 : 1);
     }
+    // the samples go on while the question is open
+    get("DataViewer_1").getPlot().prepareExportData = () => ({ a: [[1], [2]] });
     page.click("Save");
     assert.deepEqual(answers().map(([select, dataType, contents]) => [select, dataType, JSON.parse(contents)]), [["save", "data-viewer", { a: [[1], [2]] }]]);
+
+    // too much data for one text
+    t.mock.method(Log, "error", () => {});
+    get("DataViewer_1").getPlot().prepareExportData = () => { throw new RangeError("Invalid string length"); };
+    receive("window-will-be-closed", {});
+    page.click("Save");
+    assert.deepEqual(answers().map(([select]) => select), ["cancel"], "the main process must not wait for ever");
+    assert.match(page.text(), /Failed to save data or file\..*Invalid string length/s);
+});
+
+test("a title of a Data Viewer that is being edited is not lost when the window is closed", t => {
+    const { page, receive, take, load, get } = openWindow(t);
+    load([widgetTdl("DataViewer", "DataViewer_1", { channelNames: ["a"] })]);
+    const plot = get("DataViewer_1").getPlot();
+    receive("window-will-be-closed", {});
+    assert.deepEqual(take("window-will-be-closed-user-select").map(({ select }) => select), ["don't save"]);
+    plot.changeTitle("Beam");
+    receive("window-will-be-closed", {});
+    page.click("Save");
+    assert.equal(JSON.parse(take("window-will-be-closed-user-select")[0].fileContent).DataViewer_1.text.title, "Beam");
 });
 
 const label = (key, style) => widgetTdl("Label", key, { style: { left: 20, top: 20, width: 100, height: 40, ...style } });
@@ -374,6 +434,86 @@ test("the question before overwriting a file is also asked when the window close
     ask();
     page.press("Escape");
     assert.deepEqual(answers().map(([select]) => select), ["save", "cancel"], "the window must not wait for ever");
+
+    // after a reconnection the main process asks again, although the first question is still open
+    receive("window-will-be-closed", {});
+    receive("window-will-be-closed", {});
+    page.click("Save");
+    ask();
+    page.click("Overwrite");
+    assert.deepEqual(answers().map(([select, , , overwrite]) => [select, overwrite]), [["cancel", false], ["save", false], ["save", true]]);
+});
+
+test("a display without a file is checked for newer changes after its window has asked for a file name", t => {
+    const { page, edit, receive, take, client, isModified } = openEditingWindow(t);
+    const answers = () => take("window-will-be-closed-user-select").map(({ select, fileName, fileContent, saveId }) =>
+        ({ select, fileName, left: fileContent && JSON.parse(fileContent).Label_1.style.left, saveId }));
+    client.setTdlFileName("");
+    edit(30);
+    receive("window-will-be-closed", {});
+    page.click("Save");
+    const [first] = answers();
+    assert.deepEqual([first.select, first.fileName, first.left, typeof first.saveId], ["save", "", 30, "number"]);
+
+    // the file dialog is not modal
+    edit(40);
+    receive("tdl-file-saved", { newTdlFileName: "/displays/new.tdl", saveId: first.saveId });
+    assert.equal(isModified(), true);
+    receive("window-will-be-closed", {});
+    page.click("Save");
+    assert.deepEqual(answers(), [{ select: "save", fileName: "/displays/new.tdl", left: 40, saveId: undefined }]);
+
+    // a display of a web server needs a name, too
+    for (const name of ["", "https://a.org/displays/a.tdl", "/displays/a.bob"]) {
+        client.setTdlFileName(name);
+        receive("window-will-be-closed", {});
+        page.click("Save");
+        const [{ saveId }] = answers();
+        receive("tdl-file-saved", { newTdlFileName: "/displays/new.tdl", saveId });
+        receive("window-will-be-closed", {});
+        assert.deepEqual(answers().map(({ select }) => select), ["don't save"], "there is nothing newer");
+        edit(name.length + 50);
+    }
+});
+
+test("a display that comes into the window behind the closing question does not get the file of the previous one", t => {
+    const { page, edit, receive, take, client, load } = openEditingWindow(t);
+    client.setTdlFileName("");
+    edit(30);
+    receive("window-will-be-closed", {});
+    load([label("Label_2")]);
+    page.click("Save");
+    const [{ select, fileContent, saveId }] = take("window-will-be-closed-user-select");
+    assert.deepEqual([select, JSON.parse(fileContent).Label_1.style.left, saveId], ["save", 30, undefined]);
+});
+
+test("a display that cannot be sent to the main process does not count as being saved", async t => {
+    const { page, edit, save, requests, isModified, socket } = openEditingWindow(t);
+    edit(30);
+    socket.readyState = 3;
+    await save();
+    assert.deepEqual([requests(), isModified()], [[], true]);
+    assert.match(page.text(), /Failed to save the display/);
+});
+
+test("the main process knows which display is modified, also in web mode", t => {
+    for (const isDesktop of [true, false]) {
+        const { edit, take } = openEditingWindow(t, { isDesktop });
+        edit(30);
+        assert.deepEqual(take("set-window-title").map(({ modified }) => modified), [" [Modified]"]);
+        t.mock.timers.reset();
+    }
+});
+
+test("the settings of a tool are not doubled when its saved display is shown again", t => {
+    const { receive, loadTool, widgets } = openWindow(t);
+    loadTool("PvTable", { channelNames: ["a"] });
+    const newTdl = widgets().getRoot().getDisplayWindowClient().getDisplayWindowFile().generateTdl();
+    receive("new-tdl", {
+        newTdl, tdlFileName: "/displays/table.tdl", initialModeStr: "operating", editable: true, externalMacros: [], updateId: 9,
+        utilityType: "PvTable", utilityOptions: { channelNames: ["a"] },
+    });
+    assert.deepEqual([...widgets().getBaseWidgets().keys()].filter(key => key.startsWith("PvTable")).length, 1);
 });
 
 test("a display that is saved while the mouse changes it is written when the mouse is ready", async t => {
@@ -490,6 +630,42 @@ test("a web browser asks before it leaves a page with unsaved changes", async t 
     assert.equal(leave(), true);
 });
 
+test("what is changed in a running PV Table is not lost when a later edit is undone", t => {
+    const { page, client, get, load, tick, receive } = openWindow(t);
+    const table = widgetTdl("PvTable", "PvTable_1", { channelNames: ["a", "b"], channelValues: [], channelSelects: [true, true] });
+    load([label("Label_1"), table], { mode: "operating" });
+    const history = client.getActionHistory();
+    const setMode = mode => { page.act(() => void globals.g_widgets1.getRoot().getWindowModeController().setMode(mode, true, true)); tick(0); };
+    setMode(editing);
+    assert.equal(history.getCurrentTdlIndex(), 0, "nothing was changed");
+    setMode(operating);
+    page.act(() => {
+        get("PvTable_1").setChannelNames(["b", "c"]);
+        get("PvTable_1").getRows().toggleSelected(0);
+    });
+    setMode(editing);
+    assert.equal(history.getModified(), true);
+
+    get("Label_1").getStyle().left = 77;
+    history.registerAction();
+    page.act(() => client.getDisplayWindowFile().undo());
+    const { channelNames, channelSelects } = get("PvTable_1").getTdlCopy();
+    assert.deepEqual([channelNames, channelSelects], [["b", "c"], [false, true]]);
+    assert.notEqual(get("Label_1").getStyle().left, 77);
+    page.act(() => client.getDisplayWindowFile().undo());
+    assert.deepEqual(get("PvTable_1").getTdlCopy().channelNames, ["a", "b"]);
+
+    // what is saved while the display runs is no unsaved change when it is edited again
+    setMode(operating);
+    page.act(() => get("PvTable_1").setChannelNames(["d"]));
+    const saveId = history.startSaving();
+    receive("tdl-file-saved", { newTdlFileName: "/displays/a.tdl", saveId });
+    setMode(editing);
+    assert.equal(history.getModified(), false);
+    page.act(() => client.getDisplayWindowFile().undo());
+    assert.deepEqual([history.getModified(), get("PvTable_1").getTdlCopy().channelNames], [true, ["a", "b"]]);
+});
+
 test("a web page that is closed by its button asks about the display only once", t => {
     const { page, edit, tick, get, load } = openEditingWindow(t, { isDesktop: false });
     const present = Object.getOwnPropertyDescriptor(window, "close");
@@ -514,4 +690,40 @@ test("a web page that is closed by its button asks about the display only once",
 test("in desktop mode the main process asks, a question of the browser would keep the window open", t => {
     openEditingWindow(t).edit(30);
     fire("beforeunload", { preventDefault: () => assert.fail("the page must not prevent it") });
+});
+
+test("the edited program of a Seq Graph tool is not lost without a question, other tools close freely", t => {
+    const { page, client, loadTool, get } = openWindow(t, { isDesktop: false });
+    const reload = () => {
+        let isDone = false;
+        page.act(() => client.getDisplayWindowFile().askBeforeReplacing("Save changes to this display before reloading it?", () => { isDone = true; }));
+        return isDone;
+    };
+    const key = loadTool("SeqGraph", {});
+    assert.deepEqual([leave(), reload()], [false, true]);
+    // the text area still has the focus
+    get(key).getText().seqContent = "ss a { state b { } }";
+    assert.deepEqual([leave(), reload()], [true, false]);
+    assert.ok(page.has("Save changes to this display before reloading it?"));
+    page.click("Cancel");
+    for (const utilityType of ["DataViewer", "Calculator"]) {
+        loadTool(utilityType, { channelNames: [] });
+        client.getActionHistory().registerAction();
+        assert.deepEqual([leave(), reload()], [false, true], utilityType);
+    }
+});
+
+test("the title follows each change of the macros, other changes only the first time", () => {
+    let canvas = { macros: [["SYS", "A"]], style: { width: 1 } };
+    const titles = [];
+    const history = new ActionHistory({
+        getDisplayWindowFile: () => ({ generateTdl: () => ({ Canvas: canvas }) }),
+        updateWindowTitle: () => titles.push(canvas.macros.join()),
+    });
+    history.registerAction(true);
+    for (const change of [{ macros: [["SYS", "B"]] }, { macros: [["SYS", "C"]] }, { style: { width: 2 } }, { macros: [] }]) {
+        canvas = { ...canvas, ...change };
+        history.registerAction();
+    }
+    assert.deepEqual(titles, ["SYS,B", "SYS,C", ""]);
 });

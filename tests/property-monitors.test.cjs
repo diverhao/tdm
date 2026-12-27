@@ -270,6 +270,25 @@ test("a change between the opening of a window and the property monitor reaches 
     await tickUntil(t, "the new unit", () => page.units()[0] === "cm");
 });
 
+test("a window that cannot take messages gets only the last of the changes later", async t => {
+    const { server, window } = await open(t);
+    const display = window("1-1", ["PV"]);
+    await display.connected();
+    await tickUntil(t, "the monitor", () => server.propertyRequests().length === 1, 3);
+    await settle();
+    display.replies.length = 0;
+    display.agent.isConnected = false;
+    display.agent.client = {};
+    for (const unit of ["cm", "m", "km"]) server.changeUnit(unit);
+    await settle();
+    await tickSeconds(t, 0.5);
+    assert.deepEqual(display.replies, []);
+    display.agent.isConnected = true;
+    await tickUntil(t, "the unit", () => display.units()[0] === "km", 1);
+    assert.equal(display.replies.filter(({ event }) => event === "ca-get-meta-result").length, 1);
+    assert.equal(display.renderer.getWidgetValue("PV"), server.value);
+});
+
 test("a button sends the present number of its state after the states of a running PV were renamed", async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const key = "ca://M";

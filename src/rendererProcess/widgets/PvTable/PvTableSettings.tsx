@@ -16,7 +16,8 @@ export class PvTableSettings {
 
     _Element = () => {
         const mainWidget = this.getMainWidget();
-        const [channelNamesText, setChannelNamesText] = React.useState(mainWidget.getChannelNamesLevel5().join("\n"));
+        const oldChannelNames = mainWidget.getChannelNamesLevel5();
+        const [channelNamesText, setChannelNamesText] = React.useState(oldChannelNames.join("\n"));
         const [fieldNamesText, setFieldNamesText] = React.useState(mainWidget.getFieldlNames().join("\n"));
 
         return (
@@ -76,8 +77,9 @@ export class PvTableSettings {
                     <ElementRectangleButton
                         handleClick={() => {
                             mainWidget.setFieldNames(fieldNamesText.split(/[,|\s]+/).filter(fieldName => fieldName !== ""));
-                            // also connects the channels for the new fields and macros
-                            mainWidget.setChannelNames(splitChannelNames(channelNamesText));
+                            // Also connects the channels for the new fields and macros. A list that was not edited keeps its
+                            // empty lines, too.
+                            mainWidget.setChannelNames(channelNamesText === oldChannelNames.join("\n") ? oldChannelNames : splitChannelNames(channelNamesText));
                             mainWidget.setShowSettings(false);
                         }}
                     >

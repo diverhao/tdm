@@ -322,6 +322,13 @@ export const chooseTerm = (condition: type_term, a: type_term, b: type_term): ty
     };
 };
 
+/** In a formula of Phoebus, a condition that is NaN or infinite is the result instead of one of the two values. */
+export const chooseIfFinite = (condition: type_term, choice: type_term): type_term => {
+    if (condition.type === "boolean" || condition.constant !== undefined) return choice;
+    const text = `abs(${condition.text}) < Infinity ? (${choice.text}) : (${condition.text})`;
+    return { text, type: choice.type, level: level.choice, fails: condition.fails, isFalse: condition.isFalse };
+};
+
 /**
  * How a PV is used. The value of a text PV must be in quotes. This works for all PVs, but not in a comparison with a
  * number. A label is compared with the text of an enum PV, of which a rule in TDM only gets the number.

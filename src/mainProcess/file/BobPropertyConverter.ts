@@ -42,8 +42,9 @@ import { estimateTextWidth } from "./estimateTextWidth";
 import { upgradeBobSeverities, upgradeBobWidget } from "./upgradeBobWidget";
 import { UtilityWindowFactory } from "../windows/UtilityWindow/UtilityWindowFactory";
 import { rgbaStrToRgbaArray } from "../../common/GlobalMethods";
+import { Macros } from "../../common/Macros";
 import { replaceForeignDisplayExtension } from "../../common/types/type_Files";
-import { defaultDataViewerTicksInfo, type_Image_roi } from "../../common/types/type_widget_tdl";
+import { defaultDataViewerTicksInfo, type_action_executecommand_tdl, type_Image_roi, type_macros_tdl } from "../../common/types/type_widget_tdl";
 
 export class BobPropertyConverter {
     // ------------------------- files and widgets -------------------------
@@ -52,6 +53,7 @@ export class BobPropertyConverter {
      * Convert the content of a .bob file and add the widgets to `tdl`.
      *
      * `openFileNames` are the files that are being read at the moment: this file and the ones that contain it.
+     * `outerMacros` are the macros that the display is opened with, see FileReader.readTdlFile().
      */
     static parseBob = async (
         originalJson: Record<string, any>,
@@ -59,8 +61,9 @@ export class BobPropertyConverter {
         fullTdlFileName: string,
         convertBobSuffix: boolean = false,
         openFileNames: string[] = [],
+        outerMacros?: type_macros_tdl,
     ) => {
-        const bobJson = BobMacroReplacer.replaceIn(upgradeBobSeverities(originalJson));
+        const bobJson = BobMacroReplacer.replaceIn(upgradeBobSeverities(originalJson), outerMacros);
         // the '$' and 'widget' are ignored, all other fields are going to be part of Canvas
         const canvasTdl = CanvasHelper.convertBobToTdl(bobJson, convertBobSuffix);
         tdl[canvasTdl["widgetKey"]] = canvasTdl;
@@ -108,6 +111,17 @@ export class BobPropertyConverter {
     }
 
     /**
+     * What TDM does not have of a file, for the message of the File Converter. It converts one file after the other in a
+     * thread of its own. Otherwise this is undefined, then it is only in the log.
+     */
+    static missingParts: Set<string> | undefined = undefined;
+
+    static reportMissing = (part: string) => {
+        Log.warn("Skip converting Phoebus", part);
+        this.missingParts?.add(part);
+    };
+
+    /**
      * Convert the widgets of a display, a group or a tab.
      *
      * Each element of `bobWidgetsJson` is a JSON representing a Bob widget. The result maps
@@ -121,13 +135,15 @@ export class BobPropertyConverter {
     ) => {
         const tdl: Record<string, any> = {};
         for (const originalJson of bobWidgetsJson) {
-            const bobWidgetJson = this.limitPlace(upgradeBobWidget(this.takeLastProperties(originalJson)));
-            const type = bobWidgetJson["$"]?.["type"];
             // one widget that cannot be converted must not keep the whole display from opening
             try {
-                Object.assign(tdl, await this.convertBobWidget(bobWidgetJson, type, fullTdlFileName, convertBobSuffix, openFileNames));
+                const bobWidgetJson = this.limitPlace(upgradeBobWidget(this.takeLastProperties(originalJson)));
+                Object.assign(tdl, await this.convertBobWidget(bobWidgetJson, bobWidgetJson["$"]?.["type"], fullTdlFileName, convertBobSuffix, openFileNames));
             } catch (e) {
-                Log.error("Cannot convert Phoebus widget", type, `"${this.convertBobString(bobWidgetJson["name"])}"`, "in", fullTdlFileName, e);
+                const { type, typeId } = originalJson["$"] ?? {};
+                const widgetName = `widget ${type ?? typeId} "${this.convertBobString(originalJson["name"])}"`;
+                Log.error("Cannot convert Phoebus", widgetName, "in", fullTdlFileName, e);
+                this.missingParts?.add(widgetName);
             }
         }
         return tdl;
@@ -179,9 +195,24 @@ export class BobPropertyConverter {
         const widgetTdl = type === "stripchart" || type === "databrowser"
             ? await DataViewerHelper.convertBobToTdl(bobWidgetJson, type, fullTdlFileName, openFileNames)
             : convertWidget(bobWidgetJson);
+        const widgetName = `widget ${type} "${this.convertBobString(bobWidgetJson["name"])}"`;
         if (widgetTdl === undefined) {
-            Log.warn("Skip converting Phoebus widget", type, `"${this.convertBobString(bobWidgetJson["name"])}"`);
+            this.reportMissing(widgetName);
             return {};
+        }
+        // an embedded display or its tabs
+        for (const { group_name } of [bobWidgetJson, ...(bobWidgetJson["tabs"]?.[0]?.["tab"] ?? [])]) {
+            const groupName = this.convertBobString(group_name);
+            if (groupName !== "") {
+                this.reportMissing(`group_name "${groupName}" of ${widgetName}, it shows the whole file`);
+            }
+        }
+        const obstacle = this.controlTypes.includes(type ?? "") ? this.findWriteObstacle(bobWidgetJson) : undefined;
+        if (obstacle !== undefined) {
+            Log.warn("Phoebus widget", type, `"${this.convertBobString(bobWidgetJson["name"])}"`, "only shows its value:", obstacle);
+        }
+        if (this.isOpenSetting(bobWidgetJson["enabled"])) {
+            Log.warn("Phoebus", widgetName, 'has the default for "enabled", it depends on a macro from outside');
         }
         // a DataViewer has no rules, so its files need not be read again for them
         BobRuleConverter.addRules(bobWidgetJson, widgetTdl, (widgetJson) => convertWidget(widgetJson) ?? widgetTdl);
@@ -258,9 +289,15 @@ export class BobPropertyConverter {
         return widgetTdl;
     };
 
-    /** Buttons and LEDs that react in another way than those of TDM, see "Phoebus Mark" in type_widget_tdl.ts */
+    /** Widgets of Phoebus that write to their own PV */
+    private static readonly controlTypes = [
+        "bool_button", "checkbox", "choice", "combo", "radio", "scaledslider", "scrollbar", "slide_button", "spinner", "textentry",
+    ];
+
+    /** Controls, LEDs and symbols that react in another way than those of TDM, see "Phoebus Mark" in type_widget_tdl.ts */
     private static readonly markedTypes = [
-        "ActionButton", "BooleanButton", "CheckBox", "ChoiceButton", "ComboBox", "LED", "LEDMultiState", "RadioButton", "SlideButton",
+        "ActionButton", "BooleanButton", "CheckBox", "ChoiceButton", "ComboBox", "LED", "LEDMultiState", "RadioButton", "ScaledSlider", "SlideButton", "Spinner",
+        "Symbol", "TextSymbol",
     ];
 
     private static markAsPhoebus = (widgetTdl: Record<string, any>) => {
@@ -332,6 +369,17 @@ export class BobPropertyConverter {
         return (convertBobSuffix ? replaceForeignDisplayExtension(fileName) : fileName) + brackets;
     };
 
+    /** The name of a file that is read during the conversion, see convertBobSetting() for its macros */
+    static convertBobNameToRead = (propertyValue: string[] | undefined): string => {
+        return this.convertBobFileName([this.convertBobSetting(propertyValue)], false);
+    };
+
+    /** The text of a number, or of true and false. A macro whose value is not known here can have a default: $(WIDTH=30) */
+    private static convertBobSetting = (propertyValue: string[] | undefined): string => {
+        const text = this.convertBobString(propertyValue);
+        return text.includes("$") ? new Macros([], true).apply(text) : text;
+    };
+
     /**
      * from
      *     [
@@ -341,13 +389,13 @@ export class BobPropertyConverter {
      * to 30
      *
      * `defaultValue` is the default of the property in Phoebus. It is used for a missing or empty element, and
-     * for a macro, whose value is not known here.
+     * for a macro whose value is not known here.
      */
     static convertBobNum = (
         propertyValue: string[] | undefined,
         defaultValue: number = 0,
     ) => {
-        const numValue = parseFloat(this.convertBobString(propertyValue));
+        const numValue = parseFloat(this.convertBobSetting(propertyValue));
         return isNaN(numValue) ? defaultValue : numValue;
     };
 
@@ -367,7 +415,7 @@ export class BobPropertyConverter {
         propertyValue: string[] | undefined,
         defaultValue: boolean,
     ): boolean => {
-        const text = this.convertBobString(propertyValue).toLowerCase();
+        const text = this.convertBobSetting(propertyValue).toLowerCase();
         if (["true", "yes", "1"].includes(text)) {
             return true;
         } else if (["false", "no", "0"].includes(text)) {
@@ -945,12 +993,39 @@ export class BobPropertyConverter {
     }
 
     /**
-     * Whether the user can never operate the widget. A widget with a rule for this property can be enabled at some time.
+     * Whether a control only shows its value: it is disabled, or TDM would write something else than Phoebus.
      */
     static isBobDisabled = (bobWidgetJson: Record<string, any>): boolean => {
-        const rules: any[] = bobWidgetJson["rules"]?.[0]?.["rule"] ?? [];
-        return !this.convertBobBoolean(bobWidgetJson["enabled"], true) && rules.every((rule) => rule["$"]?.["prop_id"] !== "enabled");
+        return this.isNeverEnabled(bobWidgetJson) || this.findWriteObstacle(bobWidgetJson) !== undefined;
     };
+
+    /**
+     * Whether the user can never operate the widget. TDM has no rule for this property, so a widget with such a rule can
+     * always be operated.
+     */
+    static isNeverEnabled = (bobWidgetJson: Record<string, any>): boolean => {
+        return !this.convertBobBoolean(bobWidgetJson["enabled"], true) && !this.hasRuleFor(bobWidgetJson, "enabled");
+    };
+
+    /** Why TDM cannot write what this control writes in Phoebus, undefined if it can. */
+    static findWriteObstacle = (bobWidgetJson: Record<string, any>): string | undefined => {
+        // TDM cannot give a widget another PV while the display is open
+        if (this.hasRuleFor(bobWidgetJson, "pv_name")) return 'TDM has no rule for "pv_name"';
+        const limits = this.convertBobBoolean(bobWidgetJson["limits_from_pv"], true) ? [] : ["minimum", "maximum"];
+        const settings = ["bit", "mode", "format", "items_from_pv", "increment", "limits_from_pv", ...limits];
+        const setting = settings.find((name) => this.isOpenSetting(bobWidgetJson[name]));
+        if (setting !== undefined) return `"${setting}" depends on a macro from outside`;
+        // the numbers of FormatOption in Phoebus: a text means hours, degrees or a binary number there
+        return [8, 9, 10].includes(this.convertBobNum(bobWidgetJson["format"])) ? "TDM cannot read a number in this format" : undefined;
+    };
+
+    static hasRuleFor = (bobWidgetJson: Record<string, any>, propertyName: string): boolean => {
+        const rules: any[] = bobWidgetJson["rules"]?.[0]?.["rule"] ?? [];
+        return rules.some((rule) => rule["$"]?.["prop_id"] === propertyName);
+    };
+
+    /** Whether a setting still has a macro, which is only known when the display is open. See BobMacroReplacer */
+    static isOpenSetting = (propertyValue: string[] | undefined): boolean => this.convertBobString(propertyValue).includes("$");
 
     /**
      * Nothing is written to a PV name in brackets, a calculation. The name of a local PV has its initial value behind it,
@@ -1060,7 +1135,7 @@ export class BobPropertyConverter {
         for (const actionData of propertyValue[0]?.["action"] ?? []) {
             // old files have the types in upper case, and other names for some of them
             const type = actionData["$"]["type"].toLowerCase();
-            if (type === "open_display" || type === "open_opi_in_view") {
+            if (type === "open_display" || type === "open_opi_in_view" || type === "open_phoebus") {
                 result.push(this.convertBobAction_open_display(actionData, convertBobSuffix));
             } else if (type === "write_pv") {
                 result.push(this.convertBobAction_write_pv(actionData));
@@ -1076,6 +1151,8 @@ export class BobPropertyConverter {
                 result.push(this.convertBobAction_open_file(actionData, convertBobSuffix));
             } else {
                 Log.warn("Skip converting Phoebus action", type);
+                // without its place in the menu, a click on the button would run the only other action at once
+                result.push(this.createMissingAction(`${this.convertBobString(actionData["description"])} (${type})`));
             }
         }
         return result;
@@ -1333,21 +1410,23 @@ export class BobPropertyConverter {
      *         ]
      *     }
      *
-     * to an invalid ExecuteCommand
+     * to an action that does nothing
      */
     static convertBobAction_execute = (
         propertyValue: any
     ) => {
-        const desc = this.convertBobString(propertyValue["description"]);
-        return {
-            type: "ExecuteCommand",
-            label: `${desc} (Execute Script) not available`,
-            command: "",
-            confirmOnWrite: false,
-            confirmOnWriteUsePassword: false,
-            confirmOnWritePassword: "",
-        }
+        return this.createMissingAction(`${this.convertBobString(propertyValue["description"])} (Execute Script)`);
     }
+
+    /** An action that does nothing, in the place of one that TDM does not have */
+    static createMissingAction = (label: string): type_action_executecommand_tdl => ({
+        type: "ExecuteCommand",
+        label: `${label} not available`,
+        command: "",
+        confirmOnWrite: false,
+        confirmOnWriteUsePassword: false,
+        confirmOnWritePassword: "",
+    });
 
     /**
      * Convert
@@ -1364,7 +1443,7 @@ export class BobPropertyConverter {
      *         ]
      *     }
      *
-     * to an OpenDisplay if TDM can show the file, otherwise to an invalid ExecuteCommand
+     * to an OpenDisplay if TDM can show the file, otherwise to an action that does nothing
      */
     static convertBobAction_open_file = (
         propertyValue: any,
@@ -1382,15 +1461,7 @@ export class BobPropertyConverter {
             };
         }
 
-        const desc = this.convertBobString(propertyValue["description"]);
-        return {
-            type: "ExecuteCommand",
-            label: `${desc} (Open File) not available`,
-            command: "",
-            confirmOnWrite: false,
-            confirmOnWriteUsePassword: false,
-            confirmOnWritePassword: "",
-        }
+        return this.createMissingAction(`${this.convertBobString(propertyValue["description"])} (Open File)`);
     }
 
     /**
@@ -2569,8 +2640,8 @@ export class BobPropertyConverter {
             return "hot";
         } else if (str === "COOL") {
             return "cool";
-        } else if (str === "SHADED") { // not in tdm
-            return "viridis";
+        } else if (str === "SHADED") { // not in tdm, this one also goes from black over red to white
+            return "hot";
         } else if (str === "MAGMA") {
             return "magma";
         } else {

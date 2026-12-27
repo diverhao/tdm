@@ -60,6 +60,9 @@ export class CaSnooper extends BaseWidget {
 
     DataViewerMoved: boolean = false;
 
+    // whether this widget has asked for the packets
+    isCapturing: boolean = false;
+
     constructor(widgetTdl: type_CaSnooper_tdl) {
         super(widgetTdl);
         this.initStyle(widgetTdl);
@@ -73,6 +76,11 @@ export class CaSnooper extends BaseWidget {
         this._ElementTableHeaderResizer = this.getTable().getElementTableHeaderResizer();
 
         this.addSchedule(setInterval(this.handleSecondPassed, 1000));
+        this.addCleanup(() => {
+            if (this.isCapturing) {
+                this.stopCaSnooperServer();
+            }
+        });
     }
 
     // ------------------------------ elements ---------------------------------
@@ -201,6 +209,7 @@ export class CaSnooper extends BaseWidget {
                         const bufferSizeInt = parseInt(bufferSize);
                         if (!isNaN(bufferSizeInt) && bufferSizeInt > 10 && bufferSizeInt <= this.maxBufferSize) {
                             this.bufferSize = bufferSizeInt;
+                            this.showNewPackets();
                         }
                         setBufferSize(`${this.bufferSize}`);
                     },
@@ -365,7 +374,10 @@ export class CaSnooper extends BaseWidget {
                         }
                     }}
                     onClick={() => {
-                        g_widgets1.getUtilityWindows().openProbeWindow([], channelName.split(".")[0])
+                        const recordName = channelName.split(".")[0];
+                        // this was a search over CA, but the default protocol may be another one
+                        const isCaDefault = g_widgets1.getChannelsManager().keyFor(recordName)?.startsWith("ca://");
+                        g_widgets1.getUtilityWindows().openProbeWindow([], isCaDefault ? recordName : `ca://${recordName}`);
                     }}
                 >
                     {channelName}
@@ -468,10 +480,18 @@ export class CaSnooper extends BaseWidget {
     // -------------------- packets ----------------
 
     startCaSnooperServer = () => {
+        this.isCapturing = true;
         this.sendCaSnooperCommand("start");
     }
 
+    /** The main process sends the packets to the window, so another widget of this display may still need them. */
     stopCaSnooperServer = () => {
+        this.isCapturing = false;
+        for (const widget of g_widgets1.getWidgets2().values()) {
+            if (widget instanceof CaSnooper && widget.isCapturing) {
+                return;
+            }
+        }
         this.sendCaSnooperCommand("stop");
     }
 
@@ -493,6 +513,7 @@ export class CaSnooper extends BaseWidget {
             return;
         }
         this.lastSecondCount = this.lastSecondCount + newData.length;
+        this.getPackets().compareClocks(newData[newData.length - 1]);
         this._newPackets.push(...newData);
         if (this._newPacketsTimer === undefined) {
             this._newPacketsTimer = setTimeout(this.showNewPackets, 100);
@@ -500,6 +521,7 @@ export class CaSnooper extends BaseWidget {
     }
 
     showNewPackets = () => {
+        clearTimeout(this._newPacketsTimer);
         this._newPacketsTimer = undefined;
         const droppedCount = this.getPackets().add(this._newPackets, this.bufferSize);
         this._newPackets = [];
@@ -537,7 +559,7 @@ export class CaSnooper extends BaseWidget {
      */
     getCounts = (): Map<string, number> => {
         const counts = new Map<string, number>();
-        for (const packet of this.getPackets().getShownPacketsAfter(Date.now() - this.statsNsec * 1000)) {
+        for (const packet of this.getPackets().getShownPacketsAfter(this.getPackets().getStartTime(this.statsNsec))) {
             const name = this.bottomView === "counts-channel-name" ? packet["channelName"]
                 : this.bottomView === "counts-src-ip" ? packet["ip"]
                     : `${packet["ip"]}:${packet["port"]}`;

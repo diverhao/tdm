@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { widgetTdl, definitions } = require("./support/renderer.cjs");
 const { openDisplayPage, preset } = require("./support/display-page.cjs");
+const { IpcManagerOnDisplayWindow } = require("../dist/rendererProcess/windows/DisplayWindow/IpcManagerOnDisplayWindow");
 
 const names = list => list.map(({ name }) => name);
 /** Click an icon or an arrow of the sidebar. */
@@ -44,6 +45,39 @@ test("the tabs of a Group are renamed, moved, added and deleted together with th
     display.checkSaved();
 });
 
+test("points are added to a line and deleted, and the fields show its new size", t => {
+    const line = (key, box, pointsX, pointsY) => widgetTdl("Polyline", key, { style: { left: box[0], top: box[1], width: box[2], height: box[3] }, pointsX, pointsY });
+    const display = openDisplayPage(t, [line("Polyline_1", [20, 30, 100, 50], [0, 100, 40], [0, 50, 20]), line("Polyline_2", [70, 80, 100, 100], [], [])]);
+    const size = () => ["X", "Y", "Width", "Height"].map(name => Number(display.field(`Position/${name}`).node.value));
+    const saved = key => { const { style, pointsX, pointsY } = display.tdl()[key]; return [[style.left, style.top, style.width, style.height], pointsX, pointsY]; };
+    display.select("Polyline_1");
+    display.step(() => click(display, "delete-symbol", 1));
+    assert.deepEqual(size(), [20, 30, 40, 20]);
+    display.step(() => click(display, "add-symbol"));
+    assert.deepEqual(size(), [20, 30, 50, 30]);
+    assert.deepEqual(saved("Polyline_1"), [[20, 30, 50, 30], [0, 40, 50], [0, 20, 30]]);
+
+    // the first point of an empty line
+    display.page.act(() => display.manager().deselectAllWidgets(true));
+    display.select("Polyline_2");
+    display.step(() => click(display, "add-symbol"));
+    assert.deepEqual(saved("Polyline_2").slice(1), [[0], [0]]);
+    display.step(() => click(display, "add-symbol"));
+    assert.deepEqual(saved("Polyline_2"), [[70, 80, 10, 10], [0, 10], [0, 10]]);
+    display.checkUndo();
+    display.checkSaved();
+});
+
+test("Enter in the unchanged value of an item keeps a text that looks like a number", t => {
+    const display = openDisplayPage(t, [widgetTdl("BooleanButton", "BooleanButton_1", { text: { useChannelItems: false }, itemValues: ["Off", "1"] })]);
+    display.select("BooleanButton_1");
+    const steps = display.numSteps(), values = () => display.tdl().BooleanButton_1.itemValues;
+    for (const [entry, value] of [["# 0/Value", "Off"], ["# 1/Value", "1"]]) display.page.enter(display.field(entry).node, value);
+    assert.deepEqual([values(), display.numSteps()], [["Off", "1"], steps]);
+    display.step(() => display.page.enter(display.field("# 1/Value").node, "3"));
+    assert.deepEqual(values(), ["Off", 3]);
+});
+
 test("the tabs of an Embedded Display are edited, moved, added and deleted", t => {
     const displays = [
         { name: "A", tdlFileName: "a.tdl", isWebpage: false, macros: [["P", "1"]] },
@@ -69,6 +103,8 @@ test("the tabs of an Embedded Display are edited, moved, added and deleted", t =
     click(display, "open-file-symbol", 1);
     const { event, data: { options } } = requests.at(-1);
     assert.deepEqual([event, options.widgetKey, options.itemIndex, options.filterType], ["select-a-file", "EmbeddedDisplay_1", 1, "tdl"]);
+    click(display, "open-file-symbol", 2);
+    assert.equal(requests.at(-1).data.options.filterType, "web-page");
     assert.deepEqual(change(() => display.page.act(() => display.get("EmbeddedDisplay_1").handleSelectAFile(options, "/ops/new.tdl"))), ["1.tdlFileName"]);
     assert.equal(display.field("# 1/File").node.value, "/ops/new.tdl");
 
@@ -77,7 +113,8 @@ test("the tabs of an Embedded Display are edited, moved, added and deleted", t =
     change(() => click(display, "↑", 2));
     assert.deepEqual(names(saved()), ["B", "Web", "Vacuum"]);
     change(() => click(display, "add-symbol", 0));
-    assert.deepEqual([saved()[3].name, saved()[3].tdlFileName, saved()[3].isWebpage], ["Display-3", "", false]);
+    // its macros would win over those of the display around it
+    assert.deepEqual(saved()[3], { name: "Display-3", tdlFileName: "", isWebpage: false, macros: [] });
     change(() => click(display, "add-symbol", 1));
     assert.equal(saved()[4].isWebpage, true);
     display.checkUndo();
@@ -155,6 +192,54 @@ test("a file that is selected for an action goes to this action", t => {
     display.checkUndo();
 });
 
+test("a file that is selected while the display is edited goes to the entry that asked for it, or to nothing", t => {
+    t.mock.method(globalThis, "setInterval", () => 0); // the check of the connection
+    const displays = ["A", "B"].map(name => ({ name, tdlFileName: `${name}.tdl`, isWebpage: false, macros: [] }));
+    const action = fileName => ({ type: "OpenDisplay", label: "Open", fileName, externalMacros: [], useParentMacros: false, openInSameWindow: false });
+    for (const { widget, files, ask, down } of [{
+        widget: widgetTdl("EmbeddedDisplay", "Widget_1", { displays }), down: "↓",
+        files: tdl => tdl.displays.map(({ tdlFileName }) => tdlFileName), ask: display => click(display, "open-file-symbol", 0),
+    }, {
+        widget: widgetTdl("ActionButton", "Widget_1", { actions: [action("A.tdl"), action("B.tdl")] }), down: "↓",
+        files: tdl => tdl.actions.map(({ fileName }) => fileName),
+        ask: display => display.page.click(display.page.withText("Open Display", display.sidebar()).filter(({ localName }) => localName === "b")[0]),
+    }, {
+        widget: widgetTdl("Symbol", "Widget_1", { itemNames: ["A.tdl", "B.tdl"], itemValues: [0, 1] }), down: "↓",
+        files: tdl => tdl.itemNames, ask: display => click(display, "open-file-symbol", 1),
+    }]) {
+        const open = () => {
+            const display = openDisplayPage(t, [structuredClone(widget)]);
+            display.select("Widget_1");
+            return display;
+        };
+        /** Ask for a file for the first entry. The answer comes when the returned function is called. */
+        const request = display => {
+            ask(display);
+            const { event, data: { options } } = display.requests.at(-1);
+            assert.equal(event, "select-a-file");
+            const ipcManager = new IpcManagerOnDisplayWindow(display.client, 0);
+            return () => display.page.act(() => ipcManager.handleSelectAFileReply({ options: JSON.parse(JSON.stringify(options)), fileName: "/new.tdl" }));
+        };
+        const shown = display => files(display.tdl().Widget_1);
+
+        let display = open(), answer = request(display);
+        display.step(() => click(display, down, 0));
+        display.step(answer);
+        assert.deepEqual(shown(display), ["B.tdl", "/new.tdl"], `${widget.type}: the entry was moved`);
+
+        display = open(), answer = request(display);
+        display.step(() => click(display, "delete-symbol", 0));
+        const steps = display.numSteps();
+        answer();
+        assert.deepEqual([shown(display), display.numSteps()], [["B.tdl"], steps], `${widget.type}: the entry was deleted`);
+
+        answer = request(open());
+        display = open();
+        answer();
+        assert.deepEqual([shown(display), display.numSteps()], [["A.tdl", "B.tdl"], 0], `${widget.type}: another display with the same key`);
+    }
+});
+
 test("macros are added, typed and deleted", t => {
     const display = openDisplayPage(t, [], { canvas: { macros: [["P", "1"], ["Q", "2"]] } });
     const { page } = display;
@@ -178,6 +263,15 @@ test("macros are added, typed and deleted", t => {
     page.leave();
     page.enter(cells()[1], "1");
     assert.deepEqual([macros()[0], cells()[1].value, display.numSteps()], [["SYS", "1"], "1", steps]);
+
+    // a value that is typed before its name is there again after an undo
+    display.step(() => click(display, "add-symbol", 0));
+    change(5, "my_value");
+    change(4, "my_key");
+    page.act(() => display.file.undo());
+    assert.deepEqual([macros()[2], cells().slice(4).map(({ value }) => value)], [["", "my_value"], ["", "my_value"]]);
+    page.act(() => display.file.redo());
+    display.checkUndo();
     display.checkSaved();
 });
 
@@ -253,6 +347,27 @@ test("each field of a trace of an XY Plot changes its own part of the file, trac
     const steps = display.numSteps();
     click(display, "arrowUp-thin", 1);
     assert.deepEqual([display.fields().some(({ name }) => name.startsWith("Trace #0/")), display.numSteps()], [false, steps]);
+    display.checkUndo();
+    display.checkSaved();
+});
+
+test("the rows of a Repeater keep what the text of their macros does not show", t => {
+    const rows = [[["M", "Hello, world"], ["PV", 'loc://status:["OFF", "ON"] = 1']], [["A", "x,B=3 "]], []];
+    const display = openDisplayPage(t, [widgetTdl("Repeater", "Repeater_1", { widgetsMacros: rows })]);
+    display.select("Repeater_1");
+    const saved = () => display.tdl().Repeater_1.widgetsMacros;
+    /** Open the text and press OK, after a change of the text if there is one. */
+    const configure = (change = text => text) => {
+        const input = display.get("Repeater_1").getSidebar().getSidebarLargeInput();
+        const open = t.mock.method(input, "createTextareaElement", (text, title, readableText, submit) => display.page.act(() => submit(change(text))));
+        display.page.click(display.page.all("div", display.sidebar()).findLast(node => node.textContent.trim() === "Configure"));
+        assert.equal(open.mock.callCount(), 1);
+    };
+    const steps = display.numSteps();
+    configure();
+    assert.deepEqual([saved(), display.numSteps()], [rows, steps]);
+    display.step(() => configure(text => text.replace("Hello", "Bye").replace(/$/, "\nN = 1, P = 2")));
+    assert.deepEqual(saved(), [[["M", "Bye, world"], rows[0][1]], rows[1], [], [["N", "1"], ["P", "2"]]]);
     display.checkUndo();
     display.checkSaved();
 });

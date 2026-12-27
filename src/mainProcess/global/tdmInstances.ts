@@ -104,6 +104,9 @@ export const processArgsAttach = (args: type_input_args, argv: string[] = proces
  *          `false` if there is no existing TDM instance running
  */
 export const openTdlInFirstExistingInstance = (args: type_input_args): boolean => {
+    if (args["mainProcessMode"] === "web") {
+        return false;
+    }
 
     const isFirstInstance = app.requestSingleInstanceLock();
     if (isFirstInstance === true) {
@@ -113,18 +116,16 @@ export const openTdlInFirstExistingInstance = (args: type_input_args): boolean =
     } else {
         // (2)
         Log.info("TDL files are goning to be opened in another instance. We will terminate this instance.")
-        const cwd = args["cwd"];
-        const fileNames: string[] = [];
-        for (const fileName of args["fileNames"]) {
-            if (path.isAbsolute(fileName) || isRemotePath(fileName)) {
-                fileNames.push(fileName);
-            } else {
-                fileNames.push(path.join(cwd, fileName));
-            }
-        }
-        app.requestSingleInstanceLock({
-            fileNames: fileNames,
+        // a file that is not in the working directory may be in the search paths of the profile
+        const fileNames = args["fileNames"].map((fileName) => {
+            const fullFileName = path.join(args["cwd"], fileName);
+            const isRelative = !path.isAbsolute(fileName) && !isRemotePath(fileName);
+            return isRelative && fs.existsSync(fullFileName) ? fullFileName : fileName;
         });
+        // Only what the other instance uses, see isInputArgs(). Electron delivers nothing at all if this object has 9 to 13
+        // entries: their number is the last byte of the message, and Electron removes white space there.
+        const { macros, cwd, profile, alsoOpenDefaults } = args;
+        app.requestSingleInstanceLock({ fileNames, macros, cwd, profile, alsoOpenDefaults });
         return true;
     }
 }
@@ -143,6 +144,9 @@ export const openTdlInFirstExistingInstance = (args: type_input_args): boolean =
  */
 export const openTdlInSpecificExistingInstance = (args: type_input_args): Promise<boolean> => {
     const port = args["attach"];
+    if (args["mainProcessMode"] === "web") {
+        return Promise.resolve(false);
+    }
 
     return new Promise<boolean>((resolve) => {
         // (1) connect to the websocket port
@@ -189,9 +193,14 @@ export const openTdlInSpecificExistingInstance = (args: type_input_args): Promis
         ws.on("message", (data: WebSocket.RawData) => {
             try {
                 // (3) the message is delivered, this instance can quit
-                if (JSON.parse(data.toString())?.["messageDelivered"] === "success") {
+                const answer = JSON.parse(data.toString());
+                if (answer?.["messageDelivered"] === "success") {
                     Log.info('-1', `The message is successfully delivered to the TDM instance listening on port ${port}. This instance is going to quit.`);
                     finish(true);
+                } else if (answer?.["messageDelivered"] === "refused") {
+                    // this instance quits, too, because its port is in use
+                    Log.error('-1', `The TDM instance listening on port ${port} cannot open the files: ${answer["reason"]}`);
+                    finish(false);
                 }
             } catch (e) {
                 Log.error('-1', "Unexpected answer from the TDM instance listening on port", port, e);
@@ -242,12 +251,12 @@ export const openTdlInNewInstance = (args: type_input_args) => {
      * (1) if the file is opened in command line, it should always sends null out,
      *     then this TDM instance does nothing
      * 
-     * (2) if the files are opened in GUI file browser, or with `--attach`, it sends the file names,
-     *     this TDM instance will open all of them
+     * (2) if the files are opened in GUI file browser, or with `--attach`, it sends its command line arguments,
+     *     this TDM instance will open all files. Without a file, only the main window comes to the front
      *
-     * (3) without a file, only the main window comes to the front
+     * (3) an older version of TDM only sends the file names
      *
-     * @param argsFrom2ndInstance `{fileNames: string[]}` The arguments passed from the second TDM instance.
+     * @param argsFrom2ndInstance The arguments passed from the second TDM instance.
      */
     app.on('second-instance', (event: any, argv: any, workingDirectory: any, argsFrom2ndInstance: any) => {
 
@@ -258,14 +267,19 @@ export const openTdlInNewInstance = (args: type_input_args) => {
             return;
         }
 
+        // (2)
+        if (isInputArgs(argsFrom2ndInstance)) {
+            mainProcess.getWsOpenerServer().handleMessage(argsFrom2ndInstance);
+            return;
+        }
+
+        // (3)
         const fileNames: unknown = argsFrom2ndInstance["fileNames"];
-        if (!Array.isArray(fileNames) || !fileNames.every((fileName) => typeof fileName === "string")) {
+        if (!isStringArray(fileNames)) {
             Log.error("The file paths provided by the 2nd instance are not valid.");
         } else if (fileNames.length > 0) {
-            // (2)
             openTdlFilesAsRequestedByAnotherInstance(fileNames, mainProcess);
         } else {
-            // (3)
             bringUpMainWindowAsRequestedByAnotherInstance(mainProcess);
         }
     });
@@ -274,6 +288,42 @@ export const openTdlInNewInstance = (args: type_input_args) => {
 }
 
 // ------------------------- requests from another instance --------------------------
+
+const isStringArray = (value: unknown): value is string[] => {
+    return Array.isArray(value) && value.every((item) => typeof item === "string");
+};
+
+/**
+ * Check the fields that are used to open the files. The others are ignored by this TDM.
+ */
+export const isInputArgs = (message: unknown): message is type_input_args => {
+    if (typeof message !== "object" || message === null) {
+        return false;
+    }
+    const args = message as Partial<type_input_args>;
+    return isStringArray(args["fileNames"])
+        && Array.isArray(args["macros"]) && args["macros"].every((macro) => isStringArray(macro) && macro.length === 2)
+        && typeof args["cwd"] === "string"
+        && typeof args["profile"] === "string"
+        && typeof args["alsoOpenDefaults"] === "boolean";
+};
+
+/**
+ * @param requestedProfile the name of the profile in the request, or ""
+ *
+ * @returns why no profile can be started for the files of another instance, undefined if there is no problem
+ */
+export const findProfileProblem = (mainProcess: MainProcess, requestedProfile: string): string | undefined => {
+    const profiles = mainProcess.getProfiles();
+    if (profiles.getSelectedProfile() !== undefined) {
+        // the requested one is ignored
+        return undefined;
+    }
+    if (requestedProfile !== "") {
+        return profiles.canBeSelected(requestedProfile) ? undefined : `The profile ${requestedProfile} does not exist.`;
+    }
+    return profiles.getFirstProfileName() === "" ? "There is no profile. Create a profile in the main window first." : undefined;
+};
 
 const isFullPath = (filePath: string): boolean => {
     if (path.isAbsolute(filePath) || isRemotePath(filePath)) {
@@ -334,11 +384,13 @@ export const openTdlFilesAsRequestedByAnotherInstance = (filePaths: string[], ma
         if (selectedProfile === undefined) {
             // (2)
             const passedProfileName = args === undefined ? "" : args["profile"];
-            const profileName = profiles.getProfile(passedProfileName) === undefined ? profiles.getFirstProfileName() : passedProfileName;
-            if (!profileName) {
-                Log.error("Cannot open TDL files", fileNames, "because there is no profile. Create a profile in the main window first.");
+            const problem = findProfileProblem(mainProcess, passedProfileName);
+            if (problem !== undefined) {
+                Log.error("Cannot open TDL files", fileNames, problem);
+                mainProcess.getWindowAgentsManager().getMainWindowAgent()?.showError([`Failed to open file ${fileNames.join(", ")}`], [problem]);
                 return;
             }
+            const profileName = passedProfileName || profiles.getFirstProfileName();
 
             await mainProcess.initializeFromProfile(profileName, {
                 macros: macros,
@@ -356,6 +408,11 @@ export const openTdlFilesAsRequestedByAnotherInstance = (filePaths: string[], ma
             });
         } else {
             // (3)
+            if (!await mainProcess.isProfileReady()) {
+                // the main window shows why
+                Log.error("Cannot open TDL files", fileNames, "because the profile could not be started.");
+                return;
+            }
             const mode = "operating"; // always operating
             const editable = `${selectedProfile.getEntry("EPICS Custom Environment", "Manually Opened TDL Editable")}`.toUpperCase() === "YES";
             // relative file names are relative to the folder where the other instance was started

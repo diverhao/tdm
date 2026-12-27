@@ -29,29 +29,33 @@ export const rgbaArrayToRgbaStr = (rgbaArray: number[]): string => {
  * fallback to black color if there is anything wrong
  */
 export const rgbaStrToRgbaArray = (rgbaString: string): number[] => {
-    try {
-        // JSON does not know the CSS form ".5"
-        const numbers = rgbaString.replace("rgba", "").replace("(", "[").replace(")", "]").replace(/(?<!\d)\./g, "0.");
-        const rgbaArray: unknown = JSON.parse(numbers);
-        if (isRgbaArray(rgbaArray, 1)) {
-            const [r, g, b, a] = rgbaArray;
-            // a plain a * 100 gives 56.99999999999999 for 0.57
-            return [r, g, b, Math.round(a * 1e6) / 1e4];
-        }
-    } catch (e) {
-        // not a color
+    const rgbaArray = parseRgbaColor(rgbaString);
+    if (rgbaArray === undefined) {
+        return [0, 0, 0, 100];
     }
-    return [0, 0, 0, 100];
+    const [r, g, b, a] = rgbaArray;
+    // a plain a * 100 gives 56.99999999999999 for 0.57
+    return [r, g, b, Math.round(a * 1e6) / 1e4];
 };
 
-/**
- * Verify if a string represents a valid rgba color, i.e. "rgba(255, 255, 255 ,1)"
- * 
- * An alpha above 1 is accepted, because CSS treats it as 1.
- */
+const cssNumber = "(\\d*\\.?\\d+(?:e[+-]?\\d+)?)";
+const rgbaPattern = new RegExp(`^\\s*rgba\\(\\s*${[cssNumber, cssNumber, cssNumber, cssNumber].join("\\s*,\\s*")}\\s*\\)\\s*$`);
+
+/** @returns red, green and blue from 0 to 255 and alpha from 0 to 1, as CSS reads them. Undefined if it is no rgba() color. */
+const parseRgbaColor = (color: string): number[] | undefined => {
+    const match = rgbaPattern.exec(color);
+    if (match === null) {
+        return undefined;
+    }
+    const [r, g, b, a] = match.slice(1).map(Number);
+    // CSS treats an alpha above 1 as 1
+    const rgbaArray = [r, g, b, Math.min(a, 1)];
+    return isRgbaArray(rgbaArray, 1) ? rgbaArray : undefined;
+};
+
+/** Verify if a string represents a valid rgba color, i.e. "rgba(255, 255, 255 ,1)" */
 export const isValidRgbaColor = (color: string): boolean => {
-    const match = /^rgba\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*\d*\.?\d+\s*\)$/.exec(color);
-    return match !== null && match.slice(1).every((channel) => parseInt(channel) <= 255);
+    return parseRgbaColor(color) !== undefined;
 }
 
 /**

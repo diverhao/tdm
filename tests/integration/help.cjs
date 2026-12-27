@@ -180,6 +180,8 @@ async function checkElements({ ask, click, clickText, until, goTo, move, run }) 
     const slides = new Set([await ask("slide")]);
     for (let i = squares.length - 1; i > 0; i--) {
         const slide = await ask("slide");
+        // the squares are below the picture, they move when it is loaded
+        await until("the picture of this slide", () => ask("arePicturesLoaded"));
         await click(async () => (await ask("squares"))[i]);
         slides.add(await until("the next slide", async () => { const next = await ask("slide"); return next !== slide && next; }));
     }

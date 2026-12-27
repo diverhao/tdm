@@ -16,13 +16,14 @@ type Reply = { channelName: string; ioId?: number };
  *
  * @param mapReplacedSample called while a channel holds a sample that the next one of the same batch replaces, for
  * widgets that show every sample
- * @param mapWidgetData called when the channels hold the last samples of a batch
+ * @param mapWidgetData called when the channels hold the last samples of a batch, with the channels that had more
+ * samples than these
  */
 export function registerChannelUpdates(
     on: Register,
     current: () => ChannelsManager | undefined,
     mapReplacedSample: (key: string, channelName: string) => void,
-    mapWidgetData: (key: string, data: ChannelBatch) => void,
+    mapWidgetData: (key: string, data: ChannelBatch, incomplete: string[]) => void,
     scheduleFrame: (callback: () => void) => void = callback => window.requestAnimationFrame(callback),
 ) {
     // Each metadata response arrives separately. Copying the entire widget
@@ -98,7 +99,7 @@ export function registerChannelUpdates(
         return true;
     }));
 
-    on("new-channel-data", ({ newDbrData }) => {
+    on("new-channel-data", ({ newDbrData, incomplete = [] }) => {
         const manager = current();
         if (!manager) return;
         const affected = new Map<string, ChannelBatch>();
@@ -127,7 +128,10 @@ export function registerChannelUpdates(
                     continue;
                 }
                 updated = true;
-                manager.handleNewValue(channel);
+                // a PVA server sends only the changed fields, for example a new alarm
+                if (!(channel instanceof PvaChannel) || channel.getPvaFieldData(channel.getValuePvRequest(), data) !== undefined) {
+                    manager.handleNewValue(channel);
+                }
             }
             if (updated) {
                 // A sample has no limits, unit or labels, and after a reconnect these may have changed.
@@ -154,7 +158,7 @@ export function registerChannelUpdates(
                 isRedrawNeeded = true;
             }
             try {
-                mapWidgetData(key, batch);
+                mapWidgetData(key, batch, incomplete);
             } catch (error) {
                 // the other widgets of this batch must still be updated
                 Log.error("Widget", key, "cannot handle the new data", error);

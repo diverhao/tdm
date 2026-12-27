@@ -1,3 +1,9 @@
+import { validate as uuidValidate } from "uuid";
+
+/** Whether an entry of a category is not a property, but the description of the category: "DESCRIPTION_" and a UUID. */
+export const isCategoryDescription = (entryName: string): boolean => {
+    return entryName.includes("DESCRIPTION_") && uuidValidate(entryName.split("_")[1]);
+};
 
 /**
  * Creates the default contents of the special "For All Profiles" entry in
@@ -281,6 +287,21 @@ export const generateDefaultProfile = (): Record<string, any> => {
             Grid: { value: ["128", "128", "128", "100"], DESCRIPTION: "The default color for grid lines." },
         },
     };
+};
+
+/**
+ * Creates the entries that are added to a profile that does not have them, for example one from an older TDM.
+ *
+ * They have the same effect as a missing entry. For these three it is another one than in a new profile.
+ *
+ * @returns A new object with all categories of a profile.
+ */
+export const generateMissingEntries = (): Record<string, any> => {
+    const profile = generateDefaultProfile();
+    profile["EPICS CA Settings"]["EPICS_CA_AUTO_ADDR_LIST"]["value"] = "DO NOT SET";
+    profile["EPICS Custom Environment"]["Default Search Paths"]["value"] = [];
+    profile["EPICS Custom Environment"]["Manually Opened TDL Editable"]["value"] = "No";
+    return profile;
 };
 
 /**

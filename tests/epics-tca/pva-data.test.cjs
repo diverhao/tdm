@@ -7,6 +7,7 @@ const { decodeBitSets, decodeData, decodeStatus, getDecodingDataNewOffset } = re
 const { encodeBitSets, encodeData } = require(`${folder}/DataEncoder.js`);
 const { decodeType, getDecodingTypeNewOffset, reduceStructTypeWithBitSets, setPvaTypesRegistry } = require(`${folder}/TypeDecoder.js`);
 const { encodeType } = require(`${folder}/TypeEncoder.js`);
+const { PvRequest } = require(`${folder}/PvRequest.js`);
 
 const hex = text => Buffer.from(text.replaceAll(/\s+/g, ""), "hex");
 const struct = (fields, name = "") => ({ typeIndex: "0x80", name, fields });
@@ -83,7 +84,7 @@ const pvxsVectors = [
             s: [{ a: 1, b: 22 }, {}, { a: -2, b: 33 }],
             u: [{ index: 1, value: "x" }, {}, { index: 0, value: 5 }],
             any: [{ type: int, value: 7 }, {}, { type: struct({ t: string }, "in"), value: { t: "hi" } }],
-            one: { type: boolean, value: false }, // null
+            one: {}, // null
             last: 9,
         },
         little: `03 01 0100 0000b041 00 01 feff 00000442 03 01 010178 00 01 00 05000000
@@ -257,6 +258,41 @@ test("a wrong number of elements fails at once instead of filling the memory", (
     }
     for (const typeIndex of ["0x2c", "0x4b", "0x68", "0x8a", "0x8"]) {
         assert.throws(() => decodeData({ typeIndex }, hex("fe7fffffff"), 0, ENDIAN.BIG));
+    }
+});
+
+test("a variant union without a value is not the same as false", () => {
+    const type = struct({ any: { typeIndex: "0x82" }, last: boolean });
+    for (const [bytes, any] of [["ff", {}], ["0000", { type: boolean, value: false }], ["0001", { type: boolean, value: true }]]) {
+        for (const endian of [ENDIAN.LITTLE, ENDIAN.BIG]) {
+            assert.deepEqual(decodeData(type, hex(bytes + "01"), 0, endian), { any, last: true });
+            assert.deepEqual(encodeData(type, { any, last: true }, endian), hex(bytes + "01"));
+        }
+    }
+});
+
+test("a field can have the name of a property of all objects", () => {
+    const name = text => Buffer.from([text.length, ...Buffer.from(text)]).toString("hex");
+    for (const special of ["__proto__", "constructor", "toString"]) {
+        const type = decodeType(hex(`80 00 02 ${name(special)} 80 00 01 ${name(special)} 22 ${name("value")} 22`), 0, ENDIAN.BIG);
+        assert.deepEqual(Object.keys(type.fields), [special, "value"]);
+        const data = decodeData(type, hex("00000001 0000002a"), 0, ENDIAN.BIG);
+        assert.equal(getDecodingDataNewOffset(), 8);
+        assert.equal(data.value, 42);
+        assert.equal(Object.getOwnPropertyDescriptor(Object.getOwnPropertyDescriptor(data, special).value, special).value, 1);
+        assert.deepEqual(Object.keys(reduceStructTypeWithBitSets(type, [2]).fields), [special]);
+        // the whole structure 0, the special structure 1, its field 2, value 3
+        assert.deepEqual(PvRequest.encodePvRequestDataWithValue("value", type, [42], ENDIAN.BIG), hex("01 08 0000002a"));
+        assert.deepEqual(PvRequest.encodePvRequestDataWithValue(`${special}.${special}`, type, [1], ENDIAN.BIG), hex("01 04 00000001"));
+        assert.deepEqual(PvRequest.encodePvRequest(`${special}.x`, ENDIAN.BIG),
+            hex(`80 00 01 ${name("field")} 80 00 01 ${name(special)} 80 00 01 ${name("x")} 80 00 00`));
+    }
+    assert.throws(() => decodeType(hex("80 00 02 0161 22 0161 22"), 0, ENDIAN.BIG), /field a twice/);
+});
+
+test("each element of an array of texts must be a text", () => {
+    for (let ii = 0; ii < 20; ii++) {
+        assert.throws(() => encodeData({ typeIndex: "0x68" }, [...Array(99).fill("x"), [65, 66]], ENDIAN.BIG), /object/);
     }
 });
 

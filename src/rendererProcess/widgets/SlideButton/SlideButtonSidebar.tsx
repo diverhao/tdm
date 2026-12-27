@@ -22,7 +22,7 @@ export class SlideButtonSidebar extends BaseWidgetSidebar {
     constructor(slideButton: SlideButton) {
         super(slideButton);
         const text = this.getMainWidget().getText();
-        this._sidebarLEDBit = new SidebarNumberInput(this, text, "bit", "Bit");
+        this._sidebarLEDBit = new SidebarNumberInput(this, text, "bit", "Bit", false, {}, -Infinity, true);
         this._sidebarSlideButtonBoxWidth = new SidebarNumberInput(this, text, "boxWidth", "Box width");
         this._sidebarChoiceButtonUseChannelItems = new SidebarCheckBox(this, text, "useChannelItems", "Use channel items");
         this._sidebarLEDFallbackColor = new SidebarColor(this, text, "fallbackColor", "Fallback color");

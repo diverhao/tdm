@@ -19,17 +19,26 @@ function readNumber(text: string, { integerSize, isFloat32, isHexadecimal }: typ
     const hexadecimal = parseHexadecimal(input, integerSize);
     if (hexadecimal) {
         const { value, length } = hexadecimal;
+        const number = input.slice(0, length);
+        if (value === 0 && /[1-9a-f]/i.test(number.replace(/0x/i, ""))) throw tooSmall(number);
+        checkUnderflow(number, value, isFloat32);
         // the bit pattern of a negative number is not rounded
-        if (integerSize === undefined) checkRounding(input.slice(0, length), value);
+        if (integerSize === undefined) checkRounding(number, value);
         return { value, rest: input.slice(length).trim() };
     }
     const [decimal, digits] = (isHexadecimal ? null : DECIMAL.exec(input)) ?? ["", ""];
     const value = decimal === "" ? NaN : Number(decimal);
-    if ((isFloat32 ? Math.fround(value) : value) === 0 && /[1-9]/.test(digits)) {
-        throw new Error(`${decimal} is too small for the PV, it would become 0`);
-    }
+    if (value === 0 && /[1-9]/.test(digits)) throw tooSmall(decimal);
+    checkUnderflow(decimal, value, isFloat32);
     checkRounding(decimal, value);
     return { value, rest: input.slice(decimal.length).trim() };
+}
+
+const tooSmall = (number: string | number) => new Error(`${number} is too small for the PV, it would become 0`);
+
+/** @throws when a PV with 32-bit floating point numbers would get 0 instead of the number */
+export function checkUnderflow(number: string | number, value: number, isFloat32 = false): void {
+    if (isFloat32 && value !== 0 && Math.fround(value) === 0) throw tooSmall(number);
 }
 
 /**
@@ -39,10 +48,25 @@ function readNumber(text: string, { integerSize, isFloat32, isHexadecimal }: typ
  */
 function checkRounding(text: string, value: number): void {
     if (!Number.isFinite(value)) return;
-    const digits = text.replace(/[+-]|\.0*$/g, "");
-    if (/^(0x[0-9a-f]+|\d+)$/i.test(digits) && BigInt(digits) !== BigInt(Math.abs(value))) {
+    const wholeNumber = readWholeNumber(text, value);
+    if (wholeNumber !== undefined && wholeNumber !== BigInt(Math.abs(value))) {
         throw new Error(`${text} has too many digits, it would become ${BigInt(value)}`);
     }
+}
+
+const trimZeros = (digits: string) => digits.replace(/^0+|0+$/g, "");
+
+/** The number without its sign, undefined if it has a fraction or the same digits as the value. */
+function readWholeNumber(text: string, value: number): bigint | undefined {
+    const digits = text.replace(/[+-]|\.0*$/g, "");
+    if (/^(0x[0-9a-f]+|\d+)$/i.test(digits)) return BigInt(digits);
+    const [, whole, fraction = "", exponent] = /^[+-]?(\d*)\.?(\d*)e([+-]?\d+)$/i.exec(text) ?? [];
+    const significand = `${whole}${fraction}`;
+    // 1e23 is not exact, but it is shown as 1e23 again
+    if (exponent === undefined || trimZeros(significand) === trimZeros(value.toExponential().replace(/e.*|\D/g, ""))) return undefined;
+    const shift = Number(exponent) - fraction.length;
+    if (shift >= 0) return BigInt(significand) * 10n ** BigInt(shift);
+    return /[1-9]/.test(significand.slice(shift)) ? undefined : BigInt(significand.slice(0, shift));
 }
 
 /**

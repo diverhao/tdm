@@ -85,8 +85,13 @@ const encodeSizedArray = <T>(data: T[], type: { sizeType?: SIZE_TYPE }, format: 
 
 /**
  * The size of a string is its number of UTF-8 bytes, not its number of characters.
+ *
+ * @throws when an element of an array is not a string, Buffer.from() would take the numbers of an array for characters
  */
 const encodeString = (data: string, endian: ENDIAN, sizeType: SIZE_TYPE | undefined): Buffer => {
+    if (typeof data !== "string") {
+        throw new Error(`A PVA string cannot be made of data with the type ${typeof data}`);
+    }
     const stringBuffer = Buffer.from(data, "utf-8");
     return Buffer.concat([createSizeBuffer(stringBuffer.length, endian, sizeType), stringBuffer]);
 }
@@ -117,12 +122,6 @@ const DataEncoder: Partial<Record<type_typeIndex, type_dataEncoder>> = {
     "0x89": (data: any[], type: { typeIndex: "0x89", name: string, id?: number, tag?: number, elementId?: number, elementTag?: number, sizeType?: SIZE_TYPE, elementSizeType?: SIZE_TYPE, fields: Record<string, any> }, endian: ENDIAN) =>
         Buffer.concat([createSizeBuffer(data.length, endian, type["sizeType"]), encodeNullableElements(data, obtainElementType(type, "0x81"), endian)]),
 
-    // complex_variableSizeArray_structure_no_null
-    "0x88a": (data: any[], type: { typeIndex: "0x88a", name: string, id?: number, tag?: number, elementId?: number, elementTag?: number, sizeType?: SIZE_TYPE, elementSizeType?: SIZE_TYPE, fields: Record<string, any> }, endian: ENDIAN) => {
-        const elementType = obtainElementType(type, "0x80");
-        return Buffer.concat([createSizeBuffer(data.length, endian, type["sizeType"]), ...data.map(element => encodeCheckedData(elementType, element, endian))]);
-    },
-
     // complex_variableSizeArray_structure
     "0x88": (data: any[], type: { typeIndex: "0x88", name: string, id?: number, tag?: number, elementId?: number, elementTag?: number, sizeType?: SIZE_TYPE, elementSizeType?: SIZE_TYPE, fields: Record<string, any> }, endian: ENDIAN) =>
         Buffer.concat([createSizeBuffer(data.length, endian, type["sizeType"]), encodeNullableElements(data, obtainElementType(type, "0x80"), endian)]),
@@ -138,7 +137,8 @@ const DataEncoder: Partial<Record<type_typeIndex, type_dataEncoder>> = {
 
     // complex_scalar_variantUnion
     "0x82": (data: any, type: { typeIndex: "0x82", id?: number, tag?: number, sizeType?: SIZE_TYPE }, endian: ENDIAN) =>
-        Buffer.concat([encodeType(data["type"], endian), encodeCheckedData(data["type"], data["value"], endian)]),
+        isNullElement(data) ? Buffer.from([NULL_SIZE]) :
+            Buffer.concat([encodeType(data["type"], endian), encodeCheckedData(data["type"], data["value"], endian)]),
 
     // complex_scalar_union
     "0x81": (data: any, type: { typeIndex: "0x81", name: string, id?: number, tag?: number, sizeType?: SIZE_TYPE, fields: Record<string, any> }, endian: ENDIAN) => {

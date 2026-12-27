@@ -1,8 +1,6 @@
 import * as React from "react";
 import { RuleComponent } from "./RuleComponent";
-import { lazyMathjs } from "../../lazy/lazyLibraries";
-import { EmbeddedDisplay } from "../../widgets/EmbeddedDisplay/EmbeddedDisplay";
-import { Log } from "../../../common/Log";
+import type { EmbeddedDisplay } from "../../widgets/EmbeddedDisplay/EmbeddedDisplay";
 import { isNumericText } from "../../../common/Epics";
 
 export class RuleEmbeddedDisplaySelectTabIndex extends RuleComponent {
@@ -49,17 +47,19 @@ export class RuleEmbeddedDisplaySelectTabIndex extends RuleComponent {
 		}
 	};
 
-	evaluatePropertyValue = (_input: string, expression: string): { style?: undefined } => {
-		const mainWidget = this.getRule().getRules().getMainWidget();
-		const result = lazyMathjs().evaluate(expression);
-		// a quoted "1" is a text and never equal to the index of the present tab, so the file would load with every redraw
-		const tabIndex = typeof result === "string" && isNumericText(result) ? Number(result) : result;
+	/** The tab is only opened after all rules were evaluated and the widget is drawn, see EmbeddedDisplay.selectTabOfRules() */
+	evaluatePropertyValue = (_input: string, calculate: () => unknown): { text?: { selectedTab: number } } => {
+		const mainWidget = this.getRule().getRules().getMainWidget() as EmbeddedDisplay;
+		let result: unknown = undefined;
 		try {
-			(mainWidget as EmbeddedDisplay).selectTab(tabIndex);
+			result = calculate();
 		} catch (e) {
-			Log.error(e);
+			// the comparison of two PVs fails if one has no value. Phoebus shows the file of the display then, on the first tab
+			result = mainWidget.getAllMacros().isFromPhoebus() ? 0 : undefined;
 		}
-
-		return {};
+		// a quoted "1" is a text
+		const tabIndex = typeof result === "string" && isNumericText(result) ? Number(result) : result;
+		// a rule for a tab that does not exist does nothing
+		return typeof tabIndex === "number" && mainWidget.getDisplay(tabIndex) !== undefined ? { text: { selectedTab: tabIndex } } : {};
 	};
 }

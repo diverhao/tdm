@@ -27,12 +27,30 @@ type PatchSet = {
 const withoutViewState = (widgetTdl: Record<string, any>) => ({
 	...widgetTdl,
 	style: { ...widgetTdl.style, display: undefined },
-	groupNames: widgetTdl.groupNames?.filter((name: string) => !/^(group_widget|repeater)_group_/.test(name)),
+	// an ErrorBox keeps what the file has, it need not be a list
+	groupNames: Array.isArray(widgetTdl.groupNames)
+		? widgetTdl.groupNames.filter((name: unknown) => !/^(group_widget|repeater)_group_/.test(`${name}`)) : widgetTdl.groupNames,
 });
 
-const isSameWidget = (a: type_tdl[string], b: type_tdl[string]): boolean => {
+export const isSameWidget = (a: Record<string, any>, b: Record<string, any>): boolean => {
 	return JSON.stringify(a) === JSON.stringify(b)
 		|| JSON.stringify(withoutViewState(a)) === JSON.stringify(withoutViewState(b));
+};
+
+/**
+ * Mark the widgets on the closed tabs of the Groups as visible, in place. A Group hides them again when it is restored,
+ * but in a step where no Group has them nothing would show them.
+ */
+const showGroupMembers = (tdl: type_tdl) => {
+	for (const widgetTdl of Object.values(tdl)) {
+		// a Group that became an ErrorBox can have anything in its definition
+		const items: unknown = widgetTdl.type === "Group" ? widgetTdl.items : undefined;
+		const memberKeys = Array.isArray(items) ? items.flatMap(item => item?.widgetKeys ?? []) : [];
+		for (const widgetKey of memberKeys) {
+			const style = tdl[widgetKey]?.style;
+			if (style?.display === "none") style.display = "inline-flex";
+		}
+	}
 };
 
 export class ActionHistory {
@@ -59,9 +77,9 @@ export class ActionHistory {
 
 	/**
 	 * The positions whose content was sent to be saved, by the number of the request. The user can go on
-	 * editing and saving while a file dialog is open. A position is `undefined` when its entry was cut off the history.
+	 * editing and saving while a file dialog is open. There is no position if its entry was cut off the history.
 	 */
-	private readonly _savesInProgress = new Map<number, number | undefined>();
+	private readonly _savesInProgress = new Map<number, number>();
 	private _lastSaveId = 0;
 
 	constructor(displayWindowClient: DisplayWindowClient) {
@@ -79,7 +97,8 @@ export class ActionHistory {
 	 */
 	registerAction = (isInit: boolean = false) => {
 		// this can throw, so it comes before any change of the history
-		const newTdl = this.getDisplayWindowClient().getDisplayWindowFile().generateTdl() as type_tdl;
+		const newTdl = this.getDisplayWindowClient().getDisplayWindowFile().generateTdl(this._currentMaterialized) as type_tdl;
+		showGroupMembers(newTdl);
 
 		// Baseline: no previous state to diff against — an empty sentinel
 		const change = this._currentMaterialized === undefined ? { widgets: [] } : this.compare(this._currentMaterialized, newTdl);
@@ -94,8 +113,8 @@ export class ActionHistory {
 			this._savedIndex = undefined;
 		}
 		for (const [saveId, index] of this._savesInProgress) {
-			if (index !== undefined && index > this._currentIndex) {
-				this._savesInProgress.set(saveId, undefined);
+			if (index > this._currentIndex) {
+				this._savesInProgress.delete(saveId);
 			}
 		}
 		this._patchSets.push(change);
@@ -106,9 +125,18 @@ export class ActionHistory {
 		if (isInit) {
 			this.markAsSaved();
 		}
-		if (oldModified !== this.getModified()) {
+		// the title can have macros of the Canvas
+		const macrosOf = (widgetTdl: Record<string, any> | null) => JSON.stringify(widgetTdl?.macros);
+		const hasNewMacros = change.widgets.some(({ widgetKey, before, after }) => widgetKey === "Canvas" && macrosOf(before) !== macrosOf(after));
+		if (oldModified !== this.getModified() || hasNewMacros) {
 			this.getDisplayWindowClient().updateWindowTitle();
 		}
+	};
+
+	/** Whether a widget has another definition than in the present entry. */
+	isWidgetChanged = (widgetKey: string, widgetTdl: Record<string, any>): boolean => {
+		const registeredTdl = this._currentMaterialized?.[widgetKey];
+		return registeredTdl !== undefined && !isSameWidget(registeredTdl, widgetTdl);
 	};
 
 	/** What changed between two states of the display, `undefined` if there is no difference. */
@@ -171,9 +199,7 @@ export class ActionHistory {
 	clearHistory = () => {
 		this._currentIndex = -1;
 		this._savedIndex = -1;
-		for (const saveId of this._savesInProgress.keys()) {
-			this._savesInProgress.set(saveId, undefined);
-		}
+		this._savesInProgress.clear();
 		this._patchSets = [];
 		this._currentMaterialized = undefined;
 	};
@@ -201,12 +227,15 @@ export class ActionHistory {
 		return this._lastSaveId;
 	};
 
-	/** The content of this request has been written to the file. */
+	/** The content of this request has been written to the file. It is not in the history if it was cut off. */
 	finishSaving = (saveId: number) => {
-		if (this._savesInProgress.has(saveId)) {
-			this._savedIndex = this._savesInProgress.get(saveId);
-			this._savesInProgress.delete(saveId);
-		}
+		this._savedIndex = this._savesInProgress.get(saveId);
+		this._savesInProgress.delete(saveId);
+	};
+
+	/** The content of this request will not be written. */
+	cancelSaving = (saveId: number) => {
+		this._savesInProgress.delete(saveId);
 	};
 
 	// ---------------------------- getters ----------------------------

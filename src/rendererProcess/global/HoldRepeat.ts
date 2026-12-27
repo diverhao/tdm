@@ -18,8 +18,12 @@ export class HoldRepeat {
         this._mayContinue = mayContinue;
     }
 
-    /** Run the action now, and then repeatedly until {@link stop}. A repeat that is already running ends. */
-    start = (action: () => void) => {
+    /**
+     * Run the action now, and then repeatedly until {@link stop}. A repeat that is already running ends.
+     *
+     * @param action `isRepeat` is false only the first time
+     */
+    start = (action: (isRepeat: boolean) => void) => {
         this.stop();
         window.addEventListener("blur", this.stop);
         const repeat = () => {
@@ -29,10 +33,10 @@ export class HoldRepeat {
             }
             // the timer is set before the action, so that an action that leads to stop() really ends the repeat
             this._timer = setTimeout(repeat, this._delay / 4);
-            action();
+            action(true);
         };
         this._timer = setTimeout(repeat, this._delay);
-        action();
+        action(false);
     };
 
     stop = () => {

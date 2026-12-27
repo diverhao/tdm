@@ -1,4 +1,4 @@
-import { getMouseEventClientX, getMouseEventClientY } from "../global/GlobalVariables";
+import { calcSidebarWidth, getMouseEventClientX, getMouseEventClientY, getWindowVerticalScrollBarWidth } from "../global/GlobalVariables";
 import { snapToGrid } from "../global/snapToGrid";
 import { rendererWindowState } from "../windows/DisplayWindow/WindowState";
 import { BaseWidget } from "./BaseWidget/BaseWidget";
@@ -66,13 +66,20 @@ export class WidgetMouseCreator {
         window.addEventListener("mousedown", (event: MouseEvent) => {
             if (event.button !== 0) {
                 this.cancel(true);
-            } else if (widgetTypeName !== "Polyline" && this._widget === undefined) {
+            } else if (widgetTypeName !== "Polyline" && this._widget === undefined && this.isOnDisplay(event)) {
                 this.startDrag(event, widgetTypeName, signal);
             }
         }, { signal });
         if (widgetTypeName === "Polyline") {
-            window.addEventListener("click", (event: MouseEvent) => this.addPolylinePoint(event, signal), { signal });
+            window.addEventListener("click", (event: MouseEvent) => {
+                if (this.isOnDisplay(event)) this.addPolylinePoint(event, signal);
+            }, { signal });
         }
+    };
+
+    /** The sidebar covers the right side of the window, a click on it does not draw. */
+    private isOnDisplay = (event: MouseEvent): boolean => {
+        return event.clientX < window.innerWidth - calcSidebarWidth() - getWindowVerticalScrollBarWidth();
     };
 
     /**
@@ -91,6 +98,10 @@ export class WidgetMouseCreator {
     /** Whether there is an unfinished widget. */
     isDrawing = (): boolean => {
         return this._widget !== undefined;
+    };
+
+    getUnfinishedWidgetKey = (): string | undefined => {
+        return this._widget?.getWidgetKey();
     };
 
     /** Stop listening to the mouse, restore the cursor and go back to the "editing" state. */
@@ -122,8 +133,18 @@ export class WidgetMouseCreator {
         const y0 = getMouseEventClientY(event);
         const widget = this.createWidget(widgetType, x0, y0);
         widget.simpleSelect(true);
-        window.addEventListener("mousemove", (event: MouseEvent) => this.resizeWidget(event, widget, x0, y0), { signal });
-        window.addEventListener("mouseup", () => this.finishDrag(widget), { signal });
+        window.addEventListener("mousemove", (event: MouseEvent) => {
+            if (event.buttons === 0) {
+                // the page has not seen the release
+                this.finishDrag(widget);
+            } else {
+                this.resizeWidget(event, widget, x0, y0);
+            }
+        }, { signal });
+        window.addEventListener("mouseup", (event: MouseEvent) => {
+            this.resizeWidget(event, widget, x0, y0);
+            this.finishDrag(widget);
+        }, { signal });
     };
 
     private createWidget = (widgetType: type_base_widget_type_name, x: number, y: number): BaseWidget => {
@@ -162,9 +183,9 @@ export class WidgetMouseCreator {
         const x = getMouseEventClientX(event);
         const y = getMouseEventClientY(event);
         const polyline = (this._widget ?? this.startPolyline(x, y, signal)) as Polyline;
-        if (polyline.getPointsRelativeX().length <= 1) {
-            polyline.updateWidgetAddPoint(x, y);
-        }
+        // the point that followed the cursor is where the last mouse move was, the first click has none
+        polyline.updateWidgetRemovePoint();
+        polyline.updateWidgetAddPoint(x, y);
         polyline.updateWidgetAddPoint(x, y);
     };
 
@@ -172,7 +193,9 @@ export class WidgetMouseCreator {
         // it is selected when it is finished
         const polyline = this.createWidget("Polyline", x, y) as Polyline;
         window.addEventListener("mousemove", (event: MouseEvent) => this.movePolylinePoint(event, polyline), { signal });
-        window.addEventListener("dblclick", (event: MouseEvent) => this.finishPolyline(event, polyline), { signal });
+        window.addEventListener("dblclick", (event: MouseEvent) => {
+            if (this.isOnDisplay(event)) this.finishPolyline(event, polyline);
+        }, { signal });
         return polyline;
     };
 

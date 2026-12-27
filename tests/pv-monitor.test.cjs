@@ -93,6 +93,23 @@ test("the value of the metadata reply has no time and is not logged, the present
     assert.deepEqual(contents(), ["7", "8"]);
 });
 
+test("the log of a formula has its results, a new one for each sample of any of its PVs", () => {
+    const { send, contents, lines, monitor, channels } = openLiveMonitor("[a]+[b]");
+    for (const [name, value] of [["ca://a", 10], ["ca://b", 5]]) {
+        send("ca-get-meta-result", caMeta(name, { value, status: 0, severity: 0 }));
+    }
+    send("new-channel-data", { newDbrData: { "ca://a": [caSample(10, 1e9)] } });
+    assert.deepEqual(contents(), ["15"], "b still has the value of its metadata");
+    send("new-channel-data", { newDbrData: { "ca://b": [6, 7].map(value => caSample(value, 1e9 + value)) } });
+    assert.deepEqual(contents(), ["15", "16", "17"]);
+    assert.equal(new Set(lines().map(line => line.time)).size, 3);
+
+    monitor.setChannel("[a]*2+[c]");
+    assert.deepEqual([...channels.getChannels().keys()].sort(), ["ca://a", "ca://c"]);
+    send("new-channel-data", { newDbrData: { "ca://a": [caSample(1, 1e9 + 9)] } });
+    assert.deepEqual(contents(), [], "there is no result without c");
+});
+
 test("a PVA structure is not logged before its first sample", () => {
     const { send, contents, lines } = openLiveMonitor("pva://group");
     const pvaType = { fields: { x: { fields: { value: { typeIndex: "0x43" } } } } };

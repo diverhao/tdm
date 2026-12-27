@@ -40,22 +40,27 @@ export class Polyline extends BaseWidget {
 
         this._rules = new BaseWidgetRules(this, widgetTdl, PolylineRule);
 
-        // resize the widget to contain the line
-        const maxX = Math.max(...widgetTdl.pointsX);
-        const maxY = Math.max(...widgetTdl.pointsY);
-        const width = Math.max(maxX, this.minSize);
-        const height = Math.max(maxY, this.minSize);
-        this.getStyle()["width"] = width;
-        this.getStyle()["height"] = height;
+        const { pointsX, pointsY, keepSize } = widgetTdl;
+        const style = this.getStyle();
+        if (!keepSize || !(style.width > 0 && style.height > 0)) {
+            // resize the widget to contain the line
+            style.width = this.calcLineSize(pointsX);
+            style.height = this.calcLineSize(pointsY);
+        }
 
         // relative points X and Y
-        const pointsX = widgetTdl.pointsX;
-        const pointsY = widgetTdl.pointsY;
-        for (let ii = 0; ii < Math.min(widgetTdl.pointsX.length, widgetTdl.pointsY.length); ii++) {
-            this._pointsRelativeX.push(maxX <= 0 ? 0 : pointsX[ii] / width);
-            this._pointsRelativeY.push(maxY <= 0 ? 0 : pointsY[ii] / height);
+        const maxX = Math.max(...pointsX);
+        const maxY = Math.max(...pointsY);
+        for (let ii = 0; ii < Math.min(pointsX.length, pointsY.length); ii++) {
+            this._pointsRelativeX.push(maxX <= 0 ? 0 : pointsX[ii] / style.width);
+            this._pointsRelativeY.push(maxY <= 0 ? 0 : pointsY[ii] / style.height);
         }
     }
+
+    /** The width or height of a widget that is as large as its line. */
+    private calcLineSize = (points: number[]): number => {
+        return Math.max(...points, this.minSize);
+    };
 
     // ------------------------------ elements ---------------------------------
 
@@ -159,13 +164,16 @@ export class Polyline extends BaseWidget {
         const allText = this.getAllText();
         const length = allText["arrowLength"];
         const width = allText["arrowWidth"];
+        const { tailRoom, headRoom } = this.fitArrows(this.calcPolylinePoints(), allText["showArrowTail"], allText["showArrowHead"]);
 
+        // the arrowTail marker is at the end of the line, where the head of the arrow is, see _ElementLineSegments
+        // refX moves an arrow that is longer than the last part of the line back over the line, its tip stays at the end
         return (
             <defs>
                 <marker
                     id={`arrowTail-${widgetKey}`}
                     viewBox={`0 0 ${length} ${width}`}
-                    refX="0"
+                    refX={`${length * (1 - headRoom)}`}
                     refY={`${width / 2}`}
                     markerUnits="strokeWidth"
                     markerWidth={`${length}`}
@@ -180,7 +188,7 @@ export class Polyline extends BaseWidget {
                 <marker
                     id={`arrowHead-${widgetKey}`}
                     viewBox={`${-1 * length} ${-1 * width} ${2 * length} ${2 * width}`}
-                    refX="0"
+                    refX={`${-1 * length * (1 - tailRoom)}`}
                     refY={`${width / 2}`}
                     markerUnits="strokeWidth"
                     markerWidth={`${2 * length}`}
@@ -348,58 +356,54 @@ export class Polyline extends BaseWidget {
     };
 
     /**
-     * move the ends of the line towards their neighbors, so that the arrows fit in the original line
+     * Move the ends of the line towards their neighbors, so that the arrows fit in the original line.
+     *
+     * If the arrow is longer than the last part of the line, a little of this part stays: the browser takes the
+     * direction of the arrow from it.
+     *
+     * @returns the points, and which part of the arrow at the first and at the last point has room between the old and
+     *          the new end of the line, 1 is the whole arrow
      */
-    shortenPolylinePointsForArrows = (points: [number, number][], showArrowTail: boolean, showArrowHead: boolean): [number, number][] => {
+    private fitArrows = (points: [number, number][], showArrowTail: boolean, showArrowHead: boolean): { points: [number, number][]; tailRoom: number; headRoom: number } => {
         const result = points.map((point): [number, number] => [point[0], point[1]]);
-
-        if (result.length < 2 || (showArrowTail === false && showArrowHead === false)) {
-            return result;
-        }
-
         const arrowLength = this.getAllText()["arrowLength"] * this.getAllText()["lineWidth"];
-        if (arrowLength <= 0) {
-            return result;
+        if (!(arrowLength > 0) || (!showArrowTail && !showArrowHead)) {
+            return { points: result, tailRoom: 1, headRoom: 1 };
         }
 
-        const movePointToward = (pointIndex: number, neighborIndex: number, distance: number) => {
-            const point = result[pointIndex];
-            const neighbor = result[neighborIndex];
-            const dx = neighbor[0] - point[0];
-            const dy = neighbor[1] - point[1];
-            const length = Math.sqrt(dx * dx + dy * dy);
+        // a point that is there twice has no direction
+        const distance = ([x0, y0]: [number, number], [x1, y1]: [number, number]) => Math.hypot(x1 - x0, y1 - y0);
+        while (showArrowTail && result.length > 2 && distance(result[0], result[1]) === 0) {
+            result.shift();
+        }
+        while (showArrowHead && result.length > 2 && distance(result[result.length - 1], result[result.length - 2]) === 0) {
+            result.pop();
+        }
+        if (result.length < 2) {
+            return { points: result, tailRoom: 1, headRoom: 1 };
+        }
 
-            if (length <= 0) {
-                return;
+        const last = result.length - 1;
+        // both arrows of a line with two points share it
+        const numArrows = last === 1 && showArrowTail && showArrowHead ? 2 : 1;
+        const original = [...result];
+        const moveEnd = (end: number, neighbor: number): number => {
+            const [x, y] = original[end];
+            const [neighborX, neighborY] = original[neighbor];
+            const length = distance(original[end], original[neighbor]);
+            if (length === 0) {
+                return 1;
             }
-
-            point[0] = point[0] + dx / length * distance;
-            point[1] = point[1] + dy / length * distance;
+            const room = Math.min(1, 0.99 * length / numArrows / arrowLength);
+            const ratio = room * arrowLength / length;
+            result[end] = [x + (neighborX - x) * ratio, y + (neighborY - y) * ratio];
+            return room;
         };
-
-        let tailLength = showArrowTail ? arrowLength : 0;
-        let headLength = showArrowHead ? arrowLength : 0;
-
-        if (result.length === 2 && tailLength + headLength > 0) {
-            const dx = result[1][0] - result[0][0];
-            const dy = result[1][1] - result[0][1];
-            const length = Math.sqrt(dx * dx + dy * dy);
-
-            if (tailLength + headLength > length) {
-                const ratio = length / (tailLength + headLength);
-                tailLength = tailLength * ratio;
-                headLength = headLength * ratio;
-            }
-        }
-
-        if (showArrowTail) {
-            movePointToward(0, 1, tailLength);
-        }
-        if (showArrowHead) {
-            movePointToward(result.length - 1, result.length - 2, headLength);
-        }
-
-        return result;
+        return {
+            points: result,
+            tailRoom: showArrowTail ? moveEnd(0, 1) : 1,
+            headRoom: showArrowHead ? moveEnd(last, last - 1) : 1,
+        };
     };
 
     /**
@@ -408,7 +412,7 @@ export class Polyline extends BaseWidget {
      * the coordinates are the pixel locations inside the widget
      */
     generatePolylinePoints = (showArrowTail: boolean = false, showArrowHead: boolean = false): string => {
-        const points = this.shortenPolylinePointsForArrows(this.calcPolylinePoints(), showArrowTail, showArrowHead);
+        const { points } = this.fitArrows(this.calcPolylinePoints(), showArrowTail, showArrowHead);
         let result = "";
 
         for (const [x, y] of points) {
@@ -426,7 +430,7 @@ export class Polyline extends BaseWidget {
     generateSmoothPolylinePoints = (showArrowTail: boolean = false, showArrowHead: boolean = false): string => {
         const pointsX = [];
         const pointsY = [];
-        const points = this.shortenPolylinePointsForArrows(this.calcPolylinePoints(), showArrowTail, showArrowHead);
+        const { points } = this.fitArrows(this.calcPolylinePoints(), showArrowTail, showArrowHead);
         for (const [x, y] of points) {
             pointsX.push(x);
             pointsY.push(y);
@@ -502,6 +506,8 @@ export class Polyline extends BaseWidget {
         if (recordHistory) {
             const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
             history.registerAction();
+            // the line can have another position and size now
+            g_widgets1.updateSidebar(false);
         }
 
         // flush this widget
@@ -601,6 +607,8 @@ export class Polyline extends BaseWidget {
         if (recordHistory) {
             const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
             history.registerAction();
+            // the line can have another position and size now
+            g_widgets1.updateSidebar(false);
         }
 
         // flush this widget
@@ -632,6 +640,12 @@ export class Polyline extends BaseWidget {
         for (let ii = 0; ii < this.getPointsRelativeX().length; ii++) {
             result["pointsX"].push(roundCoordinate(width * this.getPointsRelativeX()[ii]));
             result["pointsY"].push(roundCoordinate(height * this.getPointsRelativeY()[ii]));
+        }
+        // A rotated line turns around the center of the widget. The line would move when it is opened again, if the
+        // widget had another size then.
+        const isLineSize = (size: number, points: number[]) => Math.abs(size - this.calcLineSize(points)) < 1e-3;
+        if (!isLineSize(width, result["pointsX"]) || !isLineSize(height, result["pointsY"])) {
+            result["keepSize"] = true;
         }
         return result;
     }

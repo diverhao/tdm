@@ -21,6 +21,9 @@ export const useChannelNameHint = (getPlace: () => type_hintPlace | undefined, s
     React.useEffect(() => lookup.cancel, [lookup]);
 
     const search = (text: string) => {
+        // until the answer arrives, only the names that also fit the new text can still be selected
+        const newText = text.trim().toLowerCase();
+        setChannelNames(names => names.filter(name => name.toLowerCase().includes(newText)));
         void lookup.search(text, (newChannelNames: string[]) => {
             const newPlace = getPlace();
             if (newChannelNames.length > 0 && newPlace !== undefined) {

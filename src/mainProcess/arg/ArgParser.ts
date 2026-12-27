@@ -1,5 +1,6 @@
 import path from "path";
 import os from "os";
+import { fileURLToPath } from "url";
 import { defaultWebServerPort, webFullAccessOption } from "../global/GlobalVariables";
 import { Log, type_log_levels } from "../../common/Log";
 import { generateAboutInfo } from "../global/GlobalMethods";
@@ -17,6 +18,10 @@ const dashdashLogLevel = `--log-level`;
 const dashdashLogStackTrace = `--log-stack-trace`;
 const dashMainProcessMode = `--main-process-mode`; // "web" | "desktop"
 const dashdashHttpServerBasePath = `--http-server-base-path`;
+const tdmOptions = [
+    dashdashMacros, dashdashSettings, dashdashProfile, dashdashAlsoOpenDefaults, dashdashHttpServerPort, dashdashAttach, dashdashHelp,
+    dashdashLogLevel, dashdashLogStackTrace, dashMainProcessMode, dashdashHttpServerBasePath, webFullAccessOption,
+];
 
 export class ArgParser {
     static printHelp = () => console.log(`
@@ -84,9 +89,9 @@ Options:
 
             // take the next argument as the value of this option
             // if there is no value, the next argument remains to be parsed as an option by itself
-            const takeValue = (): string => {
+            const takeValue = (isOption = (text: string) => text.startsWith("-")): string => {
                 const value = argv[ii + 1];
-                if (value === undefined || value.startsWith("-")) {
+                if (value === undefined || isOption(value)) {
                     throw new Error("the value is missing");
                 }
                 ii++;
@@ -104,7 +109,8 @@ Options:
                 } else if (arg === dashdashSettings) {
                     result["settings"] = takeValue();
                 } else if (arg === dashdashProfile) {
-                    result["profile"] = takeValue();
+                    // the name of a profile can begin with a dash
+                    result["profile"] = takeValue(text => tdmOptions.includes(text));
                 } else if (arg === dashdashLogLevel) {
                     this.parseLogLevel(takeValue());
                 } else if (arg === dashdashLogStackTrace) {
@@ -119,10 +125,9 @@ Options:
                     } else {
                         ii++;
                         result["attach"] = port;
-                        if (port > 0) {
-                            result["flexibleAttach"] = false;
-                        }
                     }
+                    // only a port that the user has chosen must be free
+                    result["flexibleAttach"] = result["attach"] < 0;
                 } else if (arg === dashdashAlsoOpenDefaults) {
                     result["alsoOpenDefaults"] = true;
                 } else if (arg === dashdashHttpServerPort) {
@@ -135,8 +140,8 @@ Options:
                     // Chromium has already read its own switches, e.g. --no-sandbox
                     Log.info("Command line switch", arg, "is not a TDM option.");
                 } else {
-                    // file names
-                    result.fileNames.push(arg);
+                    // file names, the file manager of a Linux desktop passes them as file:// addresses
+                    result.fileNames.push(/^file:\/\//i.test(arg) ? fileURLToPath(arg) : arg);
                 }
             } catch (e) {
                 Log.error("Ignored command line option", arg, `${e}`);
@@ -181,11 +186,15 @@ Options:
      * Parse the macros separated by commas and/or spaces, e.g. "SYS=ring, SUB_SYS=bpm"
      *
      * A new macro starts only at a separator that is followed by `NAME=`, so a value
-     * may be empty and may contain spaces, commas and "=".
+     * may be empty and may contain spaces, commas and "=". A value in double quotes may also contain `, NAME=`.
      */
     static parseMacros = (macrosRawStr: string) => {
         const result: type_macros_tdl = [];
-        const macrosRawArray = macrosRawStr.replaceAll(`"`, "").split(/[,\s]+(?=[^,\s=]+\s*=)/);
+        // "\0" stands for a "=" inside a quoted value, a command line cannot contain it
+        const macrosRawArray = macrosRawStr
+            .replace(/=\s*"[^"]*"(?=[,\s"]|$)/g, (quotedValue) => "=" + quotedValue.slice(1).replaceAll("=", "\0"))
+            .replaceAll(`"`, "")
+            .split(/[,\s]+(?=[^,\s=]+\s*=)/);
         for (const macroRaw of macrosRawArray) {
             const macro = macroRaw.replace(/^[,\s]+|[,\s]+$/g, "");
             if (macro === "") {
@@ -196,7 +205,7 @@ Options:
                 Log.error("Ignored macro", macro, "in --macros, it is not in the form of NAME=value");
                 continue;
             }
-            result.push([macro.substring(0, equalIndex).trim(), macro.substring(equalIndex + 1).trim()]);
+            result.push([macro.substring(0, equalIndex).trim(), macro.substring(equalIndex + 1).replaceAll("\0", "=").trim()]);
         }
         return result;
     };
@@ -220,7 +229,7 @@ Options:
         }
         // "--attach 99999"
         Log.fatal(`Wrong --attach argument ${portRawStr}, quit TDM.`);
-        process.exit();
+        process.exit(1);
     };
 
     static printTdmBanner = () => {

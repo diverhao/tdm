@@ -4,27 +4,10 @@ import { WebSocket, WebSocketServer, RawData } from "ws";
 import { MainProcess } from "../mainProcess/MainProcess";
 import { Log } from "../../common/Log";
 import { type_input_args } from "../../common/types/IpcEventArgType";
-import { bringUpMainWindowAsRequestedByAnotherInstance, openTdlFilesAsRequestedByAnotherInstance } from "../global/tdmInstances";
+import {
+    bringUpMainWindowAsRequestedByAnotherInstance, findProfileProblem, isInputArgs, openTdlFilesAsRequestedByAnotherInstance,
+} from "../global/tdmInstances";
 import { createOriginVerifier, isLocalProgramOrigin } from "./webSocketOrigin";
-
-const isStringArray = (value: unknown): value is string[] => {
-    return Array.isArray(value) && value.every((item) => typeof item === "string");
-};
-
-/**
- * Check the fields that are used to open the files. The others are ignored by this TDM.
- */
-const isInputArgs = (message: unknown): message is type_input_args => {
-    if (typeof message !== "object" || message === null) {
-        return false;
-    }
-    const args = message as Partial<type_input_args>;
-    return isStringArray(args["fileNames"])
-        && Array.isArray(args["macros"]) && args["macros"].every((macro) => isStringArray(macro) && macro.length === 2)
-        && typeof args["cwd"] === "string"
-        && typeof args["profile"] === "string"
-        && typeof args["alsoOpenDefaults"] === "boolean";
-};
 
 // it runs before any profile selection
 // it accepts the request from other TDM command line to open tdl files
@@ -87,9 +70,12 @@ export class WsOpenerServer {
                         Log.error("Cannot open TDL files for another TDM instance, a web server has no window on this computer.");
                         return;
                     }
+                    const problem = message["fileNames"].length > 0 ? findProfileProblem(this.getMainProcess(), message["profile"]) : undefined;
                     this.handleMessage(message);
                     // tell the other instance that it has successfully delivered the message, then it can quit
-                    wsClient.send(JSON.stringify({ messageDelivered: "success" }));
+                    wsClient.send(JSON.stringify(problem === undefined
+                        ? { messageDelivered: "success" }
+                        : { messageDelivered: "refused", reason: problem }));
                 } catch (e) {
                     Log.error("WebSocket Opener Server cannot handle the message", e);
                 }
@@ -122,7 +108,7 @@ export class WsOpenerServer {
 
     };
 
-    // the argv must have contained "--attach" option
+    // the argv must have contained "--attach" option, with or without a port
     handleMessage = (args: type_input_args) => {
         if (args["fileNames"].length === 0) {
             bringUpMainWindowAsRequestedByAnotherInstance(this.getMainProcess());

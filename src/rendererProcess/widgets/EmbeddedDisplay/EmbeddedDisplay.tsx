@@ -26,6 +26,9 @@ type type_contentPlace = { left: number; top: number; scalingFactor: number };
 
 const scaledProperties = ["width", "height", "fontSize"];
 
+/** The converter of .bob files hides an embedded display with a rule that moves it to -100000, which can be scaled. */
+const outOfSight = -5000;
+
 export class EmbeddedDisplay extends BaseWidget {
 
     _rules: BaseWidgetRules;
@@ -53,6 +56,9 @@ export class EmbeddedDisplay extends BaseWidget {
     // the reply that this widget waits for, any other reply is outdated
     private _requestNumber = 0;
     private _isWaitingForFile = false;
+    // the tab whose widgets are shown while this widget waits
+    private _tabBeforeRequest = 0;
+    private _hasFailed = false;
     // the first tab and the tab of a rule are loaded without a click of the user
     private _requestIsAutomatic = false;
 
@@ -78,6 +84,7 @@ export class EmbeddedDisplay extends BaseWidget {
         });
         // before the browser shows the frame at its new place
         React.useLayoutEffect(this.moveContent);
+        React.useLayoutEffect(this.selectTabOfRules);
         g_widgets1.removeFromForceUpdateWidgets(this.getWidgetKey());
 
         this.updateAllStyleAndText();
@@ -165,6 +172,9 @@ export class EmbeddedDisplay extends BaseWidget {
 
         const displays = this.getDisplays();
         const text = this.getText();
+        const macros = this.getAllMacros();
+        // the widgets of the old tab can still be operated until the file of the new one arrives
+        const shownTab = this._isWaitingForFile ? this._tabBeforeRequest : this.getSelectedTab();
 
         if (displays.length <= 1) {
             return null;
@@ -202,8 +212,8 @@ export class EmbeddedDisplay extends BaseWidget {
                         ? this.getText()["tabWidth"]
                         : "100%";
                     const height = this.getText()["tabHeight"];
-                    const backgroundColor = this.getSelectedTab() === index ? this.getText()["tabSelectedColor"] : this.getText()["tabDefaultColor"];
-                    const fontWeight = this.getSelectedTab() === index ? "bold" : "normal";
+                    const backgroundColor = shownTab === index ? this.getText()["tabSelectedColor"] : this.getText()["tabDefaultColor"];
+                    const fontWeight = shownTab === index ? "bold" : "normal";
 
                     return (
                         <div
@@ -225,11 +235,12 @@ export class EmbeddedDisplay extends BaseWidget {
                             onMouseDown={(event) => {
                                 event.preventDefault();
                                 if (event.button === 0) {
-                                    this.selectTab(index, false, true);
+                                    // a click on the tab whose file could not be loaded tries it again
+                                    this.selectTab(index, this._hasFailed, true);
                                 }
                             }}
                         >
-                            {display.name}
+                            {macros.apply(display.name)}
                         </div>
                     );
                 })}
@@ -281,7 +292,7 @@ export class EmbeddedDisplay extends BaseWidget {
      * Show another tab in operating mode.
      *
      * A web page is shown at once. A display file is read by the main process, the reply arrives in
-     * loadDisplayFromTdl(). The widgets of the old tab stay until then, to avoid a flash.
+     * loadDisplayFromTdl(). The widgets of the old tab stay until then, to avoid a flash, and so does its bold name.
      */
     selectTab = (index: number, forceSelect: boolean = false, clicked: boolean = false) => {
         if (g_widgets1.isEditing()) {
@@ -303,7 +314,11 @@ export class EmbeddedDisplay extends BaseWidget {
             return;
         }
 
+        if (!this._isWaitingForFile) {
+            this._tabBeforeRequest = this.getSelectedTab();
+        }
         this.setSelectedTab(index);
+        this._hasFailed = false;
         // also for a web page: a reply for the old tab may still be on its way
         this._requestNumber = ++EmbeddedDisplay._lastRequestNumber;
         this._requestIsAutomatic = !clicked;
@@ -330,8 +345,19 @@ export class EmbeddedDisplay extends BaseWidget {
     };
 
     /**
+     * Open the tab that the rules want. This is called after the widget was drawn, when all rules were evaluated: the
+     * last one wins, and a tab that is open already is not loaded again.
+     */
+    private selectTabOfRules = () => {
+        const { selectedTab } = this.getRulesText();
+        if (selectedTab !== undefined) {
+            this.selectTab(selectedTab);
+        }
+    };
+
+    /**
      * The request for the file or its reply was lost together with the connection to the main process. Without the file
-     * the widgets of the old tab would stay under the name of the new one.
+     * the widgets of the old tab would stay.
      */
     handleIpcReconnected = () => {
         if (this._isWaitingForFile) {
@@ -409,6 +435,7 @@ export class EmbeddedDisplay extends BaseWidget {
             this.setLoadingText("");
         } catch (e) {
             Log.error(`Failed to load ${tdlFileName}`, e);
+            this._hasFailed = true;
             // the widgets of another tab must not stay operable under this one
             this.removeChildWidgets();
             this.setFullTdlFileName("");
@@ -498,7 +525,7 @@ export class EmbeddedDisplay extends BaseWidget {
                 Log.error(e);
             }
         }
-        if (this.isHidden()) {
+        if (this.isHidden() || this.isContentOutOfSight()) {
             setWidgetsHidden(this.getChildWidgetKeys(), true);
         }
 
@@ -605,6 +632,7 @@ export class EmbeddedDisplay extends BaseWidget {
         if (place.left === oldPlace.left && place.top === oldPlace.top && place.scalingFactor === oldPlace.scalingFactor) {
             return;
         }
+        const wasOutOfSight = this.isContentOutOfSight();
         this._content.place = place;
         this._content.originalStyles ??= this.readOriginalStyles(oldPlace);
         for (const [widget, original] of this._content.originalStyles) {
@@ -618,7 +646,22 @@ export class EmbeddedDisplay extends BaseWidget {
             }
             g_widgets1.addToForceUpdateWidgets(widget.getWidgetKey());
         }
+        if (!this.isHidden() && this.isContentOutOfSight() !== wasOutOfSight) {
+            this.showContent(wasOutOfSight);
+        }
         g_flushWidgets();
+    }
+
+    /** A rule has moved this widget to where nobody sees it, so the keyboard must not reach its content either. */
+    private isContentOutOfSight = (): boolean => {
+        return this._content !== undefined && this._content.place.left < outOfSight;
+    }
+
+    private showContent = (isShown: boolean) => {
+        setWidgetsHidden(this.getChildWidgetKeys(), !isShown);
+        if (isShown) {
+            Group.hideUnselectedItems(this.getChildWidgetKeys());
+        }
     }
 
     /** A rule of a widget in the file has the position and the size in the file. Move and scale them like the widget. */
@@ -700,7 +743,7 @@ export class EmbeddedDisplay extends BaseWidget {
 
     hide(flush: boolean) {
         super.hide(false);
-        setWidgetsHidden(this.getChildWidgetKeys(), true);
+        this.showContent(false);
         if (flush === true) {
             g_flushWidgets();
         }
@@ -708,8 +751,9 @@ export class EmbeddedDisplay extends BaseWidget {
 
     unhide(flush: boolean) {
         super.unhide(false);
-        setWidgetsHidden(this.getChildWidgetKeys(), false);
-        Group.hideUnselectedItems(this.getChildWidgetKeys());
+        if (!this.isContentOutOfSight()) {
+            this.showContent(true);
+        }
         if (flush === true) {
             g_flushWidgets();
         }
@@ -831,6 +875,7 @@ export class EmbeddedDisplay extends BaseWidget {
      */
     jobsAsEditingModeBegins() {
         this._requestNumber = ++EmbeddedDisplay._lastRequestNumber;
+        this._isWaitingForFile = false;
         this.setLoadingText("Embedded Display");
         this.removeChildWidgets();
         this.setFullTdlFileName("");

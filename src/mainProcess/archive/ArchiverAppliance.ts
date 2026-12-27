@@ -1,4 +1,5 @@
 import { Log } from "../../common/Log";
+import { arrangeSamples, type type_archivedSample } from "./arrangeSamples";
 
 export type type_ArchiverApplianceDataElement = {
     secs: number;
@@ -92,24 +93,20 @@ export class ArchiverAppliance {
      */
     convertArchiveData = (archiveData: type_ArchiverApplianceData): [number[], number[]] => {
         const data = archiveData["data"];
-        const times: number[] = [];
-        const values: number[] = [];
+        const samples: type_archivedSample[] = [];
         // all arrays in a reply are of the same kind, so one that cannot be a time bin shows that the PV is an array
-        const areArraysBins = data.every(({ val }) => !isBin(val) || isConsistentBin(val));
+        const areArraysBins = data.every(({ val }) => !Array.isArray(val) || (val.length === 5 && (!isBin(val) || isConsistentBin(val))));
         let unusable = 0;
         for (const element of data) {
             const time = element["secs"] * 1000 + element['nanos'] / 1000000;
             const value = element["val"];
             if (Number.isFinite(value)) {
-                times.push(time);
-                values.push(value as number);
+                samples.push([time, value as number]);
             } else if (areArraysBins && isBin(value)) {
                 const [average, , min, max] = value;
-                times.push(time, time, time);
-                values.push(min, max, average);
+                samples.push([time, min, max, average]);
             } else {
-                times.push(time);
-                values.push(NaN);
+                samples.push([time, NaN]);
                 unusable++;
             }
         }
@@ -121,7 +118,7 @@ export class ArchiverAppliance {
             Log.info(unusable, "of", data.length, "archived samples are not numbers");
         }
 
-        return [times, values];
+        return arrangeSamples(samples);
     }
 
     fetchData = async (channelName: string, from: number, to: number, optmized: boolean): Promise<type_ArchiverApplianceData | undefined> => {

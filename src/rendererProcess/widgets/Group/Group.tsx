@@ -7,7 +7,7 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { defaultGroupTdl, type_Group_tdl } from "../../../common/types/type_widget_tdl";
 import { GroupItem } from "./GroupItem";
-import { coversWidget } from "../coversWidget";
+import { coversRotatedWidget, coversWidget } from "../coversWidget";
 import { setWidgetsHidden } from "../setWidgetsHidden";
 import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { v4 as uuidv4 } from "uuid";
@@ -106,16 +106,8 @@ export class Group extends BaseWidget {
                         this.updateCoverage();
                     }
                     this.updateAppearance();
-                    const wasSelected = this.isSelected();
                     this._handleMouseDown(event);
                     if (g_widgets1.isEditing()) {
-                        if (this.isSelected()) {
-                            this.selectChildWidgets();
-                        } else if (wasSelected) {
-                            // Shift + click has taken this Group out of the selection
-                            this.deselectChildWidgets();
-                            g_widgets1.updateSidebar(false);
-                        }
                         g_flushWidgets();
                     }
                 }}
@@ -281,64 +273,81 @@ export class Group extends BaseWidget {
      * if a widget is outside this Group widget's boundary, then
      *  - if this widget is not included in any item of this Group widget, then do nothing
      *  - if this widget is included in an item of this Group widget, then exclude (remove) it from this item
+     *
+     * @param movedKeys The widgets that an edit has moved, resized or added. Then only widgets that were moved relative
+     *                  to this Group are looked at. When the frame alone was changed the closed tabs keep their widgets:
+     *                  it can be made smaller and larger again.
      */
-    updateCoverage = () => {
+    updateCoverage = (movedKeys?: ReadonlySet<string>) => {
 
-        const selectedItem = this.getSelectedItem();
-        const widgetKeysOfNeighbors = this.getWidgetKeysOfNeighbors();
+        const frameMoved = movedKeys?.has(this.getWidgetKey());
+        const itemsByKey = this.cleanUpItems();
+        // most of the time no widget comes or goes, so these are found when the first one does
+        let neighborKeys: Set<string> | undefined;
+        const newKeys: string[] = [];
+        const oldKeys = new Set<string>();
 
-        // if the widget does not exist, remove it from item.widgetKeys
-        for (const item of this.getItems()) {
-            item.cleanWidgetKeys();
-        }
-
-        const widgets = g_widgets1.getWidgets2().values();
-
-        for (const widget of widgets) {
-            if (!(widget instanceof BaseWidget)) {
+        for (const widgetKey of movedKeys === undefined || frameMoved ? g_widgets1.getBaseWidgets().keys() : movedKeys) {
+            const widget = g_widgets1.getBaseWidget(widgetKey);
+            if (widget === undefined || widget === this || movedKeys?.has(widgetKey) === (frameMoved ?? false)) {
                 continue;
             }
+            const isMember = itemsByKey.has(widgetKey);
 
-            if (widget === this) {
-                continue;
-            }
-
-            const widgetKey = widget.getWidgetKey();
-
-            if (!coversWidget(this, widget)) {
-                if (this.belongToThisGroupWidget(widgetKey)) {
-                    // if the widget belonged to this Group, but not anymore
-                    // remove and unhide it
-                    this.excludeWidget(widget);
-                    widget.unhide(false);
+            if (isMember && !this.keepsWidget(widget) && !(frameMoved && widget.isHidden())) {
+                // the widget belonged to this Group, but not anymore
+                oldKeys.add(widgetKey);
+                g_widgets1.addToForceUpdateWidgets(widgetKey);
+            } else if (!isMember && !widget.isHidden() && coversRotatedWidget(this, widget)) {
+                // a hidden widget that does not belong to any item of this Group widget
+                // must belong to a hidden item of this Group's parent Group
+                neighborKeys ??= this.getWidgetKeysOfNeighbors();
+                if (!neighborKeys.has(widgetKey)) {
+                    newKeys.push(widgetKey);
+                    g_widgets1.addToForceUpdateWidgets(widgetKey);
                 }
-            } else {
-                // the widget is inside the Group boundary
-                this.cleanUpWidgetKey(widgetKey);
-                const item = this.getItemOfWidgetKey(widgetKey);
-                const widgetIsHidden = widget.isHidden();
-                if (item === undefined) {
-                    // the widget did not belong to any item
-                    if (widgetIsHidden === false && !widgetKeysOfNeighbors.has(widgetKey)) {
-                        // the widget did not belong to this Group
-                        // and the widget is not hidden, 
-                        // then include this widget to the currently selected item
-                        // the 2nd condition is to prevent a hidden widget from being included
-
-                        // explictly exclude the widget from every item
-                        this.excludeWidget(widget);
-                        // then include it to the currently selected item
-                        this.includeWidget(selectedItem, widget);
-                    }
-                    // a hidden widget that does not belong to any item of this Group widget
-                    // must belong to a hidden item of this Group's parent Group
-                }
-                // a widget that already belongs to an item stays there, hidden or not:
-                // updateAppearance() shows or hides it
             }
+            // a widget that already belongs to an item stays there, hidden or not:
+            // updateAppearance() shows or hides it
         }
-        this.shuffleWidgets();
+
+        if (oldKeys.size > 0) {
+            this.getItems().forEach(item => item.setWidgetKeys(item.getWidgetKeys().filter(widgetKey => !oldKeys.has(widgetKey))));
+            this.showWidgetsThatLeave([...oldKeys]);
+        }
+        this.getSelectedItem().getWidgetKeys().push(...newKeys);
+        if (movedKeys === undefined || newKeys.length > 0) {
+            this.shuffleWidgets();
+        }
     };
+
+    /**
+     * Forget the widgets that were deleted, and keep every other one only in the first item that has it.
+     *
+     * @returns the item of each widget of this Group
+     */
+    private cleanUpItems = (): Map<string, GroupItem> => {
+        const itemsByKey = new Map<string, GroupItem>();
+        for (const item of this.getItems()) {
+            item.setWidgetKeys(item.getWidgetKeys().filter(widgetKey => {
+                if (itemsByKey.has(widgetKey) || g_widgets1.getBaseWidget(widgetKey) === undefined) {
+                    return false;
+                }
+                itemsByKey.set(widgetKey, item);
+                return true;
+            }));
+        }
+        return itemsByKey;
+    }
+
+    /**
+     * Whether a widget that is on a tab stays there. In a frame that is not rotated, it is enough that the widget
+     * would be inside without its own rotation: a vertical text can be longer than the frame is high.
+     */
+    private keepsWidget = (widget: BaseWidget): boolean => {
+        return coversRotatedWidget(this, widget)
+            || (GlobalMethods.parseCSSAngle(this.getStyle().transform) === 0 && coversWidget(this, widget));
+    }
 
     /**
      * The widgets of the Groups that lie only partly over this one, such as the original of a copy that was just pasted
@@ -347,12 +356,12 @@ export class Group extends BaseWidget {
     private getWidgetKeysOfNeighbors = (): Set<string> => {
         const widgetKeys = new Set<string>();
         for (const group of g_widgets1.getWidgets2().values()) {
-            if (!(group instanceof Group) || coversWidget(group, this) || coversWidget(this, group)) {
+            if (!(group instanceof Group) || coversRotatedWidget(group, this) || coversRotatedWidget(this, group)) {
                 continue;
             }
             for (const widgetKey of group.getMemberKeys()) {
                 const widget = g_widgets1.getBaseWidget(widgetKey);
-                if (widget !== undefined && coversWidget(group, widget)) {
+                if (widget !== undefined && group.keepsWidget(widget)) {
                     widgetKeys.add(widgetKey);
                 }
             }
@@ -360,67 +369,19 @@ export class Group extends BaseWidget {
         return widgetKeys;
     }
 
-    /**
-     * a widgetKey can only stay inside one item, unconditionally remove excessive 
-     * inclusion of this widgetKey from other items
-     * 
-     * After this method, it is gauranteed that the widgetKey is in one and only one item
-     * 
-     */
-    cleanUpWidgetKey = (widgetKey: string) => {
-        let count = 0;
-        for (const item of this.getItems()) {
-            if (item.getWidgetKeys().includes(widgetKey)) {
-                const widgetKeys = item.getWidgetKeys();
-                if (count === 1) {
-                    for (let ii = widgetKeys.length - 1; ii >= 0; ii--) {
-                        if (widgetKeys[ii] === widgetKey) {
-                            widgetKeys.splice(ii, 1);
-                        }
-                    }
-                } else {
-                    count++;
-                }
+    /** The widgets that do not belong to this Group anymore become visible, but not those on a closed tab of another Group. */
+    private showWidgetsThatLeave = (widgetKeys: string[]) => {
+        const keysOnClosedTabs = new Set<string>();
+        for (const key of g_widgets1.getBaseWidgets().keys()) {
+            const group = g_widgets1.getBaseWidget(key);
+            if (group instanceof Group && group !== this) {
+                const closedItems = group.getItems().filter(item => item !== group.getSelectedItem());
+                group.getMemberKeys(closedItems).forEach(widgetKey => keysOnClosedTabs.add(widgetKey));
             }
         }
-    }
-
-    getItemOfWidgetKey = (widgetKey: string): GroupItem | undefined => {
-        for (const item of this.getItems()) {
-            if (item.getWidgetKeys().includes(widgetKey)) {
-                return item;
-            }
-        }
-        return undefined;
-    }
-
-    /**
-     * if the widgetKey belongs to any of the item in this Group widget
-     */
-    belongToThisGroupWidget = (widgetKey: string) => {
-        return this.getItemOfWidgetKey(widgetKey) !== undefined;
-    }
-
-    includeWidget = (item: GroupItem, widget: BaseWidget) => {
-        const widgetKey = widget.getWidgetKey();
-        if (!item.getWidgetKeys().includes(widgetKey)) {
-            item.getWidgetKeys().push(widgetKey);
-        }
-        g_widgets1.addToForceUpdateWidgets(widgetKey);
-    }
-
-    /**
-     * remove the widget from every item of this Group
-     */
-    excludeWidget = (widget: BaseWidget) => {
-        const widgetKey = widget.getWidgetKey();
-        for (const item of this.getItems()) {
-            const index = item.getWidgetKeys().indexOf(widgetKey);
-            if (index > -1) {
-                item.getWidgetKeys().splice(index, 1);
-            }
-        }
-        g_widgets1.addToForceUpdateWidgets(widgetKey);
+        const shownKeys = widgetKeys.filter(widgetKey => !keysOnClosedTabs.has(widgetKey));
+        setWidgetsHidden(shownKeys, false);
+        Group.hideUnselectedItems(shownKeys);
     }
 
     /**
@@ -459,6 +420,19 @@ export class Group extends BaseWidget {
         }
     }
 
+    /** The members follow the frame at once: the sidebar and the context menu show what is selected. */
+    selectOnMouseDown(doFlush: boolean = true, shiftKeyIsDown: boolean = false) {
+        const wasSelected = this.isSelected();
+        super.selectOnMouseDown(false, shiftKeyIsDown);
+        if (this.isSelected()) {
+            this.selectChildWidgets();
+        } else if (wasSelected) {
+            // Shift + click has taken this Group out of the selection
+            this.deselectChildWidgets();
+        }
+        g_widgets1.updateSidebar(doFlush);
+    }
+
     /**
      * The user does not see the widgets on the closed tabs, so the next key must not move or delete them. A group that
      * the user made with widgets that are still visible stays together.
@@ -485,8 +459,9 @@ export class Group extends BaseWidget {
     /**
      * remove an item
      * 
-     * (1) remove all the widgets, also those on the hidden tabs of a Group in this item
-     * 
+     * (1) remove all the widgets, also those on the hidden tabs of a Group in this item, but not the ones that were
+     *     moved out of this Group
+     *
      * (2) remove this item
      * 
      * (3) select next item
@@ -502,7 +477,12 @@ export class Group extends BaseWidget {
             return;
         }
         // (1)
-        for (const widgetKey of this.getMemberKeys([item])) {
+        const isCovered = (widgetKey: string) => {
+            const widget = g_widgets1.getBaseWidget(widgetKey);
+            return widget !== undefined && this.keepsWidget(widget);
+        };
+        this.showWidgetsThatLeave(item.getWidgetKeys().filter(widgetKey => !isCovered(widgetKey)));
+        for (const widgetKey of [...this.getMemberKeys([item])].filter(isCovered)) {
             g_widgets1.removeBaseWidget(widgetKey, false);
         }
         // (2)
@@ -646,15 +626,14 @@ export class Group extends BaseWidget {
     /**
      * callback function when this Group widget is removed
      * 
-     *  (1) show all its included widgets, but not the unselected items of a Group among them
-     * 
+     *  (1) show all its included widgets, but not those that another Group hides
+     *
      *  (2) remove this Group widget's group from the widgets
      */
     removeThisWidget = () => {
         const widgetKeys = this.getItems().flatMap(item => item.getWidgetKeys());
         // (1)
-        setWidgetsHidden(widgetKeys, false);
-        Group.hideUnselectedItems(widgetKeys);
+        this.showWidgetsThatLeave(widgetKeys);
         // (2)
         for (const widgetKey of widgetKeys) {
             const groupNames = g_widgets1.getBaseWidget(widgetKey)?.getGroupNames() ?? [];

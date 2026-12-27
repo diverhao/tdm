@@ -12,7 +12,7 @@ import { calcTextAlign } from "../calcTextAlign";
 import { isHotSpot } from "../isHotSpot";
 import { deepMerge } from "../../../common/GlobalMethods";
 import { type_BooleanButton_tdl, defaultBooleanButtonTdl } from "../../../common/types/type_widget_tdl";
-import { calcToggledItem, holdItem, writeItem } from "../BaseWidget/twoStateWrite";
+import { findPushProblem, findWriteTarget, holdItem, releaseItem, toggleItem, writeItem } from "../BaseWidget/twoStateWrite";
 
 export class BooleanButton extends BaseWidget {
 
@@ -237,14 +237,23 @@ export class BooleanButton extends BaseWidget {
             return;
         }
         if (buttonMode === "Toggle") {
-            writeItem(this, calcToggledItem(this));
-            this.holdButton(undefined);
-        } else if (buttonMode === "Push") {
-            this.holdButton(0);
-            writeItem(this, 1);
-        } else if (buttonMode === "Push (inverted)") {
-            this.holdButton(1);
-            writeItem(this, 0);
+            toggleItem(this);
+            this.holdButton(() => { });
+        } else if (buttonMode === "Push" || buttonMode === "Push (inverted)") {
+            const itemAfterPress = buttonMode === "Push" ? 0 : 1;
+            const target = findWriteTarget(this);
+            const problem = findPushProblem(this, target, itemAfterPress);
+            if (problem !== undefined) {
+                this.showWriteProblem(target.channelName, problem);
+                return;
+            }
+            this.holdButton(() => {
+                void releaseItem(this, target, itemAfterPress);
+                g_widgets1.getChannelsManager().releasePushButton(this.getWidgetKey());
+            });
+            // before the press is written: the connection may break at any time
+            holdItem(this, target, itemAfterPress);
+            writeItem(this, target, 1 - itemAfterPress);
         } else {
             return;
         }
@@ -258,7 +267,7 @@ export class BooleanButton extends BaseWidget {
      * not depend on where the pointer is. It also ends when the window loses the focus or is closed, and before the PV
      * is released.
      */
-    private holdButton = (releaseItem: 0 | 1 | undefined) => {
+    private holdButton = (writeRelease: () => void) => {
         const channelsManager = g_widgets1.getChannelsManager();
 
         const release = () => {
@@ -267,10 +276,7 @@ export class BooleanButton extends BaseWidget {
             window.removeEventListener("blur", release);
             window.removeEventListener("pagehide", release);
             channelsManager.setLastWrite(this.getWidgetKey(), undefined);
-            if (releaseItem !== undefined) {
-                writeItem(this, releaseItem);
-                channelsManager.releasePushButton(this.getWidgetKey());
-            }
+            writeRelease();
             this.forceUpdateButton({});
         };
         const handleMouseUp = (event: MouseEvent) => {
@@ -285,10 +291,6 @@ export class BooleanButton extends BaseWidget {
         window.addEventListener("blur", release);
         window.addEventListener("pagehide", release);
         channelsManager.setLastWrite(this.getWidgetKey(), release);
-        if (releaseItem !== undefined) {
-            // before the press is written: the connection may break at any time
-            holdItem(this, releaseItem);
-        }
     };
 
     // -------------------------- tdl -------------------------------

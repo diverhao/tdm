@@ -10,6 +10,8 @@ import { Canvas } from "../../helperWidgets/Canvas/Canvas";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
 import path from "path";
+import type { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
+import { fileDialogOptionsByType } from "../../../common/types/type_Files";
 import { defaultTextEditorTdl, type_TextEditor_tdl } from "../../../common/types/type_widget_tdl";
 import { lazyCodeMirror } from "../../lazy/lazyLibraries";
 
@@ -19,6 +21,27 @@ import { lazyCodeMirror } from "../../lazy/lazyLibraries";
 const detectLineEnding = (text: string) => {
     const hasOther = /\r(?!\n)|(?:^|[^\r])\n/.test(text);
     return !hasOther && text.includes("\r\n") ? "\r\n" : "\n";
+};
+
+type type_openedText = Pick<IpcMainProcToDispWin["text-file-contents"], "fileName" | "fileContent" | "readable" | "writable" | "encoding">;
+
+type type_saveRequest = {
+    saveId: number,
+    text: string,
+    encoding: type_openedText["encoding"],
+};
+
+/**
+ * Read a file of the user's computer in the same way as the main process reads its files: every byte of a text that is not
+ * UTF-8 becomes one character, so that it can be saved without changing its other bytes.
+ */
+export const decodeTextFile = (bytes: Uint8Array): Pick<type_openedText, "fileContent" | "encoding"> => {
+    try {
+        return { fileContent: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes), encoding: "utf-8" };
+    } catch {
+        // for a TextDecoder "latin1" is another encoding
+        return { fileContent: Array.from(bytes, byte => String.fromCharCode(byte)).join(""), encoding: "latin1" };
+    }
 };
 
 /**
@@ -40,21 +63,25 @@ export class TextEditor extends BaseWidget {
     private setReadOnlyState: ((isReadOnly: boolean) => void) | undefined = undefined;
 
     private _fileName: string = "";
-    /** A web page shows a file of the server, but it cannot save it. */
-    private _isReadOnly: boolean = false;
+    /** A web page shows a file of the server, but it cannot save it. No text can be typed before the file is read. */
+    private _isReadOnly: boolean;
     private _modified: boolean = false;
 
     private _editorView: EditorView | undefined = undefined;
     /** The text exactly as it was loaded, or the document of the editor after the user has edited it. */
     private _document: string | Text = "";
     private _lineEnding: string = "\n";
+    private _encoding: type_openedText["encoding"] = "utf-8";
     private _isLoadingText: boolean = false;
     /** The file with this name is not read yet, so the text here must not be written to it. */
     private _isWaitingForFile: boolean;
-    /** The text of the last save request for the present file */
-    private _savedText: string | undefined = undefined;
-    /** The text of the last request that asks for a file name. The user can go on typing and saving meanwhile. */
-    private _savedAsText: string | undefined = undefined;
+    /** The user was asked for the file that this editor will show. */
+    private _isChoosingFile: boolean = false;
+    private _lastSaveId: number = 0;
+    /** The last save request for the present file */
+    private _lastSave: type_saveRequest | undefined = undefined;
+    /** The last request that asks for a file name. The user can go on typing and saving meanwhile. */
+    private _lastSaveAs: type_saveRequest | undefined = undefined;
 
     constructor(widgetTdl: type_TextEditor_tdl) {
         super(widgetTdl);
@@ -64,6 +91,7 @@ export class TextEditor extends BaseWidget {
 
         this._fileName = widgetTdl.text["fileName"];
         this._isWaitingForFile = this._fileName !== "";
+        this._isReadOnly = this._isWaitingForFile;
         this.loadText(this.getText()["fileContent"]);
 
         this.registerUtilityWindowResizeCallback((_event: UIEvent) => {
@@ -301,6 +329,7 @@ export class TextEditor extends BaseWidget {
         if (this.getFileName() !== "" || this.getFileContent() !== "") {
             openNewWindow = true;
         }
+        this._isChoosingFile = !openNewWindow;
 
         displayWindowClient.getIpcManager().sendFromRendererProcess("open-text-file", {
             displayWindowId: displayWindowClient.getWindowId(),
@@ -317,7 +346,7 @@ export class TextEditor extends BaseWidget {
      *
      * This runs when TextEditor starts with a non-empty file name. It requests the file content from the main
      * process. In web mode this is a file on the server, which may refuse it. The reply is handled by
-     * `updateFileContents`.
+     * `handleOpenedFile`.
      */
     initFileContent = () => {
         const fileName = this.getFileName();
@@ -337,6 +366,30 @@ export class TextEditor extends BaseWidget {
     }
 
     /**
+     * The main process has read the file, or it could not. The reply can come late: the editor may show another file by
+     * now, or belong to another display. If the user has typed a text in the meantime, the file gets its own window.
+     */
+    handleOpenedFile = (result: type_openedText) => {
+        const isExpected = this._isWaitingForFile ? result["fileName"] === this.getFileName() : this._isChoosingFile;
+        if (!isExpected) {
+            return;
+        }
+        this._isChoosingFile = false;
+        if (!this._isWaitingForFile && this.getModified()) {
+            g_widgets1.getUtilityWindows().openTextEditorWindow({
+                displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
+                widgetKey: this.getWidgetKey(),
+                fileName: result["fileName"],
+                manualOpen: false,
+                openNewWindow: true,
+                fileContent: "",
+            });
+            return;
+        }
+        this.updateFileContents(result);
+    }
+
+    /**
      * Apply file name/content returned by the open-file IPC response.
      *
      * This updates local editor state, clears modified status, and refreshes window title.
@@ -344,28 +397,51 @@ export class TextEditor extends BaseWidget {
      * A file that could not be read only loses its name here. Otherwise "Save File" would replace it by the text that
      * is shown, which is usually empty.
      */
-    updateFileContents = (result: {
-        fileName: string,
-        fileContent: string
-        readable: boolean,
-        writable: boolean,
-    }) => {
+    updateFileContents = (result: type_openedText) => {
         const fileName = result["fileName"];
         if (!result["readable"]) {
             if (fileName === this.getFileName()) {
                 this._isWaitingForFile = false;
+                this.setReadOnly(false);
                 this.showFileName("");
             }
             return;
         }
         this._isWaitingForFile = false;
         this.loadText(result["fileContent"]);
+        this._encoding = result["encoding"];
         // in desktop mode the text of a write-protected file can be edited and saved as another file
         const isWebMode = g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web";
-        this._isReadOnly = isWebMode && !result["writable"];
-        this.setReadOnlyState?.(this._isReadOnly);
+        this.setReadOnly(isWebMode && !result["writable"]);
         this.setModified(false);
         this.showFileName(fileName);
+    }
+
+    private setReadOnly = (isReadOnly: boolean) => {
+        this._isReadOnly = isReadOnly;
+        this.setReadOnlyState?.(isReadOnly);
+    }
+
+    /**
+     * Undo and redo replace all widgets of the display. The text is not a part of the display, so the new editor goes on
+     * with it.
+     */
+    takeOverText = (previous: TextEditor) => {
+        if (previous._isWaitingForFile) {
+            // this editor reads the file itself
+            return;
+        }
+        this._fileName = previous._fileName;
+        this._document = previous._document;
+        this._lineEnding = previous._lineEnding;
+        this._encoding = previous._encoding;
+        this._modified = previous._modified;
+        this._isReadOnly = previous._isReadOnly;
+        this._isWaitingForFile = false;
+        this._isChoosingFile = previous._isChoosingFile;
+        this._lastSaveId = previous._lastSaveId;
+        this._lastSave = previous._lastSave;
+        this._lastSaveAs = previous._lastSaveAs;
     }
 
     // ---------------------------- save the file ----------------------------
@@ -388,34 +464,64 @@ export class TextEditor extends BaseWidget {
      * this triggers save-as in main process by sending an empty file name.
      */
     saveFileAs = async () => {
+        if (this._isWaitingForFile) {
+            return;
+        }
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
         if (displayWindowClient.getMainProcessMode() !== "web") {
             this.sendSaveRequest("");
             return;
         }
-        const text = this.getFileContent();
-        const blob = new Blob([text], { type: "text/text" });
-        const relativePath = path.basename(this.getFileName());
+        const { saveId, text, encoding } = this.startSaving("");
+        const contents = encoding === "latin1" ? Uint8Array.from(text, character => character.charCodeAt(0)) : text;
+        const blob = new Blob([contents], { type: "text/text" });
+        const relativePath = path.basename(this.getFileName()) || fileDialogOptionsByType["text"].defaultFileName;
         const isSaved = await displayWindowClient.getDisplayWindowFile().downloadData(blob, relativePath, "Save Text File", "text/text", []);
         if (isSaved) {
-            this._savedText = text;
-            this.handleSaved();
+            this.handleSaved(saveId);
         }
     }
 
-    private sendSaveRequest = (fileName: string) => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+    /**
+     * The text is about to be written to this file, or to one that the user is asked for if the name is empty.
+     *
+     * A file that was read as latin1 is written as latin1, so that the bytes the user did not touch stay the same. Only a
+     * text with other characters needs UTF-8.
+     */
+    startSaving = (fileName: string): type_saveRequest => {
         const text = this.getFileContent();
+        const isLatin1 = this._encoding === "latin1" && !/[^\u0000-\u00ff]/.test(text);
+        this._lastSaveId++;
+        const request: type_saveRequest = { saveId: this._lastSaveId, text, encoding: isLatin1 ? "latin1" : "utf-8" };
         if (fileName === "") {
-            this._savedAsText = text;
+            this._lastSaveAs = request;
         } else {
-            this._savedText = text;
+            this._lastSave = request;
         }
+        return request;
+    }
+
+    /** @param overwrite the user knows that this erases what somebody else has written to the file */
+    private sendSaveRequest = (fileName: string, overwrite: boolean = false) => {
+        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+        const { saveId, text, encoding } = this.startSaving(fileName);
         displayWindowClient.getIpcManager().sendFromRendererProcess("save-text-file", {
             displayWindowId: displayWindowClient.getWindowId(),
             widgetKey: this.getWidgetKey(),
             fileName: fileName,
             fileContents: text,
+            encoding: encoding,
+            saveId: saveId,
+            overwrite: overwrite,
+        });
+    }
+
+    /** The main process has not written the file, because this would erase what somebody else has written to it. */
+    askBeforeOverwriting = ({ tdlFileName: fileName, messages }: IpcMainProcToDispWin["ask-before-overwriting"]) => {
+        g_widgets1.getRoot().getDisplayWindowClient().getDisplayWindowFile().showOverwriteQuestion(messages, {
+            overwrite: () => this.sendSaveRequest(fileName, true),
+            saveAs: this.saveFileAs,
+            cancel: () => { },
         });
     }
 
@@ -424,18 +530,21 @@ export class TextEditor extends BaseWidget {
      */
     updateFileName = (newFileName: string) => {
         this._isWaitingForFile = false;
-        this.setFileName(newFileName);
-        this.setFileNameState?.(newFileName);
-        this._savedText = this._savedAsText;
-        this.handleSaved();
+        // it was for the previous file
+        this._lastSave = undefined;
+        this.showFileName(newFileName);
     }
 
     /**
-     * The text of the last save request is written. The user may have gone on typing in the meantime.
+     * The text of this save request is written. The user may have gone on typing in the meantime. If there is a newer
+     * request, only that one can tell whether the present text is saved.
      */
-    handleSaved = () => {
-        this.setModified(this._savedText !== undefined && this._savedText !== this.getFileContent());
-        this.upateWindowTitle(this.getFileName());
+    handleSaved = (saveId: number | undefined) => {
+        const request = [this._lastSave, this._lastSaveAs].find(item => item?.saveId === saveId);
+        if (request !== undefined) {
+            this.setModified(request.text !== this.getFileContent());
+            this.upateWindowTitle(this.getFileName());
+        }
     }
 
     // -------------------------- text in the editor --------------------------
@@ -455,8 +564,11 @@ export class TextEditor extends BaseWidget {
     /** Invoked for each key, so the document is only turned into a string when it is needed. */
     private handleEdit = (newText: Text) => {
         this._document = newText;
+        const wasModified = this.getModified();
         this.setModified(true);
-        this.upateWindowTitle(this.getFileName());
+        if (!wasModified) {
+            this.upateWindowTitle(this.getFileName());
+        }
     }
 
     getFileContent = (): string => {
@@ -477,7 +589,8 @@ export class TextEditor extends BaseWidget {
     }
 
     /**
-     * Recompute and apply the utility window title for TextEditor.
+     * Recompute and apply the utility window title for TextEditor. A regular display keeps its own window name,
+     * and gets only the mark for a changed text.
      *
      * Title format:
      * `TDM Text Editor -- <fileNameOrPlaceholder> [Modified]`
@@ -487,6 +600,10 @@ export class TextEditor extends BaseWidget {
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
         const canvas = g_widgets1.getWidget("Canvas");
         if (!(canvas instanceof Canvas)) {
+            return;
+        }
+        if (!displayWindowClient.getIsUtilityWindow()) {
+            displayWindowClient.updateWindowTitle();
             return;
         }
 
@@ -553,6 +670,12 @@ export class TextEditor extends BaseWidget {
         const result = super.getTdlCopy(newKey);
         // do not save fileContent
         result.text["fileContent"] = "";
+        // The window of a Text Editor opens the file again that it shows now. In web mode the name can be that of a file
+        // on the computer of the user.
+        const displayWindowClient = g_widgets1?.getRoot().getDisplayWindowClient();
+        if (this.getFileName() !== "" && displayWindowClient?.getMainProcessMode() === "desktop" && displayWindowClient.getIsUtilityWindow()) {
+            result.text["fileName"] = this.getFileName();
+        }
         return result;
     }
 

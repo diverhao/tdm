@@ -39,9 +39,11 @@ export class FileDragAndDrop {
             return;
         }
         const canvas = g_widgets1.getWidget("Canvas");
-        const windowName = canvas instanceof Canvas ? canvas.getWindowName() : "";
-        if (windowName.startsWith("TDM Text Editor")) {
-            this.openInTextEditor(files);
+        // a regular display can also have a Text Editor
+        const textEditor = this._displayWindowClient.getIsUtilityWindow() ?
+            [...g_widgets1.getWidgets2().values()].find(widget => widget instanceof TextEditor) : undefined;
+        if (textEditor !== undefined) {
+            this.openInTextEditor(textEditor, files);
         } else if (this._displayWindowClient.getMainProcessMode() === "web") {
             // the browser does not tell the full path of a file, only its contents are used
             if (files.length > 0) {
@@ -52,10 +54,9 @@ export class FileDragAndDrop {
         }
     };
 
-    private openInTextEditor = (files: File[]) => {
+    private openInTextEditor = (textEditor: TextEditor, files: File[]) => {
         const file: File | undefined = files[0];
-        const textEditor = [...g_widgets1.getWidgets2().values()].find(widget => widget instanceof TextEditor);
-        if (file === undefined || textEditor === undefined) {
+        if (file === undefined) {
             return;
         }
         if (this._displayWindowClient.getMainProcessMode() === "web") {

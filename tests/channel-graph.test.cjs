@@ -153,6 +153,15 @@ test("a prefix is not a part of the name if it stands for the default protocol",
     assert.deepEqual(graph.nodes.get().filter(node => node.isPv).map(node => node.name), ["A", "ca://A"]);
 });
 
+test("a link with the prefix of the default protocol leads to the node of the record", async () => {
+    const graph = await open([""], {});
+    graph.graph.loadDbFile("/a.db", [{ NAME: "F", RTYP: "ai", INP: "ca://A.VAL CP" }, { NAME: "A", RTYP: "ai", INP: "pva://P CP" }]);
+    await graph.expand("F");
+    await graph.click("A");
+    assert.deepEqual(graph.labels(), ["F\n(ai) (Passive)", "A\n(ai) (Passive)", "pva://P"]);
+    assert.deepEqual(graph.edges(), ["INP: .VAL CP", "INP: .VAL CP"]);
+});
+
 test("a value that arrived before the node is shown, also for a record that is not expanded", async () => {
     const graph = await open(["A"], ioc);
     graph.graph.clearGraph();
@@ -181,9 +190,25 @@ test("the first record waits for the record definitions", async () => {
     const graph = await open(["B"], ioc, { hasDbd: false });
     assert.deepEqual(graph.labels(), []);
     assert.equal(graph.requests.at(-1).event, "request-epics-dbd");
+    // so does a record that the user enters
+    await graph.expand("13IDA:m1");
+    assert.deepEqual([graph.labels(), graph.reads], [[], []]);
     graph.graph.processDbd({ menus: {}, recordTypes });
     await graph.settle();
-    assert.equal(graph.edges().length, 3);
+    assert.equal(graph.edges().length, 5);
+});
+
+test("nothing is read for a graph that is not in the window any more", async () => {
+    const graph = await open([""], ioc);
+    const manager = graph.root.getChannelsManager();
+    let answer;
+    manager.hasFullTextFields = () => new Promise(resolve => { answer = resolve; });
+    await graph.expand("B");
+    const count = graph.reads.length;
+    graph.graph.dispose();
+    answer(true);
+    await graph.settle();
+    assert.deepEqual([graph.reads.length, graph.labels()], [count, []]);
 });
 
 test("clearing the graph or switching the mode forgets a record that is still being read", async () => {
@@ -211,6 +236,26 @@ test("a record of a db file is not read from the IOC, and the file can be loaded
     graph.graph.openDbFile("/a.db");
     graph.graph.openDbFile();
     assert.deepEqual(graph.requests.slice(-2).map(({ data }) => data.dbFileName), ["/a.db", undefined]);
+
+    // the graph follows the new contents, a record that still has links keeps its node
+    const idOf = name => graph.nodes.get().find(node => node.name === name)?.id;
+    const id = idOf("E");
+    graph.graph.loadDbFile("/a.db", [{ NAME: "D", RTYP: "ai", INP: "F PP" }, { NAME: "E", RTYP: "ao", OUT: "D CA" }]);
+    await graph.settle();
+    assert.deepEqual(graph.edges(), ["INP: .VAL PP", "OUT: .VAL CA"]);
+    assert.deepEqual(graph.labels().sort(), ["D\n(ai) (Passive)", "E\n(ao) (Passive)", "F"]);
+    assert.equal(idOf("E"), id);
+    graph.graph.loadDbFile("/a.db", [{ NAME: "D", RTYP: "ai" }, { NAME: "E", RTYP: "ao" }]);
+    await graph.settle();
+    assert.deepEqual([graph.edges(), graph.labels().length], [[], 2]);
+});
+
+test("a record of a db file that only changes another record is looked for elsewhere", async () => {
+    const graph = await open([""], {});
+    graph.graph.loadDbFile("/changes.db", [{ NAME: "D", RTYP: "*", PREC: "3" }]);
+    graph.graph.loadDbFile("/a.db", [{ NAME: "D", RTYP: "ai", INP: "E CP" }]);
+    await graph.expand("D");
+    assert.deepEqual(graph.labels(), ["D\n(ai) (Passive)", "E"]);
 });
 
 /** The graph on a page. The drawing itself is not tested, it only records what it is told. */

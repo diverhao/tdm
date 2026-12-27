@@ -38,11 +38,14 @@ export class Table {
 
     constructor(initColumnwidths: number[], mainWidget: BaseWidget) {
         this.columnWidths = structuredClone(initColumnwidths);
-        // room for at least 200 columns
-        while (this.columnWidths.length < 200) {
-            this.columnWidths.push(defaultFontSize * 5);
-        }
         this._mainWidget = mainWidget;
+        // the widget can be removed while a column is dragged
+        mainWidget.addCleanup(() => this.cancelResizeTableColumn());
+    }
+
+    /** A column that was added later has a default width until it is dragged. */
+    private getColumnWidth = (columnIndex: number): number => {
+        return this.columnWidths[columnIndex] ?? defaultFontSize * 5;
     }
 
     // -------------------------- selection -------------------------------
@@ -152,17 +155,19 @@ export class Table {
      * the page, empty space stands for the others.
      *
      * `scrollRef` is the element that scrolls. When its end is in view, it stays in view
-     * while lines are added. A table that was hidden is shown with its end in view.
+     * while lines are added. A table that was hidden is shown with its end in view. This is
+     * for a log, a table without `followsEnd` keeps its place.
      */
-    _ElementLinesInView = ({ scrollRef, lineCount, drawLine }: {
+    _ElementLinesInView = ({ scrollRef, lineCount, drawLine, followsEnd = true }: {
         scrollRef: React.RefObject<HTMLDivElement | null>,
         lineCount: number,
         drawLine: (line: number) => React.ReactNode,
+        followsEnd?: boolean,
     }) => {
         const [, forceUpdate] = React.useState({});
         const scrollElement = scrollRef.current;
         const scrollTop = scrollElement?.scrollTop ?? 0;
-        const isAtEnd = scrollElement !== null && scrollElement.scrollHeight - scrollTop - scrollElement.clientHeight < 5;
+        const isAtEnd = followsEnd && scrollElement !== null && scrollElement.scrollHeight - scrollTop - scrollElement.clientHeight < 5;
 
         // the height of a hidden table is not known, the window height is enough for it
         const viewLineCount = Math.ceil(Math.max(window.innerHeight, scrollElement?.clientHeight ?? 0) / this.lineHeight);
@@ -174,7 +179,8 @@ export class Table {
 
         const redrawIfNeeded = () => {
             const element = scrollRef.current;
-            if (element === null) {
+            // nothing is in view while the table is hidden, for example on a closed tab
+            if (element === null || element.clientHeight === 0) {
                 return;
             }
             const drawn = drawnLines.current;
@@ -219,8 +225,8 @@ export class Table {
         return (
             <div style={{
                 height: "100%",
-                maxWidth: this.columnWidths[columnIndex],
-                minWidth: this.columnWidths[columnIndex],
+                maxWidth: this.getColumnWidth(columnIndex),
+                minWidth: this.getColumnWidth(columnIndex),
                 backgroundColor: "rgba(255,0,255,0)",
                 display: 'inline-flex',
                 flexDirection: "row",
@@ -272,9 +278,10 @@ export class Table {
                     }
                     this.resizingColumnIndex = columnIndex;
                     this.resizeStartX = event.clientX;
-                    this.resizeStartWidth = this.columnWidths[columnIndex];
+                    this.resizeStartWidth = this.getColumnWidth(columnIndex);
                     window.addEventListener("mousemove", this.resizeTableColumn);
                     window.addEventListener("mouseup", this.cancelResizeTableColumn);
+                    window.addEventListener("blur", this.cancelResizeTableColumn);
                 }}
             >
             </div>
@@ -292,10 +299,11 @@ export class Table {
         }
     }
 
-    cancelResizeTableColumn = (_event: MouseEvent) => {
+    cancelResizeTableColumn = () => {
         this.resizingColumnIndex = -1;
         window.removeEventListener("mousemove", this.resizeTableColumn);
         window.removeEventListener("mouseup", this.cancelResizeTableColumn);
+        window.removeEventListener("blur", this.cancelResizeTableColumn);
     }
 
     // ----------------------- getters and setters --------------------------

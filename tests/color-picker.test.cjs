@@ -27,7 +27,7 @@ const drawPart = (t, { type, props }) => {
     const box = { clientWidth: 198, clientHeight: 198, getBoundingClientRect: () => ({ left: 0, top: 0 }) };
     return mount(t, type, props, [box]);
 };
-const at = (clientX, clientY = 0) => ({ clientX, clientY, preventDefault() {} });
+const at = (clientX, clientY = 0) => ({ clientX, clientY, button: 0, preventDefault() {} });
 const isArea = props => props.onMouseDown !== undefined;
 
 test("a color in another format does not break the sidebar", () => {
@@ -61,7 +61,15 @@ test("a typed 0 is a color value, an empty box is not", t => {
     assert.deepEqual(colors, []);
     assert.equal(steps(), 2);
     type(0, "7");
-    assert.deepEqual(colors, [[7, 0, 50, 0]]);
+    assert.deepEqual(colors.splice(0), [[7, 0, 50, 0]]);
+
+    // an empty box that is left has its color again, which another box does not change
+    type(0, "");
+    picker.render().find(({ type }) => type === "input").props.onBlur();
+    assert.deepEqual(shown(), [7, 0, 50, 0]);
+    type(0, "");
+    type(1, "25");
+    assert.deepEqual([colors, shown()], [[[7, 25, 50, 0]], [7, 25, 50, 0]]);
 });
 
 test("the opacity handle is in the right place when the picker opens, and one drag is one undo step", t => {
@@ -79,12 +87,28 @@ test("the opacity handle is in the right place when the picker opens, and one dr
         fire("mousemove", at(-50));
         fire("mousemove", at(500));
         assert.equal(steps(), 0);
-        fire("mouseup");
+        fire("mouseup", at(500));
         fire("mousemove", at(20));
         assert.deepEqual(colors.map(color => color[3]), [50, 0, 100]);
         assert.equal(handle(), 190);
         assert.equal(steps(), 1);
         assert.equal(listenerCount("mousemove"), oldListeners);
+    }
+});
+
+test("only the left button moves a handle, and only as long as it is pressed", t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    for (const [name, index] of [["HSVPicker", 0], ["HSVPicker", 1], ["OpacityPicker", 0]]) {
+        const { colors, picker, steps } = pick(t, name, [0, 15, 250, 50]);
+        const parts = picker.render().filter(({ props }) => props.handleColorUpdate !== undefined);
+        const area = drawPart(t, parts[index]).find("div", isArea);
+        const oldListeners = listenerCount("mousemove");
+        for (const button of [1, 2]) area.onMouseDown({ ...at(100, 100), button });
+        assert.deepEqual([colors.length, steps(), listenerCount("mousemove")], [0, 0, oldListeners], name);
+        area.onMouseDown(at(100, 100));
+        // the page has not seen the release
+        for (const x of [20, 40]) fire("mousemove", { ...at(x, x), buttons: 0 });
+        assert.deepEqual([colors.length, steps(), listenerCount("mousemove")], [1, 1, oldListeners], name);
     }
 });
 
@@ -100,7 +124,7 @@ test("the square keeps the hue, and the hue bar keeps saturation and brightness"
         const part = drawPart(t, { type: parts[index].type, props: { ...parts[index].props, setHsv: hsv => states.push(hsv) } });
         part.find("div", isArea).onMouseDown(at(200, 0));
         fire("mousemove", move);
-        fire("mouseup");
+        fire("mouseup", move);
         assert.equal(steps(), 1);
         assert.equal(colors.length, 2);
         for (const hsv of states) {

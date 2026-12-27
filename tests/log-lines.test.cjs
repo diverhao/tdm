@@ -118,6 +118,26 @@ test("a line that is logged while the lines are being sent does not start anothe
     assert.ok(console.log.mock.calls.some(({ arguments: [, text] }) => text === "cannot send"));
 });
 
+test("a new Log Viewer starts with the lines after its opening", t => {
+    const { logViewers, open, wait } = openLogViewers(t);
+    const first = open("1");
+    Log.info("early");
+    const second = open("2");
+    Log.info("late");
+    wait();
+    wait();
+    assert.deepEqual([first.batches.map(texts), second.batches.map(texts)], [[["early"], ["late"]], [["late"]]]);
+
+    // the only viewers are closed, and one is opened right after that
+    for (let i = 0; i < 600; i++) Log.info("for nobody");
+    logViewers.remove("1", "LogViewer_1");
+    logViewers.remove("2", "LogViewer_1");
+    const third = open("3");
+    Log.info("new");
+    wait();
+    assert.deepEqual(third.batches.map(texts), [["new"]]);
+});
+
 test("a closed Log Viewer is forgotten, one without a connection is left out", t => {
     const { logViewers, open, wait } = openLogViewers(t);
     const [first, second] = [open("1"), open("2")];

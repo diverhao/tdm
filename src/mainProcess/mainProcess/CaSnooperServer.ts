@@ -83,6 +83,12 @@ export class CaSnooperServer {
         this.udpServer.on('error', (err) => {
             Log.error(`Server error:\n${err.stack}`);
             this.closeServer();
+            for (const displayWindowId of this.getDisplayWindowIds()) {
+                const displayWindowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(displayWindowId);
+                if (displayWindowAgent instanceof DisplayWindowAgent) {
+                    displayWindowAgent.showError([`CA snooper service has stopped`], [err.message]);
+                }
+            }
         });
 
         this.udpServer.on("close", () => {

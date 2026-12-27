@@ -14,6 +14,8 @@ export type type_symbolGalleryData = Record<string, Record<string, string>>;
 const imageExtensions = new Set([".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"]);
 const maxImageSizeBytes = 50 * 1024;
 const maxImagesPerFolder = 300;
+// files that are too large or cannot be read do not count as images, but the search ends after this many files
+const maxFilesPerFolder = 3000;
 // how many files are read at the same time, the threads for file access are shared with the rest of TDM
 const maxParallelReads = 4;
 
@@ -47,19 +49,19 @@ const readImage = async (filePath: string): Promise<string | undefined> => {
 const scanFolder = async (folderPath: string): Promise<Record<string, string>> => {
     const fileNames = (await fs.promises.readdir(folderPath))
         .filter((fileName) => imageExtensions.has(path.extname(fileName).toLowerCase()))
-        .slice(0, maxImagesPerFolder);
+        .slice(0, maxFilesPerFolder);
 
-    const images: Record<string, string> = {};
-    for (let ii = 0; ii < fileNames.length; ii += maxParallelReads) {
+    const images: [string, string][] = [];
+    for (let ii = 0; ii < fileNames.length && images.length < maxImagesPerFolder; ii += maxParallelReads) {
         const batch = fileNames.slice(ii, ii + maxParallelReads);
         const dataUris = await Promise.all(batch.map((fileName) => readImage(path.join(folderPath, fileName))));
         dataUris.forEach((dataUri, index) => {
             if (dataUri !== undefined) {
-                images[batch[index]] = dataUri;
+                images.push([batch[index], dataUri]);
             }
         });
     }
-    return images;
+    return Object.fromEntries(images.slice(0, maxImagesPerFolder));
 };
 
 /**

@@ -4,7 +4,6 @@
 // This program starts itself a second time as TDM. So it sees everything that TDM prints and how its process ends.
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
-const { Socket } = require("node:dgram");
 const { createServer } = require("node:net");
 const { once } = require("node:events");
 const { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require("node:fs");
@@ -12,6 +11,7 @@ const { homedir, tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
+const { keepOnThisComputer } = require("../support/loopback.cjs");
 
 // milestones in the output of TDM
 const LAST_ANSWER = "The last question is answered";
@@ -295,12 +295,7 @@ async function runTdm() {
     app.getAppPath = () => join(dist, "..");
 
     // nobody but this computer is asked for a PV
-    const send = Socket.prototype.send;
-    Socket.prototype.send = function (...args) {
-        const address = args.find(arg => typeof arg === "string");
-        if (!address.startsWith("127.")) console.log(`[error] UDP message to ${address}`);
-        return send.apply(this, args);
-    };
+    keepOnThisComputer(address => console.log(`[error] UDP message to ${address}`));
 
     // free TCP ports are also free UDP ports in practice, nobody else uses these numbers now
     const servers = Array.from({ length: 6 }, () => createServer().listen(0, "127.0.0.1"));

@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { createMain } = require("./support/main.cjs");
 const { createDisplay } = require("./support/display.cjs");
 const { Channel_ACCESS_RIGHTS, ChannelSeverity } = require("../dist/common/Epics");
-const { createContext, tickUntil, tickSeconds, settle, CA, CaServer, caMessage, caTimeDouble, PVA, PvaServer } = require("./support/epics-servers.cjs");
+const { createContext, tickUntil, tickSeconds, settle, until, connect, CA, CaServer, caMessage, caTimeDouble, PVA, PvaServer, pvaMessage, statusError, uint32 } = require("./support/epics-servers.cjs");
 
 const WRITE = 4;
 const ECA_NORDACCESS = 368;
@@ -20,6 +20,22 @@ function answerMetadata(server) {
         socket.write(caMessage(CA.READ_NOTIFY, { type, count: 1, cid: 1, id, payload }));
         return true;
     };
+}
+
+/** The server refuses to send updates, all other requests are answered. */
+function refuseSubscriptions(server, context, protocol) {
+    const answer = server.onRequest;
+    const refusal = { count: 0, end: () => server.onRequest = answer };
+    server.onRequest = (request, socket) => {
+        const { command, type, count, cid, id } = request;
+        if (command !== (protocol === "ca" ? CA.EVENT_ADD : PVA.MONITOR)) return answer(request, socket);
+        refusal.count++;
+        socket.write(protocol === "ca"
+            ? caMessage(CA.ERROR, { cid: context.getChannel("PV", "ca").getChannelClientID(), id: 72, payload: caMessage(command, { type, count, cid, id }) })
+            : pvaMessage(command, Buffer.concat([uint32(id), Buffer.from([8]), statusError("no")])));
+        return true;
+    };
+    return refusal;
 }
 
 async function open(t, protocol, Server) {
@@ -221,6 +237,162 @@ test("a PV without read permission is not shown as 0, and connects when the perm
     await window.connected("the widget");
     assert.equal(window.renderer.getUnit(key), "mm");
     assert.equal(window.renderer.getAccessRight(key), Channel_ACCESS_RIGHTS.READ_ONLY);
+});
+
+for (const [protocol, Server] of servers) {
+    test(`${protocol}: a refused subscription does not look like a live value, and is requested again`, async t => {
+        const { server, context, key, display } = await open(t, protocol, Server);
+        const refusal = refuseSubscriptions(server, context, protocol);
+        const window = display("1-1");
+        window.renderer.connectChannel(key, "a");
+        await tickUntil(t, "the refusal", () => refusal.count === 1);
+        await settle();
+        await window.flush();
+        assert.equal(window.value(), undefined);
+        const messages = [];
+        const script = { readyState: 1, bufferedAmount: 0, send: text => messages.push(JSON.parse(text).dbrDataObj[key].value) };
+        await window.server.getScriptMonitors().monitor(script, key, key);
+        assert.equal(context.getChannel("PV", protocol).getMonitors().length, 0);
+        // after 5 s, then after 10 s
+        await tickSeconds(t, 6);
+        assert.equal(refusal.count, 3);
+        refusal.end();
+        await tickSeconds(t, 5);
+        await window.flush();
+        assert.equal(window.value(), undefined);
+        await window.connected("the widget");
+        await tickSeconds(t, 0.2);
+        assert.deepEqual(messages, [1.5]);
+        assert.ok(context.getChannel("PV", protocol).getMonitors().length >= 1);
+    });
+
+    test(`${protocol}: a refused subscription is requested again as soon as the server is restarted`, async t => {
+        const { server, context, key, display } = await open(t, protocol, Server);
+        const refusal = refuseSubscriptions(server, context, protocol);
+        const window = display("1-1");
+        window.renderer.connectChannel(key, "a");
+        // after 5, 10 and 30 s, the next one would come after 60 s
+        await tickUntil(t, "the refusals", () => refusal.count === 4, 60);
+        await server.tcp.refuse();
+        await tickSeconds(t, 3);
+        refusal.end();
+        await server.tcp.listen();
+        await window.connected("the widget");
+        await tickSeconds(t, 70);
+        assert.equal(context.getChannel("PV", protocol).getMonitors().filter(monitor => !monitor.isForProperties()).length, 1);
+    });
+
+    test(`${protocol}: an answer that comes together with the loss of the PV does not make it look connected`, async t => {
+        const { server, context, key, display } = await open(t, protocol, Server);
+        const window = display("1-1");
+        window.renderer.connectChannel(key, "a");
+        await window.connected("the widget");
+        await window.flush();
+        const answer = server.onRequest;
+        const channel = context.getChannel("PV", protocol);
+        const events = () => window.replies.map(({ event }) => event);
+        const isRead = ({ command, subcommand }) => protocol === "ca" ? command === CA.READ_NOTIFY : command === PVA.GET && subcommand !== 8;
+        server.onRequest = (request, socket) => {
+            if (!isRead(request)) return answer(request, socket);
+            server.answerSearch = false;
+            socket.cork();
+            if (!answer(request, socket)) server.reply(request, socket);
+            const cid = channel.getChannelClientID();
+            socket.write(protocol === "ca" ? caMessage(CA.SERVER_DISCONN, { cid })
+                : pvaMessage(PVA.DESTROY_CHANNEL, Buffer.concat([uint32(channel.getChannelServerID()), uint32(cid)])));
+            socket.uncork();
+            return true;
+        };
+        window.replies.length = 0;
+        assert.equal(await window.renderer.readChannel(key, "terminal"), undefined);
+        await window.flush();
+        assert.deepEqual(events().slice(-2), ["channel-disconnected", "channel-io-result"]);
+        assert.equal(window.value(), undefined);
+        assert.equal(window.renderer.getAccessRight(key), protocol === "ca" ? Channel_ACCESS_RIGHTS.READ_WRITE : Channel_ACCESS_RIGHTS.NOT_AVAILABLE);
+    });
+}
+
+test("ca: metadata that a connected server never sends is asked for again, and nothing piles up", async t => {
+    const { server, context, key, display } = await open(t, "ca", CaServer);
+    const answer = server.onRequest;
+    server.onRequest = ({ command }) => command === CA.READ_NOTIFY;
+    const window = display("1-1");
+    window.renderer.connectChannel(key, "a");
+    const pending = () => context.getReadWriteIos().getPendingIds().length;
+    await tickUntil(t, "the request", () => pending() === 1);
+    for (let i = 2; i <= 5; i++) {
+        window.renderer.handleIpcReconnected();
+        window.server.resendAfterReconnect();
+        await until("the next request", () => pending() === i);
+    }
+    server.onRequest = request => request.command === CA.ECHO ? false : request.command === CA.READ_NOTIFY;
+    await tickSeconds(t, 30.5);
+    assert.equal(pending(), 0);
+    server.onRequest = answer;
+    await window.connected("the widget");
+});
+
+test("pva: a closed window takes its subscription along that never got a value, the other fields go on", async t => {
+    const { server, context, key, display } = await open(t, "pva", PvaServer);
+    const window = display("1-1");
+    window.renderer.connectChannel(key, "a");
+    await window.connected("the widget");
+    server.onRequest = ({ command }) => command === PVA.MONITOR;
+    const monitors = context.getChannel("PV", "pva").getMonitors();
+    for (const id of ["1-2", "1-3"]) {
+        const other = display(id);
+        other.renderer.connectChannel(key + "/value", "a");
+        await until("the subscription", () => monitors.length === 2);
+        other.server.handleWindowClosed();
+        assert.equal(monitors.length, 1);
+    }
+    await until("not cancelled", () => server.requested(PVA.DESTROY_REQUEST).length === 2);
+    assert.equal(window.value(), 1.5);
+});
+
+test("pva: a slow write is never done after it was reported as failed", async t => {
+    const { server, key, display } = await open(t, "pva", PvaServer);
+    const window = display("1-1");
+    window.renderer.connectChannel(key, "a");
+    await window.connected("the widget");
+    const sendTypes = [];
+    server.onRequest = (request, socket) => {
+        if (request.command !== PVA.PUT || request.subcommand !== 8) return false;
+        sendTypes.push(() => server.reply(request, socket));
+        return true;
+    };
+    // the message to the main process takes 0.25 s
+    const send = window.renderer.getIpc().sendFromRendererProcess;
+    window.renderer.getIpc = () => ({ sendFromRendererProcess: (event, data) => { setTimeout(() => send(event, data), event === "pva-put" ? 250 : 0); } });
+    const written = () => server.requested(PVA.PUT).filter(({ subcommand }) => subcommand === 0).length;
+    for (const [index, delay, isWritten] of [[0, 0.8, true], [1, 1.1, false]]) {
+        const before = written();
+        let result;
+        void window.renderer.put(key, 5).then(isSent => { result = isSent; });
+        t.mock.timers.tick(250);
+        await until("no request", () => sendTypes.length === index + 1);
+        await tickSeconds(t, delay);
+        assert.equal(result, isWritten ? undefined : false);
+        sendTypes[index]();
+        await settle();
+        assert.equal(result, isWritten);
+        assert.equal(written() - before, Number(isWritten));
+    }
+});
+
+test("the EPICS statistics tell a PV of the other protocol from one with the same name", async t => {
+    const ca = await new CaServer().start(), pva = await new PvaServer().start();
+    const context = await createContext(t, { ca, pva });
+    const { agents, profile } = createMain(context);
+    await Promise.all([connect(t, context, "A", "ca"), connect(t, context, "A", "pva")]);
+    ca.answerSearch = pva.answerSearch = false;
+    for (const protocol of ["ca", "pva"]) void context.createChannel("ABSENT", protocol);
+    // the traffic of the last second has an entry for each connection
+    t.mock.timers.tick(1000);
+    const names = () => Object.values(agents.generateEpicsStats().tcp).map(({ channels }) => channels);
+    assert.deepEqual(names(), [["A"], ["pva://A"], ["ABSENT", "pva://ABSENT"]]);
+    profile.defaultProtocol = "PVA";
+    assert.deepEqual(names(), [["ca://A"], ["A"], ["ca://ABSENT", "ABSENT"]]);
 });
 
 test("the windows are told when the EPICS client ends", async t => {

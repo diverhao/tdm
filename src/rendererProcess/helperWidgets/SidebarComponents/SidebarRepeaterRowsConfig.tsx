@@ -28,13 +28,14 @@ export class SidebarRepeaterRowsConfig extends SidebarComponent {
                                 "Macros for each line in Repeater widget",
                                 `Each row in below input box represents a row in the Repeater. The macros should be in form of SYS=RNG, SUBSYS=BPM`,
                                 (macrosStr: string) => {
-                                    // "SYS=RNG, SUBSYS=BPM\n SYS=BST, SUBSYS=BLM" --> [Macros1, Macros2]
-                                    const macrosStrLines = macrosStr.split("\n");
-                                    const widgetsMacros: Macros[] = [];
-
-                                    for (const widgetMacrosStr of macrosStrLines) {
-                                        widgetsMacros.push(Macros.fromStr(widgetMacrosStr));
+                                    if (macrosStr === widgetsMacrosStr) {
+                                        return;
                                     }
+                                    // A line that was not edited keeps its macros. The text does not tell everything
+                                    // about them: a value can have "A,B=3" or spaces at its end.
+                                    const oldRows = new Map(mainWidget.getWidgetsMacros().map((macros) => [macros.getStr(), macros]));
+                                    // "SYS=RNG, SUBSYS=BPM\n SYS=BST, SUBSYS=BLM" --> [Macros1, Macros2]
+                                    const widgetsMacros = macrosStr.split("\n").map((line) => oldRows.get(line) ?? Macros.fromStr(line));
                                     mainWidget.setWidgetsMacros(widgetsMacros);
                                     this.updateWidget(undefined);
                                 }

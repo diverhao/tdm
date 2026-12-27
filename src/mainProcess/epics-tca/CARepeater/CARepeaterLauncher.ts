@@ -61,11 +61,17 @@ export class CARepeaterLauncher {
             return;
         }
         this.isStarting = true;
-        const caRepeaterIsRunning = await portIsBoundInUdp(this.port);
-        if (!caRepeaterIsRunning && !await this.startProgram() && !this.hasQuit) {
-            this.startThread();
+        try {
+            const caRepeaterIsRunning = await portIsBoundInUdp(this.port);
+            if (!caRepeaterIsRunning && !await this.startProgram() && !this.hasQuit) {
+                this.startThread();
+            }
+        } catch (e) {
+            // the next periodic check tries it again
+            GlobalMethods.errorLog(`Cannot start a CA repeater on port ${this.port}`, e);
+        } finally {
+            this.isStarting = false;
         }
-        this.isStarting = false;
     }
 
     /**

@@ -5,6 +5,7 @@ import { commitSidebarEdit } from "./commitSidebarEdit";
 import { Collapsible } from "../ColorPicker/Collapsible";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { ElementButton } from "../SharedElements/MacrosTable";
+import { parseNumberField } from "../SharedElements/parseNumberField";
 import { SidebarBlockBody } from "../SharedElements/SidebarBlocks";
 import { moveEntry } from "./moveEntry";
 import type { DiscreteStateWidget } from "../../widgets/WidgetCreator";
@@ -138,7 +139,9 @@ export class SidebarDiscreteStateItem {
                 >
                     <form
                         onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                            this.updateWidgetValue(event, parseFloat(itemValue));
+                            const stored = mainWidget.getItemValues()[this.getIndex()];
+                            // a stored text can look like a number, for example the name of a state
+                            this.updateWidgetValue(event, itemValue === `${stored}` ? stored : parseNumberField(itemValue));
                             // show the stored value, the typed text may not be a number
                             setItemValue(`${mainWidget.getItemValues()[this.getIndex()]}`);
                         }}
@@ -280,7 +283,7 @@ export class SidebarDiscreteStateItem {
         const mainWidget = this.getMainWidget();
         // a two-state widget and an LED do not work with fewer than two items, the others need one
         const variableItems = (mainWidget.getSidebar() as any).variableItems;
-        const minNumItems = variableItems === true && !mainWidget.getWidgetKey().includes("LED") ? 1 : 2;
+        const minNumItems = variableItems === true && mainWidget.getType() !== "LEDMultiState" ? 1 : 2;
         if (mainWidget.getItemNames().length <= minNumItems) {
             return;
         }

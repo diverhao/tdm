@@ -1,5 +1,5 @@
 import * as React from "react";
-import { g_widgets1 } from "../../global/GlobalVariables";
+import { useSliderDrag } from "../SharedElements/useSliderDrag";
 import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
 import * as GlobalMethods from "../../../common/GlobalMethods";
@@ -13,9 +13,6 @@ const valueMax = 360;
  * Represents the angle in the sidebar.
  */
 export class SidebarAngle extends SidebarComponent {
-	moving: boolean = false;
-	private _initialTransform: string = "";
-
 	_Element = () => {
 		// empty while there is no number in the input box
 		const [angle, setAngle] = React.useState<number | "">(GlobalMethods.parseCSSAngle(this.getStyle().transform));
@@ -53,38 +50,12 @@ export class SidebarAngle extends SidebarComponent {
 			}
 		});
 
-		const handleMouseDown = (event: React.MouseEvent) => {
-			this._initialTransform = this.getStyle()["transform"];
-			const x = event.clientX;
+		const startDrag = useSliderDrag((x: number) => {
 			const [value, blockLeft] = calcParameters(x);
-			this.moving = true;
-			window.addEventListener("mousemove", handleMouseMoving);
-			window.addEventListener("mouseup", handleMouseUp);
 			setBlockLeft(blockLeft);
 			setAngle(value);
 			this.updateWidget(undefined, value, false);
-		};
-
-		const handleMouseMoving = (event: MouseEvent) => {
-			if (this.moving) {
-				const x = event.clientX;
-				const [value, blockLeft] = calcParameters(x);
-				setBlockLeft(blockLeft);
-				setAngle(value);
-				this.updateWidget(undefined, value, false);
-			}
-		};
-
-		const handleMouseUp = () => {
-			this.moving = false;
-			window.removeEventListener("mousemove", handleMouseMoving);
-			window.removeEventListener("mouseup", handleMouseUp);
-			// record history
-			if (this._initialTransform !== this.getStyle()["transform"]) {
-				const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-				history.registerAction();
-			}
-		};
+		});
 
 		return (
 			<div
@@ -134,7 +105,7 @@ export class SidebarAngle extends SidebarComponent {
 							justifyContent: "center",
 							alignItems: "center",
 						}}
-						onMouseDown={(event: React.MouseEvent) => handleMouseDown(event)}
+						onMouseDown={startDrag}
 					>
 						<div
 							style={{

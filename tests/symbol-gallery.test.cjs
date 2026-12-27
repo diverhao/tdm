@@ -43,11 +43,13 @@ test("folders with the same name share one page, and only images count for the l
     const { root, write } = folders(t);
     for (let i = 0; i < 310; i++) write(`a/valves/${String(i).padStart(3, "0")}.txt`);
     for (let i = 0; i < 305; i++) write(`a/valves/valve-${String(i).padStart(3, "0")}.svg`);
+    // a picture that is too large does not count either
+    write("a/valves/valve-000.svg", Buffer.alloc(51 * 1024));
     write("b/valves/other.svg");
     const gallery = await scanSymbolGallery([join(root, "a/valves"), join(root, "b/valves")], join(root, "missing"));
     assert.deepEqual(Object.keys(gallery), ["valves"]);
     assert.equal(Object.keys(gallery.valves).length, 301);
-    assert.ok("other.svg" in gallery.valves && "valve-299.svg" in gallery.valves && !("valve-300.svg" in gallery.valves));
+    assert.ok("other.svg" in gallery.valves && "valve-300.svg" in gallery.valves && !("valve-301.svg" in gallery.valves));
 });
 
 test("windows that ask at the same time share one scan", async t => {

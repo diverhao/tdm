@@ -353,20 +353,13 @@ export class ComboBoxHelper extends BaseWidgetHelper {
             }
         }
 
-        if (tdl["itemNames"].every(isNumericText)) {
-            // like Phoebus, write the number that is shown
-            tdl["itemValues"] = tdl["itemNames"].map(Number);
-        } else {
-            tdl["itemValues"] = tdl["itemNames"].map((_, index) => index);
-        }
+        // like Phoebus, write what is shown. A PV with a number does not accept a text.
+        tdl["itemValues"] = tdl["itemNames"].map((name) => isNumericText(name) ? Number(name) : name);
         // the widget shows only the items that have a color
         tdl["itemColors"] = tdl["itemNames"].map((_, index) => tdl["itemColors"][index] ?? tdl["itemColors"][0]);
 
         if (BobPropertyConverter.isLocalTextPv(tdl["channelNames"][0])) {
             return ActionButtonHelper.generateTextMenuTdl(tdl, tdl["style"]["backgroundColor"], BobPropertyConverter.isBobDisabled(bobWidgetJson));
-        }
-        if (!tdl["itemNames"].every(isNumericText) && !BobPropertyConverter.convertBobBoolean(bobWidgetJson["items_from_pv"], true)) {
-            Log.warn("Phoebus combo", tdl["channelNames"], "writes the text of its items, TDM writes their index if the PV is not an enum:", tdl["itemNames"]);
         }
         BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl);
 

@@ -51,6 +51,10 @@ export class SidebarXYPlotYAxis {
         if (channelNames[index] === newName) {
             return;
         }
+        // a file that was written by hand may have less than two names for each trace
+        while (channelNames.length < index) {
+            channelNames.push("");
+        }
         channelNames[index] = newName;
         commitSidebarEdit(this.getMainWidget().getWidgetKey());
     };
@@ -301,17 +305,21 @@ export class SidebarXYPlotYAxis {
     };
 
     _ElementLineStyle = () => {
+        const { lineStyle } = this.getPlotYAxis();
         return (
             <form style={formStyle}>
                 <div>Line Style</div>
                 <select
                     style={{ width: "59%" }}
                     onChange={(event) => this.updateYAxis("lineStyle", event.target.value)}
-                    defaultValue={this.getPlotYAxis()["lineStyle"]}
+                    defaultValue={lineStyle}
                 >
                     <option value="solid">Solid</option>
                     <option value="dashed">Dashed</option>
                     <option value="dotted">Dotted</option>
+                    {/* a trace from a .bob file can have one of these two */}
+                    {lineStyle === "dash-dot" ? <option value="dash-dot">Dash Dot</option> : null}
+                    {lineStyle === "dash-dot-dot" ? <option value="dash-dot-dot">Dash Dot Dot</option> : null}
                     <option value="none">None</option>
                 </select>
             </form>

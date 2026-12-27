@@ -1,6 +1,6 @@
 import { encodeBitSets, encodeData } from "./DataEncoder";
 import { typeIndexEnum } from "./PvaData_typeEncoding";
-import { ENDIAN } from "./PvaMethods";
+import { ENDIAN, setField } from "./PvaMethods";
 import { countBits, reduceStructTypeWithBitSets } from "./TypeDecoder";
 
 
@@ -48,21 +48,21 @@ export class PvRequest {
             };
         }
 
-        let fieldStr: string | undefined = str;
-
-        if (str.startsWith("record[")) {
-            // find the contents inside []
-            const end = str.indexOf("]");
-            const record = this.extractPvRequestRecordTypeAndData(str.substring("record[".length, end));
-            type["fields"]["record"] = record["type"];
-            data["record"] = record["data"];
-
-            // field() is after record[], no comma in between
-            fieldStr = str.startsWith("field(", end + 1) ? str.substring(end + 1) : undefined;
+        // field() is after record[], no comma in between
+        const recordPart = /^record\[([^[\]]*)\](?=field\(|$)/.exec(str);
+        const fieldPart = str.substring(recordPart?.[0].length ?? 0);
+        const fieldStr = this.removeFieldBrackets(fieldPart);
+        if (!this.isFieldList(fieldStr)) {
+            throw new Error(`PV request "${pvRequestString}" is not valid`);
         }
 
-        if (fieldStr !== undefined) {
-            fieldStr = this.removeFieldBrackets(fieldStr);
+        if (recordPart !== null) {
+            const record = this.extractPvRequestRecordTypeAndData(recordPart[1]);
+            type["fields"]["record"] = record["type"];
+            data["record"] = record["data"];
+        }
+
+        if (fieldPart !== "") {
             // options in [] do not matter for the overlapping
             this.checkOverlappedFields(this.obtainFieldPaths(fieldStr.replaceAll(/\[.*?\]/g, "")), pvRequestString);
             const field = this.extractPvRequestFieldTypeAndData(fieldStr);
@@ -81,7 +81,26 @@ export class PvRequest {
      * "field(value,alarm)" --> "value,alarm"
      */
     private static removeFieldBrackets = (str: string): string => {
-        return str.startsWith("field(") ? str.substring("field(".length, str.indexOf(")")) : str;
+        return /^field\(.*\)$/.test(str) ? str.slice("field(".length, -1) : str;
+    }
+
+    /**
+     * If the text is empty or a list like "value,timeStamp[a=b]{nanoseconds,userTag},alarm.severity".
+     *
+     * In any other text a name could get lost. A request without any name asks for all fields of the PV.
+     */
+    private static isFieldList = (str: string): boolean => {
+        const name = "[^\\[\\]{}(),.]+";
+        const path = `${name}(\\.${name})*`;
+        const list = `(${path}(,${path})*,?)?`;
+        // both follow a name, and only a separator can come after them
+        const options = /(?<=[^,.{])\[[^[\]]*\](?=[,.{}]|$)/g;
+        const innerList = new RegExp(`(?<=[^,.{])\\{${list}\\}(?=[,.{}]|$)`, "g");
+        let rest = str.replaceAll(options, "");
+        while (rest.search(innerList) !== -1) {
+            rest = rest.replaceAll(innerList, "");
+        }
+        return new RegExp(`^${list}$`).test(rest);
     }
 
     /**
@@ -212,12 +231,9 @@ export class PvRequest {
                             ii++;
                         }
                         fieldName = requestStr.substring(0, ii);
-                        if (type["fields"][fieldName] === undefined) {
-                            type["fields"][fieldName] = { typeIndex: "0x80", name: "", fields: {} };
-                        }
-
-                        if (data[fieldName] === undefined) {
-                            data[fieldName] = {};
+                        if (!Object.hasOwn(data, fieldName)) {
+                            setField(type["fields"], fieldName, { typeIndex: "0x80", name: "", fields: {} });
+                            setField(data, fieldName, {});
                         }
                     }
 
@@ -270,7 +286,7 @@ export class PvRequest {
 
         for (const key in obj2) {
             if (obj2[key] && typeof obj2[key] === 'object') {
-                result[key] = this.deepMerge(obj1[key] || {}, obj2[key]);
+                setField(result, key, this.deepMerge(obj1[key] || {}, obj2[key]));
             } else {
                 result[key] = obj2[key];
             }
@@ -404,9 +420,11 @@ export class PvRequest {
     private static assignFieldValue = (data: Record<string, any>, path: string[], value: any) => {
         let struct = data;
         for (const name of path.slice(0, -1)) {
-            struct[name] = struct[name] ?? {};
+            if (!Object.hasOwn(struct, name)) {
+                setField(struct, name, {});
+            }
             struct = struct[name];
         }
-        struct[path[path.length - 1]] = value;
+        setField(struct, path[path.length - 1], value);
     }
 }

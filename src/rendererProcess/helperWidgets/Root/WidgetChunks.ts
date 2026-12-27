@@ -32,15 +32,18 @@ export class WidgetChunks {
         let lastId = previousIds.findLast((previousId) => previousId !== undefined) ?? 0;
         let index = 0;
         for (const [key, widget] of widgets) {
-            const previousId = previousIds[index++];
+            const previousId = previousIds[index];
             if (previousId !== undefined && previousId > id) {
                 id = previousId;
                 count = 0;
-            } else if (previousId !== id && count >= CHUNK_SIZE && id === lastId) {
-                // a new widget at the end. In between there is no free id, there the group becomes larger.
-                id = ++lastId;
-                count = 0;
+            } else if (previousId !== id && count >= CHUNK_SIZE) {
+                const newId = id === lastId ? ++lastId : this.findIdBetween(previousIds, index, id, count);
+                if (newId !== undefined) {
+                    id = newId;
+                    count = 0;
+                }
             }
+            index++;
             chunkIds.set(key, id);
             count++;
             if (chunks.at(-1)?.id !== id) {
@@ -52,6 +55,30 @@ export class WidgetChunks {
         }
         this._chunkIds = chunkIds;
         return chunks;
+    };
+
+    /**
+     * The id of a new group for widgets that come between the others, for example many that were sent to the back.
+     *
+     * @param index the first widget of the new group
+     * @param id the group before it, with `count` widgets
+     * @returns undefined if this widget joins the group before it: a few widgets in the middle of a group are not worth
+     *          to create the rest of this group again, and after very many of such changes there is no free number.
+     */
+    private findIdBetween = (previousIds: (number | undefined)[], index: number, id: number, count: number): number | undefined => {
+        let end = index;
+        let isInsideGroup = false;
+        while (end < previousIds.length && !(previousIds[end]! > id)) {
+            isInsideGroup ||= previousIds[end] === id;
+            end++;
+        }
+        if (isInsideGroup && count < 2 * CHUNK_SIZE) {
+            return undefined;
+        }
+        const nextId = previousIds[end] ?? id + 1;
+        const numGroups = Math.ceil((end - index) / CHUNK_SIZE);
+        const newId = id + (nextId - id) / (numGroups + 1);
+        return newId > id && newId < nextId ? newId : undefined;
     };
 
     /**

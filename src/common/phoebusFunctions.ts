@@ -42,6 +42,9 @@ export const phoebusFunctions = {
     },
     /** -1.5 becomes -1, mathjs makes -2 of it. */
     roundHalfUp: (...values: unknown[]): number => Math.round(toNumbers("roundHalfUp", values, 1)[0]),
+    /** The smallest or largest number. One that is NaN does not count, unless it is the first one. */
+    firstMin: (...values: unknown[]): number => toNumbers("firstMin", values, values.length).reduce((result, value) => value < result ? value : result),
+    firstMax: (...values: unknown[]): number => toNumbers("firstMax", values, values.length).reduce((result, value) => value > result ? value : result),
     /** mathjs gives a complex number for the root or logarithm of a negative one. */
     realOrNaN: (value: unknown): unknown => (typeof value === "object" && value !== null ? NaN : value),
 };

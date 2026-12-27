@@ -263,6 +263,28 @@ async function testTables() {
     const { x, width: before } = await cell("A long name");
     await display.drag([[x + before - 2, 30], [x + before + 58, 30]]);
     assert.equal((await cell("A long name")).width, before + 60);
+
+    // of a large table only the rows around the view are on the page
+    await draw([table({ pvs: ["pva://LARGE"] })]);
+    assert.ok((await cell("n0")).y < 60);
+    assert.ok((await display.find("div")).length < 1000);
+    for (const [line, name] of [[5001, "n4999"], [2500, "n2505"]]) {
+        await display.run(top => { [...document.querySelectorAll("#root div")].find(({ style }) => style.display === "grid").scrollTop = top; }, line * 21);
+        await display.until("a row far below", async () => { const y = (await cell(name))?.y; return y > 20 && y < 220; });
+    }
+
+    // the log of a PV Monitor goes on while its tab is closed
+    const items = ["One", "Two"].map((name, i) => ({ name, backgroundColor: "rgba(255,255,255,1)", widgetKeys: i === 0 ? ["PvMonitor_1"] : [] }));
+    await draw([["Group", { place: [20, 20, 700, 400], items }], ["PvMonitor", { place: [30, 60, 600, 300], pvs: ["N"], style: { fontSize: 14 } }]]);
+    const add = async (first, last) => { for (let value = first; value <= last; value++) display.ioc.set("ca://N", { value }); await display.settle(); };
+    const isShown = async value => (await cell(`${value}`))?.y > 60;
+    await add(1001, 1200);
+    await display.until("the last line", () => isShown(1200));
+    const openTab = async name => { const { x, y } = await cell(name); await display.click(x + 5, y + 5); };
+    await openTab("Two");
+    await add(1201, 1210);
+    await openTab("One");
+    await display.until("the last line after the tab was closed", () => isShown(1210));
 }
 
 const svg = (color, otherColor) =>
@@ -364,11 +386,15 @@ runWithElectron("Texts and pictures", async () => {
         type: "TABLE", labels: names, columnTypes: Object.fromEntries(names.map((_, i) => [`c${i}`, "DOUBLE_ARRAY"])),
         value: Object.fromEntries(names.map((_, i) => [`c${i}`, [i, i]])),
     };
+    const largeTable = {
+        type: "TABLE", labels: ["Name", "X"], columnTypes: { name: "STRING_ARRAY", x: "DOUBLE_ARRAY" },
+        value: { name: Array.from({ length: 5000 }, (_, i) => `n${i}`), x: Array.from({ length: 5000 }, (_, i) => i) },
+    };
     display = await HiddenDisplay.open({
         "ca://TEXT": { type: "CHAR", count: 80, value: Array(80).fill(0) }, "ca://ARRAY": { count: 20, value: Array.from({ length: 20 }, (_, i) => i) }, "ca://ONE": { value: 1 }, "ca://LINES": { type: "STRING", value: "HHHH\nH\nHH" },
         "ca://LONG": { value: -123456789.25 }, "ca://STATE": { type: "ENUM", labels: ["Closed", "Open", "Fault", "Moving"], value: 0, severity: 1 },
         "ca://CAPITALS": { type: "ENUM", labels: ["HHH"], value: 0 }, "ca://CURRENT": { value: 20.5, units: "mA", severity: 1 },
-        "ca://N": { type: "LONG", value: 3 }, "pva://TABLE": table, "pva://WIDE": wideTable,
+        "ca://N": { type: "LONG", value: 3 }, "pva://TABLE": table, "pva://WIDE": wideTable, "pva://LARGE": largeTable,
     }, { width: 800, height: 600 });
     try {
         for (const test of [testAlignment, testSeveralLines, testLongNumbers, testLongNames, testLongTexts, testFonts, testEnumTexts, testLowComboBoxes, testShownPv, testTables, testPictures, testFiles]) await test();

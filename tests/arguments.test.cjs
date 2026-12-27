@@ -1,7 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { homedir } = require("node:os");
-const { join } = require("node:path");
+const { join, resolve } = require("node:path");
+const { pathToFileURL } = require("node:url");
 require("./support/electron.cjs");
 const { built } = require("./support/main.cjs");
 const { ArgParser } = built("mainProcess/arg/ArgParser");
@@ -20,6 +21,9 @@ test("each command line option is parsed on its own, a wrong one does not discar
     const cases = [
         [[], {}],
         [[".", "a.tdl", "/b/c.tdl"], { fileNames: ["a.tdl", "/b/c.tdl"] }],
+        // the file manager of a Linux desktop passes local files as addresses, a web address stays as it is
+        [[pathToFileURL("/b/valve #1 100% µ.tdl").href, "https://host/a%20b.tdl"], { fileNames: [resolve("/b/valve #1 100% µ.tdl"), "https://host/a%20b.tdl"] }],
+        [["file:///b/%2F.tdl", "a.tdl"], { fileNames: ["a.tdl"] }],
         [["--settings", "site.json", "--profile", "Control Room", "--also-open-defaults", "a.tdl"],
             { settings: "site.json", profile: "Control Room", alsoOpenDefaults: true, fileNames: ["a.tdl"] }],
         [["--main-process-mode", "web", "--http-server-base-path", "/tdm", "--http-server-port", "8080"],
@@ -30,6 +34,10 @@ test("each command line option is parsed on its own, a wrong one does not discar
         [["--attach", "9527", "a.tdl"], { attach: 9527, flexibleAttach: false, fileNames: ["a.tdl"] }],
         [["--attach", "-1", "a.tdl"], { attach: -1, fileNames: ["a.tdl"] }],
         [["--attach", "a.tdl"], { attach: -2, fileNames: ["a.tdl"] }],
+        // the last one counts, also for the question whether another port may be used
+        [["--attach", "7777", "--attach", "-1", "a.tdl"], { attach: -1, flexibleAttach: true, fileNames: ["a.tdl"] }],
+        [["--attach", "7777", "a.tdl", "--attach"], { attach: -2, flexibleAttach: true, fileNames: ["a.tdl"] }],
+        [["--attach", "--attach", "7777"], { attach: 7777, flexibleAttach: false }],
         [["--attach", "records.db"], { attach: -2, fileNames: ["records.db"] }],
         [["--attach", "12ID.db"], { attach: -2, fileNames: ["12ID.db"] }],
         [["--attach", "--profile", "Ring", "a.tdl"], { attach: -2, profile: "Ring", fileNames: ["a.tdl"] }],
@@ -40,6 +48,7 @@ test("each command line option is parsed on its own, a wrong one does not discar
         [["a.tdl", "--macros"], { fileNames: ["a.tdl"] }],
         [["a.tdl", "--settings"], { fileNames: ["a.tdl"] }],
         [["--profile", "--also-open-defaults", "a.tdl"], { alsoOpenDefaults: true, fileNames: ["a.tdl"] }],
+        [["--profile", "-Visitors", "a.tdl"], { profile: "-Visitors", fileNames: ["a.tdl"] }],
         [["--main-process-mode", "wbe", "a.tdl"], { fileNames: ["a.tdl"] }],
         [["--http-server-port", "abc", "--main-process-mode", "web"], { mainProcessMode: "web" }],
         [["--http-server-port", "70000", "a.tdl"], { fileNames: ["a.tdl"] }],
@@ -52,12 +61,12 @@ test("each command line option is parsed on its own, a wrong one does not discar
     }
 });
 
-test("an --attach port that is out of range quits TDM", t => {
+test("an --attach port that is out of range quits TDM with an error", t => {
     t.mock.method(console, "log", () => {});
     const exit = t.mock.method(process, "exit", () => {});
     parse("--attach", "99999");
     parse("--attach", "0");
-    assert.equal(exit.mock.callCount(), 2);
+    assert.deepEqual(exit.mock.calls.map(call => call.arguments), [[1], [1]]);
 });
 
 test("macro values may be empty and may contain spaces, commas and equal signs", t => {
@@ -73,6 +82,11 @@ test("macro values may be empty and may contain spaces, commas and equal signs",
         'DESC="Main ring" SYS=x': [["DESC", "Main ring"], ["SYS", "x"]],
         "A=1,B=x=y": [["A", "1"], ["B", "x=y"]],
         "LIST=1,2,3, B=4": [["LIST", "1,2,3"], ["B", "4"]],
+        'DESC="At point, SUB=ring" SYS=x': [["DESC", "At point, SUB=ring"], ["SYS", "x"]],
+        'DESC = "a=b", SYS="", X="y"': [["DESC", "a=b"], ["SYS", ""], ["X", "y"]],
+        // quotes around everything, or around each macro
+        '"SYS=ring, SUB_SYS=bpm"': [["SYS", "ring"], ["SUB_SYS", "bpm"]],
+        '"SYS=", "SUB_SYS=bpm"': [["SYS", ""], ["SUB_SYS", "bpm"]],
         "nothing": [],
         "": [],
     };

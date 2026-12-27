@@ -112,7 +112,7 @@ test("the input of a double click suggests channel names, but only for a channel
     const input = display.get("TextUpdate_1").getSidebar().getSidebarLargeInput();
     const hint = new ChannelNameHint();
     Object.assign(display.root.getDisplayWindowClient(), { getChannelNameHint: () => hint, generateChannelLookupQuery: text => `http://lookup/${text}` });
-    t.mock.method(globalThis, "fetch", async () => ({ json: async () => ({ abc: {} }) }));
+    t.mock.method(globalThis, "fetch", async () => ({ ok: true, json: async () => ({ abc: {} }) }));
     const suggestions = async readableText => {
         input.readableText = readableText;
         const page = mount(t, input._Element, { hitEnterAsOK: true }, [{ getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 20 }) }]);

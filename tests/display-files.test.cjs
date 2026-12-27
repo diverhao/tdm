@@ -32,8 +32,12 @@ test("a display is the same from the disk and from a web server", async t => {
     });
     writeFileSync(join(path, "a.tdl"), JSON.stringify(display));
     writeFileSync(join(path, "a.stp"), strip);
+    // from an editor on Windows
+    writeFileSync(join(path, "b.TDL"), "\ufeff" + JSON.stringify(display));
 
     assert.deepEqual((await FileReader.readTdlFile("a.tdl", undefined, path)).tdl, display);
+    assert.deepEqual((await FileReader.readTdlFile("b.TDL", undefined, path)).tdl, display);
+    assert.deepEqual((await FileReader.readTdlFile(url + "/a.tdl?view=1#entry")).tdl, display);
     // the server moved this file
     assert.deepEqual(await FileReader.readTdlFile("a.tdl", undefined, url + "/old"), { tdl: display, fullTdlFileName: url + "/old/a.tdl" });
 
@@ -45,7 +49,7 @@ test("a display is the same from the disk and from a web server", async t => {
 
 test("files that are not a display are refused", async t => {
     const path = folder(t);
-    for (const [ii, contents] of ["{}", "[]", "null", "5", `{"Canvas":null}`, `{"error":"not found"}`].entries()) {
+    for (const [ii, contents] of ["{}", "[]", "null", "5", `{"Canvas":null}`, `{"Canvas":[]}`, `{"error":"not found"}`].entries()) {
         const name = join(path, ii + ".tdl");
         writeFileSync(name, contents);
         assert.equal(await FileReader.readTdlFile(name), undefined, contents);
@@ -124,6 +128,27 @@ test("a display that was saved with the extension .json can be opened again", as
     const messages = () => tdm.mainWindow().page.events("dialog-show-message-box");
     await until("the message", () => messages().length === 1);
     assert.deepEqual(messages()[0].info.humanReadableMessages, [`Failed to open file ${tdm.settings}`]);
+
+    // TDM saves a display with any name, but it only opens the known ones
+    writeFileSync(join(tdm.folder, "b.TDL"), JSON.stringify(FileReader.getBlankWhiteTdl()));
+    writeFileSync(join(tdm.folder, "b.txt"), JSON.stringify(FileReader.getBlankWhiteTdl()));
+    await tdm.windows.createDisplayWindows(["b.TDL", "b.txt", ""].map(name => name && join(tdm.folder, name)), "operating", true, [], undefined, "0");
+    await until("the display", () => fileNames().includes(join(tdm.folder, "b.TDL")));
+    await until("the message", () => messages().length === 2);
+    assert.deepEqual(messages()[1].info.humanReadableMessages, [`Failed to open file ${join(tdm.folder, "b.txt")}`]);
+});
+
+test("a display with a wrong window name can be opened", async t => {
+    const tdm = await startTdm(t, { page: { rendersAtOnce: false } });
+    const tdl = FileReader.getBlankWhiteTdl();
+    tdl.Canvas.windowName = 5;
+    // in a window without a page that is already loaded
+    tdm.windows.createDisplayWindow({
+        tdl, tdlFileName: "/a.tdl", mode: "operating", editable: true, macros: [], hide: false, windowId: "0", utilityOptions: { modal: true },
+    });
+    // the page repairs it
+    await until("the display", () => Object.values(tdm.windows.getAgents()).some(agent =>
+        agent.getBrowserWindow()?.page?.events("new-tdl").some(({ tdlFileName }) => tdlFileName === "/a.tdl")));
 });
 
 test("a window tells that a database file at a web address is not supported", async t => {
@@ -142,6 +167,22 @@ test("reading from a web server ends when the server stalls or redirects for eve
     await assert.rejects(readRemoteText(url + "/headers", 50), /no complete answer within 0.05 s/);
     await assert.rejects(readRemoteText(url + "/body", 50), /no complete answer within 0.05 s/);
     await assert.rejects(readRemoteText(url + "/loop"), /too many redirects/);
+});
+
+test("an answer that is not used is not read to its end", { timeout: 5000 }, async t => {
+    let numClosed = 0;
+    const url = await serve(t, (request, response) => {
+        if (request.url === "/file") {
+            response.end("x");
+            return;
+        }
+        response.on("close", () => numClosed++);
+        // the rest never comes
+        response.writeHead(request.url === "/moved" ? 302 : 404, { location: "/file" }).write("<html>");
+    });
+    assert.equal(await readRemoteText(url + "/moved"), "x");
+    await assert.rejects(readRemoteText(url + "/missing"), /HTTP 404/);
+    await until("the end of the connections", () => numClosed === 2);
 });
 
 test("a kept connection that the server has closed is replaced, an incomplete file is an error", async t => {

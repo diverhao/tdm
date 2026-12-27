@@ -120,6 +120,30 @@ async function run() {
         await load("editing");
         assert.equal(title(), "", "the display was loaded from the file again");
 
+        // a window that records waits for the end of its video, the picture comes from a canvas and not from the screen
+        await page.executeJavaScript(`(() => {
+            const canvas = document.createElement("canvas"), context = canvas.getContext("2d");
+            setInterval(() => context.fillRect(Math.random() * 300, 0, 9, 99), 20);
+            navigator.mediaDevices.getUserMedia = async () => canvas.captureStream(50);
+            // the first piece comes as soon as there is a picture
+            const start = MediaRecorder.prototype.start;
+            MediaRecorder.prototype.start = function () { start.call(this, 100); };
+        })()`);
+        send("start-record-video", { sourceId: "window:1:0", folder: "/videos" });
+        let part = await answer("save-video-file"), size = 0;
+        send("window-will-be-closed", {});
+        const reply = () => send("save-video-file-reply", { fileName: part.fileName, position: part.position, isSaved: true });
+        for (; !part.isLastPart; part = await answer("save-video-file")) {
+            assert.equal(part.position, size);
+            size += Buffer.from(part.fileContents, "base64").length;
+            await delay(50);
+            assert.deepEqual(all("window-will-be-closed-user-select"), [], "the video is not in the file yet");
+            reply();
+        }
+        assert.ok(size > 0);
+        reply();
+        assert.equal((await answer("window-will-be-closed-user-select")).select, "don't save");
+
         // the tool and its plot are in the same window, the menu belongs to the tool
         const rightClick = async () => {
             received = [];
@@ -152,7 +176,7 @@ async function run() {
         assert.equal((await page.executeJavaScript("document.querySelector('.cm-content').innerText")).trim(), "", "the text is not inserted");
 
         assert.deepEqual(errors, []);
-        console.log("Windows passed: unsaved changes, closing, reload, menus of the utility windows, dropped files.");
+        console.log("Windows passed: unsaved changes, closing, reload, the end of a video, menus of the utility windows, dropped files.");
     } catch (error) {
         console.error("Received", received.map(message => message.event));
         throw error;

@@ -37,6 +37,8 @@ export class WindowFileAccess {
     private readonly _windowAgent: MainWindowAgent | DisplayWindowAgent;
     private _openDialog: type_openDialog | undefined = undefined;
     private _answerPrompt: ((fileName: string | undefined) => void) | undefined = undefined;
+    // the number of the latest question, its answer has the same one
+    private _questionId = 0;
 
     constructor(windowAgent: MainWindowAgent | DisplayWindowAgent) {
         this._windowAgent = windowAgent;
@@ -93,14 +95,20 @@ export class WindowFileAccess {
             humanReadableMessages: ["Type the file absolute path"],
             buttons: [{ text: "OK" }, { text: "Cancel" }],
             defaultInputText: "",
+            questionId: ++this._questionId,
         });
         return answer;
     };
 
     /**
      * The answer of the web client. Without a file name the request counts as cancelled.
+     *
+     * @param questionId the answer to an older question can arrive after the next one was asked
      */
-    answerPrompt = (fileName: string | undefined) => {
+    answerPrompt = (fileName: string | undefined, questionId: number = this._questionId) => {
+        if (questionId !== this._questionId) {
+            return;
+        }
         const answer = this._answerPrompt;
         this._answerPrompt = undefined;
         answer?.(fileName || undefined);
@@ -223,6 +231,7 @@ export class WindowFileAccess {
                 mode: mode,
                 editable: editable,
                 tdlFileName: tdlFileName,
+                baseFolder: currentTdlFolder,
                 macros: macros,
                 hide: false,
                 windowId: windowId,

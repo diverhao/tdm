@@ -87,10 +87,8 @@ export const mergePvaTypeAndData = (type: PvaFieldType | undefined, key: string 
             // any, the data has its own type
             return mergePvaTypeAndData(data?.type, `any ${key}`, data?.value ?? "");
         case "0x88":
-        case "0x88a":
             return { key: `struct[] ${name} ${key}`, data: mergeElements({ ...type, typeIndex: "0x80" }) };
         case "0x89":
-        case "0x89a":
             return { key: `union[] ${name} ${key}`, data: mergeElements({ ...type, typeIndex: "0x81" }) };
         case "0x8a":
             return { key: `any[] ${key}`, data: mergeElements({ typeIndex: "0x82" }) };

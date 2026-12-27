@@ -3,7 +3,7 @@ const { test } = require("node:test");
 const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
-const { openDisplay, widgetTdl, Log } = require("./support/renderer.cjs");
+const { openDisplay, widgetTdl, editing, operating, Log } = require("./support/renderer.cjs");
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { bobRuleNames } = require("../dist/mainProcess/file/bobRuleNames");
 // what Jython calculates for these expressions, after the changes that Phoebus makes in them
@@ -236,7 +236,7 @@ test("the names of the rules are those of the widgets", () => {
         Object.entries(names).forEach(([setting, name], index) => {
             const component = ruleObjects[index].getRuleComponent();
             assert.notEqual(component, undefined, `${type} has no rule ${name}`);
-            const changed = component.evaluatePropertyValue("1", "1");
+            const changed = component.evaluatePropertyValue("1", () => 1);
             const settings = Object.entries(changed).flatMap(([part, values]) => Object.keys(values).map(key => `${part}.${key}`));
             const expected = { "itemColors.0": "text.offColor", "itemColors.1": "text.onColor" }[setting] ?? setting;
             assert.deepEqual(settings, [expected], `${type} ${name}`);
@@ -322,6 +322,48 @@ test("the text of an enum PV is not known, a rule that needs it does not apply",
     for (const [A, text] of [["ON", "on"], ["OUT", "other"], [1, "file"], [0, "file"], [undefined, "file"]]) assert.equal(several({ A })[0].text.text, text, `${A}`);
 });
 
+test("a rule takes the name of the state from an enum PV, and its number for a calculation", async t => {
+    const label = (...rules) => widget("label", "<text>file</text>", rules);
+    const calculated = (property, expression) => rule(property, [["True", expression]], ["A"], { isCalculated: true });
+    const tdls = await convert(t, label(rule("text", [['pvStr0=="OPEN"', "alarm"]])) + label(calculated("text", "pvStr0")) + label(calculated("text", '"is " + pvStr0')) + label(calculated("x", "pv0"))
+        + label(rule("x", [["pv0==1", "777"]])) + label(rule("text", [['pvStr0 in ["CLOSED", "OPEN"] and pvInt0 == 0', "both"]])));
+    const pv = { value: 1, states: ["CLOSED", "OPEN"] };
+    const look = (canvas) => {
+        const display = openDisplay(structuredClone(tdls.slice(1)), { canvas });
+        display.root.getChannelsManager().getWidgetValue = (_name, raw) => raw ? pv.value : pv.states[pv.value] ?? pv.value;
+        const shown = tdls.slice(1).map(({ widgetKey }) => display.get(widgetKey).updateAllStyleAndText() ?? [display.get(widgetKey).getAllText().text, display.get(widgetKey).getAllStyle().left]);
+        return [shown[0][0], shown[1][0], shown[2][0], shown[3][1], shown[4][1], shown[5][0]];
+    };
+    assert.deepEqual(look(structuredClone(tdls[0])), ["alarm", "OPEN", "is OPEN", 1, 777, "file"]);
+    pv.value = 0;
+    assert.deepEqual(look(structuredClone(tdls[0])), ["file", "CLOSED", "is CLOSED", 0, 0, "both"]);
+    // in a TDL the same rules get the number
+    pv.value = 1;
+    assert.deepEqual(look({}), ["file", "1", "is 1", 1, 777, "file"]);
+});
+
+test("a calculated position moves a widget wherever it is in the file", async t => {
+    for (const property of ["x", "y"]) {
+        for (const place of [1000, 1001, 3003]) {
+            const look = await open(t, widget("label", `<${property}>${place}</${property}>`, [rule(property, [["True", "pvInt0"]], ["A"], { isCalculated: true })]));
+            const [{ style }] = look({ A: 50 });
+            assert.equal(property === "x" ? style.left : style.top, 50, `${property} = ${place}`);
+        }
+    }
+});
+
+test("the integers 1 and 0 show and hide a widget", async t => {
+    for (const visible of [true, false]) {
+        const hide = rule("visible", [["True", "pvInt0"]], ["A"], { isCalculated: true });
+        const look = await open(t, widget("label", `<visible>${visible}</visible>`, [hide]) + group(`<visible>${visible}</visible>${widget("rectangle")}`, [hide]));
+        const isShown = A => look({ A }).filter(({ type }) => type !== "Group").map(({ text }) => !text.invisibleInOperation);
+        assert.ok(isShown(0).every(shown => !shown) && isShown(0).length >= 2);
+        assert.ok(isShown(1).every(shown => shown));
+        // Phoebus keeps the setting of the file for any other number, and without a value
+        for (const A of [2, undefined]) assert.ok(isShown(A).every(shown => shown === visible), `${A}`);
+    }
+});
+
 test("an embedded display shows the file of the display while the PV of its rule has no value", async t => {
     const [, tdl] = await convert(t, widget("embedded", "<file>a.bob</file>", [rule("file", [["pv0!=1", "b.bob"]])]));
     const tabOf = value => require("mathjs").evaluate(tdl.rules[0].propertyValue.replaceAll("[A]", value));
@@ -337,4 +379,31 @@ test("a button keeps its fallback color while its PV has no value", async t => {
         assert.notEqual(normal, on, type);
         assert.deepEqual([0, 0.5, 3, -2].map(colorOf), [normal, normal, on, on], type);
     }
+});
+
+test("an embedded display goes back to the file of the display when the PV of its rule has no value any more", async t => {
+    const selected = async (rules, steps) => {
+        const [canvas, tdl] = await convert(t, widget("embedded", "<file>base.bob</file>", rules));
+        const values = {};
+        const { root, setMode, get } = openDisplay([tdl], { values, canvas, mode: editing });
+        root.getDisplayWindowClient().getTdlFolder = () => "/a";
+        setMode(operating);
+        const display = get(tdl.widgetKey);
+        return steps.map(step => {
+            Object.assign(values, { A: undefined, B: undefined }, step);
+            display.updateAllStyleAndText();
+            return display.getDisplay(display.getRulesText().selectedTab).tdlFileName;
+        });
+    };
+    assert.deepEqual(await selected([rule("file", [["pv0!=1", "alternate.bob"]])], [{}, { A: 2 }, {}, { A: 1 }, { A: 2 }]),
+        ["base.bob", "alternate.bob", "base.bob", "base.bob", "alternate.bob"]);
+    // two PVs are compared by a function of the converter
+    assert.deepEqual(await selected([rule("file", [["pv0>pv1", "alternate.bob"]], ["A", "B"])], [{ A: 2, B: 1 }, { A: 1, B: 2 }, { A: 2 }, { B: 1 }]),
+        ["alternate.bob", "base.bob", "base.bob", "base.bob"]);
+});
+
+test("a calculated value can compare two PVs", async t => {
+    const look = await open(t, widget("label", "<x>27</x>", [rule("x", [["True", "100 if pv0 > pv1 else 2"]], ["A", "B"], { isCalculated: true })]));
+    const left = values => look(values)[0].style.left;
+    assert.deepEqual([left({ A: 2, B: 1 }), left({ A: 1, B: 2 }), left({ A: 2 })], [100, 2, 27]);
 });

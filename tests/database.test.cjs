@@ -4,6 +4,7 @@ const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
 const { built } = require("./support/main.cjs");
 const { DbdReader } = built("mainProcess/file/DbdReader");
+const { DbParser } = built("mainProcess/file/DbParser");
 const { FileReader } = built("mainProcess/file/FileReader");
 const { StpConverter } = built("mainProcess/file/StpConverter");
 const { parseDb } = FileReader;
@@ -47,6 +48,41 @@ test("records with aliases, info, macros, JSON links or without a body are found
         { RTYP: "calc", NAME: "C", INPA: `{pva:{        pv:"x", field:"y"}}`, SCAN: "1 second" },
         { RTYP: "ao", NAME: "E", VAL: "5" },
     ]);
+});
+
+test("texts in single quotes, and square brackets in the name of a record, do not swallow the next record", () => {
+    assert.deepEqual(parseDb([
+        `record(ai,A) { field(INP,'B PP') field(DESC,'#1 "x" isn\\'t') }`,
+        `record(ai,STATION[) { field(INP,"B PP") field(FLNK, {pva:{pv:'x)'}}) }`,
+        `record(waveform,LAST) { field(INP, [1, 2]) }`,
+    ].join("\n")), [
+        { RTYP: "ai", NAME: "A", INP: "B PP", DESC: `#1 "x" isn't` },
+        { RTYP: "ai", NAME: "STATION[", INP: "B PP", FLNK: "{pva:{pv:'x)'}}" },
+        { RTYP: "waveform", NAME: "LAST", INP: "[1, 2]" },
+    ]);
+});
+
+test("a record that is changed or deleted later in the file is there as the IOC has it", () => {
+    assert.deepEqual(parseDb(`
+        record(ai, A) { field(INP, "B PP") field(EGU, "C") }
+        record("*", A) { field(INP, "C PP") }
+        record(ai, A) { field(EGU, "K") }
+        record(ao, A) { field(OUT, "of another type") }
+        record(ai, RETIRED) {} record("#", RETIRED)
+        record("*", ELSEWHERE) { field(PREC, 1) }
+        record(ai, PRIMARY) { field(NAME, "SECONDARY") field(RTYP, "ao") field(INP, "LINK") }`), [
+        { RTYP: "ai", NAME: "A", INP: "C PP", EGU: "K" },
+        { RTYP: "*", NAME: "ELSEWHERE", PREC: "1" },
+        { RTYP: "ai", NAME: "PRIMARY", INP: "LINK" },
+    ]);
+});
+
+test("a record is also found by its aliases", () => {
+    const text = `record(ai,PRIMARY){alias("ALIAS") field(INP,"SOURCE PP")} alias("PRIMARY","ALSO") alias(ALSO, "THIRD")
+        record(ai,OTHER){field(INP,"ALIAS PP")} alias("NOBODY", "NOTHING") alias("PRIMARY", "OTHER")`;
+    assert.deepEqual(parseDb(text).map(({ NAME }) => NAME), ["PRIMARY", "OTHER"]);
+    assert.deepEqual(new DbParser(text).parseWithAliases().map(({ NAME, INP }) => [NAME, INP]),
+        [["PRIMARY", "SOURCE PP"], ["OTHER", "ALIAS PP"], ["ALIAS", "SOURCE PP"], ["ALSO", "SOURCE PP"], ["THIRD", "SOURCE PP"]]);
 });
 
 test("an incomplete database does not hang or throw", () => {

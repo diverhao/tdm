@@ -15,7 +15,8 @@ test("terminals isolate overlapping request IDs and ignore late or duplicate rep
     const second = b.addIo("os.userInfo", 1, () => calls.push("b"));
     const aResult = a.getIoPromise(first);
     const bResult = b.getIoPromise(second);
-    assert.equal(first, second);
+    // a may be a terminal that was replaced by b, its answer goes to the widget with the same key
+    b.resolveIo(first, ["/home/user"]);
     assert.equal(b.getIo(second).command, "os.userInfo");
     b.resolveIo(second, ["user"]);
     b.resolveIo(second, ["duplicate"]);

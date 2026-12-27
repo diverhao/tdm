@@ -173,13 +173,15 @@ export class DisplayWindowClient {
         const windowName = canvas.getWindowName();
         const windowTitleType = this.getWindowTitleType();
         const modified = this.getActionHistory().getModified() === true ? " [Modified]" : "";
+        // a changed text in a Text Editor of the display has the same mark
+        const mark = this.getDisplayWindowFile().getModifiedTextEditors().length > 0 && !this.getIsUtilityWindow() ? " [Modified]" : modified;
         let titleContents = "";
 
         if (windowTitleType === "window-name") {
             if (windowName === "") {
-                titleContents = `[Empty window name]${modified}`
+                titleContents = `[Empty window name]${mark}`
             } else {
-                titleContents = `${windowName}${modified}`
+                titleContents = `${windowName}${mark}`
             }
             // replace with macros
             const canvas = g_widgets1.getWidget2("Canvas");
@@ -189,27 +191,27 @@ export class DisplayWindowClient {
             }
         } else if (windowTitleType === "file-name") {
             if (this.getTdlFileName() === "") {
-                titleContents = `[Empty file name]${modified}`
+                titleContents = `[Empty file name]${mark}`
             } else {
-                titleContents = `${this.getTdlFileName()}${modified}`
+                titleContents = `${this.getTdlFileName()}${mark}`
             }
         } else if (windowTitleType === "uuid") {
-            titleContents = `${this.getWindowId()}${modified}`;
+            titleContents = `${this.getWindowId()}${mark}`;
         } else {
             Log.error("Winow title type cannot be", windowTitleType);
         }
 
         titleContents = `${hostname}${titleContents}`
 
-        if (this.getMainProcessMode() === "desktop") {
-            this.getIpcManager().sendFromRendererProcess("set-window-title",
-                {
-                    windowId: this.getWindowId(),
-                    newTitle: titleContents,
-                    modified: modified
-                }
-            );
-        } else {
+        // in web mode the main process only wants to know whether the display is modified
+        this.getIpcManager().sendFromRendererProcess("set-window-title",
+            {
+                windowId: this.getWindowId(),
+                newTitle: titleContents,
+                modified: modified
+            }
+        );
+        if (this.getMainProcessMode() !== "desktop") {
             document.title = titleContents;
         }
 
@@ -217,7 +219,7 @@ export class DisplayWindowClient {
         if (this.getMainProcessMode() === "web") {
             const httpScheme = window.location.protocol;
             const webPath = this.getWebPath();
-            const newUrl = `${httpScheme}//${webPath}/DisplayWindow.html?displayWindowId=${this.getWindowId()}&file=${this.getTdlFileName()}`;
+            const newUrl = `${httpScheme}//${webPath}/DisplayWindow.html?displayWindowId=${this.getWindowId()}&file=${encodeURIComponent(this.getTdlFileName())}`;
             window.history.replaceState({}, '', newUrl);
         }
     };
@@ -343,7 +345,7 @@ export class DisplayWindowClient {
 
     allowPut = () => {
         const disablePut = this.getProfileEntry("EPICS Custom Environment", "Disable PUT");
-        if (`${disablePut}`.toLowerCase() === "yes") {
+        if (`${disablePut}`.trim().toLowerCase() === "yes") {
             return false;
         } else {
             return true;
@@ -373,7 +375,8 @@ export class DisplayWindowClient {
 
     getMainProcessMode = (): type_MainProcessMode => {
         const userAgent = navigator.userAgent.toLowerCase();
-        if (userAgent.indexOf(' electron/') > -1) {
+        // a window of TDM can also show a page of a TDM web server, only these pages have a token
+        if (userAgent.indexOf(' electron/') > -1 && (window as any).pageToken === undefined) {
             return "desktop"
         } else {
             return "web"

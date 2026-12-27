@@ -1,5 +1,4 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
-import { Channel_ACCESS_RIGHTS } from "../../../common/Epics";
 import * as React from "react";
 import { isEnterKey } from "../../helperWidgets/SharedElements/isEnterKey";
 import { g_widgets1 } from "../../global/GlobalVariables";
@@ -9,6 +8,7 @@ import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { TextEntryRule } from "./TextEntryRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { calcTextAlign } from "../calcTextAlign";
+import { canEditDraft, editDraft, findShownValue, startDraft, submitDraft, type type_valueDraft } from "../valueDraft";
 import { type_TextEntry_tdl, defaultTextEntryTdl } from "../../../common/types/type_widget_tdl";
 
 export class TextEntry extends BaseWidget {
@@ -103,10 +103,11 @@ export class TextEntry extends BaseWidget {
         const color = this._getElementAreaRawTextStyle();
         const textAlign = calcTextAlign(allText.horizontalAlign);
 
-        // the text while the user edits it, undefined when the widget follows the channel value
-        const [editedText, setEditedText] = React.useState<string | undefined>(undefined);
-        const isFocused = editedText !== undefined;
-        const text = editedText ?? this.calcValueText();
+        // undefined when the widget follows the channel value
+        const [draft, setDraft] = React.useState<type_valueDraft | undefined>(undefined);
+        const isFocused = draft !== undefined;
+        const text = draft?.text ?? this.calcValueText();
+        const shownValue = findShownValue(this);
 
         // event handlers
         /**
@@ -114,10 +115,9 @@ export class TextEntry extends BaseWidget {
          */
         const handleSubmit = (event: React.KeyboardEvent<HTMLInputElement>) => {
             event.currentTarget.blur();
-            if (!this.canWrite()) {
-                return;
+            if (draft !== undefined) {
+                submitDraft(this, draft);
             }
-            this.putChannelValue(this.getChannelNames()[0], text);
         };
 
         /**
@@ -125,16 +125,17 @@ export class TextEntry extends BaseWidget {
          */
         const handleFocus = (event: React.FocusEvent<HTMLInputElement>) => {
             event.currentTarget.select();
-            setEditedText(text);
+            setDraft(startDraft(this, text, shownValue));
         }
 
         const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
             event.preventDefault();
-            if (!this.canWrite()) {
+            if (!canEditDraft(this)) {
                 // no write access, do not update
                 return;
             }
-            setEditedText(event.target.value);
+            // the first key can come before the box is drawn with the focus
+            setDraft(editDraft(this, draft ?? startDraft(this, text, shownValue), event.target.value));
         };
 
         /**
@@ -142,7 +143,7 @@ export class TextEntry extends BaseWidget {
          * current channel value
          */
         const handleBlur = () => {
-            setEditedText(undefined);
+            setDraft(undefined);
         };
 
         /**
@@ -162,7 +163,7 @@ export class TextEntry extends BaseWidget {
         const handleMouseOver = (event: React.MouseEvent<HTMLElement>) => {
             event.preventDefault();
             if (!g_widgets1.isEditing()) {
-                (event.target as HTMLElement).style["cursor"] = this.canWrite() ? "text" : "not-allowed";
+                (event.target as HTMLElement).style["cursor"] = canEditDraft(this) ? "text" : "not-allowed";
             } else {
                 (event.target as HTMLElement).style["cursor"] = "default";
             }
@@ -220,10 +221,6 @@ export class TextEntry extends BaseWidget {
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
 
     // -------------------- helper functions ----------------
-
-    private canWrite = (): boolean => {
-        return this._getChannelAccessRight() >= Channel_ACCESS_RIGHTS.WRITE_ONLY;
-    };
 
     private calcValueText = (): string => {
         if (!this.getChannelNamesLevel0()[0]) {

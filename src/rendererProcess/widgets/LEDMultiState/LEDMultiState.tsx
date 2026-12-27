@@ -23,14 +23,11 @@ export class LEDMultiState extends BaseWidget {
         this.setReadWriteType("read");
 
         // a list that is shorter than the default is complete
-        this._itemNames = [...widgetTdl.itemNames];
-        this._itemColors = [...widgetTdl.itemColors];
-        this._itemValues = [...widgetTdl.itemValues];
-        // ensure the same number of states
-        const numStates = Math.min(this._itemNames.length, this._itemColors.length, this._itemValues.length);
-        this._itemNames.splice(numStates);
-        this._itemColors.splice(numStates);
-        this._itemValues.splice(numStates);
+        const numStates = Math.min(widgetTdl.itemNames.length, widgetTdl.itemValues.length);
+        this._itemNames = widgetTdl.itemNames.slice(0, numStates);
+        this._itemValues = widgetTdl.itemValues.slice(0, numStates);
+        // a state without a color keeps its name and value
+        this._itemColors = this._itemNames.map((_, index) => widgetTdl.itemColors[index] ?? widgetTdl.text.fallbackColor);
 
         this._rules = new BaseWidgetRules(this, widgetTdl, LEDMultiStateRule);
     }

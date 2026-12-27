@@ -61,11 +61,19 @@ export class SeqRun {
         if (this._stopped) {
             return () => { };
         }
-        const timer = setTimeout(() => {
-            this._timers.delete(timer);
-            action();
-        }, Math.min(milliseconds, maxTimeout));
-        this._timers.add(timer);
+        let timer: ReturnType<typeof setTimeout>;
+        const wait = (time: number) => {
+            timer = setTimeout(() => {
+                this._timers.delete(timer);
+                if (time > maxTimeout) {
+                    wait(time - maxTimeout);
+                } else {
+                    action();
+                }
+            }, Math.min(time, maxTimeout));
+            this._timers.add(timer);
+        };
+        wait(milliseconds);
         return () => {
             clearTimeout(timer);
             this._timers.delete(timer);

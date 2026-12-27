@@ -50,10 +50,10 @@ export class CARepeaterClient {
     }
 
     /**
-     * Check if the program that uses this UDP port still exists.
+     * Check if the program that uses this UDP port still exists. It is kept when the port cannot be checked.
      */
     isAlive(): Promise<boolean> {
-        return portIsBoundInUdp(this.port);
+        return portIsBoundInUdp(this.port).catch(() => true);
     }
 
     quit() {

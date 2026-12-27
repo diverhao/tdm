@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import { IpcMainWinToMainProc } from "../../../common/types/IpcEventArgType";
 import { Log } from "../../../common/Log";
-import { fileDialogOptionsByType, type_fileType } from "../../../common/types/type_Files";
+import { fileDialogOptionsByType } from "../../../common/types/type_Files";
 import { canWriteFile, writeFileSafely } from "../../file/writeFileSafely";
 import { Profiles } from "../../profile/Profiles";
 import { WindowFileAccess } from "../WindowFileAccess";
@@ -13,6 +13,8 @@ import { MainWindowAgent } from "./MainWindowAgent";
 export class MainWindowFile {
     private readonly _mainWindowAgent: MainWindowAgent;
     private readonly _fileAccess: WindowFileAccess;
+    // a new one each time the user has chosen a profiles file to open
+    private _openedFile = Symbol();
 
     constructor(mainWindowAgent: MainWindowAgent) {
         this._mainWindowAgent = mainWindowAgent;
@@ -22,32 +24,30 @@ export class MainWindowFile {
     // ------------------ write file -----------------------
 
     /**
-     * Save a file. The user chooses the file name if there is none, or if this file cannot be written.
+     * Find the file that the profiles are written to. The user chooses it if there is none, or if it cannot be written.
      *
-     * @returns the name of the saved file, or `undefined` if the user cancelled or the file could not be written
+     * @returns `undefined` if the user cancelled, or if this would undo the changes of another TDM
      */
-    private saveFile = async (fileName: string, fileContent: string, dataType: type_fileType): Promise<string | undefined> => {
-        let selectedFileName: string | undefined = fileName.trim();
-        if (selectedFileName === "" || !canWriteFile(selectedFileName)) {
-            const { defaultFileName, filters } = fileDialogOptionsByType[dataType];
-            selectedFileName = await this.getFileAccess().selectFileToSave({
+    private selectFileToWrite = async (filePath: string): Promise<string | undefined> => {
+        // a file name can end with a space
+        if (filePath.trim() === "" || !canWriteFile(filePath)) {
+            const { defaultFileName, filters } = fileDialogOptionsByType["data-viewer"];
+            return this.getFileAccess().selectFileToSave({
                 title: "Select a file to save to",
                 defaultPath: defaultFileName,
                 filters: filters,
-            }, dataType);
+            }, "data-viewer");
         }
-        if (selectedFileName === undefined) {
+        const mainWindowAgent = this.getMainWindowAgent();
+        if (mainWindowAgent.getWindowAgentsManager().getMainProcess().getProfiles().isFileChanged(filePath)) {
+            Log.error(`The profiles are not saved, file ${filePath} was changed by another program`);
+            mainWindowAgent.showError([
+                `The profiles are not saved: file ${filePath} was changed after it was opened or saved in this window.`,
+                `Open it again to use these changes, or choose "Save profiles as" to keep yours.`,
+            ]);
             return undefined;
         }
-
-        try {
-            writeFileSafely(selectedFileName, fileContent);
-            return selectedFileName;
-        } catch (e) {
-            Log.error(`Cannot save file ${selectedFileName}`, e);
-            this.getMainWindowAgent().showError([`Failed to save file ${selectedFileName}`]);
-            return undefined;
-        }
+        return filePath;
     };
 
     // ------------------- event handlers ------------------------
@@ -77,6 +77,13 @@ export class MainWindowFile {
         const profiles = mainProcess.getProfiles();
 
         try {
+            const profilesFileName = profilesFileName1 || await this.getFileAccess().selectFileToOpen("data-viewer");
+            if (profilesFileName === undefined) {
+                return;
+            }
+            const openedFile = Symbol();
+            this._openedFile = openedFile;
+
             if (profilesFileName1 !== "" && !fs.existsSync(profilesFileName1)) {
                 profiles.createProfiles(profilesFileName1);
                 mainProcess.enableLogToFile();
@@ -84,8 +91,9 @@ export class MainWindowFile {
                 return;
             }
 
-            const fileResult = await this.getFileAccess().openFile(profilesFileName1, "", profilesFileName1 === "", "data-viewer");
-            if (fileResult === undefined) {
+            const fileResult = await this.getFileAccess().openFile(profilesFileName, "", false, "data-viewer");
+            // while a slow disk was read, the user may have chosen another file, or a profile was started
+            if (fileResult === undefined || openedFile !== this._openedFile || profiles.getSelectedProfile() !== undefined) {
                 return;
             }
 
@@ -102,45 +110,67 @@ export class MainWindowFile {
     };
 
     /**
-     * Save the profiles to the file they came from. If there is none yet, use the name from the window.
+     * Save the profiles to the file they came from. It is not the one in use if the page does not show yet that another
+     * file was opened.
+     *
+     * @param isShown false for a profile that is still being edited: the user may discard the changes if they cannot be saved
      */
-    saveProfiles = async ({ filePath1, modifiedProfiles }: IpcMainWinToMainProc["save-profiles"]): Promise<boolean> => {
-        const profiles = this.getMainWindowAgent().getWindowAgentsManager().getMainProcess().getProfiles();
-        return this.writeProfiles(profiles.getFilePath() || (filePath1 ?? ""), modifiedProfiles);
+    saveProfiles = async ({ filePath1, modifiedProfiles }: IpcMainWinToMainProc["save-profiles"], isShown = true): Promise<boolean> => {
+        const usedFilePath = this.getMainWindowAgent().getWindowAgentsManager().getMainProcess().getProfiles().getFilePath();
+        const filePath = filePath1 ?? usedFilePath;
+        return this.writeProfiles(filePath, modifiedProfiles, { isShown, isUsed: filePath === usedFilePath });
     };
 
     saveProfilesAs = async ({ filePath1, modifiedProfiles }: IpcMainWinToMainProc["save-profiles-as"]): Promise<boolean> => {
-        return this.writeProfiles(filePath1 ?? "", modifiedProfiles);
+        return this.writeProfiles(filePath1 ?? "", modifiedProfiles, { isShown: true, isUsed: true });
     };
 
     /**
      * @param filePath the user chooses the file if it is empty
+     * @param isShown whether these are the profiles on the start page, see saveProfiles()
+     * @param isUsed whether they came from the file that is in use
      */
-    private writeProfiles = async (filePath: string, modifiedProfiles: IpcMainWinToMainProc["save-profiles"]["modifiedProfiles"]): Promise<boolean> => {
+    private writeProfiles = async (
+        filePath: string,
+        modifiedProfiles: IpcMainWinToMainProc["save-profiles"]["modifiedProfiles"],
+        { isShown, isUsed }: { isShown: boolean, isUsed: boolean },
+    ): Promise<boolean> => {
         const mainWindowAgent = this.getMainWindowAgent();
         const mainProcess = mainWindowAgent.getWindowAgentsManager().getMainProcess();
         if (mainProcess.getMainProcessMode() === "web") {
             return false;
         }
 
+        const profiles = mainProcess.getProfiles();
+        const openedFile = this._openedFile;
+        let savedFilePath: string | undefined = filePath;
         try {
-            const profilesForSave = new Profiles(filePath, modifiedProfiles);
-            const fileContent = JSON.stringify(profilesForSave.serialize(), null, 4);
-            const savedFilePath = await this.saveFile(filePath, fileContent, "data-viewer");
+            if (isShown && isUsed) {
+                // a profile starts with the settings that the user sees, even if they cannot be saved
+                profiles.setProfiles(modifiedProfiles);
+            }
+            savedFilePath = await this.selectFileToWrite(filePath);
             if (savedFilePath === undefined) {
                 return false;
             }
 
-            mainProcess.getProfiles().updateProfiles(savedFilePath, modifiedProfiles);
-            mainProcess.enableLogToFile();
+            // while the file dialog was open, the user may have changed the profiles again, or opened another file
+            const isStillUsed = isUsed && openedFile === this._openedFile;
+            const profilesJson = (isShown && isStillUsed ? profiles : new Profiles("", modifiedProfiles)).serialize();
+            Profiles.validateProfiles(profilesJson);
+            writeFileSafely(savedFilePath, JSON.stringify(profilesJson, null, 4));
+            if (isStillUsed) {
+                profiles.updateProfiles(savedFilePath, profilesJson);
+                mainProcess.enableLogToFile();
+            }
             mainWindowAgent.sendFromMainProcess("log-file-name", {
                 logFileName: mainProcess.getLogFileName(),
-                profilesFileName: savedFilePath,
+                profilesFileName: profiles.getFilePath(),
             });
             return true;
         } catch (e) {
-            Log.error(e);
-            mainWindowAgent.showError([`Error save file to ${filePath}.`], [`${e}`]);
+            Log.error(`Cannot save file ${savedFilePath}`, e);
+            mainWindowAgent.showError([`Failed to save file ${savedFilePath}`], [`${e}`]);
             return false;
         }
     };

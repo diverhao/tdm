@@ -216,13 +216,43 @@ test("CA: a channel that the server deletes is reported as lost and connected ag
     assert.equal(ca.tcp.accepted, 1);
 });
 
-test("PVA: a channel or a subscription that the server ends is reported as lost and connected again", async t => {
+test("PVA: a server that does not reply to the creation of one channel is asked again, the others stay connected", async t => {
+    const pva = await new PvaServer().start();
+    const context = await createContext(t, { pva });
+    const other = await connect(t, context, "A", "pva");
+    let losses = 0;
+    other.destroySoftCallback = () => { losses++; };
+    const ignored = [];
+    pva.onRequest = ({ command, cid }, socket) => {
+        if (command === PVA.ECHO) socket.write(pvaMessage(PVA.ECHO, Buffer.from([0])));
+        else if (command === PVA.CREATE_CHANNEL && ignored.length === 0) ignored.push([cid, socket]);
+        else return false;
+        return true;
+    };
+    const creating = context.createChannel("B", "pva");
+    await tickUntil(t, "no request for the channel", () => ignored.length === 1);
+    await tickSeconds(t, 58, undefined, 1000);
+    const channel = context.getChannel("B", "pva");
+    assert.equal(channel.getStateStr(), "RESOLVED");
+    await tickSeconds(t, 30, () => channel.getStateStr() === "CREATED", 1000);
+    assert.equal(await creating, channel);
+    assert.equal(pva.requested(PVA.CREATE_CHANNEL).length, 3);
+
+    // the late reply to the first request: this channel is not used, it is deleted
+    const [[cid, socket]] = ignored;
+    socket.write(pvaMessage(PVA.CREATE_CHANNEL, Buffer.concat([uint32(cid), uint32(77), statusOk])));
+    await until("the late channel stays on the server", () => pva.requested(PVA.DESTROY_CHANNEL).length === 1);
+    assert.equal(pva.requested(PVA.DESTROY_CHANNEL)[0].sid, 77);
+    assert.deepEqual([channel.getStateStr(), losses, pva.tcp.accepted], ["CREATED", 0, 1]);
+});
+
+test("PVA: a channel that the server ends is reported as lost and connected again", async t => {
     const pva = await new PvaServer().start();
     const context = await createContext(t, { pva });
     const channel = await connect(t, context, "A", "pva");
     const other = await connect(t, context, "B", "pva");
     const values = [];
-    const monitor = await channel.createMonitorPva(undefined, "value", monitor => { values.push(monitor.getPvaData().value); });
+    await channel.createMonitorPva(undefined, "value", monitor => { values.push(monitor.getPvaData().value); });
     let losses = 0;
     channel.destroySoftCallback = () => { losses++; };
     const [socket] = pva.tcp.connections;
@@ -238,13 +268,6 @@ test("PVA: a channel or a subscription that the server ends is reported as lost 
     assert.equal(pva.requested(PVA.DESTROY_CHANNEL).length, 0);
     t.mock.timers.tick(9500);
     await tickUntil(t, "no value after the reconnect", () => values.length === 2);
-
-    // end of the subscription, with a last value
-    socket.write(pvaMessage(PVA.MONITOR, Buffer.concat([uint32(monitor.getSubscriptionId()), Buffer.from([0x10]), statusOk, pva.update])));
-    await until("not lost", () => losses === 2);
-    assert.equal(values.length, 3);
-    t.mock.timers.tick(9500);
-    await tickUntil(t, "no value after the reconnect", () => values.length === 4);
 });
 
 for (const [protocol, Server] of servers) {

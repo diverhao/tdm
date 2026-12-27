@@ -1,10 +1,21 @@
 import fs from "fs";
 import path from "path";
 import { Profile } from "./Profile";
-import { v4 as uuidv4, validate as uuidValidate } from "uuid";
+import { v4 as uuidv4 } from "uuid";
 import { Log } from "../../common/Log";
 import { FileReader } from "../file/FileReader";
-import { generateDefaultProfile, generateForAllProfilesProfile } from "../../common/ProfileCategoryGenerators";
+import { generateForAllProfilesProfile, generateMissingEntries, isCategoryDescription } from "../../common/ProfileCategoryGenerators";
+
+/** The description of a category that has none in its file. */
+const noDescription = "Put your description here.";
+
+const readText = (filePath: string): string | undefined => {
+    try {
+        return fs.readFileSync(filePath, "utf-8");
+    } catch {
+        return undefined;
+    }
+};
 
 /**
  * Represents the profiles contained in the JSON-style file. If the file cannot be read, the profiles are only in memory.
@@ -13,6 +24,10 @@ export class Profiles {
     private _profiles: Record<string, Profile> = {};
     private _filePath: string = "";
     private _selectedProfileName: string = "";
+    // the EPICS context has the settings of this one, so it stays when the file is saved or another one is opened
+    private _selectedProfile: Profile | undefined = undefined;
+    // what TDM has last read from or written to the files, the keys are their names
+    private _fileContents: Map<string, string | undefined> = new Map();
 
     constructor(filePath: string, profilesJson: Record<string, any>) {
         this.updateProfiles(filePath, profilesJson);
@@ -20,8 +35,28 @@ export class Profiles {
 
     // --------------------- read file and serialize ---------------------
 
+    /**
+     * Use the profiles that were just read from a file, or written to it.
+     */
     updateProfiles = (filePath: string, profilesJson: Record<string, any>) => {
         this._filePath = filePath;
+        this._fileContents.set(filePath, readText(filePath));
+        this.setProfiles(profilesJson);
+    }
+
+    /**
+     * Whether a file is not any more as TDM has last read or written it. Another TDM may have the same profiles file.
+     */
+    isFileChanged = (filePath: string): boolean => {
+        const knownContents = this._fileContents.get(filePath);
+        const contents = readText(filePath);
+        return knownContents !== undefined && contents !== undefined && contents !== knownContents;
+    }
+
+    /**
+     * Use other profiles, their file stays as it is.
+     */
+    setProfiles = (profilesJson: Record<string, any>) => {
         // empty the current profiles
         for (const profileName of Object.keys(this._profiles)) {
             delete this._profiles[profileName];
@@ -77,11 +112,11 @@ export class Profiles {
     /**
      * Serialize the profiles. <br>
      * 
-     * If a category or an entry of the default profile is not in a profile, add it.
+     * If a category or an entry of the default profile is not in a profile, add it. This does not change the effect
+     * of the profile.
      */
     serialize = (): Record<string, Record<string, any>> => {
         const profilesObj: Record<string, Record<string, any>> = {};
-        const defaultGeneralProfile = generateDefaultProfile();
 
         // if the input JSON object does not have "For All Profiles" profile, add one in the beginning
         if (Object.keys(this._profiles).includes("For All Profiles") === false) {
@@ -95,11 +130,11 @@ export class Profiles {
 
             // do not merge "For All Profiles" with the default profile, it is not a real profile
             if (profileName !== "For All Profiles") {
-                const defaultProfile = structuredClone(defaultGeneralProfile);
-                for (let categoryName of Object.keys(defaultProfile)) {
-                    const defaultCategoryContents = defaultProfile[categoryName];
+                const missingEntries = generateMissingEntries();
+                for (let categoryName of Object.keys(missingEntries)) {
+                    const defaultCategoryContents = missingEntries[categoryName];
                     if (profileObj[categoryName] !== undefined) {
-                        profileObj[categoryName] = { ...defaultCategoryContents, ...profileObj[categoryName] };
+                        profileObj[categoryName] = Profiles.addMissingEntries(profileObj[categoryName], defaultCategoryContents);
                     } else {
                         if (categoryName === "About") {
                             profileObj = { "About": defaultCategoryContents, ...profileObj };
@@ -114,6 +149,20 @@ export class Profiles {
 
         // make a hard copy
         return structuredClone(profilesObj);
+    };
+
+    /**
+     * Add the entries that a category does not have behind its own ones, which keep their order. The default description
+     * is only used if the category does not have one: the profile editor shows the first description.
+     */
+    private static addMissingEntries = (category: Record<string, any>, defaultCategory: Record<string, any>): Record<string, any> => {
+        const hasDescription = Object.keys(category).some(name => isCategoryDescription(name) && category[name] !== noDescription);
+        const defaults = Object.entries(defaultCategory);
+        return Object.fromEntries([
+            ...defaults.filter(([name]) => isCategoryDescription(name) && !hasDescription),
+            ...Object.entries(category),
+            ...defaults.filter(([name]) => !isCategoryDescription(name) && !(name in category)),
+        ]);
     };
 
     // ------------------ validate JSON -----------------
@@ -157,6 +206,9 @@ export class Profiles {
      * @throws {Error<string>} when the format is wrong
      */
     static validateProfiles = (profilesJSON: Record<string, any>) => {
+        if (typeof profilesJSON !== "object" || Array.isArray(profilesJSON)) {
+            throw new Error("The profiles are not an object.");
+        }
         for (let profileName of Object.keys(profilesJSON)) {
             const profile = profilesJSON[profileName];
             if (typeof profile !== "object") {
@@ -184,7 +236,7 @@ export class Profiles {
         for (let entryName of Object.keys(category)) {
             const entry = category[entryName];
             // a description
-            if (entryName.includes("DESCRIPTION_") && uuidValidate(entryName.split("_")[1])) {
+            if (isCategoryDescription(entryName)) {
                 hasDescription = true;
                 if (typeof entry !== "string") {
                     const errMsg = `Category ${categoryName}'s description is not a string.`;
@@ -202,7 +254,7 @@ export class Profiles {
         }
         if (!hasDescription) {
             const descriptionName = `DESCRIPTION_${uuidv4()}`;
-            category[descriptionName] = "Put your description here.";
+            category[descriptionName] = noDescription;
         }
     };
 
@@ -274,21 +326,25 @@ export class Profiles {
 
     /**
      * Get the name of the first profile that can be selected. "For All Profiles" is only a set of common
-     * settings, and it is not always the first one in the file.
+     * settings, and it is not always the first one in the file. An empty name means that no profile is selected.
      *
      * @returns {string} empty string if there is no such profile
      */
     getFirstProfileName = (): string => {
-        return this.getProfileNames().find(name => name !== "For All Profiles") ?? "";
+        return this.getProfileNames().find(this.canBeSelected) ?? "";
+    };
+
+    canBeSelected = (name: string): boolean => {
+        return name !== "" && name !== "For All Profiles" && this.getProfileNames().includes(name);
     };
 
     /**
-     * Get the selected Profile object
+     * Get the selected Profile object, as it was when it was selected
      *
-     * @returns {Profile | undefined} If selected profile does not exist or no profile is selected, returns `undefined`
+     * @returns {Profile | undefined} If no profile is selected, returns `undefined`
      */
     getSelectedProfile = (): Profile | undefined => {
-        return this._profiles[this._selectedProfileName];
+        return this._selectedProfile;
     };
 
     /**
@@ -301,29 +357,22 @@ export class Profiles {
     };
 
     setSelectedProfileName = (name: string) => {
-        if (this.getProfile(name) === undefined) {
+        if (!this.canBeSelected(name)) {
             const errMsg = `No such a profile ${name}`;
             throw new Error(errMsg);
         }
         this._selectedProfileName = name;
+        this._selectedProfile = this.getProfile(name);
     }
 
     clearSelectedProfileName = () => {
         this._selectedProfileName = "";
+        this._selectedProfile = undefined;
     }
 
-    getLogFile = () => {
-        try {
-            const profile = this.getProfile("For All Profiles");
-            const logfile = profile?.getEntry("Log", "General Log File");
-            if (logfile !== undefined) {
-                return logfile
-            } else {
-                return "";
-            }
-        } catch (e) {
-            return "";
-        }
+    getLogFile = (): string => {
+        const logFile: unknown = this.getProfile("For All Profiles")?.getEntry("Log", "General Log File");
+        return typeof logFile === "string" ? logFile : "";
     }
 
     getFilePath = () => {

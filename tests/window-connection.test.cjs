@@ -74,7 +74,7 @@ function displayWindow(t, overrides = {}) {
     const client = {
         getWindowId: () => "1-1", getProcessId: () => "1", getMainProcessMode: () => "desktop",
         getPrompt: () => environment.prompt, setBaseFolder() {}, setTdlFileName(name) { client.fileName = name; },
-        ...overrides,
+        updateWindowTitle() {}, ...overrides,
     };
     const ipc = new IpcManagerOnDisplayWindow(client, 4000);
     ipc.startToListen();
@@ -113,9 +113,10 @@ test("a late check of an answering connection does not reconnect", t => {
 });
 
 test("after a reconnection the channels are requested again", t => {
-    const { last, tick, ipc } = displayWindow(t);
-    const { root, get } = openDisplay([widgetTdl("EmbeddedDisplay", "EmbeddedDisplay_1", { style: { left: 0, top: 0, width: 10, height: 10 } })]);
     const order = [];
+    // the main process has missed that the display was modified in the meantime
+    const { last, tick, ipc } = displayWindow(t, { updateWindowTitle: () => order.push("title") });
+    const { root, get } = openDisplay([widgetTdl("EmbeddedDisplay", "EmbeddedDisplay_1", { style: { left: 0, top: 0, width: 10, height: 10 } })]);
     root.getChannelsManager().handleIpcReconnected = () => order.push(...events(last()));
     get("EmbeddedDisplay_1").handleIpcReconnected = () => order.push("embedded display");
     last().open();
@@ -129,7 +130,7 @@ test("after a reconnection the channels are requested again", t => {
     last().open();
     assert.equal(last().sent[0].data.reconnect, true);
     assert.deepEqual(last().sent[1], { event: "destroy-ca-channel", data: released });
-    assert.deepEqual(order, ["websocket-ipc-connected-on-display-window", "destroy-ca-channel", "embedded display"], "the window must be registered first");
+    assert.deepEqual(order, ["websocket-ipc-connected-on-display-window", "destroy-ca-channel", "title", "embedded display"], "the window must be registered first");
 });
 
 test("the message about the lost connection leaves other prompts alone", t => {
@@ -191,7 +192,7 @@ test("the contents of a media file reach a selected widget", t => {
     const contents = t.mock.method(widget, "setBase64Content", () => {});
     last().open();
     last().receive("get-media-content-reply", { displayWindowId: "1-1", widgetKey: "Media_1", fullFileName: "/a.png", content: "data:image/png;base64,AA==" });
-    assert.deepEqual(contents.mock.calls.map(call => call.arguments), [["data:image/png;base64,AA=="]]);
+    assert.deepEqual(contents.mock.calls.map(call => call.arguments), [["data:image/png;base64,AA==", "/a.png"]]);
 });
 
 test("a db file is shown in the graph that asked for it", t => {

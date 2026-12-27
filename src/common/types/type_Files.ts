@@ -1,9 +1,10 @@
+import { isRemotePath } from "../GlobalMethods";
 
 /**
  * File categories supported by the application's open and save operations.
  * Each value corresponds to an entry in `fileDialogOptionsByType`.
  */
-export type type_fileType = "tdl" | "db" | "data-viewer" | "text" | "media" | "script" | "file-converter" | "picture";
+export type type_fileType = "tdl" | "db" | "data-viewer" | "text" | "media" | "script" | "file-converter" | "picture" | "web-page";
 
 export const isOfFileType = (value: unknown): value is type_fileType => typeof value === "string" && Object.hasOwn(fileDialogOptionsByType, value);
 
@@ -14,6 +15,9 @@ const FOREIGN_DISPLAY_EXTENSION = /\.(bob|plt|edl|stp)$/i;
  * them and cannot write them, so a display that came from one must not be saved under its name.
  */
 export const isForeignDisplayFile = (fileName: string) => FOREIGN_DISPLAY_EXTENSION.test(fileName);
+
+/** Whether a display needs another name before it can be saved: it has none, it came from a converted file or from a web server. */
+export const needsNewFileName = (fileName: string) => fileName.trim() === "" || isForeignDisplayFile(fileName) || isRemotePath(fileName);
 
 /** The same name with the extension of a TDL file. Other names are returned as they are. */
 export const replaceForeignDisplayExtension = (fileName: string) => fileName.replace(FOREIGN_DISPLAY_EXTENSION, ".tdl");
@@ -41,7 +45,7 @@ export const fileDialogOptionsByType: Record<type_fileType, { filters: { name: s
         displayText: "Open DB file",
     },
     "media": {
-        filters: [{ name: "media", extensions: ["jpg", "jpeg", "png", "gif", "svg", "bmp", "pdf", "mp4", "ogg", "webm", "mp3", "mov"] }],
+        filters: [{ name: "media", extensions: ["jpg", "jpeg", "png", "gif", "svg", "bmp", "webp", "pdf", "mp4", "ogg", "webm", "mp3", "mov", "mkv"] }],
         defaultFileName: "data.jpg",
         defaultExtension: ".jpg",
         displayText: "Open media file",
@@ -65,10 +69,16 @@ export const fileDialogOptionsByType: Record<type_fileType, { filters: { name: s
         displayText: "Open JSON file",
     },
     "picture": {
-        filters: [{ name: "picture", extensions: ["jpg", "jpeg", "png", "gif", "svg", "bmp"] }],
+        filters: [{ name: "picture", extensions: ["jpg", "jpeg", "png", "gif", "svg", "bmp", "webp"] }],
         defaultFileName: "data.jpg",
         defaultExtension: ".jpg",
         displayText: "Open picture file",
+    },
+    "web-page": {
+        filters: [{ name: "web page", extensions: ["html", "htm"] }],
+        defaultFileName: "untitled.html",
+        defaultExtension: ".html",
+        displayText: "Open web page",
     },
     "text": {
         filters: [

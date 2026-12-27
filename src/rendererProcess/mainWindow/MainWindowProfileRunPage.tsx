@@ -6,19 +6,19 @@ import { ElementRectangleButton } from "../helperWidgets/SharedElements/Rectangl
 import { findStartFolder } from "../widgets/FileBrowser/findStartFolder";
 import { getBasePath, mainWindowBackgroundStyle } from "../global/GlobalVariables";
 
+/** The picture of a display window in the gallery, and the names that are shown when the mouse is on it */
+type type_thumbnail = {
+    image: string;
+    windowName: string;
+    tdlFileName: string;
+};
+
 export class MainWindowProfileRunPage {
     private readonly _selectedProfile: Record<string, any>;
     private readonly _selectedProfileName: string = "";
     private _mainWindowClient: MainWindowClient;
 
-    thumbnailGallery: Record<
-        string,
-        {
-            image: string;
-            windowName: string;
-            tdlFileName: string;
-        }
-    > = {};
+    thumbnailGallery: Record<string, type_thumbnail> = {};
 
     // both are set when the page is shown
     forceUpdateThumbnailGallery = () => { };
@@ -27,8 +27,8 @@ export class MainWindowProfileRunPage {
     constructor(mainWindowClient: MainWindowClient) {
         this._mainWindowClient = mainWindowClient;
         this._selectedProfileName = mainWindowClient.getSelectedProfileName();
-        // make a local copy
-        this._selectedProfile = structuredClone(mainWindowClient.getSelectedProfile());
+        // make a local copy, the profile may have been renamed in the editor after it was started
+        this._selectedProfile = structuredClone(mainWindowClient.getSelectedProfile() ?? {});
     }
 
     // ------------------------- windows -------------------------
@@ -272,8 +272,9 @@ export class MainWindowProfileRunPage {
         this.forceUpdateThumbnailGallery = () => {
             forceUpdate({});
         };
-        const [windowName, setWindowName] = React.useState("\u00A0");
-        const [tdlFileName, setTdlFileName] = React.useState("\u00A0");
+        const [hoveredWindowId, setHoveredWindowId] = React.useState("");
+        // the window may show another display by now, or be closed
+        const hoveredThumbnail: type_thumbnail | undefined = this.thumbnailGallery[hoveredWindowId];
         return (
             <div
                 style={{
@@ -295,7 +296,7 @@ export class MainWindowProfileRunPage {
                             width: "100%",
                         }}
                     >
-                        {windowName === "" ? "\u00A0" : windowName}
+                        {hoveredThumbnail?.windowName || "\u00A0"}
                     </div>
                     <div
                         style={{
@@ -303,7 +304,7 @@ export class MainWindowProfileRunPage {
                             width: "100%",
                         }}
                     >
-                        {tdlFileName === "" ? "\u00A0" : tdlFileName}
+                        {hoveredThumbnail?.tdlFileName || "\u00A0"}
                     </div>
                 </div>
                 <div
@@ -322,8 +323,7 @@ export class MainWindowProfileRunPage {
                                 key={displayWindowId}
                                 displayWindowId={displayWindowId}
                                 imageBase64={this.thumbnailGallery[displayWindowId]["image"]}
-                                setWindowName={setWindowName}
-                                setTdlFileName={setTdlFileName}
+                                setHoveredWindowId={setHoveredWindowId}
                             ></this._ElementThumbnail>
                         );
                     })}
@@ -332,11 +332,10 @@ export class MainWindowProfileRunPage {
         );
     };
 
-    _ElementThumbnail = ({ displayWindowId, imageBase64, setWindowName, setTdlFileName }: {
+    _ElementThumbnail = ({ displayWindowId, imageBase64, setHoveredWindowId }: {
         displayWindowId: string;
         imageBase64: string;
-        setWindowName: (newName: string) => void;
-        setTdlFileName: (newName: string) => void;
+        setHoveredWindowId: (newId: string) => void;
     }) => {
         const elementRef = React.useRef<HTMLDivElement>(null);
         return (
@@ -362,8 +361,7 @@ export class MainWindowProfileRunPage {
                     event.preventDefault();
                     if (event.button === 1) {
                         this.getMainWindowClient().getIpcManager().sendFromRendererProcess("close-window", { displayWindowId: displayWindowId });
-                        setWindowName("");
-                        setTdlFileName("");
+                        setHoveredWindowId("");
                     }
                 }}
                 onMouseEnter={() => {
@@ -371,18 +369,14 @@ export class MainWindowProfileRunPage {
                         elementRef.current["style"]["outline"] = "solid 2px rgba(150,150,150,1)";
                         elementRef.current["style"]["cursor"] = "pointer";
                     }
-                    const windowName = this.thumbnailGallery[displayWindowId]["windowName"];
-                    const tdlFileName = this.thumbnailGallery[displayWindowId]["tdlFileName"];
-                    setWindowName(windowName);
-                    setTdlFileName(tdlFileName);
+                    setHoveredWindowId(displayWindowId);
                 }}
                 onMouseLeave={() => {
                     if (elementRef.current !== null) {
                         elementRef.current["style"]["outline"] = "none";
                         elementRef.current["style"]["cursor"] = "default";
                     }
-                    setWindowName("");
-                    setTdlFileName("");
+                    setHoveredWindowId("");
                 }}
             >
                 <img style={{ width: "100%", height: "100%", objectFit: "contain" }} src={imageBase64}></img>

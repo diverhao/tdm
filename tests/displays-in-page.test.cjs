@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { widgetTdl, definitions, editing, operating, Log } = require("./support/renderer.cjs");
 const { openDisplayPage } = require("./support/display-page.cjs");
+const { openWindow } = require("./support/browser-window.cjs");
 const { verifyIpcDispWinToMainProcEvent } = require("../dist/common/types/IpcEventArgType");
 
 /** A page whose user answers the questions with `answers`, undefined is Cancel. */
@@ -14,7 +15,7 @@ function open(t, { mode = editing, processMode = "web", answers = [], widgets = 
         client: {
             getMainProcessMode: () => processMode, getTdlFileName: () => fileName, setTdlFileName: name => { fileName = name; },
             getWindowTitleType: () => titleType, setWindowTitleType: type => { titleType = type; }, updateWindowTitle: () => titles.push([titleType, fileName]),
-            getPrompt: () => ({ showInputBox: async question => { questions.push(question); return answers.shift(); } }),
+            getPrompt: () => ({ removeConfirmation() {}, showInputBox: async question => { questions.push(question); return answers.shift(); } }),
         },
     });
     Object.assign(display.client.getIpcManager(), { showError: (...messages) => errors.push(messages.flat().join(" ")), handleDialogShowMessageBox() {} });
@@ -131,4 +132,25 @@ test("undo and redo show the display of that step, and only while it is edited",
     page.act(() => { manager().getRoot().getWindowState().setState(operating); });
     page.act(file.undo);
     assert.deepEqual(shown(), ["two"]);
+});
+
+test("the address of a web page has the whole name of its file, whatever characters are in there", t => {
+    const { client, load } = openWindow(t, { isDesktop: false });
+    load([]);
+    let address = "";
+    t.mock.method(globalThis.history, "replaceState", (state, title, url) => { address = url; });
+    for (const fileName of ["/lab/run+A&B#1.tdl", "/lab/100% a?b=c.tdl", "/lab/\u03b1.tdl"]) {
+        client.setTdlFileName(fileName);
+        client.updateWindowTitle();
+        const { searchParams, hash } = new URL(address, "http://localhost");
+        assert.deepEqual([[...searchParams.keys()], searchParams.get("file"), hash], [["displayWindowId", "file"], fileName, ""]);
+    }
+});
+
+test("a page of the web server works in web mode, also in a window of TDM", t => {
+    const { client } = openWindow(t);
+    assert.equal(client.getMainProcessMode(), "desktop");
+    globalThis.pageToken = "abc";
+    t.after(() => { delete globalThis.pageToken; });
+    assert.equal(client.getMainProcessMode(), "web");
 });

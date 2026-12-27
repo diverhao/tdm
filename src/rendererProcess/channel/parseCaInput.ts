@@ -1,7 +1,7 @@
 import { Channel_DBR_TYPE } from "../../common/Epics";
 import type { type_dbr_value, type_IaValue } from "../../common/Epics";
 import { parseEnumInput } from "./parseEnumInput";
-import { parseNumberWithUnit } from "./parseNumberText";
+import { checkUnderflow, parseNumberWithUnit } from "./parseNumberText";
 import { signedCaIntegerSize } from "./signedIntegerSize";
 import type { type_inputOptions } from "./type_inputOptions";
 
@@ -22,8 +22,8 @@ const NUMBER_RANGES: Partial<Record<Channel_DBR_TYPE, [number, number]>> = {
     [Channel_DBR_TYPE.DBR_DOUBLE]: [-Number.MAX_VALUE, Number.MAX_VALUE],
 };
 
-/** An mbbo record may have states without a label, so the number of labels does not limit the index. */
-const ENUM_SIZE = 32768;
+/** An mbbo record may have states without a label or none at all, so only the 16 bits of a DBR_ENUM limit the index. */
+const ENUM_SIZE = 65536;
 
 /** A DBR_STRING has 40 bytes, the last one is always 0. */
 const STRING_BYTES = 39;
@@ -58,13 +58,15 @@ export function parseCaInput(input: type_IaValue, target: CaTarget): type_dbr_va
 function parseNumber(input: string | number, type: Channel_DBR_TYPE, { unit, isHexadecimal }: CaTarget): number {
     const range = NUMBER_RANGES[type];
     if (!range) throw new Error(`Unknown DBR type ${type}`);
+    const isFloat32 = type === Channel_DBR_TYPE.DBR_FLOAT;
     const value = typeof input === "number" ? input : parseNumberWithUnit(input, unit, {
-        integerSize: signedCaIntegerSize(type), isFloat32: type === Channel_DBR_TYPE.DBR_FLOAT, isHexadecimal,
+        integerSize: signedCaIntegerSize(type), isFloat32, isHexadecimal,
     });
     // NaN is not in the range either
     if (!(value >= range[0] && value <= range[1])) {
         throw new Error(`${input} is not in the range of the PV, ${range[0]} to ${range[1]}`);
     }
+    checkUnderflow(input, value, isFloat32);
     const isFloatingPoint = type === Channel_DBR_TYPE.DBR_FLOAT || type === Channel_DBR_TYPE.DBR_DOUBLE;
     return isFloatingPoint ? value : Math.trunc(value);
 }

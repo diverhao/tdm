@@ -74,3 +74,10 @@ test("widgets add their own entries in front", () => {
     assert.deepEqual(labels("TextEntry_1", { inputElementFocused: true }).slice(0, 5), ["Copy", "Paste", "Cut", "Undo", "Redo"]);
     assert.equal(labels("Help_1", { textSelected: true, selectedText: "PV" })[0], "Copy");
 });
+
+test("the type of a widget decides on its entries, not its key", () => {
+    const { labels } = createMenu();
+    assert.equal(labels("setpoint", { widgetType: "Spinner" })[0], "Settings");
+    assert.deepEqual(labels("SpinnerStatus", { widgetType: "TextUpdate" }), labels("TextUpdate_1"));
+    assert.deepEqual(labels("Calculator_1", { widgetType: "TextUpdate" }), labels("TextUpdate_1"));
+});

@@ -24,6 +24,9 @@ export class ChannelNameLookup {
         let channelNames: string[] = [];
         try {
             const response = await fetch(query, { signal: request.signal });
+            if (!response.ok) {
+                throw new Error(`the server answers with status ${response.status}`);
+            }
             channelNames = Object.keys(await response.json());
         } catch (error) {
             if (!request.signal.aborted) {

@@ -252,12 +252,46 @@ test("a calculated PV becomes a calculation of TDM", t => {
     for (const [formula, expected] of [
         ["=1", "[1]"], ["=`A`+`B`", "[A] + [B]"], ["=10*'X:Y'", "10 * [X:Y]"], ["eq://X:Y*2", "[X:Y] * 2"], ["=1e6/(`$(S):R`*`B`)", "1000000 / ([$(S):R] * [B])"],
         ["=2*`A`^2", "(2 * [A]) ^ 2"], ["=`A`-(`B`-1)", "[A] - ([B] - 1)"], ["=-`A`", "-[A]"], [" =abs('A' -'B')<0.5", "abs([A] - [B]) < 0.5"],
-        ["=`A`==0&&`B`==1?0:1", "[A] == 0 and [B] == 1 ? 0 : 1"], ["=!`A` | `B`", "[A] == 0 or [B] != 0"], ["='A' ? \"On\" : \"Off\"", '[A] != 0 ? "On" : "Off"'],
-        ["=bitAND(bitRightShift(`A`,6),63)", "bitAND(bitRightShift([A], 6), 63)"], ["=highestSeverity(`A.VAL`)", "[A.SEVR]"], ["=max(`A`, `B`, 3)", "max([A], [B], 3)"],
+        ["=`A`==0&&`B`==1?0:1", "[A] == 0 and [B] == 1 ? 0 : 1"], ["=!`A` | `B`", "[A] == 0 or [B] != 0"], ["='A' ? \"On\" : \"Off\"", 'abs([A]) < Infinity ? ([A] != 0 ? "On" : "Off") : ([A])'],
+        ["=bitAND(bitRightShift(`A`,6),63)", "bitAND(bitRightShift([A], 6), 63)"], ["=highestSeverity(`A.VAL`)", "[A.SEVR]"], ["=max(`A`, `B`, 3)", "firstMax([A], [B], 3)"],
     ]) assert.equal(convertBobPvName(formula), expected, formula);
     assert.equal(warnings.mock.callCount(), 0);
     for (const formula of ["=foo(`A`)", "=`loc://a`*2", "=(`A`", "=`A` `B`", "="]) {
         assert.equal(convertBobPvName(formula), formula);
         assert.match(warnings.mock.calls.at(-1).arguments.join(" "), /Skip converting the formula/);
     }
+});
+
+test("the captions of a control or an LED can have macros", async t => {
+    const own = macros({ CAPTION: "Reset" });
+    for (const [type, content] of [["checkbox", "<label>$(CAPTION) $(N=1)</label>"], ["slide_button", "<label>$(CAPTION) $(N=1)</label>"], ["bool_button", "<off_label>$(CAPTION) $(N=1)</off_label>"], ["led", "<off_label>$(CAPTION) $(N=1)</off_label>"]]) {
+        const { Canvas, ...widgets } = await convert(t, own + widget(type, `<pv_name>X</pv_name>${content}`));
+        const [tdl] = Object.values(widgets);
+        const caption = (externalMacros, canvas = Canvas) => openDisplay([structuredClone(tdl)], { canvas, externalMacros, values: { X: 0 } }).get(tdl.widgetKey);
+        assert.equal(caption([]).calcItemText(), "Reset 1", type);
+        assert.equal(caption([["N", "2"]]).calcItemText(), "Reset 2", type);
+        // the file keeps them, and a widget of a TDL shows them as they are
+        assert.deepEqual(caption([]).getTdlCopy(false).itemNames, tdl.itemNames);
+        delete tdl.text.phoebus;
+        assert.match(caption([]).calcItemText(), /^\$\(CAPTION\)/, type);
+    }
+});
+
+test("an action can use the name and the text of its button", async t => {
+    const write = value => `<action type="write_pv"><pv_name>X</pv_name><value>${value}</value></action>`;
+    const button = `<name>Dispatch</name><text>Execute</text><pv_name>P</pv_name><actions>${write("$(name)")}${write("$(text)")}${write("$(pv_name)")}${write("$(other)")}</actions>`;
+    const written = async (own, externalMacros = []) => {
+        const { Canvas, ...widgets } = await convert(t, own + widget("action_button", button));
+        const [{ widgetKey }] = Object.values(widgets);
+        const opened = openDisplay(Object.values(widgets), { canvas: Canvas, externalMacros }).get(widgetKey);
+        return opened.getActions().map(({ channelValue }) => opened.expandMacros(channelValue));
+    };
+    assert.deepEqual(await written(""), ["Dispatch", "Execute", "P", "$(other)"]);
+    // a macro with this name wins
+    assert.deepEqual(await written(macros({ name: "own" })), ["own", "Execute", "P", "$(other)"]);
+    assert.deepEqual(await written("", [["text", "outside"]]), ["Dispatch", "outside", "P", "$(other)"]);
+});
+
+test("a macro after a backslash stays as it is", async t => {
+    assert.deepEqual(await texts(t, macros({ L: "local" }) + label("\\$(P) $(P)") + label("\\${L}$(L)") + label("$(X=\\$(P))"), [["P", "12"]]), ["$(P) 12", "${L}local", "$(P)"]);
 });

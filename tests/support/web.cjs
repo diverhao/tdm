@@ -27,6 +27,18 @@ async function startWeb(t, { defaultFile = "main.tdl", args = {}, prepare = () =
         entries["Default TDL Files"] ??= { value: [join(folder, defaultFile)] };
     }
     const tdm = await startTdm(t, { profiles, args: { mainProcessMode: "web", ...args } });
+    // the requests of the pages that are being handled
+    const requests = new Set(), listeners = tdm.main.getIpcManager().getEventListeners();
+    for (const [name, listener] of Object.entries(listeners)) {
+        listeners[name] = (...args) => {
+            const result = listener(...args);
+            if (typeof result?.finally === "function") {
+                requests.add(result);
+                result.finally(() => requests.delete(result)).catch(() => {});
+            }
+            return result;
+        };
+    }
     const server = tdm.main.getWebServer().getHttpServer();
     if (!server.listening) await once(server, "listening");
     t.after(() => {
@@ -66,7 +78,17 @@ async function startWeb(t, { defaultFile = "main.tdl", args = {}, prepare = () =
         await until("the display", () => page.events("new-tdl").length === 1);
         return page;
     };
-    return { ...tdm, displayFolder: folder, request, connect, displayIds, openStartPage, host };
+    /** All earlier requests of this page are handled, and their answers are here. */
+    const isAnswered = async page => {
+        for (let i = 0; i < 2; i++) {
+            // messages stay in their order, so everything that was sent before a pong is here, too
+            const count = page.events("pong").length;
+            page.send("ping", { displayWindowId: page.id, id: "0", time: 1 });
+            await until("the pong", () => page.events("pong").length > count);
+            await until("the end of the requests", () => requests.size === 0);
+        }
+    };
+    return { ...tdm, displayFolder: folder, request, connect, isAnswered, displayIds, openStartPage, host };
 }
 
 module.exports = { startWeb, until, profilesJson, electron, built, startTdm };

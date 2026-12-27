@@ -29,15 +29,12 @@ const linePatterns: Record<string, { dashes: [start: number, length: number][], 
     "dash-dot-dot": { dashes: [[0, 4], [6, 1], [9, 1]], period: 12 },
 };
 
-/** A color for the shader: "rgba(255, 0, 0, 1)" becomes "1, 0, 0, 1". Everything else than an rgba color is black. */
-const calcWebGlShadeColor = (rgbaColor: string) => {
-    const black = "0.0, 0.0, 0.0, 1.0";
-    const colorStrs = rgbaColor.replace("rgba", "").replace("rgb", "").replace("(", "").replace(")", "").split(",");
-    const [red, green, blue, alpha] = colorStrs.map(parseFloat);
-    if (colorStrs.length !== 4 || [red, green, blue, alpha].some(isNaN)) {
-        return black;
-    }
-    return `${red / 255}, ${green / 255}, ${blue / 255}, ${alpha}`;
+/** A color for the shader: "rgba(255, 0, 0, 1)" becomes "1, 0, 0, 1". */
+const calcWebGlShadeColor = (cssColor: string) => {
+    const { color, opacity } = createCurveColor(cssColor);
+    // the shader writes the color to the canvas as it is, three.js does not convert it
+    const { r, g, b } = color.getRGB({ r: 0, g: 0, b: 0 }, lazyThree().SRGBColorSpace);
+    return [r, g, b, opacity].map(value => value.toFixed(6)).join(", ");
 };
 
 /** Draws the curves of an XY Plot with WebGL. */

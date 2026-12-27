@@ -63,10 +63,6 @@ export class SeqStateSet {
         this.getStates().push(newState);
     }
 
-    getState = (stateName: string) => {
-        return this.getStates().find(state => state.getName() === stateName);
-    }
-
     getCurrentState = () => {
         return this._currentState;
     }
@@ -80,9 +76,13 @@ export class SeqStateSet {
         return this._presentChanges.hasNewValue(channelName);
     }
 
-    /** Invoked when the code of this state set writes a PV that sends its new values to the program. */
-    expectNewValue = (channelName: string, value: type_IaValue) => {
-        this._awaitedValues.add(channelName, value);
+    /**
+     * Invoked when the code of this state set writes a PV that sends its new values to the program.
+     *
+     * @returns a function to call if the write was refused
+     */
+    expectNewValue = (channelName: string, value: type_IaValue): (() => void) => {
+        return this._awaitedValues.add(channelName, value);
     }
 
     /** The time of delay() in the conditions starts now, because a transition has led to the present state. */

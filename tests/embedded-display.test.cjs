@@ -310,3 +310,18 @@ test("the tab position of the sidebar is the one that the widget reads", () => {
     sidebar.getSidebarEmbeddedDisplayTabPosition().updateWidget(undefined, "left");
     assert.equal(display.get("EmbeddedDisplay_e").getText().tabPosition, "left");
 });
+
+test("loading files with a Repeater again and again leaves no marks of widgets that are gone", async () => {
+    const content = isFirst => {
+        const repeater = widgetTdl("Repeater", "Repeater_r", { style: { left: 0, top: 0, width: 100, height: 100 }, widgetKeys: ["Label_a", "TextEntry_b"], widgetsMacros: [[["ID", "1"]], [["ID", "2"]]] });
+        const templates = [label("a", { left: 10, top: 10, width: 10, height: 10 }), widgetTdl("TextEntry", "TextEntry_b", { style: { left: 30, top: 10, width: 10, height: 10 } })];
+        return file(isFirst ? [repeater, ...templates] : [...templates, repeater]);
+    };
+    const display = await openWith([embedded("e", [tab("a.tdl"), tab("b.tdl")])]);
+    for (let i = 0; i < 10; i++) {
+        display.reply(display.takeRequests().at(-1), content(i % 2 === 0));
+        const marked = [...display.manager.getWidgetsToRedraw()].filter(key => /^(Label|TextEntry)_/.test(key));
+        assert.deepEqual(marked.filter(key => display.manager.getBaseWidget(key) === undefined), []);
+        display.get("EmbeddedDisplay_e").selectTab((i + 1) % 2);
+    }
+});

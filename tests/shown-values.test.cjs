@@ -33,9 +33,12 @@ const widgets = {
 
 test("each widget follows its PV and its alarm, and shows nothing of the old value after the PV is gone", async t => {
     for (const [type, fields] of Object.entries(widgets)) {
-        for (const name of ["ca://A", "pva://A", "ca://STATE", "pva://STATE"]) {
+        // the text of a picture, numbers are not a picture
+        const isPicture = type === "BinaryImage";
+        const [one, zero, none] = isPicture ? ["iVBORw0KGgo=", "R0lGODlhAQ==", ""] : [1, 0, NaN];
+        for (const name of isPicture ? ["ca://A", "pva://A"] : ["ca://A", "pva://A", "ca://STATE", "pva://STATE"]) {
             const about = `${type}, ${name}`;
-            const pv = { value: 1, ...name.endsWith("STATE") && { type: "ENUM", labels: ["Closed", "Open"] } };
+            const pv = { value: one, ...isPicture && { type: "STRING" }, ...name.endsWith("STATE") && { type: "ENUM", labels: ["Closed", "Open"] } };
             const { ioc, settle, element } = await openLiveDisplay(t, { [name]: pv }, [at(type, [name], fields)]);
             const shown = async (change = {}) => {
                 ioc.set(name, change);
@@ -47,15 +50,15 @@ test("each widget follows its PV and its alarm, and shows nothing of the old val
                 ioc.disconnect(name);
                 return shown();
             };
-            const first = await shown(), second = await shown({ value: 0 });
+            const first = await shown(), second = await shown({ value: zero });
             assert.notEqual(second, first, `${about}: another value`);
             const lostAtSecond = await lost();
-            ioc.reconnect(name, { value: 1 });
+            ioc.reconnect(name, { value: one });
             assert.equal(await shown(), first, `${about}: connected again`);
             const inAlarm = await shown({ severity: 2 });
             assert.notEqual(inAlarm, first, `${about}: alarm`);
-            assert.notEqual(await shown({ value: NaN }), inAlarm, `${about}: not a number`);
-            ioc.set(name, { value: 1, severity: 0 });
+            assert.notEqual(await shown({ value: none }), inAlarm, `${about}: not a number`);
+            ioc.set(name, { value: one, severity: 0 });
             assert.equal(await shown(), first, `${about}: a number again`);
 
             const lostAtFirst = await lost();
@@ -349,8 +352,9 @@ test("after the window has lost its connection to the main process it shows what
     await settle();
     agent.isConnected = true;
     socket.readyState = WebSocket.OPEN;
-    server.resendAfterReconnect();
+    // the page does this as soon as it is connected, before the first message arrives
     channels.handleIpcReconnected();
+    server.resendAfterReconnect();
     await settle();
     assert.deepEqual(texts(), ["6.00", "7.00", "<ca://B>"]);
     ioc.set("ca://A", { value: 8 });

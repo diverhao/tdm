@@ -1,5 +1,6 @@
 import * as React from "react";
 import { BaseWidgetSidebar } from "../../widgets/BaseWidget/BaseWidgetSidebar";
+import { parseNumberField } from "../SharedElements/parseNumberField";
 import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarComponent } from "./SidebarComponent";
 
@@ -10,8 +11,9 @@ export class SidebarNumberInput extends SidebarComponent {
     private readonly _isUpdatedFromWidget: boolean;
     private readonly _extraStyle: Record<string, any>;
     private readonly _minimum: number;
+    private readonly _isInteger: boolean;
 
-    constructor(sidebar: BaseWidgetSidebar, obj: Record<string, any>, propertyName: string, label: string, isUpdatedFromWidget: boolean = false, extraStyle: Record<string, any> = {}, minimum: number = -Infinity) {
+    constructor(sidebar: BaseWidgetSidebar, obj: Record<string, any>, propertyName: string, label: string, isUpdatedFromWidget: boolean = false, extraStyle: Record<string, any> = {}, minimum: number = -Infinity, isInteger: boolean = false) {
         super(sidebar);
         this._obj = obj;
         this._propertyName = propertyName;
@@ -19,6 +21,7 @@ export class SidebarNumberInput extends SidebarComponent {
         this._isUpdatedFromWidget = isUpdatedFromWidget;
         this._extraStyle = extraStyle;
         this._minimum = minimum;
+        this._isInteger = isInteger;
     }
 
     _Element = () => {
@@ -35,12 +38,11 @@ export class SidebarNumberInput extends SidebarComponent {
                 onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
                     // always, otherwise the browser submits the form and reloads the window
                     event.preventDefault();
-                    const num = parseFloat(numStr);
-                    if (Number.isFinite(num) && num >= this._minimum) {
+                    const num = parseNumberField(numStr);
+                    if (num >= this._minimum && (!this._isInteger || Number.isInteger(num))) {
                         this.updateWidget(event, num);
-                    } else {
-                        setNumStr(`${this.getPropertyValue()}`);
                     }
+                    setNumStr(`${this.getPropertyValue()}`);
                 }}
                 style={this.getFormStyle()}
             >

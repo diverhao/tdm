@@ -3,7 +3,6 @@ import { g_widgets1 } from "../../global/GlobalVariables";
 import { GroupSelectionSidebar2 } from "./GroupSelectionSidebar2";
 import { g_flushWidgets } from "../Root/Root";
 import { BaseWidget } from "../../widgets/BaseWidget/BaseWidget";
-import { Group } from "../../widgets/Group/Group";
 import { Log } from "../../../common/Log";
 import { parseCSSAngle } from "../../../common/GlobalMethods";
 import type { type_resizer_name } from "../../widgets/BaseWidget/resizerStyles";
@@ -93,14 +92,8 @@ export class GroupSelection2 {
             return;
         }
         if (widget instanceof BaseWidget) {
-            // special treatment for Group widget: move this widget to the bottom of this._widgets
-            // so that all its inbound widgets can be shown. This solves the problem that
-            // when we select a Group widget by moving mouse, the Group widget background is
-            // always the last to be selected, making it on the top, masking all its inbound widgets.
-            const others = widget instanceof Group ? [...this.getWidgets()] : [];
-            others.forEach(([key]) => this.getWidgets().delete(key));
+            this.applyMove();
             this.getWidgets().set(widgetKey, widget);
-            others.forEach(([key, other]) => this.getWidgets().set(key, other));
             g_widgets1.getBaseWidgets().set(widgetKey, undefined);
         } else {
             const errMsg = `${widget.getWidgetKey()} should not be selected.`;
@@ -116,13 +109,40 @@ export class GroupSelection2 {
      */
     migrateWidgetBack = (widgetKey: string) => {
         const widget = this.getWidgets().get(widgetKey);
+        if (widget === undefined) {
+            return;
+        }
         g_widgets1.getBaseWidgets().set(widgetKey, widget);
         this.getWidgets().delete(widgetKey);
+    };
+
+    /**
+     * Give the movement of this group to its widgets, when the mouse button goes up or when a key selects one more widget
+     * before: that one stays where it is. A widget that is deselected before goes back to its old place, so the Esc key
+     * cancels a movement.
+     */
+    applyMove = () => {
+        const { left, top } = this.getStyle();
+        if (left === 0 && top === 0) {
+            return;
+        }
+        this.getStyle().left = 0;
+        this.getStyle().top = 0;
+        this.getWidgets().forEach(widget => widget.move(left, top, false));
     };
 
     getWidgetKeys = () => {
         return [...this.getWidgets().keys()];
     }
+
+    /**
+     * The selected widgets from the back to the front. The map has them in the order in which they were selected, where a
+     * Group can come after the widgets that are inside of it and would cover them.
+     */
+    getWidgetsInDisplayOrder = (): BaseWidget[] => {
+        // a selected widget keeps its place among the others
+        return [...g_widgets1.getBaseWidgets().keys()].flatMap(widgetKey => this.getWidget(widgetKey) ?? []);
+    };
 
     // move the widget, the widgets inside of it are moved together
     // (1) update style
@@ -241,10 +261,13 @@ export class GroupSelection2 {
 
     /** The rectangle around the selected widgets, without the movement of this group. */
     private _calcBounds = () => {
-        let left = 10000;
-        let top = 10000;
-        let right = -10000;
-        let bottom = -10000;
+        if (this.getWidgets().size === 0) {
+            return { left: 0, top: 0, right: 0, bottom: 0 };
+        }
+        let left = Infinity;
+        let top = Infinity;
+        let right = -Infinity;
+        let bottom = -Infinity;
         for (const widget of this.getWidgets().values()) {
             const style = widget.getStyle();
             left = Math.min(left, style.left);
@@ -555,7 +578,7 @@ export class GroupSelection2 {
         return (
             <>
                 <div style={{ ...this.getStyle() }}>
-                    {[...this.getWidgets().values()].map((widget: BaseWidget) => {
+                    {this.getWidgetsInDisplayOrder().map((widget: BaseWidget) => {
                         return widget.getElement();
                     })}
                 </div>
@@ -608,14 +631,6 @@ export class GroupSelection2 {
 
     getWidget = (widgetKey: string): BaseWidget | undefined => {
         return this._widgets.get(widgetKey);
-    };
-
-    getCursorX0 = () => {
-        return this._cursorX0;
-    };
-
-    getCursorY0 = () => {
-        return this._cursorY0;
     };
 
     // --------------------- tdl -------------------

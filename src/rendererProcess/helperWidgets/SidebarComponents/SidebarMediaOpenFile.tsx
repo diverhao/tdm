@@ -1,8 +1,10 @@
 import * as React from "react";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
 import { commitSidebarEdit } from "./commitSidebarEdit";
+import { selectSidebarFile } from "./selectSidebarFile";
 import { SidebarComponent } from "./SidebarComponent";
 import { Media } from "../../widgets/Media/Media";
+import { Symbol } from "../../widgets/Symbol/Symbol";
 
 /**
  * Represents the file name of a Media widget in the sidebar.
@@ -47,11 +49,14 @@ export class SidebarMediaOpenFile extends SidebarComponent {
                             <div
                                 onClick={() => {
                                     const mainWidget = this.getMainWidget();
-                                    const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient()
-                                    const symbolGallery = displayWindowClient.getSymbolGallery();
-                                    // a relative name starts at the folder of the display
+                                    const symbolGallery = g_widgets1.getRoot().getDisplayWindowClient().getSymbolGallery();
                                     const fileName = this.getText()["fileName"];
-                                    const currentImage = fileName ? displayWindowClient.getDisplayWindowFile().resolvePath(fileName) : "";
+                                    let currentImage = "";
+                                    if (fileName && mainWidget instanceof Media) {
+                                        currentImage = mainWidget.getMediaSource();
+                                    } else if (fileName && mainWidget instanceof Symbol) {
+                                        currentImage = mainWidget.getPictureSource(mainWidget.resolveFileName(fileName));
+                                    }
 
                                     symbolGallery.createElement(
                                         // callback function when we click Select button
@@ -81,20 +86,8 @@ export class SidebarMediaOpenFile extends SidebarComponent {
                             </div>
 
                             <div
-                                onClick={() => {
-                                    // to get the file name
-                                    const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                                    const displayWindowId = displayWindowClient.getWindowId();
-                                    displayWindowClient
-                                        .getIpcManager()
-                                        .sendFromRendererProcess("select-a-file", {
-                                            options: {
-                                                displayWindowId: displayWindowId,
-                                                widgetKey: this.getMainWidget().getWidgetKey(),
-                                                filterType: "media",
-                                            }
-                                        });
-                                }}
+                                // a Symbol can only show pictures
+                                onClick={() => selectSidebarFile(this, this.getMainWidget() instanceof Symbol ? "picture" : "media")}
                             >
                                 <img
                                     src={`${getBasePath()}/webpack/resources/webpages/open-file-symbol.svg`}

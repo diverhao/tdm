@@ -4,6 +4,7 @@ const { test } = require("node:test");
 const { openDisplay, widgetTdl, editing, fire, listenerCount } = require("./support/renderer.cjs");
 const { network } = require("./support/network.cjs");
 const { createDisplay } = require("./support/display.cjs");
+const { openLiveDisplay } = require("./support/live-display.cjs");
 const { setBit } = require("../dist/common/bits");
 const { ChannelProtocol, Channel_ACCESS_RIGHTS, Channel_DBR_TYPE } = require("../dist/common/Epics");
 
@@ -15,7 +16,7 @@ function openControl(type, { text, ...fields } = {}, pv = {}) {
     const state = { value: 0, enums: [], accessRight: READ_WRITE, connected: true, type: Channel_DBR_TYPE.DBR_DOUBLE, ...pv };
     const display = openDisplay([widgetTdl(type, `${type}_1`, { channelNames: ["X"], text, ...fields })]);
     const channels = display.root.getChannelsManager();
-    const channel = { protocol: ChannelProtocol.CA, isConnected: () => state.connected, getValueType: () => state.type };
+    const channel = { protocol: ChannelProtocol.CA, isConnected: () => state.connected, getValueType: () => state.type, hasMonitorData: () => true };
     const writes = [], dialogs = [];
     Object.assign(channels, {
         findChannel: name => name === "X" ? channel : undefined,
@@ -159,9 +160,10 @@ test("a push button is released before the window tells that it can be closed", 
     const { IpcManagerOnDisplayWindow } = require("../dist/rendererProcess/windows/DisplayWindow/IpcManagerOnDisplayWindow");
     const { display, widget, writes } = openControl("BooleanButton", { text: { mode: "Push" } });
     const client = display.root.getDisplayWindowClient();
-    client.getPrompt = () => undefined;
-    client.getActionHistory = () => ({ getModified: () => false });
-    client.getDisplayWindowFile = () => ({ registerPendingEdits() {} });
+    client.getPrompt = () => ({ removeConfirmation() {} });
+    client.getVideoRecorder = () => ({ isBusy: () => false });
+    client.getActionHistory = () => ({ getModified: () => false, cancelSaving() {} });
+    client.getDisplayWindowFile = () => ({ registerPendingEdits() {}, getModifiedTextEditors: () => [] });
     const ipcManager = new IpcManagerOnDisplayWindow(client, 4000);
     ipcManager.sendFromRendererProcess = (event, { select }) => writes.push(select);
     widget.handleMouseDownOnButton(mouse);
@@ -213,6 +215,104 @@ test("a confirmed write changes the bit in the value that the PV has then", () =
     assert.deepEqual(writes, [17]);
 });
 
+test("a rule that selects another bit does not change a write that has begun", () => {
+    const selectBit = (widget, bit) => widget.setAllText({ ...widget.getAllText(), bit });
+    for (const type of twoStateTypes) {
+        const { widget, writes, dialogs } = openControl(type, { text: { confirmOnWrite: true, bit: 0 } }, { value: 8 });
+        (widget.handleMouseDownOnButton ?? widget.handleMouseClick)(mouse);
+        fire("mouseup", mouse);
+        selectBit(widget, 2);
+        assert.equal(dialogs[0].humanReadableMessages[0], "You are about to set bit 0 of X to 1");
+        dialogs[0].buttons[0].handleClick();
+        assert.deepEqual(writes, [9], type);
+    }
+    const { widget, writes, state } = openControl("BooleanButton", { text: { mode: "Push", bit: 0 } }, { value: 4 });
+    widget.handleMouseDownOnButton(mouse);
+    state.value = 5;
+    selectBit(widget, 2);
+    fire("mouseup", mouse);
+    assert.deepEqual(writes, [5, 4]);
+});
+
+test("a bit that the PV does not have, or that cannot be changed alone, is refused with a message", () => {
+    const { DBR_INT, DBR_LONG, DBR_FLOAT, DBR_DOUBLE } = Channel_DBR_TYPE;
+    const allowed = [[15, 13, 13 - 32768, DBR_INT], [23, 1, 2 ** 23 + 1, DBR_FLOAT], [24, 1, 2 ** 24 + 1, DBR_DOUBLE], [0, 2 ** 24, 2 ** 24 + 1, DBR_DOUBLE]];
+    const refused = [
+        [16, 13, DBR_INT], [55, 13, DBR_INT], [1.5, 13, DBR_INT], [32, 5, DBR_LONG], [60, 5, DBR_DOUBLE],
+        [24, 1, DBR_FLOAT], [0, 2 ** 24, DBR_FLOAT],
+    ];
+    for (const mode of ["Toggle", "Push"]) {
+        for (const [bit, value, expected, type] of allowed) {
+            const { click, dialogs } = openControl("BooleanButton", { text: { mode, bit } }, { value, type });
+            assert.equal(click()[0], expected, `${mode}, bit ${bit} of ${value}`);
+            assert.deepEqual(dialogs, []);
+        }
+    }
+    for (const mode of ["Toggle", "Push", "Push (inverted)"]) {
+        for (const [bit, value, type] of refused) {
+            const { click, dialogs, display } = openControl("BooleanButton", { text: { mode, bit } }, { value, type });
+            assert.deepEqual(click(), [], `${mode}, bit ${bit} of ${value}`);
+            assert.equal(dialogs.length, 1);
+            assert.match(dialogs[0].humanReadableMessages[0], /^Failed to change X: (it has no bit|one bit of the value)/);
+            assert.deepEqual(display.requests.filter(({ event }) => event.startsWith("push-button")), []);
+        }
+    }
+    // there are no other bits to keep, so the value of the item is written
+    for (const [mode, expected] of [["Toggle", [0]], ["Push", [1, 0]], ["Push (inverted)", [0, 1]]]) {
+        for (const value of [NaN, Infinity]) {
+            const { click, dialogs } = openControl("BooleanButton", { text: { mode, bit: 0 } }, { value, type: DBR_DOUBLE });
+            assert.deepEqual([click(), dialogs], [expected, []], `${mode} of ${value}`);
+        }
+    }
+});
+
+test("a control with two states shows the state that it has written", async t => {
+    const labels = ["Off", "On"];
+    for (const type of twoStateTypes) {
+        for (const [pv, bit, itemValues, expected, isButtonOnly] of [
+            [{ type: "LONG" }, 0, [0, 4], [4, 0, 4]],
+            [{ type: "LONG", value: 2 }, 3, [2, 7], [7, 2, 7]],
+            [{ type: "LONG", value: 4 }, 0, [1, 0], [5, 4, 5]],
+            [{ type: "ENUM", labels }, 0, labels, [1, 0, 1], true],
+            // a text is not a number for the other two
+            ...[-1, 0].map(bit => [{ type: "STRING", value: "0" }, bit, [0, 1], ["1", "0", "1"], true]),
+        ]) {
+            if (isButtonOnly && type !== "BooleanButton") continue;
+            for (const name of ["ca://A", "pva://A"]) {
+                const display = await openLiveDisplay(t, { [name]: pv }, [widgetTdl(type, type, { channelNames: [name], text: { bit, useChannelItems: false }, itemValues })]);
+                const widget = display.get(type), states = [widget.calcItemIndex()], writes = [];
+                for (let i = 0; i < 3; i++) {
+                    display.page.act(() => (widget.handleMouseDownOnButton ?? widget.handleMouseClick)(mouse));
+                    display.page.send(document.body, "mouseup", mouse);
+                    writes.push(...(await display.writes()).map(write => write.at(-1)));
+                    states.push(widget.calcItemIndex());
+                }
+                // the inverted values begin with 1 for off
+                const first = itemValues[0] === 1 ? 1 : 0;
+                assert.deepEqual([writes, states], [expected, [first, 1 - first, first, 1 - first]], `${type}, ${name}, bit ${bit}, ${itemValues}`);
+            }
+        }
+    }
+});
+
+/** Click an item of a ChoiceButton, ComboBox or RadioButton as it is shown now. */
+const selectItem = (type, widget, index) => {
+    const names = widget.calcItemTexts();
+    if (type === "ChoiceButton") widget.handleMouseClick(mouse, index, names[index]);
+    else if (type === "ComboBox") widget.handleMouseClick({ ...mouse, target: { value: `${index}` } }, names);
+    else widget.handleMouseClick(index, names[index]);
+};
+
+test("a list of two items with a bit number changes this bit, as it shows it", () => {
+    for (const type of ["ChoiceButton", "ComboBox", "RadioButton"]) {
+        for (const [bit, expected] of [[0, 9], [-1, 1]]) {
+            const { widget, writes } = openControl(type, { text: { bit, useChannelItems: false }, itemNames: ["Off", "On"], itemValues: [0, 1] }, { value: 8 });
+            selectItem(type, widget, 1);
+            assert.deepEqual(writes, [expected], `${type}, bit ${bit}`);
+        }
+    }
+});
+
 test("a write with a password needs the right password", () => {
     const text = { confirmOnWrite: true, confirmOnWriteUsePassword: true, confirmOnWritePassword: "test" };
     const { widget, writes, dialogs } = openControl("SlideButton", { text });
@@ -226,22 +326,17 @@ test("a write with a password needs the right password", () => {
 });
 
 test("the item widgets write the number of the chosen item, a removed item does not come back", () => {
-    const select = (type, widget, index) => {
-        if (type === "ChoiceButton") widget.handleMouseClick(mouse, index);
-        else if (type === "ComboBox") widget.handleMouseClick({ ...mouse, target: { value: `${index}` } });
-        else widget.handleMouseClick(index);
-    };
     for (const type of ["ChoiceButton", "ComboBox", "RadioButton"]) {
         const own = openControl(type, { itemNames: ["Only"], itemValues: [5], itemColors: ["rgba(1,2,3,1)"] });
         assert.deepEqual([own.widget.getItemNames(), own.widget.getItemValues(), own.widget.getItemColors()], [["Only"], [5], ["rgba(1,2,3,1)"]]);
-        for (const index of [0, 1]) select(type, own.widget, index);
+        for (const index of [0, 1]) selectItem(type, own.widget, index);
         assert.deepEqual(own.writes, [5], type);
 
         const ofPv = openControl(type, { itemNames: ["Only"], itemValues: [5] }, { enums: ["1", "2", "5", "10"] });
-        select(type, ofPv.widget, 1);
-        select(type, ofPv.widget, 3);
+        selectItem(type, ofPv.widget, 1);
+        selectItem(type, ofPv.widget, 3);
         ofPv.state.accessRight = READ_ONLY;
-        select(type, ofPv.widget, 2);
+        selectItem(type, ofPv.widget, 2);
         assert.deepEqual(ofPv.writes, [1, 3], type);
     }
 });

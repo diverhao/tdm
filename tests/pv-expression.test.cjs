@@ -75,3 +75,33 @@ test("expressions that differ only in their PV names are parsed once", t => {
     const texts = set.mock.calls.map(({ arguments: [key] }) => key).filter(key => typeof key === "string" && key.includes("7.25"));
     assert.equal(texts.length, 1);
 });
+
+test("the value of a PV is an operand and never a part of the calculation", () => {
+    const calculate = (text, ...values) => {
+        const { parts, pvNames } = parsePvExpression(text);
+        return resultOf(() => evaluatePvExpression(parts, pvNames, (_, index) => values[index]));
+    };
+    for (const a of [-7, 0, 7, 0.5]) {
+        for (const [text, expected] of [["2[a]", 2 * a], ["[a]2", 2 * a], ["[a][b]", 3 * a], ["[a]^2", a * a], ["[a] - 1", a - 1]]) {
+            assert.equal(calculate(text, a, 3), expected, `${text} with ${a}`);
+        }
+    }
+    assert.equal(calculate("1e[a]", 3), 1000);
+    // texts: a number is a number, everything else is only a text
+    assert.equal(calculate("[a]^2", "-3"), 9);
+    assert.equal(calculate("[a] == true", "true"), true);
+    assert.equal(calculate("[a] > 2", "pi"), "error");
+    assert.equal(calculate("[a] == undefined", "undefined"), false);
+    assert.equal(calculate("[a] == undefined", undefined), true);
+    for (const text of ['A"B', "it's", "C:\\dir"]) {
+        for (const quote of ['"', "'"]) assert.equal(calculate(`equalText(${quote}[a]${quote}, ${quote}[b]${quote})`, text, text), true, text);
+        assert.equal(calculate('equalText("[a]", "[b]")', text, "x"), false);
+    }
+    assert.equal(calculate("max([a], 7)", [1, 99]), 99);
+    assert.equal(calculate("[a]^2", [-3]), 9);
+});
+
+test("the brackets inside of a PV name belong to the name", () => {
+    assert.deepEqual(parsePvExpression("[wf.VAL[2:5]] + [a]").pvNames, ["wf.VAL[2:5]", "a"]);
+    for (const text of ["[a", "a]", "a] + [b", "[a[0]"]) assert.deepEqual(parsePvExpression(text), { pvNames: [], parts: [] }, text);
+});

@@ -1,6 +1,7 @@
 import type oracledb from "oracledb";
 import { Log } from "../../common/Log";
 import { withTimeLimit } from "../global/withTimeLimit";
+import { arrangeSamples, type type_archivedSample } from "./arrangeSamples";
 
 // The database refused the login. Trying again with the same password can lock the account.
 const LOGIN_REFUSED_CODES = ["ORA-01017", "ORA-28000", "ORA-28001"];
@@ -19,8 +20,8 @@ export class Sql {
     private _nextConnectTime: number = 0;
     // quit() was called, or the database refused the login
     private _closed: boolean = false;
-    // the last request in the queue, it never rejects
-    private _lastRequest: Promise<unknown> = Promise.resolve();
+    // the end of the last request in the queue, it never rejects and does not hold the data
+    private _lastRequest: Promise<void> = Promise.resolve();
     private readonly _userName: string;
     private readonly _password: string;
     private readonly _connectionString: string;
@@ -194,7 +195,7 @@ export class Sql {
                 return undefined;
             }
         });
-        this._lastRequest = request;
+        this._lastRequest = request.then(() => { });
         return request;
     }
 
@@ -281,7 +282,7 @@ export class Sql {
     private readCursor = async (connection: oracledb.Connection, cursor: oracledb.ResultSet<unknown[]>): Promise<[number[], number[]]> => {
         const numRows = 1000;
         const isDownSampled = cursor.metaData.length === 9;
-        const samples: [number, number][] = [];
+        const samples: type_archivedSample[] = [];
 
         // each transmission sends 1000 rows of data
         let rows = await this.withTimeLimit(cursor.getRows(numRows), connection);
@@ -304,7 +305,7 @@ export class Sql {
                     if (timeStamp instanceof Date) {
                         const time = timeStamp.getTime();
                         if (this.isSample(valMin) && this.isSample(valMax) && this.isSample(valAvg)) {
-                            samples.push([time, valMin], [time, valMax], [time, valAvg]);
+                            samples.push([time, valMin, valMax, valAvg]);
                         } else {
                             samples.push([time, NaN]);
                         }
@@ -327,8 +328,7 @@ export class Sql {
             return [[], []];
         }
         // the rows without a value may stand apart from the others
-        samples.sort(([time1], [time2]) => time1 - time2);
-        return [samples.map(([time]) => time), samples.map(([, value]) => value)];
+        return arrangeSamples(samples);
     }
 
     // NaN and Infinity cannot be plotted

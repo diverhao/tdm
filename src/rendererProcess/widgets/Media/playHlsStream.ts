@@ -10,10 +10,12 @@ const backBufferLength = 30;
 /**
  * Show an HLS stream in a video element. A stream that breaks off is tried again until the
  * returned function stops the player.
+ *
+ * @param showBroken invoked when the stream breaks off, and when it is there again
  */
-export const playHlsStream = (HlsPlayer: typeof Hls, video: HTMLVideoElement, url: string): (() => void) => {
+export const playHlsStream = (HlsPlayer: typeof Hls, video: HTMLVideoElement, url: string, showBroken: (isBroken: boolean) => void): (() => void) => {
     let retryTimer: ReturnType<typeof setTimeout> | undefined = undefined;
-    let isErrorLogged = false;
+    let isBroken = false;
     // the last playlist of a live stream: its quality level and the number of its first segment
     let lastPlaylist: { level: number; startSN: number } | undefined = undefined;
 
@@ -42,7 +44,10 @@ export const playHlsStream = (HlsPlayer: typeof Hls, video: HTMLVideoElement, ur
     };
 
     hls.on(HlsPlayer.Events.FRAG_LOADED, () => {
-        isErrorLogged = false;
+        if (isBroken) {
+            isBroken = false;
+            showBroken(false);
+        }
     });
 
     // An encoder that was started again counts its segments from 0. The player has segments with these numbers already,
@@ -61,9 +66,10 @@ export const playHlsStream = (HlsPlayer: typeof Hls, video: HTMLVideoElement, ur
         if (!data.fatal) {
             return;
         }
-        if (!isErrorLogged) {
-            isErrorLogged = true;
+        if (!isBroken) {
+            isBroken = true;
             Log.error("Video stream", url, "failed:", data.type, data.details);
+            showBroken(true);
         }
         clearTimeout(retryTimer);
         if (data.type === HlsPlayer.ErrorTypes.NETWORK_ERROR) {

@@ -27,8 +27,10 @@ function mainWindow(profiles, { selected = "", answer } = {}) {
                 requests.push({ event, data });
             },
             handleDialogShowMessageBox: (_, { info }) => messages.push(info.humanReadableMessages[0]),
+            showWaitingProfiles() {},
         }),
         setState(state) { client.state = state; }, forceUpdate() {},
+        isSaved: () => true, setClosingProfiles() {}, getProfilesFileName: () => "/profiles.json",
     };
     return { client, requests, messages };
 }
@@ -59,7 +61,7 @@ test("the common settings stay in front of the first profile", () => {
     assert.equal(new Profiles("", requests[0].data.modifiedProfiles).getFirstProfileName(), "B");
 });
 
-test("the log file name is asked for, saved, and kept after Cancel", async t => {
+test("the log file name is asked for, saved, and kept after Cancel", async () => {
     const profiles = { "For All Profiles": { Log: { "General Log File": { value: " " } } } };
     let shown;
     const { client, requests } = mainWindow(profiles, { answer: info => { shown = info.defaultContent; return "/tmp/tdm.log"; } });
@@ -71,11 +73,15 @@ test("the log file name is asked for, saved, and kept after Cancel", async t => 
     await new MainWindowStartupPage(cancelled.client).changeLogFile();
     assert.deepEqual(cancelled.requests, []);
 
-    const errors = t.mock.method(Log, "error", () => {});
-    const withoutLog = mainWindow({ "For All Profiles": {} }, { answer: "/tmp/tdm.log" });
-    await new MainWindowStartupPage(withoutLog.client).changeLogFile();
-    assert.deepEqual(withoutLog.requests, []);
-    assert.equal(errors.mock.callCount(), 1);
+    // a file that was written by hand
+    for (const common of [undefined, {}, { Log: {}, Site: { Name: { value: "lab" } } }]) {
+        const incomplete = mainWindow({ "For All Profiles": common, Ops: {} }, { answer: "/tmp/tdm.log" });
+        await new MainWindowStartupPage(incomplete.client).changeLogFile();
+        const saved = incomplete.requests[0].data.modifiedProfiles["For All Profiles"];
+        assert.equal(saved.Log["General Log File"].value, "/tmp/tdm.log");
+        assert.deepEqual(saved.Site, common?.Site);
+        Profiles.validateProfiles({ "For All Profiles": saved });
+    }
 });
 
 test("display files that are dropped on a profile are opened with it", t => {
@@ -157,8 +163,9 @@ test("a profile cannot take the names that have another meaning", t => {
         mount(t, page._ElementTitleControls, { profileName: "Ops", localProfileName }).render()
             .find(({ props }) => props.children === "Save and return").props.handleClick();
     };
-    for (const name of ["", "  ", "+", "Test", "For All Profiles"]) save(name);
-    assert.equal(messages.length, 5);
+    // the start page shows a name with more spaces like the one without them
+    for (const name of ["", "  ", "+", "Test", "For All Profiles", "Test ", "For  All Profiles"]) save(name);
+    assert.equal(messages.length, 7);
     assert.deepEqual(requests, []);
     save("Operation");
     assert.deepEqual(requests[0].data.modifiedProfiles, { "For All Profiles": {}, Operation: { About: { edited: {} } }, Test: {} });
@@ -237,7 +244,9 @@ test("closing the window asks only while a profile is edited and has changes, an
     // the file may not be written, so the editor stays as it is
     close();
     press("Save");
-    assert.deepEqual(answers.splice(0), [{ select: "save", modifiedProfiles: { ...profiles, Ops: { About: { Site: { value: "new", DESCRIPTION: "" } } } } }]);
+    assert.deepEqual(answers.splice(0), [{
+        select: "save", modifiedProfiles: { ...profiles, Ops: { About: { Site: { value: "new", DESCRIPTION: "" } } } }, filePath1: "/profiles.json",
+    }]);
     assert.equal(profiles.Ops.About.Site.value, "old");
     assert.ok(page.isModified());
 

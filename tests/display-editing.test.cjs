@@ -5,9 +5,11 @@ const { Root } = require("../dist/rendererProcess/helperWidgets/Root/Root");
 const { Macros } = require("../dist/common/Macros");
 const { normalizeWidgetTdl } = require("../dist/rendererProcess/widgets/WidgetTdl");
 const { rendererWindowState } = require("../dist/rendererProcess/windows/DisplayWindow/WindowState");
+const { DisplayWindowFile } = require("../dist/rendererProcess/windows/DisplayWindow/DisplayWindowFile");
 
 let clipboard = "";
 let clipboardFails = false;
+let clipboardItems = [];
 Object.defineProperty(globalThis, "navigator", {
     configurable: true,
     value: {
@@ -17,7 +19,7 @@ Object.defineProperty(globalThis, "navigator", {
                 clipboard = text;
             },
             readText: async () => clipboard,
-            read: async () => [],
+            read: async () => clipboardItems,
         },
     },
 });
@@ -26,6 +28,7 @@ const resizes = [];
 beforeEach(() => {
     clipboard = "";
     clipboardFails = false;
+    clipboardItems = [];
     resizes.length = 0;
     Object.assign(globalThis, {
         innerWidth: 1000, innerHeight: 600, outerWidth: 1000, outerHeight: 630, devicePixelRatio: 2, electronAPI: undefined,
@@ -202,6 +205,48 @@ test("a Polyline needs two points", () => {
     assert.equal(state(), editing);
 });
 
+test("the points of a Polyline are where the mouse was clicked, not where it was seen last", () => {
+    for (const moves of [true, false]) {
+        const { creator, keys, get, actions } = edit([]);
+        creator.getMouseCreator().createWidgetFromMouse("Polyline");
+        fire("click", mouse(50, 50));
+        if (moves) fire("mousemove", mouse(110, 135));
+        fire("click", mouse(120, 150));
+        if (moves) fire("mousemove", mouse(190, 170));
+        fire("click", mouse(200, 60));
+        fire("click", mouse(200, 60));
+        fire("dblclick", mouse(200, 60));
+        const tdl = get(keys()[0]).getTdlCopy(false);
+        assert.deepEqual([tdl.style.left, tdl.style.top, tdl.pointsX, tdl.pointsY], [50, 50, [0, 70, 150], [0, 100, 10]]);
+        assert.equal(actions(), 1);
+    }
+});
+
+test("a widget that is still being drawn is in no step of the history", () => {
+    const { root, manager, creator, editor, history, actions } = edit([label("a", 0, 0, 50, 20)]);
+    const file = new DisplayWindowFile(root.getDisplayWindowClient());
+    history.getDisplayWindowClient().getDisplayWindowFile = () => file;
+    const pressArrow = () => {
+        editor.moveWidgetsInXY(manager.getSelectedWidgetKeys(), 1, 0, false);
+        history.registerAction();
+    };
+    creator.getMouseCreator().createWidgetFromMouse("Label");
+    fire("mousedown", mouse(100, 100));
+    pressArrow();
+    assert.equal(actions(), 0);
+    editor.selectAllWidgets(false);
+    pressArrow();
+    fire("keydown", { key: "Escape" });
+    assert.equal(actions(), 1, "the other widget was moved");
+    assert.deepEqual(Object.keys(history.popTdl()), ["Canvas", "Label_a"]);
+    assert.deepEqual(Object.keys(history.unpopTdl()), ["Canvas", "Label_a"]);
+
+    creator.getMouseCreator().createWidgetFromMouse("Label");
+    fire("mousedown", mouse(100, 100));
+    fire("mouseup", mouse(200, 200));
+    assert.equal(actions(), 2);
+});
+
 test("a selection rectangle ends with the editing mode", () => {
     const { root, manager, state, get } = edit([label("a", 20, 20, 50, 20)]);
     const idle = listenerCount("mouseup");
@@ -241,6 +286,45 @@ test("the selection rectangle takes the closed tabs with their Group, but nothin
     assert.deepEqual(manager.getSelectedWidgetKeys(), []);
     assert.equal(get("Label_b").isHidden(), true);
     fire("mouseup", mouse(50, 50));
+});
+
+test("the selection rectangle takes widgets at the edge of the display, but not those that are partly outside of it", () => {
+    const turned = widgetTdl("Label", "Label_turned", { style: { left: 0, top: 100, width: 40, height: 40, transform: "rotate(90deg)" } });
+    const grouped = (name, ...position) => ({ ...label(name, ...position), groupNames: ["group-1"] });
+    const { manager, get } = edit([
+        label("left", 0, 20, 50, 20), label("top", 60, 0, 50, 20), label("corner", 250, 180, 50, 20), label("across", 251, 150, 50, 20), turned,
+        grouped("one", 0, 60, 20, 20), grouped("two", 30, 60, 20, 20),
+    ]);
+    const select = (x, y) => {
+        manager.createMouseSelectionRegionWidget(manager.createMouseSelectionRegionWidgetDefaultTdl(0, 0), false);
+        manager.setRendererWindowStatus(rendererWindowState.selectingWidget);
+        fire("mousemove", mouse(x, y));
+        const keys = manager.getSelectedWidgetKeys().map(key => key.split("_")[1]);
+        fire("mouseup", mouse(x, y));
+        manager.deselectAllWidgets(false);
+        return keys;
+    };
+    assert.deepEqual(select(300, 200), ["left", "top", "corner", "turned", "one", "two"]);
+    assert.deepEqual(select(49, 200), ["turned"]);
+    // the members of a group on a closed tab follow the ones that are visible
+    get("Label_two").hide(false);
+    assert.deepEqual(select(25, 90), ["one", "two"]);
+});
+
+test("a selection rectangle over many groups goes over the display only a few times", () => {
+    const names = Array.from({ length: 400 }, (_, ii) => ii);
+    const { manager } = edit(names.map(name => ({ ...label(name, 10, 10, 5, 5), groupNames: [`group-${name >> 1}`] })));
+    manager.createMouseSelectionRegionWidget(manager.createMouseSelectionRegionWidgetDefaultTdl(0, 0), false);
+    manager.setRendererWindowStatus(rendererWindowState.selectingWidget);
+    let calls = 0;
+    const { getWidgets2 } = manager;
+    manager.getWidgets2 = () => { calls++; return getWidgets2(); };
+    fire("mousemove", mouse(100, 100));
+    assert.equal(manager.getSelectedWidgetKeys().length, 400);
+    fire("mousemove", mouse(5, 5));
+    assert.equal(manager.getSelectedWidgetKeys().length, 0);
+    fire("mouseup", mouse(5, 5));
+    assert.ok(calls < 10, `${calls} times`);
 });
 
 test("a Group inside another one takes its closed tabs along when it is selected alone", () => {
@@ -388,6 +472,112 @@ test("a pasted Group has its own widgets on its tabs", async () => {
     assert.ok(get("Label_b"), "the widget of the original stays");
 });
 
+test("copies have the order of the originals, whatever was selected first", async () => {
+    const container = (name, position, keys) => widgetTdl("Group", "Group_" + name, { ...box(...position), items: [{ name: "A", backgroundColor: "red", widgetKeys: keys }] });
+    const { creator, select, manager, selection, get, keys } = edit([
+        container("outer", [0, 0, 200, 200], ["Group_inner", "Label_a", "Label_b"]), container("inner", [10, 10, 100, 100], ["Label_a", "Label_b"]),
+        label("a", 20, 20, 50, 20), label("b", 30, 20, 50, 20),
+    ]);
+    select("Label_b", "Label_a", "Group_inner", "Group_outer");
+    assert.deepEqual(selection.getWidgetsInDisplayOrder().map(widget => widget.getWidgetKey()), ["Group_outer", "Group_inner", "Label_a", "Label_b"]);
+    await creator.duplicateSelectedWidgets();
+    const order = ["200", "100", "30", "40"];
+    const sizes = names => names.map(key => `${key.startsWith("Group") ? get(key).getStyle().width : get(key).getStyle().left}`);
+    assert.deepEqual(sizes(keys().slice(4)), order);
+    assert.deepEqual(sizes(selection.getWidgetsInDisplayOrder().map(widget => widget.getWidgetKey())), order);
+    manager.deselectAllWidgets(false);
+    assert.deepEqual(sizes(keys().slice(4)), order);
+});
+
+test("copies of grouped widgets are groups of their own", async () => {
+    const { creator, manager, select, get, keys } = edit(["a", "b", "c", "d"].map((name, ii) => label(name, 0, 30 * ii, 50, 20)));
+    select("Label_a", "Label_b");
+    creator.groupSelectedWidgets();
+    select("Label_a", "Label_b", "Label_c");
+    creator.groupSelectedWidgets();
+    const original = get("Label_a").getGroupNames();
+    select("Label_a", "Label_b", "Label_c", "Label_d");
+    await creator.duplicateSelectedWidgets();
+    const copies = keys().slice(4);
+    assert.deepEqual(copies.map(key => get(key).getGroupNames().length), [2, 2, 1, 0]);
+    const selectedWith = key => {
+        manager.deselectAllWidgets(false);
+        get(key).simpleSelectGroup(false);
+        return manager.getSelectedWidgetKeys();
+    };
+    assert.deepEqual(selectedWith(copies[0]), copies.slice(0, 3));
+    creator.ungroupSelectedWidgets();
+    assert.deepEqual(selectedWith(copies[0]), copies.slice(0, 2));
+    assert.deepEqual(selectedWith("Label_a"), ["Label_a", "Label_b", "Label_c"]);
+    assert.deepEqual(get("Label_a").getGroupNames(), original);
+    // one widget is no group
+    select("Label_a");
+    await creator.duplicateSelectedWidgets();
+    assert.deepEqual(get(keys().at(-1)).getGroupNames(), []);
+});
+
+test("Duplicate copies the selected widgets, whatever is on the clipboard then", async () => {
+    const { creator, manager, select, get, keys, actions } = edit([label("a", 10, 10, 50, 20)]);
+    select("Label_a");
+    const duplicate = creator.duplicateSelectedWidgets();
+    clipboard = "SYS:PV";
+    await duplicate;
+    assert.equal(keys().length, 2);
+    assert.deepEqual(boxOf(get(keys()[1])), [20, 20, 50, 20]);
+    assert.deepEqual(manager.getSelectedWidgetKeys(), [keys()[1]]);
+    assert.equal(actions(), 1);
+});
+
+test("Cut does not delete a widget that was changed after it was copied", async () => {
+    const { creator, select, get, keys } = edit([label("a", 10, 10, 50, 20), label("b", 10, 50, 50, 20)]);
+    select("Label_a", "Label_b");
+    const cut = creator.cutSelectedWidgets(false);
+    get("Label_a").move(1, 0, false);
+    await cut;
+    assert.deepEqual(keys(), ["Label_a"]);
+});
+
+test("only the pasted widgets are selected, also when another one was selected in between", async () => {
+    const { creator, manager, select, keys } = edit([label("a", 10, 10, 50, 20)]);
+    select("Label_a");
+    await creator.copySelectedWidgets();
+    const paste = creator.pasteSelectedWidgets(false);
+    select("Label_a");
+    await paste;
+    assert.deepEqual(manager.getSelectedWidgetKeys(), [keys()[1]]);
+});
+
+test("each image on the clipboard is pasted once, at the menu", async () => {
+    const image = (...types) => ({ types, getType: async type => new Blob(["x"], { type }) });
+    const { root, creator, manager, get, actions } = edit([]);
+    root.getDisplayWindowClient().getContextMenu = () => ({ hideElement() {}, getContextMenuCursorPosition: () => [100, 120] });
+    clipboardItems = [image("text/html", "image/png", "image/jpeg"), image("image/jpeg"), image("text/plain")];
+    await creator.pasteSelectedWidgets(true);
+    const pasted = manager.getSelectedWidgetKeys().map(get);
+    assert.deepEqual(pasted.map(widget => widget.getText().fileName), ["data:image/png;base64,eA==", "data:image/jpeg;base64,eA=="]);
+    assert.deepEqual(pasted.map(boxOf), [[100, 120, 100, 100], [100, 120, 100, 100]]);
+    await creator.pasteSelectedWidgets(false);
+    assert.deepEqual(boxOf(get(manager.getSelectedWidgetKeys()[0])), [0, 0, 100, 100]);
+    assert.equal(actions(), 2);
+});
+
+test("many widgets are deleted in one go", async () => {
+    const names = Array.from({ length: 300 }, (_, ii) => `${ii}`);
+    const { creator, selection, select, manager, keys, actions } = edit([...names.map(name => label(name, 0, 0, 5, 5)), label("rest", 0, 0, 5, 5)]);
+    for (const remove of [() => creator.removeSelectedWidgets(false), () => creator.cutSelectedWidgets(false)]) {
+        select(...names.splice(0, 150).map(name => "Label_" + name));
+        let calls = 0;
+        const { calcAndSetSidebar } = selection;
+        selection.calcAndSetSidebar = flush => { calls++; calcAndSetSidebar(flush); };
+        await remove();
+        selection.calcAndSetSidebar = calcAndSetSidebar;
+        assert.ok(calls < 5, `${calls} times`);
+        assert.deepEqual(manager.getSelectedWidgetKeys(), []);
+    }
+    assert.deepEqual(keys(), ["Label_rest"]);
+    assert.equal(actions(), 2);
+});
+
 test("widgets are pasted at the menu, also in a scrolled display", async () => {
     const { root, creator, select, manager, get } = edit([label("a", 30, 40, 50, 20), label("b", 100, 90, 50, 20)]);
     root.getDisplayWindowClient().getContextMenu = () => ({ hideElement() {}, getContextMenuCursorPosition: () => [50, 60] });
@@ -415,6 +605,29 @@ test("the sidebar of several widgets applies the typed numbers and registers eac
     assert.deepEqual(boxes(), [[0, 5, 101, 60], [152, 5, 101, 60]]);
     assert.equal(actions(), 4);
     assert.equal(history.popTdl().Label_a.style.top, 100);
+});
+
+test("widgets far outside of the window are moved like all others", () => {
+    const { get, select, selection } = edit([label("a", 12000, 13000, 50, 25), label("b", 12100, 13010, 50, 25), label("c", -12000, -13000, 50, 25)]);
+    const shown = () => [selection._leftShown, selection._topShown, selection._widthShown, selection._heightShown];
+    select("Label_a");
+    assert.deepEqual(shown(), [12000, 13000, 50, 25]);
+    select("Label_c");
+    assert.deepEqual(shown(), [-12000, -13000, 50, 25]);
+    select("Label_a", "Label_b");
+    selection.updateFromSidebar(undefined, "left", 50);
+    assert.deepEqual([get("Label_a"), get("Label_b")].map(widget => widget.getStyle().left), [50, 150]);
+    select();
+    assert.deepEqual(shown(), [0, 0, 0, 0]);
+});
+
+test("a widget with an outline in its file is not selected when it is opened", () => {
+    const { get, select, manager, keys } = edit([{ ...label("a", 0, 0, 50, 20), style: { ...label("a", 0, 0, 50, 20).style, outlineStyle: "solid" } }]);
+    assert.equal(get("Label_a").showResizers(), false);
+    get("Label_a").simpleDeselect(false);
+    assert.deepEqual(keys(), ["Label_a"]);
+    select("Label_a");
+    assert.deepEqual(manager.getSelectedWidgetKeys(), ["Label_a"]);
 });
 
 test("the font size buttons skip widgets without a font", () => {
@@ -665,6 +878,55 @@ test("a resize by the user in editing mode is one action, other changes of the w
     assert.notEqual(history.popTdl().Canvas.style.width, width);
 });
 
+test("a size that the display got while it was running is in the history when it is saved", async t => {
+    const { root, history, requests, size, settle, setMode, setInner } = openWindow(t, 600);
+    const file = new DisplayWindowFile(root.getDisplayWindowClient());
+    history.getDisplayWindowClient().getDisplayWindowFile = () => file;
+    history.registerAction();
+    history.markAsSaved();
+    settle();
+    setMode(operating);
+    settle();
+    setInner(outerWidth + 50, outerHeight);
+    setMode(editing);
+    settle();
+    assert.equal(history.getModified(), false, "a larger window alone is no reason to ask before closing");
+    history.finishSaving(await file.saveTdl("/a.tdl"));
+    const { tdl } = requests.at(-1).data;
+    assert.deepEqual([size()[0], tdl.Canvas.style.width, history.getModified()], [650, 650, false]);
+    assert.equal(history.popTdl().Canvas.style.width, 600);
+    assert.equal(history.getModified(), true);
+});
+
+test("a cancelled Save As of a running display does not make it modified, also if its window was resized", async t => {
+    const { root, history, requests, settle, setMode, setInner } = openWindow(t, 600);
+    const file = new DisplayWindowFile(root.getDisplayWindowClient());
+    history.getDisplayWindowClient().getDisplayWindowFile = () => file;
+    history.registerAction();
+    history.markAsSaved();
+    settle();
+    setMode(operating);
+    settle();
+    setInner(outerWidth + 50, outerHeight);
+    // the main process sends no answer when the user cancels the file dialog
+    await file.saveTdl("");
+    assert.equal(requests.at(-1).data.tdl.Canvas.style.width, 650);
+    assert.equal(history.getModified(), false);
+});
+
+test("a window that is narrower than the sidebar leaves at least one pixel of the display", t => {
+    const { size, settle, setInner } = openWindow(t, 600);
+    settle();
+    setInner(160, 30);
+    assert.deepEqual(size(), [1, 1]);
+});
+
+test("the Canvas is found whatever its key in the file is, and the display gets its channels", () => {
+    const { root, get } = openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames: ["$(P)x"] })], { canvas: { widgetKey: "page", key: "page", macros: [["P", "A:"]] } });
+    assert.deepEqual(get("TextUpdate_1").getChannelNames(), ["A:x"]);
+    assert.equal(root.getWidgetsManager().getWidget2("Canvas").getTdlCopy().widgetKey, "Canvas");
+});
+
 test("a resize while the mouse works on a widget waits until the widget is complete", t => {
     const { creator, setInner, settle, actions, history, size } = openWindow(t, 600);
     settle();
@@ -758,6 +1020,21 @@ test("a Canvas with only its style is still the Canvas", () => {
     assert.equal(reopened.getWidgetsManager().getBaseWidgets().size, 0);
 });
 
+test("an invalid color or grid of the Canvas does not change its macros", () => {
+    const { root } = edit([]);
+    const open = canvas => {
+        const tdl = { Canvas: { ...structuredClone(definitions.defaultCanvasTdl), macros: [["P", "OWN"]], phoebus: true, ...canvas } };
+        return new Root(tdl, root.getDisplayWindowClient(), editing, true, new Macros([["P", "OUTSIDE"]])).getWidgetsManager().getCanvasWidget();
+    };
+    for (const wrong of [{ yGridSize: null }, { style: { ...definitions.defaultCanvasTdl.style, backgroundColor: 5 } }]) {
+        const canvas = open(wrong);
+        assert.notEqual(canvas.inputTdlVerifyResult, "");
+        assert.equal(canvas.getAllMacros().apply("$(P)"), "OWN");
+        assert.deepEqual([canvas.getTdlCopy().macros, canvas.getTdlCopy().phoebus], [[["P", "OWN"]], true]);
+    }
+    assert.equal(open({ macros: "P=1" }).getAllMacros().apply("$(P)"), "OUTSIDE");
+});
+
 test("a display runs on until its file was read again", () => {
     const { root, creator, requests, manager } = edit([label("a", 0, 0, 50, 20)]);
     let released = 0;
@@ -793,6 +1070,14 @@ test("utility windows get the first channel of the widget, or none", () => {
         ["Probe", ["SYS:NAME"]], ["Probe", []], ["DataViewer", ["SYS:PV"]], ["PvMonitor", []],
         ["PvTable", ["SYS:PV", "SYS:OTHER"]], ["PvTable", ["SYS:B"]],
     ]);
+
+    // an XY Plot without a PV for x, and the number that a formula has in front of its PV
+    requests.length = 0;
+    for (const names of [["", "SYS:Y"], ["5", "SYS:Y"], [""]]) {
+        get("TextUpdate_t").getChannelNames = () => names;
+        for (const open of ["openProbeWindow", "openPvMonitorWindow", "openDataViewerWindow", "openChannelGraphWindow"]) windows[open](["TextUpdate_t"]);
+    }
+    assert.deepEqual(requests.map(({ data }) => data.utilityOptions.channelNames), [...Array(8).fill(["SYS:Y"]), ...Array(4).fill([])]);
 });
 
 test("a widget of a newer version is named in the error", () => {

@@ -29,7 +29,7 @@ export class Beacon {
      * 
      * @param {number} listeningSince When we started to listen to the beacons of all servers
      */
-    constructor(private readonly serverCaMinorVersion: number, private readonly listeningSince: number) {
+    constructor(readonly serverCaMinorVersion: number, private readonly listeningSince: number) {
     }
 
     /**

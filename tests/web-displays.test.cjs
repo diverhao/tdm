@@ -100,6 +100,30 @@ test("the base path works with and without slashes around it", async t => {
     }
 });
 
+test("the base path may contain characters that are special for a route or an address", async t => {
+    for (const [httpServerBasePath, path] of [["/tdm(lab)", "/tdm(lab)"], ["/a[1]:{b}*", "/a[1]:%7Bb%7D*"], ["Kontroll raum \u00fc", "/Kontroll%20raum%20%C3%BC"]]) {
+        const web = await startWeb(t, { args: { httpServerBasePath } });
+        const response = await web.request(path);
+        assert.equal(response.status, 200, path);
+        assert.ok(response.body.toString().includes(`src="${path}/webpack/DisplayWindowClient.js"`));
+        assert.equal((await web.request(`${path}/DisplayWindow.html?displayWindowId=${web.displayIds()[0]}&nav=new`)).status, 200);
+        const page = await web.connect(web.displayIds()[0], false, path);
+        await until("the display", () => page.events("new-tdl").length === 1);
+    }
+});
+
+test("a server that is started again soon does not use the numbers of the tabs that are still open", async t => {
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const first = await startWeb(t);
+    for (let i = 0; i < 6; i++) await first.request("/");
+    now += 5000;
+    const second = await startWeb(t);
+    await second.request("/");
+    assert.equal(first.displayIds().length, 6);
+    assert.equal(first.displayIds().includes(second.displayIds()[0]), false);
+});
+
 test("scripts are sent compressed and are checked for a new version at each visit", async t => {
     const root = join(dist, "webpack");
     const name = "compression-test-" + process.pid;

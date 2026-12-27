@@ -17,13 +17,14 @@ function openMedia(fields, { mode = operating, mainProcessMode = "desktop" } = {
 test("the type of a media file comes from its name", () => {
     const { widget } = openMedia();
     const types = {
-        image: [definitions.defaultMediaTdl.text.fileName, "a.svg", "a.WEBP", "/x/a.png", "a.jpg", "https://x.org/a.svg", "data:image/webp;base64,AA"],
+        image: [definitions.defaultMediaTdl.text.fileName, "a.svg", "a.WEBP", "/x/a.png", "a.jpg", "https://x.org/a.svg", "data:image/webp;base64,AA",
+            "https://x.org/a.png?version=3", "https://x.org/a.SVG#top", "https://x.org/plot.php?name=a.png"],
         pdf: ["a.pdf"],
         "video-local-file": ["a.mp4", "b.webm"],
-        "video-mjpeg": ["http://cam/a.mjpg"],
-        "video-hls": ["https://cam/live.m3u8"],
+        "video-mjpeg": ["http://cam/a.mjpg", "http://cam/a.MJPEG?fps=5", "http://cam:8081/a.jpg?fps=5"],
+        "video-hls": ["https://cam/live.m3u8", "http://cam:8081/live.m3u8?token=1"],
         "video-rtsp": ["rtsp://cam/1"],
-        "video-remote-stream": ["https://x.org/page"],
+        "video-remote-stream": ["https://x.org/page", "https://x.org/page?name=a.b"],
     };
     for (const [type, names] of Object.entries(types)) {
         for (const name of names) assert.equal(widget.getMediaType(name), type, name);
@@ -91,7 +92,7 @@ test("web mode asks for a file once, after the widget has been drawn", t => {
     area.render();
     assert.deepEqual(asked(), expected);
     assert.equal(widget._ElementImage().props.src, "");
-    widget.setBase64Content("data:image/png;base64,AA");
+    widget.setBase64Content("data:image/png;base64,AA", "/x/a.png");
     assert.equal(widget._ElementImage().props.src, "data:image/png;base64,AA");
     // the browser can load these itself
     for (const fileName of ["https://x.org/a.png", "data:image/png;base64,BB"]) {
@@ -100,6 +101,38 @@ test("web mode asks for a file once, after the widget has been drawn", t => {
         assert.equal(widget._ElementImage().props.src, fileName);
     }
     assert.deepEqual(asked(), expected);
+});
+
+test("in web mode only the content of the present file is shown, and a request that got lost is repeated", t => {
+    const { widget, requests, root } = openMedia({ text: { fileName: "a.png" } }, { mainProcessMode: "web" });
+    const client = root.getDisplayWindowClient();
+    const asked = () => requests.splice(0).map(({ data }) => data.fullFileName);
+    const area = mount(t, widget._ElementMedia);
+    const show = fileName => { widget.getAllText().fileName = fileName; area.render(); return widget.getMediaSource(); };
+    requests.length = 0;
+    assert.deepEqual([show("a.png"), show("b.png"), asked()], ["", "", ["/displays/a.png", "/displays/b.png"]]);
+    widget.setBase64Content("data:a", "/displays/a.png");
+    assert.equal(show("b.png"), "");
+    widget.handleIpcReconnected();
+    assert.deepEqual(asked(), ["/displays/b.png"]);
+    widget.setBase64Content("data:b", "/displays/b.png");
+    widget.handleIpcReconnected();
+    assert.deepEqual([show("b.png"), asked()], ["data:b", []]);
+    assert.deepEqual([show("a.png"), asked()], ["", ["/displays/a.png"]]);
+    widget.setBase64Content("data:a", "/displays/a.png");
+    // the display was saved in another folder
+    client.getTdlFolder = () => "/other";
+    assert.deepEqual([show("a.png"), asked()], ["", ["/other/a.png"]]);
+});
+
+test("the default picture comes from TDM, not from the folder of the display", t => {
+    for (const mainProcessMode of ["desktop", "web"]) {
+        const { widget, requests } = openMedia({}, { mainProcessMode });
+        requests.length = 0;
+        mount(t, widget._ElementMedia).render();
+        assert.equal(widget._ElementImage().props.src, "../../../webpack/resources/webpages/icon-macos.svg");
+        assert.deepEqual(requests, []);
+    }
 });
 
 test("a broken video stream is tried again until the widget is removed", t => {
@@ -116,7 +149,8 @@ test("a broken video stream is tried again until the widget is removed", t => {
     const player = {};
     const Hls = class extends Player { constructor() { super(); player.current = this; } };
     const video = { paused: false, play: () => { calls.push("play"); return Promise.resolve(); } };
-    const stop = playHlsStream(Hls, video, "https://cam/live.m3u8");
+    const states = [];
+    const stop = playHlsStream(Hls, video, "https://cam/live.m3u8", isBroken => states.push(isBroken));
     const after = action => { calls.length = 0; action(); t.mock.timers.tick(10_000); return calls.splice(0); };
     const fail = (type, fatal = true) => after(() => handlers.error({ fatal, type, details: "x" }));
 
@@ -129,7 +163,10 @@ test("a broken video stream is tried again until the widget is removed", t => {
     video.paused = true;
     assert.deepEqual(fail("media"), ["recoverMediaError"]);
     assert.equal(errors.callCount(), 1, "one message for one break");
+    assert.deepEqual(states, [true]);
     handlers.loaded();
+    handlers.loaded();
+    assert.deepEqual(states, [true, false]);
     assert.deepEqual(after(() => { handlers.error({ fatal: true, type: "network" }); stop(); }), ["destroy"]);
     assert.equal(errors.callCount(), 2);
     assert.deepEqual(fail("other"), ["destroy"]);
@@ -137,7 +174,7 @@ test("a broken video stream is tried again until the widget is removed", t => {
     // an encoder that is started again counts its segments from 0
     video.paused = false;
     calls.length = 0;
-    playHlsStream(Hls, video, "https://cam/live.m3u8");
+    playHlsStream(Hls, video, "https://cam/live.m3u8", () => {});
     const playlist = (startSN, { level = 0, live = true } = {}) =>
         after(() => handlers.playlist({ level, details: { live, startSN, endSN: startSN + 5 } }));
     calls.length = 0;

@@ -77,7 +77,7 @@ test("a read is answered also if there is nothing to read", async t => {
 test("each read of a script has a time limit", async t => {
     const { channels, port } = await open(t);
     const limits = [];
-    t.mock.method(channels, "get", async (name, timeout) => { limits.push(timeout); });
+    t.mock.method(channels.getScriptMonitors(), "get", async (client, name, timeout) => { limits.push(timeout); });
     const socket = new WebSocket(`ws://127.0.0.1:${port}`);
     t.after(() => socket.terminate());
     await once(socket, "open");
@@ -87,6 +87,34 @@ test("each read of a script has a time limit", async t => {
     }
     await until("the requests", () => limits.length === requested.length);
     assert.deepEqual(limits, [60, 0.5, 120, 3600, 3600, 1, 1, 1, 1]);
+});
+
+test("the first read of a monitor does not bring an old value back", async t => {
+    const { channels, createClient } = await open(t);
+    const client = createClient();
+    const answers = [], values = [], reads = [];
+    t.mock.method(channels.getScriptMonitors(), "get", () => new Promise(resolve => answers.push(resolve)));
+    client.monitor("glb://A", ({ value }) => values.push(value));
+    client.get("glb://A", 1, ({ value }) => reads.push(value));
+    await until("the monitor", () => values.length === 1 && answers.length === 2);
+    client.put("glb://A", 7);
+    await until("the new value", () => values.at(-1) === 7);
+    answers.forEach(answer => answer(undefined));
+    await until("the other read", () => reads.length === 1);
+    assert.deepEqual(values, [0, 7]);
+    assert.deepEqual(client.getChannels, {});
+});
+
+test("a read that was dropped from the full buffer is forgotten", async t => {
+    const { createClient } = await open(t);
+    const client = createClient();
+    client.dataTmpMax = 3;
+    const answered = [];
+    for (let i = 0; i < 6; i++) client.get(i < 5 ? "glb://A" : "glb://B", 1, () => answered.push(i));
+    assert.deepEqual(Object.values(client.getChannels).map(({ size }) => size), [2, 1]);
+    await until("the answers", () => answered.length === 3);
+    assert.deepEqual(answered, [3, 4, 5]);
+    assert.deepEqual(client.getChannels, {});
 });
 
 test("a stopped script loses its connections, those of the other windows stay", async t => {

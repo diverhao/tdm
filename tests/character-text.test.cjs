@@ -4,6 +4,7 @@ const { test } = require("node:test");
 const { setImmediate: nextTurn } = require("node:timers/promises");
 const { openDisplay, widgetTdl, editing } = require("./support/renderer.cjs");
 const { decodeText, encodeText } = require("../dist/rendererProcess/channel/characterText");
+const { editDraft, startDraft, submitDraft } = require("../dist/rendererProcess/widgets/valueDraft");
 const { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE: DBR } = require("../dist/common/Epics");
 
 const characters = text => [...Buffer.from(text), 0];
@@ -27,11 +28,15 @@ function open(type, name, connect, { text = {}, answers = {} } = {}) {
     const widget = display.get(`${type}_1`);
     /** Type a text and press Enter */
     const type_ = async typed => {
-        widget.putChannelValue(widget.getChannelNames()[0], typed);
+        submitDraft(widget, editDraft(widget, startDraft(widget, widget.getFormattedChannelValue(widget.getAllText().showUnit)), typed));
+        return sent();
+    };
+    /** What was written since the last call */
+    const sent = async () => {
         for (let i = 0; i < 4; i++) await nextTurn();
         return writes.splice(0);
     };
-    return { ...display, channels, widget, reads, messages, type: type_ };
+    return { ...display, channels, widget, reads, messages, type: type_, sent };
 }
 
 const caWaveform = (value, count, dbrType = DBR.DBR_CHAR, units = "") => channel => {
@@ -131,6 +136,38 @@ test("the size of a PVA array comes from its type or from the record", async () 
     assert.deepEqual(await bounded.type("1234"), [characters("1234")]);
     assert.deepEqual(await bounded.type("12345"), []);
     assert.equal(bounded.messages.length, 1);
+
+    for (const [typeIndex, minus] of [["0x38", -62], ["0x3c", 194]]) {
+        const fixed = open("TextEntry", "pva://a", pvaWaveform([65, 66, 0, 0, 0], typeIndex, 5));
+        assert.deepEqual(await fixed.type("µ"), [[minus, typeIndex === "0x38" ? -75 : 181, 0, 0, 0]], typeIndex);
+        assert.deepEqual(await fixed.type("12345"), []);
+        assert.equal(fixed.messages.length, 1);
+    }
+});
+
+test("a text whose array size arrives late does not replace a newer one or go to another PV", async () => {
+    const answers = [];
+    const openSlow = () => {
+        const entry = open("TextEntry", "pva://a", pvaWaveform([104, 0], "0x28"));
+        entry.channels.readChannel = () => new Promise(resolve => answers.push(resolve));
+        return entry;
+    };
+    const entry = openSlow();
+    assert.deepEqual(await entry.type("hello"), []);
+    assert.deepEqual(await entry.type("A"), [characters("A")]);
+    answers.pop()(10);
+    assert.deepEqual(await entry.sent(), []);
+    assert.deepEqual(entry.messages, []);
+
+    const replaced = openSlow();
+    assert.deepEqual(await replaced.type("hello"), []);
+    const channel = replaced.channels.findChannel("pva://a");
+    replaced.channels.release(channel, "TextEntry_1");
+    pvaWaveform([0], "0x28")(replaced.channels.connectChannel("pva://a", "TextEntry_1"));
+    assert.notEqual(replaced.channels.findChannel("pva://a"), channel);
+    answers.pop()(10);
+    assert.deepEqual(await replaced.sent(), []);
+    assert.equal(replaced.messages.length, 1);
 });
 
 test("no message appears when the display is edited before the size of the PV is known", async () => {

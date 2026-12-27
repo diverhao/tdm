@@ -9,7 +9,7 @@ import { SlideButtonRule } from "./SlideButtonRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { deepMerge } from "../../../common/GlobalMethods";
 import { type_SlideButton_tdl, defaultSlideButtonTdl } from "../../../common/types/type_widget_tdl";
-import { calcToggledItem, writeItem } from "../BaseWidget/twoStateWrite";
+import { toggleItem } from "../BaseWidget/twoStateWrite";
 
 export class SlideButton extends BaseWidget {
 
@@ -184,7 +184,7 @@ export class SlideButton extends BaseWidget {
             return;
         }
 
-        writeItem(this, calcToggledItem(this));
+        toggleItem(this);
     };
 
     // -------------------------- tdl -------------------------------

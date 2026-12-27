@@ -20,6 +20,30 @@ test("a display without changes closes on the first click, without a question", 
     assert.equal(tdm.isStopped(), false);
 });
 
+test("TDM ends after the release of a push button that was held down in its last window", async t => {
+    const tdm = await startTdm(t);
+    const display = await tdm.open("/a.tdl");
+    tdm.mainWindow().close();
+    await until("the main window to close", () => tdm.mainWindow() === undefined);
+    const writes = [];
+    let connect;
+    const connected = new Promise(resolve => {
+        connect = () => resolve({ getAccessRight: () => 3, put: async value => writes.push([value, tdm.isStopped()]) });
+    });
+    tdm.main.getChannelAgentsManager().getConnection = () => ({ retain() {}, release() {}, cancelRequests() {}, connect: () => connected });
+    display.getDisplayWindowChannelsManager().getHeldPushButtons().hold({ widgetKey: "BooleanButton_1", channelName: "ca://A", value: 0 });
+    const quit = t.mock.method(app, "quit", () => {});
+    display.getBrowserWindow().destroy();
+    // Electron ends the program after the last window is closed
+    const event = { preventDefault: t.mock.fn() };
+    app.emit("will-quit", event);
+    await settled();
+    assert.deepEqual([event.preventDefault.mock.callCount(), tdm.isStopped(), quit.mock.callCount()], [1, false, 0]);
+    connect();
+    await until("the end", () => tdm.isStopped());
+    assert.deepEqual([writes, quit.mock.callCount(), app.listenerCount("will-quit")], [[[0, false]], 1, 0]);
+});
+
 test("more clicks on the close button do not discard the changes while the question is open", async t => {
     const tdm = await startTdm(t);
     const display = await tdm.open("/a.tdl");
@@ -68,6 +92,41 @@ test("Save closes the window only if the file is saved", async t => {
     page.answer("save", join(tdm.folder, "a.tdl"));
     await until("the window to close", () => page.window.isDestroyed());
     assert.equal(readFileSync(join(tdm.folder, "a.tdl"), "utf8"), "{}");
+});
+
+test("changes that are made while the file dialog of a closing window is open are asked for again", async t => {
+    const tdm = await startTdm(t);
+    const display = await tdm.open("");
+    const page = pageOf(display);
+    const file = join(tdm.folder, "a.tdl");
+    let finishSaving;
+    t.mock.method(dialog, "showSaveDialog", () => new Promise(resolve => finishSaving = resolve));
+    page.hasChanges = true;
+    page.window.close();
+    await until("the question", () => page.isAsking);
+    page.answer("save", "", { saveId: 4 });
+    await until("the dialog", () => finishSaving);
+    finishSaving({ canceled: false, filePath: file });
+    await until("the second question", () => page.isAsking);
+    assert.deepEqual(page.events("tdl-file-saved"), [{ newTdlFileName: file, saveId: 4 }]);
+    assert.equal(readFileSync(file, "utf8"), "{}");
+    assert.deepEqual([page.window.isDestroyed(), display.getTdlFileName()], [false, file]);
+
+    // the name is known now
+    page.answer("save", file);
+    await until("the window to close", () => page.window.isDestroyed());
+
+    // without newer changes the page has nothing to ask
+    const other = pageOf(await tdm.open(""));
+    other.hasChanges = true;
+    other.window.close();
+    await until("the question", () => other.isAsking);
+    other.hasChanges = false;
+    finishSaving = undefined;
+    other.answer("save", "", { saveId: 1 });
+    await until("the dialog", () => finishSaving);
+    finishSaving({ canceled: false, filePath: join(tdm.folder, "b.tdl") });
+    await until("the window to close", () => other.window.isDestroyed());
 });
 
 test("a window that closes does not overwrite what somebody else has saved without a question", async t => {
@@ -280,6 +339,35 @@ test("a window without connection does not lose its changes silently", async t =
     await until("the question again", () => page.isAsking);
 });
 
+test("a window whose page may have changes that it could not report asks before it closes", async t => {
+    const tdm = await startTdm(t);
+    const display = await tdm.open("/a.tdl");
+    const page = pageOf(display);
+    const isConnected = id => tdm.main.getIpcManager().getClients()[id] !== undefined;
+    page.socket.terminate();
+    await until("the lost connection", () => !isConnected(display.getId()));
+    assert.equal(display.isModified(), false);
+    page.window.close();
+    await settled();
+    assert.deepEqual([dialog.questions.length, page.window.isDestroyed()], [1, false]);
+    dialog.answer = 0;
+    page.window.close();
+    await until("the window to close", () => page.window.isDestroyed());
+});
+
+test("a main window without connection asks as long as the profiles can be edited", async t => {
+    const tdm = await startTdm(t, { profile: null });
+    const { page } = tdm.mainWindow();
+    page.socket.terminate();
+    await until("the lost connection", () => tdm.main.getIpcManager().getClients()["0"] === undefined);
+    page.window.close();
+    await settled();
+    assert.deepEqual([dialog.questions.length, page.window.isDestroyed()], [1, false]);
+    dialog.answer = 0;
+    page.window.close();
+    await until("the main window to close", () => page.window.isDestroyed());
+});
+
 test("the next display uses the hidden window, and only then the next hidden window is created", async t => {
     const tdm = await startTdm(t);
     // the main window only: no hidden window until it is needed
@@ -349,7 +437,76 @@ test("a display that was on its way when the connection was lost is sent again",
     await page.connect(true);
     assert.equal(await updated, true);
     assert.equal(page.events("new-tdl").length, 2);
+    // the first display comes together with the profile, a page that got neither needs both
+    assert.equal(page.events("selected-profile-contents").length, 2);
 });
+
+test("a display that can be edited is the same with and without a hidden window", async t => {
+    const tdm = await startTdm(t);
+    const options = { mode: "editing", editable: false };
+    const fresh = await tdm.open("/a.tdl", undefined, options);
+    await tdm.preloaded();
+    const hidden = tdm.windows.preloadedDisplayWindowAgent;
+    const prepared = await tdm.open("/b.tdl", undefined, options);
+    assert.equal(prepared, hidden);
+    assert.deepEqual([fresh.isEditable(), prepared.isEditable()], [true, true]);
+});
+
+test("a hidden window whose page cannot be loaded is removed, and its display is reported", async t => {
+    const tdm = await startTdm(t);
+    const { load } = BrowserWindow;
+    t.after(() => { BrowserWindow.load = load; });
+    let fail;
+    BrowserWindow.load = (window, url) => window.options.show ? load(window, url) : new Promise((_, reject) => { fail = () => reject(new Error("ERR_FAILED")); });
+    await tdm.open("/a.tdl");
+    const hidden = await until("the hidden window", () => fail && tdm.windows.preloadedDisplayWindowAgent);
+    const failFirst = fail;
+    // the file gets the hidden window, which is still loading
+    tdm.open("/b.tdl");
+    assert.equal(tdm.windows.preloadedDisplayWindowAgent, undefined);
+    const { page } = tdm.mainWindow();
+    failFirst();
+    await until("the message", () => page.events("dialog-show-message-box").length === 1);
+    assert.deepEqual(page.events("dialog-show-message-box")[0].info.humanReadableMessages, ["Failed to open file /b.tdl"]);
+    assert.equal(tdm.windows.getAgent(hidden.getId()), undefined);
+
+    // one that nobody uses yet goes away silently
+    const next = await until("the next hidden window", () => fail !== failFirst && tdm.windows.preloadedDisplayWindowAgent);
+    fail();
+    await until("the end of the hidden window", () => tdm.windows.getAgent(next.getId()) === undefined);
+    assert.equal(tdm.windows.preloadedDisplayWindowAgent, undefined);
+    assert.equal(page.events("dialog-show-message-box").length, 1);
+});
+
+for (const name of ["main window", "display"]) {
+    test(`a late check of the old connection does not close a ${name} that is asking the user`, async t => {
+        const tdm = await startTdm(t, { profile: name === "display" ? "Ops" : null });
+        const display = name === "display" ? await tdm.open("/a.tdl") : undefined;
+        const window = display?.getBrowserWindow() ?? tdm.mainWindow();
+        const { page } = window;
+        page.hasChanges = true;
+        const id = display?.getId() ?? "0";
+        t.mock.timers.enable({ apis: ["setTimeout"] });
+        const turns = async isReady => { for (let i = 0; i < 2000 && !isReady(); i++) await new Promise(setImmediate); assert.ok(isReady()); };
+        // the page neither answers nor shows the question
+        window.webContents.hanging = true;
+        window.close();
+        await new Promise(setImmediate);
+        window.webContents.hanging = false;
+        const oldClient = tdm.main.getIpcManager().getClients()[id];
+        const oldSocket = page.socket;
+        await page.connect(true);
+        await turns(() => ![undefined, oldClient].includes(tdm.main.getIpcManager().getClients()[id]));
+        oldSocket.terminate();
+        page.isAsking = false;
+        window.close();
+        await turns(() => page.isAsking);
+        t.mock.timers.tick(5000);
+        for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+        assert.equal(window.isDestroyed(), false);
+        assert.equal(dialog.questions.length, 0);
+    });
+}
 
 test("a hidden window that lost its connection is replaced instead of swallowing the display", async t => {
     const tdm = await startTdm(t);
@@ -431,6 +588,20 @@ test("files that cannot be opened are reported, and the hidden window is still t
     assert.equal(Object.keys(tdm.windows.getAgents()).length, count);
 });
 
+test("a File Browser for one file is about to close, so its parent shows that the file cannot be opened", async t => {
+    const tdm = await startTdm(t);
+    const missing = join(tdm.folder, "missing.tdl");
+    const parent = await tdm.open("/b.tdl");
+    const before = new Set(Object.keys(tdm.windows.getAgents()));
+    await tdm.windows.getUtilityWindowFactory().createUtilityDisplayWindow("FileBrowser", { path: "/", modal: true, parentDisplayWindowId: parent.getId() }, parent.getId());
+    const browser = Object.values(tdm.windows.getAgents()).find(agent => !before.has(agent.getId()) && agent.getUtilityType?.() === "FileBrowser");
+    // the answer comes before or after the end of the window
+    await tdm.windows.createDisplayWindows([missing], "operating", false, [], undefined, browser.getId());
+    browser.getDisplayWindowLifeCycleManager().handleWindowClosed();
+    const shown = await until("the message in the parent", () => parent.getBrowserWindow().page.events("dialog-show-message-box")[0]);
+    assert.deepEqual(shown.info.humanReadableMessages, [`Failed to open file ${missing}`]);
+});
+
 test("a web page window that cannot be loaded is cleaned up when it is closed", async t => {
     const tdm = await startTdm(t);
     const load = BrowserWindow.load;
@@ -464,3 +635,34 @@ for (const [name, load, isReported] of [
         assert.equal(error.mock.callCount() > 0, isReported);
     });
 }
+
+test("all pages are found in an installation folder whose name has the special characters of an address", async t => {
+    const path = require("node:path"), { fileURLToPath } = require("node:url"), { join } = path;
+    const root = join(__dirname, ".."), folder = path.resolve("/opt/TDM%20 #2?$&");
+    t.mock.method(path, "join", (...parts) => {
+        const result = join(...parts);
+        return result === root || /Window\.html$/.test(result) ? folder + result.slice(root.length) : result;
+    });
+    const tdm = await startTdm(t);
+    const urls = [], { load } = BrowserWindow;
+    BrowserWindow.load = async (window, url) => {
+        urls.push(new URL(url));
+        if (url.includes("ipcServerPort")) await load(window, url);
+    };
+    await tdm.open("/a.tdl");
+    tdm.main.getIpcManager().handleOpenWebpage({}, { url: "file://${tdm_root}/dist/webpack/HelpWindow.html" });
+    tdm.main.getIpcManager().handleOpenWebpage({}, { url: "https://host/$&?a=%20#b" });
+    tdm.mainWindow().close();
+    await until("the main window to close", () => tdm.mainWindow() === undefined);
+    await tdm.windows.createMainWindow();
+    assert.equal(urls.find(({ protocol }) => protocol === "https:").href, "https://host/$&?a=%20#b");
+    for (const [name, page, parameters] of [
+        ["DisplayWindow", "mainProcess/windows/DisplayWindow/DisplayWindow.html", ["ipcServerPort", "displayWindowId", "hostname"]],
+        ["MainWindow", "mainProcess/windows/MainWindow/MainWindow.html", ["ipcServerPort", "mainWindowId"]],
+        ["HelpWindow", "webpack/HelpWindow.html", []],
+    ]) {
+        const url = urls.find(({ pathname }) => pathname.endsWith(name + ".html"));
+        assert.equal(fileURLToPath(url), join(folder, "dist", page));
+        assert.deepEqual([...url.searchParams.keys()], parameters);
+    }
+});

@@ -6,19 +6,21 @@ const fail = error => print("fatal", "uncaught", error?.stack ?? error);
 process.on("uncaughtException", fail);
 process.on("unhandledRejection", fail);
 
-const { Socket } = require("node:dgram");
 const { closeSync, openSync, readdirSync, writeFileSync } = require("node:fs");
 const { homedir } = require("node:os");
 const { join } = require("node:path");
 const v8 = require("node:v8");
 const { runInNewContext } = require("node:vm");
+const WebSocket = require("ws");
 
 const { home, attachPort, scriptPort, seconds } = JSON.parse(process.env.TDM_LONG_RUN);
 process.env.HOME = process.env.USERPROFILE = home;
 if (homedir() !== home) throw new Error("TDM must not use the files of the user");
 process.chdir(home);
 const { app, BrowserWindow } = require("../support/hidden-electron.cjs");
+const { keepOnThisComputer } = require("../support/loopback.cjs");
 const { built, dist } = require("../support/main.cjs");
+const { comparePictures } = require("./comparePictures.cjs");
 
 app.setPath("userData", join(home, "tdm"));
 app.getAppPath = () => join(dist, "..");
@@ -33,12 +35,7 @@ process.on("disconnect", () => app.exit(3));
 setTimeout(() => app.exit(4), seconds * 1000).unref();
 
 // nobody but this computer is asked for a PV
-const send = Socket.prototype.send;
-Socket.prototype.send = function (...args) {
-    const address = args.find(arg => typeof arg === "string");
-    if (!address.startsWith("127.")) print("fatal", `UDP message to ${address}`);
-    return send.apply(this, args);
-};
+keepOnThisComputer(address => print("fatal", `UDP message to ${address}`));
 
 app.on("web-contents-created", (_, page) => {
     page.on("console-message", ({ level, message }) => {
@@ -71,8 +68,6 @@ const find = id => {
     if (agent === undefined) throw new Error("no window " + id);
     return agent;
 };
-/** The same edge can be a little brighter in another window. */
-const isSameColor = (a, b, i) => Math.abs(a[i] - b[i]) < 60 && Math.abs(a[i + 1] - b[i + 1]) < 60 && Math.abs(a[i + 2] - b[i + 2]) < 60;
 /** What a map or a list in the program holds, to see which one grows */
 const sizeOf = value => value instanceof Map || value instanceof Set ? value.size : Array.isArray(value) ? value.length : value !== null && typeof value === "object" ? Object.keys(value).length : 0;
 
@@ -99,7 +94,7 @@ const methods = {
         measure("context", context);
         measure("udp", context?.getUdpTransport());
         return {
-            processes: app.getAppMetrics().map(({ pid, type, cpu, memory }) => ({ pid, type, cpu: cpu.cumulativeCPUUsage ?? 0, memory: memory.workingSetSize * 1024 })),
+            processes: app.getAppMetrics().map(({ pid, type, creationTime, cpu, memory }) => ({ pid, type, created: creationTime, cpu: cpu.cumulativeCPUUsage ?? 0, memory: memory.workingSetSize * 1024 })),
             heapUsed, external, arrayBuffers, rss, resources, sizes, gc,
             windows: windows().length, pages: BrowserWindow.getAllWindows().length,
             files: process.platform === "win32" ? 0 : readdirSync("/dev/fd").length,
@@ -115,33 +110,19 @@ const methods = {
     close: ({ id }) => find(id).close(),
     /** The connection between a page and the main process breaks. */
     disconnect: ({ id }) => main.getIpcManager().getClients()[id]?.terminate(),
+    isConnected: ({ id }) => main.getIpcManager().getClients()[id]?.readyState === WebSocket.OPEN,
     title: ({ id }) => find(id).getBrowserWindow().getTitle(),
 
     /** Compare what two windows show. The pictures are only written if they differ. */
     async compare({ ids, file, ignore = [] }) {
         const [a, b] = await Promise.all(ids.map(async id => find(id).getBrowserWindow().webContents.capturePage()));
-        const [first, second] = [a.toBitmap(), b.toBitmap()];
-        const { width, height } = a.getSize();
-        if (first.length !== second.length) return { different: -1, width, height, other: b.getSize() };
-        if (first.equals(second)) return { different: 0, width, height };
-        // the arrays have the pixels of the screen, everything else is in those of the page
         const [pageWidth, pageHeight] = find(ids[0]).getBrowserWindow().getContentSize();
-        const scale = Math.sqrt(first.length / 4 / (pageWidth * pageHeight)), columns = Math.round(pageWidth * scale);
-        const isIgnored = (x, y) => ignore.some(([left, top, w, h]) => x >= left * scale && x < (left + w) * scale && y >= top * scale && y < (top + h) * scale);
-        let different = 0;
-        const box = [Infinity, Infinity, -1, -1];
-        for (let i = 0; i < first.length; i += 4) {
-            if (isSameColor(first, second, i)) continue;
-            const x = i / 4 % columns, y = Math.floor(i / 4 / columns);
-            if (isIgnored(x, y)) continue;
-            different++;
-            box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y);
-        }
-        if (different > 0 && file !== undefined) {
+        const result = comparePictures(a, b, { pageWidth, pageHeight, ignore });
+        if (result.different !== 0 && file !== undefined) {
             writeFileSync(file + "-old.png", a.toPNG());
             writeFileSync(file + "-new.png", b.toPNG());
         }
-        return { different, width, height, box: box.map(value => Math.round(value / scale)) };
+        return result;
     },
 
     /** Everything that is in the memory, for the DevTools of Chrome */

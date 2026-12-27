@@ -99,6 +99,32 @@ test("the items of a list are added, changed, moved and deleted", t => {
     page.click(page.find("Cancel", frame("Paths")));
     assert.ok(page.has("/d") && !page.has("/x"));
     assert.equal(paths(), "/b /d /c");
+    // an item that was not confirmed is not added
+    page.click(page.find("Add item", frame("Paths")));
+    page.type(page.all("input", frame("Paths"))[0], "/e");
+    page.click(page.find("Cancel", frame("Paths")));
+    assert.equal(paths(), "/b /d /c");
+});
+
+test("a value that is not one of the choices is shown as it is, choices that are not texts do not close the editor", t => {
+    const { page, frame, category } = edit(t, { Lab: {
+        Put: property("Yes", { choices: ["NO", "YES"] }), Broken: property("A", { choices: ["A", { name: "B" }] }),
+    } });
+    const menu = () => page.menusWith("YES", frame("Put"))[0];
+    assert.deepEqual([menu().value, menu().options.length], ["Yes", 3]);
+    assert.equal(page.all("input", frame("Broken"))[0].value, "A");
+    page.choose(menu(), "YES");
+    assert.equal(category().Put.value, "YES");
+    assert.equal(menu().options.length, 2);
+});
+
+test("a property never shows the value of another category", t => {
+    const { page, frame, category } = edit(t, { "Beam-Current": { Limit: property("120") }, Beam: { "Current-Limit": property("300") } });
+    page.click("Beam");
+    const [box] = page.all("input", frame("Current-Limit"));
+    assert.equal(box.value, "300");
+    page.enter(box, "310");
+    assert.deepEqual([category("Beam")["Current-Limit"].value, category("Beam-Current").Limit.value], ["310", "120"]);
 });
 
 test("the pairs of a map are changed together, and nothing is changed before OK", t => {
@@ -134,6 +160,12 @@ test("a property is renamed in its place, but not to the name of another one", t
     page.click("OK");
     assert.ok(page.text().includes("Mode conflicts with an existing property name."));
     page.press("Escape");
+    // TDM would not open the file again
+    page.type(boxes()[0], `DESCRIPTION_${id.replace("0b", "0c")}`);
+    page.click("OK");
+    assert.ok(page.text().includes("conflicts with the name of a category description."));
+    page.press("Escape");
+    page.type(page.all("input").find(({ value }) => value.startsWith("DESCRIPTION_")), "Name");
     page.type(boxes()[0], "Lab name");
     page.type(boxes()[1], "What the lab is called");
     page.click("OK");

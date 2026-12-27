@@ -695,8 +695,8 @@ export function ipv6NumberArrayToString(hexArray: number[]) {
         for (let i = 0; i < ipv6Buffer.length; i += 2) {
             parts.push(ipv6Buffer.readUInt16BE(i).toString(16));
         }
-        return parts.join(':').replace(/(:0+)+/g, '::').replace(/:{3,}/g, '::');
-
+        // only one group of zeros can be left out
+        return parts.join(':').replace(/(^|:)0(:0)+(:|$)/, '::');
     }
 }
 

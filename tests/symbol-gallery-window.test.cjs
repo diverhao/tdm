@@ -77,3 +77,31 @@ test("a picture that is selected while the next page is on its way is not taken 
     page.click("Select");
     assert.deepEqual(chosen, []);
 });
+
+test("the gallery reads the folders again when it opens, and closes when another display comes into the window", t => {
+    const { open, reply, load, take, isOpen, client } = openGallery(t);
+    open("Symbol_1");
+    assert.deepEqual(take("get-symbol-gallery").map(({ update }) => update), [true]);
+    reply(0, ["a.svg"]);
+    assert.equal(isOpen(), true);
+    load([widgetTdl("Symbol", "Symbol_1")], { mode: "editing" });
+    assert.deepEqual([isOpen(), client.getSymbolGallery().getCurrentImage()], [false, ""]);
+});
+
+test("a picture that the browser cannot show is not taken", t => {
+    const { page, open, reply, pick, chosen, isOpen } = openGallery(t);
+    open("Symbol_1");
+    reply(0, ["a.svg", "broken.png"]);
+    const picture = page.all("img", page.find("broken.png").parentNode)[0];
+    pick("broken.png");
+    page.act(() => {
+        for (const { type, listener } of picture.listeners) if (type === "error") listener.call(picture, { type, target: picture, timeStamp: 0 });
+    });
+    page.click("Select");
+    pick("broken.png");
+    page.click("Select");
+    assert.deepEqual([chosen, isOpen()], [[], true]);
+    pick("a.svg");
+    page.click("Select");
+    assert.deepEqual(chosen, [["Symbol_1", "a.svg", "data:0-a.svg"]]);
+});

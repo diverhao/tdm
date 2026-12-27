@@ -215,8 +215,8 @@ export class DataViewerPlotControls {
     /** The later end of the time axis stays. */
     private zoomX = (changeRange: (range: number) => number) => {
         const plot = this.getPlot();
-        const xAxis = plot.xAxis;
-        xAxis.valMin = xAxis.valMax - changeRange(xAxis.valMax - xAxis.valMin);
+        const { valMin, valMax } = plot.xAxis;
+        plot.zoomXAxis(valMax - changeRange(valMax - valMin), valMax);
         if (plot.traceIsMoving) {
             plot.moveXAxisToNow();
         }

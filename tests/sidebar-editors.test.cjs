@@ -1,7 +1,8 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openDisplay, widgetTdl, definitions, editing, fire, Log } = require("./support/renderer.cjs");
+const { openDisplay, widgetTdl, definitions, editing, fire, listenerCount, Log } = require("./support/renderer.cjs");
 const { mount } = require("./support/mount.cjs");
+const { openDisplayPage } = require("./support/display-page.cjs");
 const { Macros } = require("../dist/common/Macros");
 const { ChannelNameHint } = require("../dist/rendererProcess/helperWidgets/ChannelNameHint/ChannelNameHint");
 const { ElementButton } = require("../dist/rendererProcess/helperWidgets/SharedElements/MacrosTable");
@@ -92,23 +93,78 @@ test("moving the slider of the angle or the opacity is one undo step", t => {
         const { sidebar, saved, history, newSteps } = edit(type, fields);
         const old = value(saved());
         const slider = mount(t, new (built(name))(sidebar)._Element, {}, [bar]);
-        const down = clientX => slider.find("div", props => props.onMouseDown).onMouseDown({ clientX });
+        const down = (clientX, button = 0) => slider.find("div", props => props.onMouseDown).onMouseDown({ clientX, button });
 
         down(5);
-        fire("mouseup");
+        fire("mouseup", { clientX: 5 });
         assert.equal(newSteps(), 0, "a click that changes nothing");
+        const oldListeners = listenerCount("mousemove");
+        for (const button of [1, 2]) down(30, button);
+        assert.deepEqual([value(saved()), listenerCount("mousemove")], [old, oldListeners], "the other buttons");
 
         down(30);
         fire("mousemove", { clientX: 40 });
         slider.render();
         fire("mousemove", { clientX: 55 });
         assert.equal(newSteps(), 0);
-        fire("mouseup");
+        // the page has not seen the release
+        for (const clientX of [80, 90]) fire("mousemove", { clientX, buttons: 0 });
+        assert.equal(listenerCount("mousemove"), oldListeners);
         assert.equal(newSteps(), 1);
         assert.equal(value(saved()), name === "SidebarAngle" ? "rotate(180deg)" : 0.5);
         assert.equal(value(history.popTdl()[`${type}_1`]), old);
         t.mock.restoreAll();
     }
+});
+
+test("a slider that goes away while it is dragged ends its undo step, but not in the next display", t => {
+    const at = clientX => ({ clientX, clientY: 0, button: 0, buttons: 1 });
+    const angle = display => display.tdl().Label_1.style.transform;
+    const open = transform => {
+        const display = openDisplayPage(t, [widgetTdl("Label", "Label_1", { style: { transform } })]);
+        display.select("Label_1");
+        return display;
+    };
+    /** Press on the slider, whose bar has no size in this page: this is the end of it. */
+    const press = display => display.page.send(display.page.find("180°"), "mousedown", at(50));
+    const deselect = display => display.page.act(() => display.manager().deselectAllWidgets(true));
+
+    const oldListeners = listenerCount("mousemove");
+    const display = open("rotate(30deg)");
+    display.step(() => { press(display); deselect(display); });
+    assert.equal(angle(display), "rotate(360deg)");
+    display.page.send(document.body, "mousemove", at(20));
+    assert.equal(angle(display), "rotate(360deg)");
+    display.checkUndo();
+
+    display.select("Label_1");
+    const steps = display.numSteps();
+    press(display);
+    const next = openDisplay([widgetTdl("Label", "Label_1")], { mode: editing });
+    next.history.clearHistory();
+    // React draws the next display, whose first undo step is not there yet
+    display.page.act(() => display.client.getRoot().render(null));
+    assert.deepEqual([display.numSteps(), next.history.getCurrentTdlIndex()], [steps, -1]);
+    assert.equal(listenerCount("mousemove"), oldListeners);
+});
+
+test("a number field takes only a complete number, and no width below zero", t => {
+    const { widget, sidebar, saved, newSteps } = edit("Label", { style: { left: 5, width: 120, borderWidth: 2 } });
+    for (const [field, value, inputs] of [
+        [sidebar.getSidebarX(), () => saved().style.left, [["135x4", 5], ["1e", 5], [" -7.5 ", -7.5], ["1e2", 100]]],
+        [sidebar.getSidebarWidth(), () => saved().style.width, [["1e", 120], ["0", 120], ["40", 40]]],
+        [sidebar.getSidebarBorderWidth(), () => saved().style.borderWidth, [["-30", 2], ["Infinity", 2], ["0", 0]]],
+    ]) {
+        const input = mount(t, field._Element);
+        for (const [text, expected] of inputs) {
+            const old = value();
+            input.type(text);
+            input.enter();
+            assert.deepEqual([value(), input.shown(), newSteps()], [expected, `${expected}`, old === expected ? 0 : 1], text);
+        }
+        t.mock.restoreAll();
+    }
+    assert.equal(widget.isSelected(), false);
 });
 
 test("choosing a color stores no undo step itself, the color picker does", () => {
@@ -143,6 +199,60 @@ test("a widget keeps the number of items that it needs", () => {
         assert.equal(items.getMembers().length, min, type);
         assert.equal(newSteps(), numItems - min, type);
     }
+});
+
+test("the number of items that a widget needs does not depend on its key", () => {
+    for (const [type, key, min] of [["LEDMultiState", "panel_1", 2], ["ChoiceButton", "LEDControl_1", 1], ["Symbol", "panel_1", 1]]) {
+        const { root, get } = openDisplay([widgetTdl(type, key, states)], { mode: editing });
+        const widget = get(key);
+        widget.createSidebar();
+        const items = new (built(type === "Symbol" ? "SidebarSymbolItems" : "SidebarDiscreteStateItems"))(widget.getSidebar());
+        items._forceUpdate = () => { };
+        for (let ii = 0; ii < 6; ii++) items.getMembers()[0].updateWidgetRemoveItem(undefined);
+        assert.equal(widget.getItemNames().length, min, type);
+        root.dispose();
+    }
+});
+
+test("a new item has a name and a value of its own", () => {
+    for (const type of ["ChoiceButton", "ComboBox", "RadioButton"]) {
+        const { sidebar, widget } = edit(type, { itemNames: ["item-0", "item-1", "item-2"], itemValues: [0, 1, 2], itemColors: states.itemColors });
+        const items = new (built("SidebarDiscreteStateItems"))(sidebar);
+        items._forceUpdate = () => { };
+        items.getMembers()[1].updateWidgetRemoveItem(undefined);
+        items.updateWidgetAppendItem(undefined);
+        assert.deepEqual([widget.getItemNames(), widget.getItemValues()], [["item-0", "item-2", "item-3"], [0, 2, 3]], type);
+    }
+});
+
+test("the value of an item and a bit number are stored only if the whole text is a number", t => {
+    const { widget, sidebar, saved } = edit("BooleanButton", { itemNames: ["a", "b"], itemValues: [7, 8], text: { bit: 3, useChannelItems: false } });
+    const [item] = new (built("SidebarDiscreteStateItems"))(sidebar).getMembers();
+    const bit = new (require("../dist/rendererProcess/widgets/BooleanButton/BooleanButtonSidebar").BooleanButtonSidebar)(widget)._sidebarLEDBit;
+    for (const [element, matches, stored, old] of [
+        [item._Element, props => props.name === "item-value", () => saved().itemValues[0], 7],
+        [bit._Element, undefined, () => saved().text.bit, 3],
+    ]) {
+        const field = mount(t, element);
+        for (const text of ["12abc", "1e-", "0x", "3 4", ...(old === 3 ? ["2.5"] : [])]) {
+            field.type(text, matches);
+            field.enter(matches);
+            assert.deepEqual([stored(), field.shown(matches)], [old, `${old}`], text);
+        }
+        field.type("0x10", matches);
+        field.enter(matches);
+        assert.deepEqual([stored(), field.shown(matches)], [16, "16"]);
+        t.mock.restoreAll();
+    }
+});
+
+test("a new action that writes to a PV has no PV and no value yet", () => {
+    const { sidebar, widget } = edit("ActionButton", { actions: [] });
+    const items = new (built("SidebarActionItems"))(sidebar);
+    items._forceUpdate = () => { };
+    items.updateWidgetAppendItem(undefined, "WritePV");
+    const [{ channelName, channelValue }] = widget.getActions();
+    assert.deepEqual([channelName, channelValue], ["", ""]);
 });
 
 test("an image region keeps its input boxes when another region is deleted", t => {
@@ -208,6 +318,11 @@ test("the names of a PV table can be edited in the sidebar", t => {
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /e\.EGU/);
     assert.doesNotMatch(warnings[0], /b\.VAL/);
+
+    // a name that is refused does not take away the row that it should replace, the initial value of a variable may have a dot
+    names.type("c.VAL,b.VAL,loc://y=1.5");
+    names.enter();
+    assert.deepEqual([saved().channelNames, saved().channelValues], [["c", "b.VAL", "loc://y=1.5"], [3, 2, undefined]]);
 });
 
 test("the channel name field of a widget without a channel shows what is stored", t => {
@@ -235,7 +350,7 @@ test("a suggested channel name is stored, and a late suggestion does not open th
     const hint = new ChannelNameHint();
     let answer;
     Object.assign(root.getDisplayWindowClient(), { getChannelNameHint: () => hint, generateChannelLookupQuery: text => `http://lookup/${text}` });
-    t.mock.method(globalThis, "fetch", () => new Promise(resolve => answer = name => resolve({ json: async () => ({ [name]: {} }) })));
+    t.mock.method(globalThis, "fetch", () => new Promise(resolve => answer = name => resolve({ ok: true, json: async () => ({ [name]: {} }) })));
     const box = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 100, height: 20 }) };
     const field = mount(t, new (built("SidebarChannelName"))(sidebar)._Element, {}, [box, box]);
     const list = () => field.render().find(({ type }) => type === hint._Element).props;
@@ -303,12 +418,12 @@ test("the gallery shows the present picture of an item, and the item shows the c
     const fileEditor = sidebar => new (built("SidebarMediaOpenFile"))(sidebar);
     for (const [type, fields, getEditor, isField, present, saved] of [
         ["Media", { text: { fileName: "/a/old.svg" } }, fileEditor, isFileName, "/a/old.svg", savedFileName],
-        ["Media", { text: { fileName: "../old.svg" } }, fileEditor, isFileName, "/old.svg", savedFileName],
+        ["Media", { text: { fileName: "../old#1.svg" } }, fileEditor, isFileName, "/old%231.svg", savedFileName],
         ["Media", { text: { fileName: "" } }, fileEditor, isFileName, "", savedFileName],
         ["Symbol", { itemNames: [], itemValues: [], text: { fileName: "fallback.svg" } }, fileEditor, isFileName, "/displays/fallback.svg", savedFileName],
-        ["Symbol", { itemNames: ["/a/first.svg", "/a/second.svg"], itemValues: [0, 1], text: { fileName: "/a/fallback.svg" } },
+        ["Symbol", { itemNames: ["/a/first.svg", "/a/second?.svg"], itemValues: [0, 1], text: { fileName: "/a/fallback.svg" } },
             sidebar => new (built("SidebarSymbolItems"))(sidebar).getMembers()[1],
-            undefined, "/a/second.svg", ({ itemNames }) => itemNames[1]],
+            undefined, "/a/second%3F.svg", ({ itemNames }) => itemNames[1]],
     ]) {
         const display = edit(type, fields);
         let select, currentImage;
@@ -317,7 +432,7 @@ test("the gallery shows the present picture of an item, and the item shows the c
         Object.assign(client, {
             getTdlFolder: () => "/displays", getDisplayWindowFile: () => files,
             getSymbolGallery: () => ({
-                createElement: (callback, _widgetKey, image) => { select = callback; currentImage = image; },
+                createElement: (callback, _widgetKey, image) => { select = callback; currentImage = image; }, removeElement() {},
             }),
         });
         const editor = mount(t, getEditor(display.sidebar)._Element);
@@ -329,6 +444,45 @@ test("the gallery shows the present picture of an item, and the item shows the c
         if (isField) assert.equal(editor.shown(isField), "data:new");
         t.mock.restoreAll();
     }
+});
+
+test("in web mode the gallery shows the picture that came from the server, and a Symbol asks only for pictures", t => {
+    const { root, widget, sidebar, requests } = edit("Symbol", { itemNames: ["/a/first.svg"], itemValues: [0], text: { fileName: "/a/fallback.svg" } });
+    const shown = [];
+    Object.assign(root.getDisplayWindowClient(), {
+        getMainProcessMode: () => "web",
+        getSymbolGallery: () => ({ createElement: (_callback, _widgetKey, image) => shown.push(image), removeElement() {} }),
+    });
+    widget.setServerPicture("/a/first.svg", "data:first");
+    const [item] = new (built("SidebarSymbolItems"))(sidebar).getMembers();
+    const editors = [mount(t, item._Element), mount(t, new (built("SidebarMediaOpenFile"))(sidebar)._Element)];
+    const click = (editor, icon) => editor.find("div", ({ onClick, children }) => onClick && [children].flat().some(child => child?.props?.src?.endsWith(icon))).onClick();
+    for (const editor of editors) click(editor, "gallery.svg");
+    assert.deepEqual(shown, ["data:first", ""]);
+    requests.length = 0;
+    for (const editor of editors) click(editor, "open-file-symbol.svg");
+    assert.deepEqual(requests.map(({ data }) => data.options.filterType), ["picture", "picture"]);
+});
+
+test("the pencil beside the script opens the file that the display runs", t => {
+    const { root } = edit("Label");
+    const canvas = root.getWidgetsManager().getCanvasWidget(), client = root.getDisplayWindowClient();
+    const files = new DisplayWindowFile(client);
+    const opened = [];
+    let folder = "/displays";
+    Object.assign(client, { getTdlFolder: () => folder, getDisplayWindowFile: () => files });
+    t.mock.method(root.getWidgetsManager().getUtilityWindows(), "openTextEditorWindow", ({ fileName }) => opened.push(fileName));
+    const field = mount(t, new (built("SidebarCanvasScript"))({ getMainWidget: () => canvas, _ElementInputLabel: () => null })._Element);
+    const pencil = field.find("div", ({ onClick, children }) => onClick && children?.props?.src?.endsWith("modify-symbol.svg"));
+    for (const script of ["", "./a.py", "/ops/b.js"]) {
+        canvas.setScript(script);
+        pencil.onClick();
+        assert.equal(canvas.getScript(), script);
+    }
+    folder = "C:\\displays";
+    canvas.setScript("a.py");
+    pencil.onClick();
+    assert.deepEqual(opened, ["", "/displays/a.py", "/ops/b.js", "C:\\displays\\a.py"]);
 });
 
 test("the list of widgets keeps its scroll position when it is drawn again", t => {

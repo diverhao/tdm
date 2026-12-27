@@ -7,8 +7,8 @@ const ReactDOM = require("react-dom/client");
 const { ContextMenu } = require("../dist/rendererProcess/windows/DisplayWindow/ContextMenu");
 
 /** A display in a browser. The menu is not drawn, its entries are read from the elements that React gets. */
-function open(t, { mode = operating, editable = true, utility = false } = {}) {
-    const { root } = openDisplay([widgetTdl("Label", "Label_1")], { mode });
+function open(t, { mode = operating, editable = true, utility = false, widgets = [] } = {}) {
+    const { root } = openDisplay([widgetTdl("Label", "Label_1"), ...widgets], { mode });
     const calls = [];
     root.getEditable = () => editable;
     const menu = new ContextMenu(Object.assign(root.getDisplayWindowClient(), {
@@ -97,6 +97,12 @@ test("widgets add their own entries in front", t => {
     assert.deepEqual(calls, [["Table_1", "Copy data"], ["ChannelGraph_1", "show-settings"], ["Spinner_1", "open-settings"]]);
 });
 
+test("the type of a widget decides on its entries, not its key", t => {
+    const { labels } = open(t, { widgets: [widgetTdl("Spinner", "setpoint"), widgetTdl("TextUpdate", "SpinnerStatus")] });
+    assert.equal(labels("setpoint")[0], "Settings");
+    assert.deepEqual(labels("SpinnerStatus"), labels("Label_1"));
+});
+
 test("the menu is at the mouse, also in a scrolled display", t => {
     const { items, shown, menu } = open(t);
     Object.assign(document.documentElement, { scrollLeft: 30, scrollTop: 500 });
@@ -132,4 +138,31 @@ test("in desktop mode the main process shows the menu", t => {
         ["editing", ["Canvas"], {}],
     ]);
     assert.equal(shown.length, 0);
+});
+
+test("the menu goes away with its display", t => {
+    const { openWindow } = require("./support/browser-window.cjs");
+    const { page, client, load } = openWindow(t, { isDesktop: false });
+    const show = name => load([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames: [name] })]);
+    show("A:readback");
+    page.act(() => client.getContextMenu().show("TextUpdate_1", [10, 10]));
+    const hasMenu = () => document.getElementById("context-menu") !== null;
+    assert.equal(hasMenu(), true);
+    show("B:other");
+    assert.equal(hasMenu(), false);
+});
+
+test("a submenu stays in the window", t => {
+    const { menu } = open(t);
+    Object.assign(document.documentElement, { clientWidth: 800, clientHeight: 600 });
+    t.after(() => { for (const name of ["clientWidth", "clientHeight"]) delete document.documentElement[name]; });
+    const place = (anchor, offsetWidth, offsetHeight) => {
+        const element = { style: { left: "normal", top: "normal" }, offsetWidth, offsetHeight };
+        menu.keepSubMenuInWindow(element, anchor);
+        return [element.style.left, element.style.top];
+    };
+    assert.deepEqual(place({ left: 100, right: 340, top: 50 }, 220, 300), ["normal", "normal"]);
+    assert.deepEqual(place({ left: 550, right: 790, top: 580 }, 220, 300), ["333px", "300px"]);
+    // too large for both sides
+    assert.deepEqual(place({ left: 100, right: 700, top: 10 }, 220, 600), ["0px", "0px"]);
 });

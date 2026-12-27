@@ -7,7 +7,8 @@ import { defaultFontSize, defaultFontFamily } from "../../../common/GlobalVariab
 import { BaseWidget } from "./BaseWidget";
 import { SidebarBlockBody } from "../../helperWidgets/SharedElements/SidebarBlocks";
 import { Log } from "../../../common/Log";
-import { appendPvValue, evaluatePvExpression, parsePvExpression, type type_pv_expression } from "./PvExpression";
+import { isNumericText } from "../../../common/Epics";
+import { evaluatePvExpression, findQuotedPvs, parsePvExpression, toBoolean, type type_pv_expression } from "./PvExpression";
 import { ruleComponentCreators } from "./ruleComponentCreators";
 
 export type type_rule_tdl = {
@@ -17,6 +18,9 @@ export type type_rule_tdl = {
     propertyValue: string | undefined;
     id: string;
 };
+
+/** Rules with these names set a text */
+const textProperties = ["Text", "Label", "Fallback Text", "Default File Name"];
 
 export abstract class BaseWidgetRule {
     _rules: BaseWidgetRules;
@@ -34,6 +38,13 @@ export abstract class BaseWidgetRule {
     // the PV names in these expressions after the expansion of macros
     private _expandedChannelNamesInBoolExpression: string[] = [];
     private _expandedChannelNamesInPropertyValue: string[] = [];
+    // The PVs in these expressions of which a display from a .bob file takes the name of the state, as "pvStr0" does in
+    // Phoebus. In a TDL the value of an enum PV is always a number.
+    private _statePvsInBoolExpression: Set<number> = new Set();
+    private _statePvsInPropertyValue: Set<number> = new Set();
+    // In a display from a .bob file the property value itself says which tab it is if a PV has no value. Any other rule
+    // does nothing then.
+    private _canMissValues: boolean = false;
 
     // the bool expression that has been reported in the log
     private _reportedBoolExpression: string | undefined = undefined;
@@ -125,6 +136,7 @@ export abstract class BaseWidgetRule {
         }
         this._boolExpression = parsePvExpression(boolExpression);
         this._expandedChannelNamesInBoolExpression = this.expandChannelNames(this._boolExpression.pvNames);
+        this._statePvsInBoolExpression = this.isFromPhoebus() ? findQuotedPvs(this._boolExpression.parts) : new Set();
     };
 
     /**
@@ -139,6 +151,9 @@ export abstract class BaseWidgetRule {
         }
         this._propertyValue = parsePvExpression(`${propertyValue}`);
         this._expandedChannelNamesInPropertyValue = this.expandChannelNames(this._propertyValue.pvNames);
+        const isFromPhoebus = this.isFromPhoebus();
+        this._statePvsInPropertyValue = new Set(isFromPhoebus && textProperties.includes(this.getPropertyName()) ? this._propertyValue.pvNames.keys() : []);
+        this._canMissValues = isFromPhoebus && this.getPropertyName() === "Select Tab Index";
     };
 
     resetStuff = () => {
@@ -153,6 +168,8 @@ export abstract class BaseWidgetRule {
         // .SEVR is converted to its original channel name in main process
         return [...this._boolExpression?.pvNames ?? [], ...this._propertyValue.pvNames];
     };
+
+    private isFromPhoebus = (): boolean => this.getRules().getMainWidget().getAllMacros().isFromPhoebus();
 
     private expandChannelNames = (rawChannelNames: string[]): string[] => {
         const macros = this.getRules().getMainWidget().getAllMacros();
@@ -187,13 +204,14 @@ export abstract class BaseWidgetRule {
         let hasAllValues = true;
         let problem: unknown;
         try {
-            const result = evaluatePvExpression(expression.parts, this._expandedChannelNamesInBoolExpression, (channelName) => {
-                const value = channelsManager.getWidgetValue(channelName, true);
+            const result = evaluatePvExpression(expression.parts, this._expandedChannelNamesInBoolExpression, (channelName, index) => {
+                const value = channelsManager.getWidgetValue(channelName, !this._statePvsInBoolExpression.has(index));
                 hasAllValues = hasAllValues && value !== undefined;
                 return value;
             });
-            if (typeof result === "boolean" || Number.isFinite(result)) {
-                return Boolean(result);
+            const isTrue = toBoolean(result);
+            if (isTrue !== undefined) {
+                return isTrue;
             }
             problem = `the result is ${result}`;
         } catch (e) {
@@ -229,24 +247,25 @@ export abstract class BaseWidgetRule {
         if (g_widgets1.isEditing()) {
             return undefined;
         }
+        const { parts } = this._propertyValue;
+        // there is no property value, or its brackets are not balanced
+        if (parts.length === 0) {
+            return undefined;
+        }
         try {
             const channelsManager = g_widgets1.getChannelsManager();
-            let propertyValue = "";
-            // the same as an expression to calculate, where a negative PV value needs parentheses
-            let expression = "";
-            for (const part of this._propertyValue.parts) {
-                const value = typeof part === "string"
-                    ? part
-                    : channelsManager.getWidgetValue(this._expandedChannelNamesInPropertyValue[part], true);
-                if (value === undefined) {
-                    return undefined;
-                }
-                propertyValue += `${value}`;
-                expression = appendPvValue(expression, value);
+            const pvNames = this._expandedChannelNamesInPropertyValue;
+            const values = pvNames.map((pvName, index) => (
+                // a number in brackets is a constant
+                isNumericText(pvName) ? pvName : channelsManager.getWidgetValue(pvName, !this._statePvsInPropertyValue.has(index))
+            ));
+            if (values.includes(undefined) && !this._canMissValues) {
+                return undefined;
             }
+            const propertyValue = parts.map((part) => `${typeof part === "string" ? part : values[part]}`).join("");
             // the result's type must be correct for this property
             // e.g. the "left" property must be a number
-            return this.getRuleComponent()?.evaluatePropertyValue(propertyValue, expression);
+            return this.getRuleComponent()?.evaluatePropertyValue(propertyValue, () => evaluatePvExpression(parts, pvNames, (_, index) => values[index]));
         } catch (e) {
             return undefined;
         }

@@ -1,4 +1,4 @@
-import { IpcDispWinToMainProc } from "../../../common/types/IpcEventArgType";
+import { IpcDispWinToMainProc, IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 import * as fs from "fs";
 import * as os from "os";
 import path from "path";
@@ -15,6 +15,8 @@ type type_fileBrowserCommand = IpcDispWinToMainProc["file-browser-command"];
  */
 export class DisplayWindowFileBrowser {
     private readonly _displayWindowAgent: DisplayWindowAgent;
+    // the last request of each widget to read a folder
+    private readonly _lastFolderReads = new Map<string, symbol>();
 
     constructor(displayWindowAgent: DisplayWindowAgent) {
         this._displayWindowAgent = displayWindowAgent;
@@ -22,11 +24,19 @@ export class DisplayWindowFileBrowser {
 
     // ------------------- folder content ------------------
 
+    /** Two folders are read at the same time if the user does not wait. Only the last request of a widget gets a reply. */
     readFolder = async ({ widgetKey, folderPath }: IpcDispWinToMainProc["fetch-folder-content"]): Promise<void> => {
         const displayWindowAgent = this.getDisplayWindowAgent();
+        const request = Symbol();
+        this._lastFolderReads.set(widgetKey, request);
+        const reply = (result: Omit<IpcMainProcToDispWin["fetch-folder-content-reply"], "widgetKey" | "folderPath">) => {
+            if (this._lastFolderReads.get(widgetKey) === request) {
+                displayWindowAgent.sendFromMainProcess("fetch-folder-content-reply", { widgetKey, folderPath, ...result });
+            }
+        };
         const showFailure = (message: string) => {
             displayWindowAgent.showError([message]);
-            displayWindowAgent.sendFromMainProcess("fetch-folder-content-reply", { widgetKey, folderPath, folderContent: [], success: false });
+            reply({ folderContent: [], success: false });
         };
 
         // read what was checked: the system would resolve ".." after a link in another way
@@ -38,7 +48,7 @@ export class DisplayWindowFileBrowser {
 
         try {
             const folderContent = await listFolder(resolvedFolderPath);
-            displayWindowAgent.sendFromMainProcess("fetch-folder-content-reply", { widgetKey, folderPath, resolvedFolderPath, folderContent });
+            reply({ resolvedFolderPath, folderContent });
         } catch (e) {
             Log.error(`Failed to read folder ${folderPath}`, e);
             showFailure(`Failed to read folder ${folderPath}.`);
@@ -106,7 +116,8 @@ export class DisplayWindowFileBrowser {
         const fullOldFileName = path.join(folder, oldName);
         const fullNewFileName = path.join(folder, newName);
         this.changeFileSystem(message, [fullOldFileName, fullNewFileName], `Failed to change file name from ${oldName} to ${newName}`, () => {
-            if (fs.existsSync(fullNewFileName)) {
+            // a link without a target counts, too
+            if (fs.lstatSync(fullNewFileName, { throwIfNoEntry: false }) !== undefined) {
                 throw new Error(`File ${fullNewFileName} already exists`);
             }
             fs.renameSync(fullOldFileName, fullNewFileName);

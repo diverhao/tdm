@@ -7,12 +7,16 @@ type type_characterArray = {
     size: number | undefined;
     /** The characters are numbers from -128 to 127, not from 0 to 255. */
     isSigned: boolean;
+    /** Each write must have all characters. */
+    isFixedSize?: boolean;
 };
 
 const PVA_INT8_ARRAY = 0x28;
 const PVA_UINT8_ARRAY = 0x2c;
 const PVA_BOUNDED_INT8_ARRAY = 0x30;
 const PVA_BOUNDED_UINT8_ARRAY = 0x34;
+const PVA_FIXED_INT8_ARRAY = 0x38;
+const PVA_FIXED_UINT8_ARRAY = 0x3c;
 
 /** Undefined if the value of the PV is anything else than an array of characters. */
 export function findCharacterArray(channel: RendererChannel): type_characterArray | undefined {
@@ -27,6 +31,8 @@ export function findCharacterArray(channel: RendererChannel): type_characterArra
             case PVA_UINT8_ARRAY: return { size: undefined, isSigned: false };
             case PVA_BOUNDED_INT8_ARRAY: return { size: type?.size, isSigned: true };
             case PVA_BOUNDED_UINT8_ARRAY: return { size: type?.size, isSigned: false };
+            case PVA_FIXED_INT8_ARRAY: return { size: type?.size, isSigned: true, isFixedSize: true };
+            case PVA_FIXED_UINT8_ARRAY: return { size: type?.size, isSigned: false, isFixedSize: true };
         }
     }
     return undefined;

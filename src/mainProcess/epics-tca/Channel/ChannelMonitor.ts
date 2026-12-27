@@ -18,6 +18,9 @@ export enum ChannelMonitor_STATES {
 const PVA_MONITOR_INIT = 0x08;
 const PVA_MONITOR_START = 0x44;
 
+// Seconds until a subscription that the server has refused after a reconnection is requested again
+const REFUSED_SUBSCRIPTION_DELAY = 10;
+
 /**
  * Subscription of a channel. It is subscribed again whenever the channel is connected again.
  */
@@ -27,14 +30,15 @@ export class ChannelMonitor {
     private readonly listener: ((monitor: ChannelMonitor) => void) | undefined;
     private state: ChannelMonitor_STATES = ChannelMonitor_STATES.NOT_INITIALIZED;
     private readonly promises: Promises = new Promises();
+    private retryTimer: NodeJS.Timeout | undefined = undefined;
 
     // ca
     // desired DBR type for monitoring
     private dbrType: Channel_DBR_TYPES;
     // desired number of values to get from IOC
     private valueCount: number;
-    // number of values that the channel had on the IOC when valueCount was chosen
-    private channelValueCount: number;
+    // the complete array is wanted, not only its first elements
+    private readonly hasAllValues: boolean;
     private readonly mask: ChannelMonitor_MASKS;
 
     // pva
@@ -61,7 +65,7 @@ export class ChannelMonitor {
         this.dbrType = dbrType;
         this.pvRequest = pvRequest;
         this.valueCount = valueCount;
-        this.channelValueCount = channel.getValueCount();
+        this.hasAllValues = valueCount === 0 || valueCount === channel.getValueCount();
         this.listener = listener;
         this.mask = mask;
     }
@@ -131,7 +135,32 @@ export class ChannelMonitor {
             if (this.getState() === ChannelMonitor_STATES.SUBSCRIBING) {
                 this.destroySoft();
             }
+            // The server has refused only this subscription, for example because it is still starting.
+            if (this.getState() === ChannelMonitor_STATES.FAILED && this.channel.getState() === Channel_STATES.CREATED) {
+                this.resubscribeLater();
+            }
         }
+    }
+
+    private resubscribeLater() {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = setTimeout(() => void this.resubscribe(), REFUSED_SUBSCRIPTION_DELAY * 1000);
+    }
+
+    /**
+     * Subscribe a PVA channel again after a while, because there are no more updates that can be used. The channel and its
+     * other monitors are not affected.
+     *
+     * The listener finds no data now, and all fields in the first update of the new subscription.
+     */
+    restart() {
+        if (this.state !== ChannelMonitor_STATES.SUBSCRIBING && this.state !== ChannelMonitor_STATES.SUBSCRIBED) {
+            return;
+        }
+        this.destroySoft();
+        this.resubscribeLater();
+        this.pvaData = undefined;
+        this.listener?.(this);
     }
 
     /**
@@ -146,10 +175,11 @@ export class ChannelMonitor {
         this.dbrType = variant + channel.getDbrType();
 
         const newCount = channel.getValueCount();
-        if (newCount !== this.channelValueCount) {
-            this.channelValueCount = newCount;
+        if (this.hasAllValues) {
             // CA 4.13+ accepts 0 to request the current number of elements
             this.valueCount = newCount > 1 && channel.getServerCaMinorVersion() >= 13 ? 0 : newCount;
+        } else {
+            this.valueCount = Math.min(this.valueCount, newCount);
         }
     }
 
@@ -237,7 +267,7 @@ export class ChannelMonitor {
      * 
      * (4) remove this monitor from TCPTransport
      * 
-     * (5) reject all Promises
+     * (5) reject all Promises, and do not subscribe again by itself
      */
     private destroy(option: "soft" | "hard") {
         // (1)
@@ -262,6 +292,7 @@ export class ChannelMonitor {
 
         // (5)
         this.promises.rejectAll(`Channel monitor ${this.channel.getName()} destroyed ${option}`);
+        clearTimeout(this.retryTimer);
     }
 
     // -------------------- getters ---------------------------------

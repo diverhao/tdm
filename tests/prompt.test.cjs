@@ -163,7 +163,7 @@ test("the main process gets one answer for each question about a file path", t =
 test("both kinds of windows send the file path that the main process asks for", t => {
     const { prompt, type, press } = openPrompt(t);
     const question = () => ({
-        info: { command: "input-file-path", humanReadableMessages: [], buttons: [{ text: "OK" }, { text: "Cancel" }], defaultInputText: "" },
+        info: { command: "input-file-path", humanReadableMessages: [], buttons: [{ text: "OK" }, { text: "Cancel" }], defaultInputText: "", questionId: 3 },
     });
     // the windows connect to the main process at once
     const { WebSocket } = globalThis;
@@ -185,6 +185,6 @@ test("both kinds of windows send the file path that the main process asks for", 
         press("OK");
         ask();
         press("Cancel");
-        assert.deepEqual(sent.splice(0), ["/ops/a.tdl", ""].map(fileName => ["input-file-path", { windowId: "1-1", fileName }]));
+        assert.deepEqual(sent.splice(0), ["/ops/a.tdl", ""].map(fileName => ["input-file-path", { windowId: "1-1", fileName, questionId: 3 }]));
     }
 });

@@ -294,6 +294,10 @@ export class ActionButton extends BaseWidget {
 
     /** Render the dropdown menu, a button with one action or no action has none. */
     activateDropDown = () => {
+        // both the display and the button itself take care of it when a display is opened
+        if (this.dropDownActivated) {
+            return;
+        }
         this.dropDownActivated = true;
         this.setDropDownActivated(true);
     }

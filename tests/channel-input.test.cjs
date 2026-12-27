@@ -31,6 +31,10 @@ test("a number text is understood as a whole or not at all", () => {
         ["9007199254740991", 9007199254740991], ["9007199254740993", REFUSED], ["-9007199254740993.0", REFUSED], ["9007199254740992", 9007199254740992],
         ["0x20000000000001", REFUSED], ["0x-20000000000001", REFUSED], ["0x20000000000002", 9007199254740994],
         ["100000000000000000000.00", 1e20], ["1.23456789012345678901", 1.2345678901234568],
+        ["9007199254740993e0", REFUSED], ["-9.007199254740993e15", REFUSED], ["90071992547409930e-1", REFUSED], ["9007199254740992e0", 9007199254740992],
+        ["9007199254740993e-1", 900719925474099.3], ["1e23", 1e23], ["6.02214076e23", 6.02214076e23], ["-1.7976931348623157e308", -Number.MAX_VALUE],
+        ["12345678901234567890e-3", 12345678901234568], ["12345678901234567e3", 12345678901234567000], ["123456789012345678e1", REFUSED],
+        [`0x0.${"0".repeat(300)}1`, REFUSED], ["0x0.0", 0], ["0x0.08", 0.03125],
     ];
     for (const [text, expected] of numbers) {
         assert.equal(attempt(() => parseNumberText(text)), expected, JSON.stringify(text));
@@ -65,7 +69,9 @@ test("CA input keeps the chosen value or is refused", () => {
             // an mbbo may have states without a label
             [7, 7], ["7", 7],
             ["", REFUSED], ["  ", REFUSED], ["off", REFUSED], ["2 Hz", REFUSED], ["10 kHz", REFUSED], ["1,2", REFUSED],
-            ["-1", REFUSED], [-1, REFUSED], [1.5, REFUSED], ["1.5", REFUSED], [NaN, REFUSED], [40000, REFUSED],
+            ["-1", REFUSED], [-1, REFUSED], [1.5, REFUSED], ["1.5", REFUSED], [NaN, REFUSED],
+            // the index has 16 bits without a sign
+            [40000, 40000], ["65535", 65535], [65536, REFUSED], ["65536", REFUSED],
             [[1], 1], [[1, 2], REFUSED], [["On"], 1], [[], REFUSED],
         ]],
         // unused states without a name can only be chosen by their number
@@ -80,7 +86,8 @@ test("CA input keeps the chosen value or is refused", () => {
         [channel(DBR.DBR_INT), [["32767", 32767], ["32768", REFUSED], ["-32768", -32768], [-32769, REFUSED],
             ["0xffff8000", -32768], ["0xffff7fff", REFUSED], ["0xffff", REFUSED]]],
         [channel(DBR.DBR_CHAR), [["200", 200], ["-56", -56], [255, 255], ["0xff", 255], ["0xffffffc8", -56], ["256", REFUSED], ["-129", REFUSED], ["A", REFUSED]]],
-        [channel(DBR.DBR_FLOAT), [["1.5", 1.5], ["1e39", REFUSED], ["1e-55", REFUSED], ["1e-45", 1e-45], ["0", 0]]],
+        [channel(DBR.DBR_FLOAT), [["1.5", 1.5], ["1e39", REFUSED], ["1e-55", REFUSED], ["1e-45", 1e-45], ["0", 0],
+            [1e-55, REFUSED], [0, 0], [`0x0.${"0".repeat(38)}1`, REFUSED]]],
         // an int64 record is a DOUBLE over CA
         [channel(DBR.DBR_DOUBLE), [["1e-55", 1e-55], ["1e-999", REFUSED], ["9007199254740991", 9007199254740991], ["9007199254740993", REFUSED], ["5 V", REFUSED]]],
         [channel(DBR.DBR_DOUBLE, { count: 3 }), [
@@ -121,7 +128,7 @@ test("PVA input keeps the chosen value or is refused", () => {
         "0x25": [["65535", 65535], [65536, REFUSED]],
         "0x26": [["4294967295", 4294967295], ["4294967296", REFUSED]],
         "0x27": [["7 mm", 7], ["-1", REFUSED]],
-        "0x42": [["1.5", 1.5], ["1e39", REFUSED], ["1e-55", REFUSED]],
+        "0x42": [["1.5", 1.5], ["1e39", REFUSED], ["1e-55", REFUSED], [1e-55, REFUSED], [0, 0], [1e-30, 1e-30]],
         "0x43": [["0x1f mm", 31], ["0xffffffff", 4294967295], ["-1.5e3", -1500], ["5 V", REFUSED], ["3e-", REFUSED], ["1e-999", REFUSED], ["9007199254740993", REFUSED], ["1,5", REFUSED], [Infinity, REFUSED]],
         "0x60": [["any, text ", "any, text "], ["", ""], [5, "5"], [["a", "b"], REFUSED]],
         "0x4b": [["1, 2.5, 0x3 mm", [1, 2.5, 3]], ["", []], [[1, 2], [1, 2]], [5, [5]], ["1,,3", REFUSED], ["1, 2e-, 3", REFUSED], [[1, NaN], REFUSED]],

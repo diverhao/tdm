@@ -13,10 +13,9 @@ async function watch(t, protocol, env, { silent = true } = {}) {
     let lost;
     let now = 0;
     channel.destroySoftCallback = () => { lost ??= now; };
-    server.onRequest = ({ command }, socket) => {
+    server.onRequest = ({ command }) => {
         if (command !== (protocol === "ca" ? CA.ECHO : PVA.ECHO)) return false;
         echoes.push(now);
-        if (!silent && protocol === "pva") socket.write(Buffer.from([0xca, 2, 0x40, PVA.ECHO, 1, 0, 0, 0, 0]));
         return silent;
     };
     /** Both sides have read everything that the other one has sent. */
@@ -61,6 +60,16 @@ test("PVA: a silent server is disconnected after EPICS_PVA_CONN_TMO", async t =>
     assert.ok(Math.abs(w.lost() - 20) <= 1, "lost after " + w.lost());
 });
 
+test("PVA: a server is not disconnected before EPICS_PVA_CONN_TMO, also when its last data came just before the next check", async t => {
+    const w = await watch(t, "pva", { EPICS_PVA_CONN_TMO: "2" });
+    // to 0.9 s, the sum of the steps is not exact
+    await w.run(0.85, 0.1);
+    for (const socket of w.server.tcp.connections) socket.write(Buffer.from([0xca, 2, 0x40, PVA.ECHO, 1, 0, 0, 0, 0]));
+    await settle();
+    await w.run(5, 0.1);
+    assert.ok(w.lost() - 0.9 >= 2 && w.lost() - 0.9 < 3.2, "lost after " + w.lost());
+});
+
 test("PVA: a very short EPICS_PVA_CONN_TMO does not flood the server with echo messages", async t => {
     const w = await watch(t, "pva", { EPICS_PVA_CONN_TMO: "0.5" }, { silent: false });
     await w.run(20);
@@ -97,6 +106,7 @@ test("a server that accepts the connection but never replies is given up", async
     void context.createChannel("A", "pva");
     await tickSeconds(t, 2);
     assert.equal(context.getChannel("A", "pva").getStateStr(), "RESOLVED");
-    await tickSeconds(t, 39, undefined, 1000);
+    // EPICS_PVA_CONN_TMO is 40 s, the silence is checked every second
+    await tickSeconds(t, 40, undefined, 1000);
     await until("still waiting", () => context.getChannel("A", "pva").getStateStr() === "SEARCHING");
 });

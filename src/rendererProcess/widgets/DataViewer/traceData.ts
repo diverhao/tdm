@@ -13,19 +13,27 @@
  * points keep their time and value.
  *
  * @param archiveX Times of the archived samples, ascending
+ * @param endTime The archive was asked for the time until then. The last value is not known any longer, so that a gap
+ *                begins there if the trace has no value for this time either.
  * @returns the new x and y data
  */
-export function mergeArchiveData(x: number[], y: number[], archiveX: number[], archiveY: number[]): [number[], number[]] {
+export function mergeArchiveData(x: number[], y: number[], archiveX: number[], archiveY: number[], endTime: number = Infinity): [number[], number[]] {
     const size = Math.min(archiveX.length, archiveY.length);
     if (size === 0) {
         return [x, y];
     }
+    // the last point of the trace only extends the line, it is not kept in front of the archived samples
+    const lastIndex = Math.max(x.length - 1, 0);
     const indexOfFirst = (matches: (time: number) => boolean) => {
         const index = x.findIndex(matches);
         return index === -1 ? x.length : index;
     };
-    const begin = indexOfFirst(time => time >= archiveX[0]);
-    const end = Math.max(begin, indexOfFirst(time => time > archiveX[size - 1]));
+    const begin = Math.min(indexOfFirst(time => time >= archiveX[0]), lastIndex);
+    let end = Math.max(begin, indexOfFirst(time => time > archiveX[size - 1]));
+    if (end > 0 && endTime > x[end] && x[end + 1] === x[end] && Number.isNaN(y[end + 1])) {
+        // a gap begins while the last archived value is still known
+        end += 2;
+    }
 
     // point by point, because an archive can return more samples than fit into the arguments of one splice() call
     const mergedX = x.slice(0, begin);
@@ -44,13 +52,41 @@ export function mergeArchiveData(x: number[], y: number[], archiveX: number[], a
         }
         add(archiveX[ii], archiveY[ii]);
     }
-    // the last archived value lasts until the next point
-    add(x[end] ?? archiveX[size - 1], archiveY[size - 1]);
+    const lastValue = archiveY[size - 1];
+    if (endTime < x[end] && !Number.isNaN(lastValue) && (end === 0 || Number.isNaN(y[end]))) {
+        // nothing is known about the time between
+        const gapStart = Math.max(endTime, archiveX[size - 1]);
+        add(gapStart, lastValue);
+        add(gapStart, NaN);
+        add(x[end], NaN);
+    } else {
+        // the last archived value lasts until the next point
+        add(x[end] ?? archiveX[size - 1], lastValue);
+    }
     // that replaces the first point of a pair, but the very first point of the trace is a sample of its own
     for (let ii = end === 0 ? 0 : end + 1; ii < x.length; ii++) {
         add(x[ii], y[ii]);
     }
     return [mergedX, mergedY];
+}
+
+/**
+ * The archived samples of a trace from one time up to, but not including, another one.
+ *
+ * @param size The number of points before the live ones, see above for their order
+ * @returns their times and values
+ */
+export function findArchivedSamples(x: number[], y: number[], startTime: number, endTime: number, size: number = x.length - 1): [number[], number[]] {
+    const times: number[] = [];
+    const values: number[] = [];
+    for (let ii = 0; ii < size; ii += 2) {
+        // a gap before the first number is where another time range has ended
+        if (x[ii] >= startTime && x[ii] < endTime && (times.length > 0 || !Number.isNaN(y[ii]))) {
+            times.push(x[ii]);
+            values.push(y[ii]);
+        }
+    }
+    return [times, values];
 }
 
 /**

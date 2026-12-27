@@ -29,12 +29,18 @@ test("each page of the viewer shows one part of the display", t => {
 });
 
 test("the display opens with the macros that it was shown with, and the script in a text editor", t => {
-    const { page, take } = openViewer(t);
+    const { page, take, loadTool } = openViewer(t);
     page.click("Open");
     const [{ tdlFileNames, macros, mode, windowId }] = take("open-tdl-file");
     assert.deepEqual({ tdlFileNames, macros, mode, windowId }, {
         tdlFileNames: ["/displays/a.tdl"], macros: [["P", "psu1:"], ["Q", ""]], mode: "operating", windowId: "1-1",
     });
+    // a display that is in no file, for example a duplicate
+    const tdl = { Canvas: { type: "Canvas" } };
+    loadTool("TdlViewer", { tdl, externalMacros: [], tdlFileName: "", tdlFolder: "/displays", scriptFileContents: "", scriptFullFileName: "/displays/a.py" });
+    page.click("Open");
+    const [copy] = take("open-tdl-file");
+    assert.deepEqual([copy.tdl, copy.tdlFileNames, copy.currentTdlFolder], [tdl, [""], "/displays"]);
     page.click("Script");
     page.click("Open in Text Editor");
     const [{ utilityType, utilityOptions }] = take("create-utility-display-window");

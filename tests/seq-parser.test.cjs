@@ -44,6 +44,12 @@ test("strings may contain comment signs, braces and brackets", () => {
     assert.equal(parseSeq(`connect("loc://x", "pva://y"); // don't stop\nglobal.a = 1;`, false).preamble, 'connect("loc://x", "pva://y"); \nglobal.a = 1;');
 });
 
+test("a comment separates the words around it", () => {
+    const { conditions, entryBlocks } = parseSeq("ss/* set */a { state/*\n*/s { entry { x = x +/* add */+1; } when (x /* || y\n */ > 1) { } state s } }", false).stateSets[0].states[0];
+    assert.equal(entryBlocks[0].action.trim(), "x = x + +1;");
+    assert.equal(conditions[0].booleanCondition, "(x   > 1)");
+});
+
 test("a regular expression may contain quotes, slashes and brackets, a division is not one", () => {
     for (const code of [
         String.raw`/"/.test(x)`, String.raw`x.replace(/[/"{(]/g, "")`, String.raw`list.some(y => /http:\/\/\)/.test(y))`,

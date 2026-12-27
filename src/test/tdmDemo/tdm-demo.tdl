@@ -1622,7 +1622,7 @@
             "verticalAlign": "flex-start",
             "wrapWord": false,
             "showUnit": false,
-            "fileName": "../../../webpack/resources/webpages/icon-macos.svg",
+            "fileName": "../../webpack/resources/webpages/icon-macos.svg",
             "opacity": 1,
             "stretchToFit": false,
             "showPvValue": false,
@@ -2926,7 +2926,7 @@
             {
                 "type": "OpenDisplay",
                 "label": "Open another display",
-                "fileName": "./control_lab_demo_01.tdl",
+                "fileName": "./demo-01.tdl",
                 "externalMacros": [],
                 "useParentMacros": false,
                 "openInSameWindow": false

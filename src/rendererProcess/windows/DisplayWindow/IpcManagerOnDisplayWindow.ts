@@ -31,12 +31,17 @@ import { SeqGraph } from "../../../rendererProcess/widgets/SeqGraph/SeqGraph";
 import { Image } from "../../../rendererProcess/widgets/Image/Image";
 import { IpcDispWinToMainProc, IpcMainProcToDispWin, isIpcDispWinToMainProcEventName, isIpcMainProcToDispWinEventName, verifyIpcMainProcToDispWinEvent } from "../../../common/types/IpcEventArgType";
 import { Table } from "../../widgets/Table/Table";
+import { findSelectedFileOptions } from "../../helperWidgets/SidebarComponents/selectSidebarFile";
 import { LostConnectionMessage } from "../LostConnectionMessage";
 import { loadLibrariesWhenIdle } from "../../lazy/lazyLibraries";
 import { IpcHeartbeat } from "./IpcHeartbeat";
 import type { DisplayWindowFile } from "./DisplayWindowFile";
+import { needsNewFileName } from "../../../common/types/type_Files";
 
 type IpcMessage = { processId: number; windowId: string; eventName: string; data: any };
+
+/** A window that closes waits this long [ms] for the end of its video, then the user is asked. */
+const videoSaveTimeout = 10 * 1000;
 
 /**
  * Manage IPC messages between the main process and one display window. <br>
@@ -57,6 +62,10 @@ export class IpcManagerOnDisplayWindow {
     private _closingAnswers: Parameters<DisplayWindowFile["showOverwriteQuestion"]>[1] | undefined = undefined;
     // the number of the latest "new-tdl" message, the main process gets it back when this TDL is rendered
     private _newTdlUpdateId: number | undefined = undefined;
+    // whether the TDL of this message is the one in the window
+    private _isNewTdlLoaded = false;
+    // the last message about the attached script, and whether it was sent
+    private _scriptAction: { data: IpcDispWinToMainProc["window-attached-script"], isSent: boolean } | undefined = undefined;
 
     constructor(displayWindowClient: DisplayWindowClient, ipcServerPort: number) {
         this._displayWindowClient = displayWindowClient;
@@ -88,8 +97,6 @@ export class IpcManagerOnDisplayWindow {
             serverAddress = `${wsScheme}//${displayWindowClient.getWebPath()}/ipc?token=${(window as any).pageToken}`;
         }
 
-        const mainProcessMode = this.getDisplayWindowClient().getMainProcessMode();
-
         const client = new WebSocket(serverAddress);
         this.setWebSocketClient(client);
         this._heartbeat.reset();
@@ -111,13 +118,18 @@ export class IpcManagerOnDisplayWindow {
             for (const sendRelease of this._unsentReleases.splice(0)) {
                 sendRelease();
             }
+            this.repeatScriptAction();
 
             if (reconnect === true) {
                 // requests and replies of the old connection are lost, ask again
                 // there are no widgets before the first TDL
                 g_widgets1?.getChannelsManager().handleIpcReconnected();
+                if (g_widgets1 !== undefined) {
+                    // the main process may not know yet that the display is modified
+                    this.getDisplayWindowClient().updateWindowTitle();
+                }
                 for (const widget of [...(g_widgets1?.getBaseWidgets().values() ?? [])]) {
-                    if (widget instanceof EmbeddedDisplay) {
+                    if (widget instanceof EmbeddedDisplay || widget instanceof Media || widget instanceof Symbol) {
                         widget.handleIpcReconnected();
                     }
                 }
@@ -136,11 +148,7 @@ export class IpcManagerOnDisplayWindow {
                 return;
             }
 
-            this.giveUpPushButtons();
-            this._lostConnectionMessage.show(
-                this.getDisplayWindowClient().getPrompt(),
-                `Window lost connection with TDM main service. ${mainProcessMode === "desktop" ? "Trying to reconnect ..." : ""}`
-            );
+            this.handleLostConnection();
         }
 
         client.onmessage = (event: MessageEvent) => {
@@ -168,11 +176,22 @@ export class IpcManagerOnDisplayWindow {
         const action = this._heartbeat.check(websocketClient.readyState === WebSocket.OPEN);
         if (action === "reconnect") {
             websocketClient.close();
-            this.giveUpPushButtons();
+            this.handleLostConnection();
             this.connectIpcServer(true);
         } else if (action === "ping") {
             this.sendPing();
         }
+    }
+
+    /** The connection is closed or silent. The user must not take the last values of the PVs for the present ones. */
+    private handleLostConnection = () => {
+        this.giveUpPushButtons();
+        g_widgets1?.getChannelsManager().handleIpcLost();
+        const displayWindowClient = this.getDisplayWindowClient();
+        this._lostConnectionMessage.show(
+            displayWindowClient.getPrompt(),
+            `Window lost connection with TDM main service. ${displayWindowClient.getMainProcessMode() === "desktop" ? "Trying to reconnect ..." : ""}`
+        );
     }
 
     /**
@@ -182,6 +201,20 @@ export class IpcManagerOnDisplayWindow {
      */
     private giveUpPushButtons = () => {
         g_widgets1?.getChannelsManager().finishLastWrites();
+    }
+
+    /**
+     * The main process may not have got the last message about the attached script. To end a script twice does no harm. A
+     * script is not started twice, it may have done its work already.
+     */
+    private repeatScriptAction = () => {
+        if (this._scriptAction !== undefined && (this._scriptAction.data.action === "terminate" || !this._scriptAction.isSent)) {
+            this.sendScriptAction(this._scriptAction.data);
+        }
+    }
+
+    sendScriptAction = (data: IpcDispWinToMainProc["window-attached-script"]) => {
+        this._scriptAction = { data, isSent: this.sendFromRendererProcess("window-attached-script", data) };
     }
 
     isConnected = (): boolean => {
@@ -202,10 +235,11 @@ export class IpcManagerOnDisplayWindow {
 
     // ------------------- send and receive messages -------------------
 
+    /** @returns false if the message was not sent, because there is no connection */
     sendFromRendererProcess = <T extends keyof IpcDispWinToMainProc>(
         channelName: T,
         data: IpcDispWinToMainProc[T]
-    ): void => {
+    ): boolean => {
         Log.debug("send message to IPC server", channelName);
         const processId = this.getDisplayWindowClient().getProcessId();
         if (processId !== "") {
@@ -215,7 +249,7 @@ export class IpcManagerOnDisplayWindow {
                 if (channelName.startsWith("destroy-")) {
                     this._unsentReleases.push(() => this.sendFromRendererProcess(channelName, data));
                 }
-                return;
+                return false;
             }
 
             wsClient.send(
@@ -227,8 +261,10 @@ export class IpcManagerOnDisplayWindow {
                     data: [data],
                 })
             );
+            return true;
         } else {
             Log.error("This display window does not have a process Id yet.");
+            return false;
         }
     };
 
@@ -307,6 +343,7 @@ export class IpcManagerOnDisplayWindow {
         on("read-embedded-display-tdl-reply", this.handleReadEmbeddedDisplayTdlReply);
         on("get-media-content-reply", this.handleGetMediaContentReply);
         on("video-stream-ended", this.handleVideoStreamEnded);
+        on("save-video-file-reply", this.handleSaveVideoFileReply);
         on("get-symbol-gallery-reply", this.handleGetSymbolGalleryReply);
         on("request-epics-dbd-reply", this.handleRequestEpicsDbdReply);
         on("load-db-file-contents-reply", this.handleLoadDbFileContentsReply);
@@ -342,7 +379,16 @@ export class IpcManagerOnDisplayWindow {
         this.sendPing();
 
         const displayWindowClient = this.getDisplayWindowClient();
+        if (options["updateId"] !== undefined && options["updateId"] === this._newTdlUpdateId && this._isNewTdlLoaded) {
+            // The answer was lost together with the connection. The user may have edited this display since then.
+            const root = g_widgets1.getRoot();
+            if (!root.isNewTdl) {
+                root.reportNewTdl();
+            }
+            return;
+        }
         this._newTdlUpdateId = options["updateId"];
+        this._isNewTdlLoaded = false;
         displayWindowClient.setBaseFolder(options["baseFolder"]);
         try {
             displayWindowClient.getDisplayWindowFile().updateTdl(
@@ -354,6 +400,7 @@ export class IpcManagerOnDisplayWindow {
                 options["utilityType"],
                 options["utilityOptions"]
             );
+            this._isNewTdlLoaded = true;
             if (options["isPreloadedWindow"] === true) {
                 loadLibrariesWhenIdle();
             }
@@ -387,7 +434,14 @@ export class IpcManagerOnDisplayWindow {
         const { newTdlFileName, saveId } = data;
         Log.info("TDL file successfully saved to", newTdlFileName);
         this.getDisplayWindowClient().setTdlFileName(newTdlFileName);
-        this.getDisplayWindowClient().getActionHistory().finishSaving(saveId);
+        const history = this.getDisplayWindowClient().getActionHistory();
+        history.finishSaving(saveId);
+        // The file of a running display also has what was changed while it runs, for example the saved values of a PV Table.
+        // Without an entry of its own this would look like an unsaved change when the display is edited again.
+        if (!g_widgets1.isEditing() && !history.getModified()) {
+            history.registerAction();
+            history.markAsSaved();
+        }
         this.getDisplayWindowClient().updateWindowTitle();
         this.getDisplayWindowClient().getDisplayWindowFile().handleSaved(saveId);
     };
@@ -395,8 +449,11 @@ export class IpcManagerOnDisplayWindow {
     /** The file was changed by somebody else, or it is another file that exists already. */
     handleAskBeforeOverwriting = (data: IpcMainProcToDispWin["ask-before-overwriting"]) => {
         const displayWindowFile = this.getDisplayWindowClient().getDisplayWindowFile();
+        const textEditor = data["widgetKey"] === undefined ? undefined : g_widgets1.getWidget(data["widgetKey"], true);
         if (data["saveId"] !== undefined) {
             displayWindowFile.askBeforeOverwriting(data);
+        } else if (textEditor instanceof TextEditor) {
+            textEditor.askBeforeOverwriting(data);
         } else if (this._closingAnswers !== undefined) {
             displayWindowFile.showOverwriteQuestion(data["messages"], this._closingAnswers);
         }
@@ -450,6 +507,13 @@ export class IpcManagerOnDisplayWindow {
      */
     handleWindowWillBeClosed = () => {
         Log.info("window will be closed");
+        this.askBeforeClosing([]);
+    };
+
+    /**
+     * @param givenUp what the user has already decided not to save: the keys of Text Editors, or "Canvas" for the display
+     */
+    private askBeforeClosing = (givenUp: string[]) => {
         const displayWindowClient = this.getDisplayWindowClient();
         const history = displayWindowClient.getActionHistory();
         const isUtilityWindow = displayWindowClient.getIsUtilityWindow();
@@ -475,32 +539,56 @@ export class IpcManagerOnDisplayWindow {
         const rawMessages: string[] = [];
         let shouldPrompt = false;
         let canSave = true;
+        let saveId = 0;
+        let textEditor: TextEditor | undefined = undefined as TextEditor | undefined;
+        let dataViewer: DataViewer | undefined = undefined as DataViewer | undefined;
+        let hasOtherChanges = false;
+        const updateId = this._newTdlUpdateId;
 
         // the main process keeps the window open until it gets an answer, so every way out of here must send one
         const sendUserSelect = (select: IpcDispWinToMainProc["window-will-be-closed-user-select"]["select"], overwrite: boolean = false) => {
-            if (select !== "save") {
-                // they hold the contents of the file
+            const isSaving = select === "save";
+            const textSave = isSaving ? textEditor?.startSaving(fileName) : undefined;
+            const isNameAsked = dataType === "tdl" ? needsNewFileName(fileName) : fileName === "";
+            if (!isSaving || overwrite || isNameAsked) {
+                // There will be no question about overwriting the file. The answers hold its contents.
                 this._closingAnswers = undefined;
             }
-            this.sendFromRendererProcess("window-will-be-closed-user-select", {
+            if (!isSaving) {
+                history.cancelSaving(saveId);
+            } else if (textSave !== undefined) {
+                fileContent = textSave.text;
+            } else if (dataViewer !== undefined) {
+                try {
+                    // also the samples that arrived while the question was open
+                    fileContent = JSON.stringify(dataViewer.getPlot().prepareExportData(), null, 4);
+                } catch (e) {
+                    Log.error("Failed to prepare the data of the Data Viewer", e);
+                    sendUserSelect("cancel");
+                    this.showError(["Failed to save data or file."], [`${e}`]);
+                    return;
+                }
+            }
+            const sendAnswer = () => this.sendFromRendererProcess("window-will-be-closed-user-select", {
                 displayWindowId,
                 widgetKey,
                 select,
                 // the contents may be large
-                fileName: select === "save" ? fileName : "",
-                fileContent: select === "save" ? fileContent : "",
+                fileName: isSaving ? fileName : "",
+                fileContent: isSaving ? fileContent : "",
                 dataType,
                 overwrite,
+                // The user can go on editing while the file dialog is open. A display that came into this window behind
+                // the question has nothing to do with this file.
+                saveId: isSaving && dataType !== "data-viewer" && (isNameAsked || hasOtherChanges) && updateId === this._newTdlUpdateId
+                    ? textSave?.saveId ?? saveId : undefined,
+                encoding: textSave?.encoding,
             });
-        };
-        this._closingAnswers = {
-            overwrite: () => sendUserSelect("save", true),
-            saveAs: () => {
-                // the main process asks for another name
-                fileName = "";
-                sendUserSelect("save");
-            },
-            cancel: () => sendUserSelect("cancel"),
+            if (select === "cancel" || !displayWindowClient.getVideoRecorder().isBusy()) {
+                sendAnswer();
+            } else {
+                this.finishVideo().then((isFinished) => isFinished ? sendAnswer() : sendUserSelect("cancel"));
+            }
         };
 
         if (g_widgets1 === undefined) {
@@ -510,34 +598,35 @@ export class IpcManagerOnDisplayWindow {
 
         try {
             displayWindowClient.getDisplayWindowFile().registerPendingEdits();
-            if (isUtilityWindow && windowName.startsWith("TDM Text Editor")) {
-                for (const widget of g_widgets1.getWidgets2().values()) {
-                    if (widget instanceof TextEditor && widget.getModified()) {
-                        widgetKey = widget.getWidgetKey();
-                        fileName = widget.getFileNameForSaving();
-                        fileContent = widget.getFileContent();
-                        dataType = "text";
-                        humanReadableMessage = "Save changes to the text file before closing?";
-                        shouldPrompt = true;
-                        break;
-                    }
-                }
-            } else if (isUtilityWindow && windowName.startsWith("TDM Data Viewer")) {
+            const textEditors = displayWindowClient.getDisplayWindowFile().getModifiedTextEditors()
+                .filter(widget => !givenUp.includes(widget.getWidgetKey()));
+            const isTextEditorWindow = isUtilityWindow && windowName.startsWith("TDM Text Editor");
+            if (isUtilityWindow && windowName.startsWith("TDM Data Viewer")) {
                 for (const widget of g_widgets1.getWidgets2().values()) {
                     if (widget instanceof DataViewer && widget.hasData()) {
+                        dataViewer = widget;
                         widgetKey = widget.getWidgetKey();
-                        fileContent = JSON.stringify(widget.getPlot().prepareExportData(), null, 4);
                         dataType = "data-viewer";
                         humanReadableMessage = "Save Data Viewer data before closing?";
                         shouldPrompt = true;
                         break;
                     }
                 }
-            } else if (history.getModified()) {
+            } else if (!isTextEditorWindow && history.getModified() && !givenUp.includes("Canvas")) {
                 fileName = tdlFileName;
                 fileContent = JSON.stringify(displayWindowClient.getDisplayWindowFile().generateTdl(), null, 4);
                 dataType = "tdl";
+                saveId = history.startSaving();
+                hasOtherChanges = textEditors.length > 0;
                 humanReadableMessage = "Save changes to this display before closing?";
+                shouldPrompt = true;
+            } else if (textEditors.length > 0) {
+                textEditor = textEditors[0];
+                widgetKey = textEditor.getWidgetKey();
+                fileName = textEditor.getFileNameForSaving();
+                dataType = "text";
+                hasOtherChanges = textEditors.length > 1;
+                humanReadableMessage = "Save changes to the text file before closing?";
                 shouldPrompt = true;
             }
         } catch (e) {
@@ -567,7 +656,14 @@ export class IpcManagerOnDisplayWindow {
                 ...(canSave ? [saveButton] : []),
                 {
                     text: "Don't Save",
-                    handleClick: () => sendUserSelect("don't save"),
+                    handleClick: () => {
+                        if (hasOtherChanges) {
+                            history.cancelSaving(saveId);
+                            this.askBeforeClosing([...givenUp, dataType === "tdl" ? "Canvas" : widgetKey]);
+                        } else {
+                            sendUserSelect("don't save");
+                        }
+                    },
                 },
                 {
                     text: "Cancel",
@@ -575,6 +671,53 @@ export class IpcManagerOnDisplayWindow {
                 },
             ],
         });
+        // an earlier question that is still open was cancelled just now, this must not take away the present answers
+        this._closingAnswers = {
+            overwrite: () => sendUserSelect("save", true),
+            saveAs: () => {
+                // the main process asks for another name
+                fileName = "";
+                sendUserSelect("save");
+            },
+            cancel: () => sendUserSelect("cancel"),
+        };
+    };
+
+    /**
+     * A recording ends when its window closes. The window waits until the end of the video is saved.
+     *
+     * @returns false if the window stays open: the video cannot be saved and the window shows why, or this takes too long
+     *          and the user wants to keep the window
+     */
+    private finishVideo = async (): Promise<boolean> => {
+        const displayWindowClient = this.getDisplayWindowClient();
+        const isSaved = await Promise.race([
+            displayWindowClient.getVideoRecorder().finish(),
+            new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), videoSaveTimeout)),
+        ]);
+        return isSaved ?? new Promise<boolean>((resolve) => {
+            displayWindowClient.getPrompt().createElement("dialog-message-box", {
+                command: "window-will-be-closed-confirm",
+                messageType: "warning",
+                humanReadableMessages: ["The video of this window is not saved yet. Close it anyway?"],
+                rawMessages: [],
+                onDismiss: () => resolve(false),
+                buttons: [
+                    {
+                        text: "Don't Save",
+                        handleClick: () => resolve(true),
+                    },
+                    {
+                        text: "Cancel",
+                        handleClick: () => resolve(false),
+                    },
+                ],
+            });
+        });
+    };
+
+    handleSaveVideoFileReply = (data: IpcMainProcToDispWin["save-video-file-reply"]) => {
+        this.getDisplayWindowClient().getVideoRecorder().handleSaveVideoFileReply(data);
     };
 
     handleStartRecordVideo = (data: IpcMainProcToDispWin["start-record-video"]) => {
@@ -616,6 +759,7 @@ export class IpcManagerOnDisplayWindow {
             this.sendFromRendererProcess("input-file-path", {
                 windowId: displayWindowClient.getWindowId(),
                 fileName: filePath,
+                questionId: data["info"]["questionId"],
             });
         });
     };
@@ -626,11 +770,10 @@ export class IpcManagerOnDisplayWindow {
 
     // -------------------------- channel data --------------------------
 
-    private mapWidgetData = (widgetKey: string, batch: ChannelBatch) => {
+    private mapWidgetData = (widgetKey: string, batch: ChannelBatch, incomplete: string[]) => {
         const widget = g_widgets1.getBaseWidget(widgetKey);
         if (widget instanceof DataViewer) {
-            g_widgets1.unmarkForRedraw(widgetKey);
-            widget.mapDbrDataWitNewData(batch);
+            widget.mapDbrDataWitNewData(batch, incomplete);
         } else if (widget instanceof XYPlot || widget instanceof Terminal || widget instanceof ChannelGraph ||
             widget instanceof SeqGraph || widget instanceof Image) {
             widget.mapDbrDataWitNewData(Object.keys(batch));
@@ -643,6 +786,8 @@ export class IpcManagerOnDisplayWindow {
         const widget = g_widgets1.getBaseWidget(widgetKey);
         if (widget instanceof PvMonitor) {
             widget.logSample(channelName);
+        } else if (widget instanceof SeqGraph) {
+            widget.mapReplacedSample(channelName);
         }
     };
 
@@ -666,75 +811,49 @@ export class IpcManagerOnDisplayWindow {
 
     handleWidgetSpecificAction = (data: IpcMainProcToDispWin["widget-specific-action"]) => {
         const { widgetKey, actionName } = data;
-        if (widgetKey.includes("ScaledSlider")) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey) as ScaledSlider;
+        try {
+            const widget = g_widgets1.getWidget2(widgetKey);
+            if (widget instanceof ScaledSlider || widget instanceof Spinner) {
                 if (actionName === "open-settings") {
                     widget.openSettings();
                 }
-            } catch (e) {
-                Log.error(e);
-            }
-        }
-        if (widgetKey.includes("Spinner")) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey) as Spinner;
-                if (actionName === "open-settings") {
-                    widget.openSettings();
-                }
-            } catch (e) {
-                Log.error(e);
-            }
-        }
-        if (widgetKey.includes("Terminal")) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey) as Terminal;
+            } else if (widget instanceof Terminal) {
                 if (actionName === "copy-terminal-text") {
                     widget.copyText();
                 } else if (actionName === "paste-terminal-text") {
                     widget.pasteText();
                 }
-            } catch (e) {
-                Log.error(e);
-            }
-        }
-        if (widgetKey.includes("ChannelGraph")) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey) as ChannelGraph;
+            } else if (widget instanceof ChannelGraph) {
                 if (actionName === "show-settings") {
                     widget.setShowConfigPage(true);
                 } else if (actionName === "clear-graph") {
                     widget.clearGraph();
                 }
-            } catch (e) {
-                Log.error(e);
-            }
-        }
-        if (widgetKey.includes("LogViewer") || widgetKey.includes("PvMonitor") || widgetKey.includes("CaSnooper") || widgetKey.includes("Casw") || widgetKey.includes("FileConverter") || widgetKey.includes("Table")) {
-            try {
-                const widget = g_widgets1.getWidget2(widgetKey);
-                if ((widget instanceof LogViewer) || (widget instanceof PvMonitor) || (widget instanceof CaSnooper) || (widget instanceof Casw) || (widget instanceof FileConverter) || (widget instanceof Table)) {
-                    type typeA = (keyof typeof widget.mouseRightButtonDownContextMenuActions);
-                    const action = widget.mouseRightButtonDownContextMenuActions[actionName as typeA];
-                    if (action !== undefined) {
-                        action();
-                    }
+            } else if ((widget instanceof LogViewer) || (widget instanceof PvMonitor) || (widget instanceof CaSnooper) || (widget instanceof Casw) || (widget instanceof FileConverter) || (widget instanceof Table)) {
+                type typeA = (keyof typeof widget.mouseRightButtonDownContextMenuActions);
+                const action = widget.mouseRightButtonDownContextMenuActions[actionName as typeA];
+                if (action !== undefined) {
+                    action();
                 }
-            } catch (e) {
-                Log.error(e);
             }
+        } catch (e) {
+            Log.error(e);
         }
     };
 
     handleSelectAFileReply = (data: IpcMainProcToDispWin["select-a-file-reply"]) => {
-        const { options, fileName } = data;
-        const widgetKey = options["widgetKey"];
+        const { fileName } = data;
+        const widgetKey = data.options["widgetKey"];
         if (widgetKey === undefined) {
             Log.error("select-a-file has no widget key");
             return;
         }
 
         try {
+            const options = findSelectedFileOptions(data.options);
+            if (options === undefined) {
+                return;
+            }
             const widget = g_widgets1.getWidget2(widgetKey);
             if (widget instanceof BaseWidget) {
                 if (widget.handleSelectAFile) {
@@ -771,7 +890,7 @@ export class IpcManagerOnDisplayWindow {
         const widget = g_widgets1.getWidget(widgetKey, true);
         if (widget instanceof Media || widget instanceof Symbol) {
             if (widget instanceof Media) {
-                widget.setBase64Content(content);
+                widget.setBase64Content(content, fullFileName);
             } else {
                 widget.setServerPicture(fullFileName, content);
             }
@@ -842,21 +961,15 @@ export class IpcManagerOnDisplayWindow {
     }
 
     handleTextFileContents = (result: IpcMainProcToDispWin["text-file-contents"]) => {
-        if (result["widgetKey"].startsWith("TextEditor_")) {
-            const widget = g_widgets1.getWidget(result["widgetKey"]);
-            if (widget instanceof TextEditor) {
-                widget.updateFileContents({
-                    fileName: result["fileName"],
-                    fileContent: result["fileContent"],
-                    readable: result["readable"],
-                    writable: result["writable"],
-                })
-            }
+        // it may be selected in the meantime
+        const widget = g_widgets1.getWidget(result["widgetKey"], true);
+        if (widget instanceof TextEditor) {
+            widget.handleOpenedFile(result);
         }
     }
 
     handleUpdateTextEditorFileName = (status: IpcMainProcToDispWin["update-text-editor-file-name"]) => {
-        const widget = g_widgets1.getWidget(status["widgetKey"]);
+        const widget = g_widgets1.getWidget(status["widgetKey"], true);
         if (widget instanceof TextEditor) {
             widget.updateFileName(status["fileName"]);
         } else {
@@ -865,9 +978,9 @@ export class IpcManagerOnDisplayWindow {
     }
 
     handleUpdateTextEditorModifiedStatus = (status: IpcMainProcToDispWin["update-text-editor-modified-status"]) => {
-        const widget = g_widgets1.getWidget(status["widgetKey"]);
+        const widget = g_widgets1.getWidget(status["widgetKey"], true);
         if (widget instanceof TextEditor) {
-            widget.handleSaved();
+            widget.handleSaved(status["saveId"]);
         } else {
             Log.error("Cannot update TextEditor modified status: widget is missing or not TextEditor", status["widgetKey"]);
         }
@@ -908,7 +1021,6 @@ export class IpcManagerOnDisplayWindow {
         for (let widget of widgets.values()) {
             if (widget instanceof CaSnooper) {
                 widget.handleNewData(data["data"]);
-                return;
             }
         }
     }
@@ -918,7 +1030,6 @@ export class IpcManagerOnDisplayWindow {
         for (let widget of widgets.values()) {
             if (widget instanceof Casw) {
                 widget.handleNewData(data["data"]);
-                return;
             }
         }
     }

@@ -4,10 +4,12 @@ import { parseNumberText } from "../../channel/parseNumberText";
 import { calcRotatedSize, undoRotationOfMovement } from "../../global/PlotHelpers";
 import { ElementRectangleButton } from "./RectangleButton";
 
-/** What the user entered. A field that was not edited, or that does not hold a number, is undefined. */
+/** What the user entered. A field that was not edited, or that is empty, is undefined. */
 export type type_StepSettingsInput = {
-    value: number | undefined;
-    stepSize: number | undefined;
+    value?: number;
+    stepSize?: number;
+    /** Why a field cannot be used as it was typed, the form stays open then. */
+    problem?: string;
 };
 
 // size of the form in pixels, with a little space around it
@@ -58,12 +60,15 @@ export const placeStepSettings = (
     };
 };
 
-/** Convert the text of a number field, undefined if it is empty, or if it is not a number that can be written as it was typed */
-export const parseNumberField = (text: string): number | undefined => {
+const readField = (text: string | undefined): number | undefined => {
+    return text === undefined || text.trim() === "" ? undefined : parseNumberText(text);
+};
+
+const readFields = (valueText: string | undefined, stepSizeText: string | undefined): type_StepSettingsInput => {
     try {
-        return parseNumberText(text);
-    } catch {
-        return undefined;
+        return { value: readField(valueText), stepSize: readField(stepSizeText) };
+    } catch (error) {
+        return { problem: error instanceof Error ? error.message : String(error) };
     }
 };
 
@@ -144,12 +149,7 @@ export const StepSettings = ({ value, stepSize, style, onOk, onCancel }: {
                 }}
             >
                 <ElementRectangleButton
-                    handleClick={() => {
-                        onOk({
-                            value: valueText === undefined ? undefined : parseNumberField(valueText),
-                            stepSize: stepSizeText === undefined ? undefined : parseNumberField(stepSizeText),
-                        });
-                    }}
+                    handleClick={() => onOk(readFields(valueText, stepSizeText))}
                 >
                     OK
                 </ElementRectangleButton>

@@ -69,15 +69,16 @@ for (const [name, points] of series("minute", ({ windows, files, channels, exter
 
 head("Processor [% of one core]");
 const usage = new Map();
-let previous;
+let previous, numEnded = 0;
 for (const entry of of("minute")) {
-    const now = new Map(entry.processes.map(({ pid, type, cpu, names }) => [pid, { cpu, name: type === "Tab" ? names.join("+") : type === "Browser" ? "MAIN PROCESS" : `${type} process` }]));
+    // another process can get the same number later
+    const now = new Map(entry.processes.map(({ pid, created, type, cpu, names }) => [`${pid} ${created}`, { cpu, name: type === "Tab" ? names.join("+") : type === "Browser" ? "MAIN PROCESS" : `${type} process` }]));
     if (previous !== undefined) {
         const total = {};
-        for (const [pid, { cpu, name }] of now) {
-            const before = previous.now.get(pid);
-            if (before === undefined) continue;
-            const percent = (cpu - before.cpu) / (entry.t - previous.t) * 100;
+        for (const id of previous.now.keys()) if (!now.has(id)) numEnded++;
+        for (const [id, { cpu, name }] of now) {
+            // a new process has used all of its time since the last measurement
+            const percent = (cpu - (previous.now.get(id)?.cpu ?? 0)) / (entry.t - previous.t) * 100;
             total.ALL = (total.ALL ?? 0) + percent;
             if (name !== "" && name !== "other") total[name] = (total[name] ?? 0) + percent;
         }
@@ -86,6 +87,7 @@ for (const entry of of("minute")) {
     previous = { t: entry.t, now };
 }
 for (const [name, points] of usage) print(name, 1, points);
+if (numEnded > 0) console.log(`ALL is a little more: ${numEnded} processes ended between two measurements, and nobody knows what they used after the last one.`);
 
 head("Speed [ms]");
 const names = [...new Set(of("open").map(({ name }) => name))];

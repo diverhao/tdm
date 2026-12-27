@@ -71,14 +71,13 @@ export class DataViewerPlotMouseHelper {
         }
 
         const ratio = this.calcZoomRatio(event);
-        const xAxis = plot.xAxis;
+        const { valMin, valMax } = plot.xAxis;
         if (plot.traceIsMoving) {
-            xAxis.valMin = xAxis.valMax - (xAxis.valMax - xAxis.valMin) * ratio;
+            plot.zoomXAxis(valMax - (valMax - valMin) * ratio, valMax);
             plot.moveXAxisToNow();
         } else {
             const [valXMid] = this.calcValuesAtMouse(event, yAxis);
-            xAxis.valMin = valXMid - (valXMid - xAxis.valMin) * ratio;
-            xAxis.valMax = valXMid + (xAxis.valMax - valXMid) * ratio;
+            plot.zoomXAxis(valXMid - (valXMid - valMin) * ratio, valXMid + (valMax - valXMid) * ratio);
         }
 
         plot.updatePlot();
@@ -160,7 +159,7 @@ export class DataViewerPlotMouseHelper {
         const plot = this.getPlot();
         // the range on the screen, on a Log10 scale it can differ from that of the axis
         const { yValMin, yValMax } = yAxis["ticksInfo"];
-        const range = yAxis.displayScale === "Log10" ? Math.log10(yValMax / yValMin) : yValMax - yValMin;
+        const range = yAxis.displayScale === "Log10" ? Math.log10(yValMax) - Math.log10(yValMin) : yValMax - yValMin;
         const dy = pointDy / plot.getPlotHeight() * range;
         plot.changeYRange(yAxis, (min, max) => [min + dy, max + dy]);
 

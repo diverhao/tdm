@@ -44,4 +44,15 @@ export class FontsData {
     static g_fontSizes = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72];
     /** Fonts installed on this computer, filled when the main process has found them */
     static g_localFonts: string[] = [];
+
+    /**
+     * The choices of a font menu. The local fonts are looked up whenever the menu is drawn, because it may have been
+     * created before they were found.
+     */
+    static getFontChoices = (): Record<string, Record<string, string>> => ({
+        "TDM Fonts": Object.fromEntries(Object.keys(FontsData.g_fonts).map((k) => [k, k])),
+        get "OS fonts (not recommended)"() {
+            return Object.fromEntries(FontsData.g_localFonts.map((k) => [k, k]));
+        },
+    });
 }

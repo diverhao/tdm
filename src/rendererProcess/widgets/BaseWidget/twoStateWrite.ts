@@ -1,6 +1,5 @@
-import { ChannelProtocol } from "../../../common/Epics";
+import { Channel_DBR_TYPE, ChannelProtocol } from "../../../common/Epics";
 import { getBit, setBit } from "../../../common/bits";
-import { Log } from "../../../common/Log";
 import type { RendererChannel } from "../../channel/ChannelsManager";
 import { signedIntegerSize } from "../../channel/signedIntegerSize";
 import { g_widgets1 } from "../../global/GlobalVariables";
@@ -8,132 +7,236 @@ import type { BaseWidget } from "./BaseWidget";
 import { calcStateValue, isBitValue, isPhoebusWidget } from "./phoebusState";
 
 // The writes of the widgets with two states: BooleanButton, CheckBox and SlideButton. Item 0 is off, item 1 is on.
-// With a bit number and the item values 0 and 1 such a widget owns one bit of its PV, not the whole value.
+// With a bit number and the item values 0 and 1 such a widget owns one bit of its PV, not the whole value. The widgets
+// that offer several items (ChoiceButton, ComboBox and RadioButton) write in the same way.
 
-const ownsOneBit = (bit: number, itemValues: (number | string)[]) => {
-    return bit >= 0 && isBitValue(itemValues[0]) && isBitValue(itemValues[1]);
+type type_itemValues = (number | string)[];
+
+/**
+ * What a click writes to. A rule can select another bit before the user has confirmed the write, or before the push
+ * button is released, but both belong to the bit of the click.
+ */
+export type type_writeTarget = {
+    channelName: string;
+    itemValues: type_itemValues;
+    /** undefined for the whole value */
+    bit: number | undefined;
+    /** The server can come back with another type before the write is done. */
+    pvType: string;
+    stateNames: string[] | undefined;
+    /** When this connection to the main process ends, the main process releases the push button. */
+    connection: unknown;
+};
+
+/** A value to write, or why there is none, as a part of a message to the user. */
+type type_itemWrite = { value: number | string, problem?: undefined } | { value?: undefined, problem: string };
+
+const twoStateTypes = new Set(["BooleanButton", "CheckBox", "SlideButton"]);
+
+export const isTwoStateWidget = (widget: BaseWidget): boolean => twoStateTypes.has(widget.getType());
+
+/** The bit that a widget with this bit number owns, undefined if it is the whole value. */
+export const findOwnedBit = (bit: number, itemValues: type_itemValues): number | undefined => {
+    return bit >= 0 && isBitValue(itemValues[0]) && isBitValue(itemValues[1]) ? bit : undefined;
 };
 
 /**
- * The number of the bit that the widget writes, negative for the whole value. A Boolean button of Phoebus that shows
- * the whole value still changes only the lowest bit.
+ * The item that a value of the PV stands for, undefined if there is none.
+ *
+ * @param bit see findOwnedBit()
  */
-const calcWrittenBit = (widget: BaseWidget): number => {
+export const findTwoStateItem = (widget: BaseWidget, bit: number | undefined, itemValues: type_itemValues, rawValue: unknown): number | undefined => {
+    const values: unknown[] = itemValues;
+    let index: number;
+    if (typeof rawValue === "number" && bit !== undefined) {
+        index = values.indexOf(getBit(rawValue, bit));
+    } else if (typeof rawValue === "string" && !isPhoebusWidget(widget)) {
+        // a PV with a text gets a number as text. In Phoebus a text is neither on nor off.
+        index = itemValues.findIndex((itemValue) => `${itemValue}` === rawValue);
+    } else {
+        index = values.indexOf(calcStateValue(widget, rawValue, itemValues));
+        if (index < 0 && typeof rawValue === "number") {
+            // the item values can be the labels of an enum PV
+            index = values.indexOf(g_widgets1.getChannelsManager().getEnumChoices(widget.getChannelNames()[0])?.[rawValue]);
+        }
+    }
+    return index < 0 ? undefined : index;
+};
+
+/** What a click on the widget writes to now. */
+export const findWriteTarget = (widget: BaseWidget): type_writeTarget => {
+    const channelName = widget.getChannelNames()[0];
+    const channels = g_widgets1.getChannelsManager();
+    const channel = channels.findChannel(channelName);
+    const itemValues = widget.calcItemValues();
+    const pvValue = channels.getWidgetValue(channelName, true);
+    // a text has no bits
+    const bit = typeof pvValue === "string" && !isLongInteger(pvValue) ? undefined : findOwnedBit(findWrittenBit(widget), itemValues);
+    return {
+        channelName, itemValues, bit,
+        pvType: channel === undefined ? "" : describePvType(channel),
+        stateNames: channels.getEnumChoices(channelName),
+        connection: channels.getIpc().getWebSocketClient(),
+    };
+};
+
+/** A Boolean button of Phoebus that shows the whole value still changes only the lowest bit. */
+const findWrittenBit = (widget: BaseWidget): number => {
     const bit = widget.getAllText()["bit"];
     return bit < 0 && widget.getType() === "BooleanButton" && isPhoebusWidget(widget) ? 0 : bit;
 };
 
 /** The item that a click on the widget selects: on if the PV is off, else off. */
-export const calcToggledItem = (widget: BaseWidget): 0 | 1 => {
-    const rawValue = widget._getChannelValue(true);
-    const bit = calcWrittenBit(widget);
-    const itemValues = widget.calcItemValues();
-
-    let index: number;
-    if (typeof rawValue === "number" && ownsOneBit(bit, itemValues)) {
-        index = itemValues.findIndex((itemValue) => itemValue === getBit(rawValue, bit));
-    } else {
-        const stateValue = calcStateValue(widget, rawValue, itemValues);
-        index = itemValues.findIndex((itemValue) => itemValue === stateValue);
-        if (index < 0) {
-            // the item values can be the labels of an enum PV
-            const label = widget._getChannelValue(false);
-            index = itemValues.findIndex((itemValue) => itemValue === label);
-        }
-    }
-
-    if (index < 0) {
+const calcToggledItem = (widget: BaseWidget, { channelName, bit, itemValues }: type_writeTarget): 0 | 1 => {
+    // the PV may not have answered to the click before
+    const rawValue = g_widgets1.getChannelsManager().getWrittenWord(channelName) ?? widget._getChannelValue(true);
+    const index = findTwoStateItem(widget, bit, itemValues, rawValue);
+    if (index === undefined) {
         // an unknown number is not off, an unknown text is not on
         return typeof rawValue === "number" ? 0 : 1;
     }
     return index === 0 ? 1 : 0;
 };
 
-/** Bring the PV of the widget to an item. */
-export const writeItem = (widget: BaseWidget, item: 0 | 1) => {
-    const channelName = widget.getChannelNames()[0];
-    const calcValue = () => calcItemWriteValue(widget, item);
+/** Bring the PV of the widget to its other item. */
+export const toggleItem = (widget: BaseWidget) => {
+    const target = findWriteTarget(widget);
+    writeItem(widget, target, calcToggledItem(widget, target));
+};
+
+/** Bring the PV of the widget to an item. If this is not possible, nothing is written and the user is told. */
+export const writeItem = (widget: BaseWidget, target: type_writeTarget, item: number) => {
+    const { channelName } = target;
+    // it is calculated again when the user has confirmed the write
+    const calcValue = () => {
+        const { value, problem } = calcItemWrite(widget, target, item);
+        if (problem !== undefined) {
+            widget.showWriteProblem(channelName, problem);
+        }
+        return value;
+    };
     const value = calcValue();
-    if (value === undefined) {
-        Log.error("Cannot switch", channelName, "to", item === 1 ? "on" : "off");
-        return;
+    if (value !== undefined) {
+        widget.putChannelValue(channelName, value, calcValue, describeBitChange(target, item));
     }
-    widget.putChannelValue(channelName, value, calcValue, describeBitChange(widget, item));
+};
+
+/** Why a push button must not go down: the write for the press or the one for the release is not possible. */
+export const findPushProblem = (widget: BaseWidget, target: type_writeTarget, itemAfterPress: 0 | 1): string | undefined => {
+    const channel = g_widgets1.getChannelsManager().findChannel(target.channelName);
+    if (target.bit !== undefined && channel?.protocol === ChannelProtocol.CA && !channel.hasMonitorData()) {
+        // the main process could not release it either, it knows only the monitored value
+        return "it has not sent its value yet";
+    }
+    return calcItemWrite(widget, target, 1 - itemAfterPress).problem ?? calcItemWrite(widget, target, itemAfterPress).problem;
 };
 
 /** Let the main process bring the PV to an item if this page goes away while its push button is held down. */
-export const holdItem = (widget: BaseWidget, releaseItem: 0 | 1) => {
-    const releaseValue = calcItemWriteValue(widget, releaseItem);
-    if (releaseValue === undefined) {
-        return;
-    }
-    const channelName = widget.getChannelNames()[0];
-    const channelsManager = g_widgets1.getChannelsManager();
-    const channel = channelsManager.findChannel(channelName);
-    const word = channelsManager.getWidgetValue(channelName, true);
-    const bit = calcWrittenBit(widget);
-    const itemValues = widget.calcItemValues();
-    if (channel !== undefined && typeof word === "number" && ownsOneBit(bit, itemValues)) {
-        // the other bits can change until then
-        channelsManager.holdPushButton(widget.getWidgetKey(), channelName, itemValues[releaseItem], { bit, signedSize: calcWordSize(widget, channel, word, bit) });
-    } else {
-        channelsManager.holdPushButton(widget.getWidgetKey(), channelName, releaseValue);
-    }
-};
-
-/** The other bits can change until the user has confirmed the write, so the question must not tell the whole number. */
-const describeBitChange = (widget: BaseWidget, item: 0 | 1): string | undefined => {
-    const channelName = widget.getChannelNames()[0];
-    const bit = calcWrittenBit(widget);
-    const itemValues = widget.calcItemValues();
-    const channelsManager = g_widgets1.getChannelsManager();
-    const isBitOfNumber = ownsOneBit(bit, itemValues)
-        && typeof channelsManager.getWidgetValue(channelName, true) === "number"
-        // the states of an enum PV have names
-        && !channelsManager.getNumerOfStringsUsed(channelName);
-    return isBitOfNumber ? `set bit ${bit} of ${channelName} to ${itemValues[item]}` : undefined;
+export const holdItem = (widget: BaseWidget, { channelName, bit, itemValues }: type_writeTarget, item: 0 | 1) => {
+    const channels = g_widgets1.getChannelsManager();
+    const channel = channels.findChannel(channelName);
+    const word = channels.getWidgetValue(channelName, true);
+    // the other bits can change until then, a boolean has none
+    const change = channel !== undefined && typeof word === "number" && bit !== undefined && !isBoolean(channel)
+        ? { bit, signedSize: calcWordSize(widget, channel, word, bit) }
+        : undefined;
+    channels.holdPushButton(widget.getWidgetKey(), channelName, itemValues[item], change);
 };
 
 /**
- * The value for an item. If the widget owns one bit, this is the present value of the PV with this bit changed.
- *
- * @returns undefined if there is nothing correct to write
+ * Bring the PV to an item because the push button is up again. This does not ask the user, but tells if the PV may
+ * have kept the value of the pressed button.
  */
-const calcItemWriteValue = (widget: BaseWidget, item: 0 | 1): number | string | undefined => {
-    const bit = calcWrittenBit(widget);
-    const itemValues = widget.calcItemValues();
-    const itemValue = itemValues[item];
-    if (typeof itemValue !== "number" || !ownsOneBit(bit, itemValues)) {
-        return itemValue;
+export const releaseItem = async (widget: BaseWidget, target: type_writeTarget, item: 0 | 1) => {
+    const { channelName, connection, stateNames } = target;
+    const channels = g_widgets1.getChannelsManager();
+    const ipc = channels.getIpc();
+    const isReleasedByMainProcess = () => !ipc.isConnected() || ipc.getWebSocketClient() !== connection;
+    if (g_widgets1.isEditing() || isReleasedByMainProcess()) {
+        return;
     }
-
-    const channelName = widget.getChannelNames()[0];
-    const channelsManager = g_widgets1.getChannelsManager();
-    const channel = channelsManager.findChannel(channelName);
-    // not _getChannelValue(): this is a text if the PV has no value
-    const pvValue = channelsManager.getWidgetValue(channelName, true);
-    if (typeof pvValue === "number") {
-        // another bit that was written just before may not have arrived yet
-        const word = Math.trunc(channelsManager.getWrittenWord(channelName) ?? pvValue);
-        if (!Number.isFinite(word)) {
-            return itemValue;
+    const channel = channels.findChannel(channelName);
+    const write = calcItemWrite(widget, target, item);
+    let { problem } = write;
+    if (write.value !== undefined) {
+        const [oldName, newName] = [stateNames, channels.getEnumChoices(channelName)].map((names) => names?.[write.value as number]);
+        if (oldName !== newName) {
+            problem = `this would now set it to ${newName ?? write.value} instead of ${oldName ?? write.value}`;
+        } else if (await channels.put(channelName, write.value) || channel !== channels.findChannel(channelName) || isReleasedByMainProcess()) {
+            // it is written, or the display was replaced in the meantime
+            return;
+        } else {
+            problem = "the PV did not accept the value or did not answer";
         }
-        const result = setBit(word, bit, itemValue, channel && calcWordSize(widget, channel, word, bit));
-        // a larger number no longer has single bits
-        if (!Number.isSafeInteger(result)) {
-            return undefined;
-        }
-        // the changed number of an enum PV may be a state that does not exist
-        const numStates = channelsManager.getNumerOfStringsUsed(channelName) ?? 0;
-        return numStates > 0 && result >= numStates ? undefined : result;
     }
-    if (typeof pvValue === "string") {
-        // a 64-bit integer that does not fit in a number also arrives as text, its other bits would be lost
-        const isLongInteger = /^-?\d+$/.test(pvValue) && !Number.isSafeInteger(Number(pvValue));
-        return isLongInteger ? undefined : itemValue;
-    }
-    return undefined;
+    widget.showWriteProblem(channelName, `${problem}. The push button is released, but the PV may still have the value of the pressed button`);
 };
+
+/** The bit that an item changes, undefined if it is the whole value. A list can have other values than 0 and 1, too. */
+const findItemBit = ({ bit, itemValues }: type_writeTarget, item: number): number | undefined => {
+    return isBitValue(itemValues[item]) ? bit : undefined;
+};
+
+/** The other bits can change until the user has confirmed the write, so the question must not tell the whole number. */
+const describeBitChange = (target: type_writeTarget, item: number): string | undefined => {
+    const { channelName, itemValues } = target;
+    const bit = findItemBit(target, item);
+    // the states of an enum PV have names
+    const hasNames = !!g_widgets1.getChannelsManager().getNumerOfStringsUsed(channelName);
+    return bit === undefined || hasNames ? undefined : `set bit ${bit} of ${channelName} to ${itemValues[item]}`;
+};
+
+/** The value for an item. If the widget owns one bit, this is the present value of the PV with this bit changed. */
+const calcItemWrite = (widget: BaseWidget, target: type_writeTarget, item: number): type_itemWrite => {
+    const { channelName, itemValues, pvType } = target;
+    const channels = g_widgets1.getChannelsManager();
+    const channel = channels.findChannel(channelName);
+    if (!channel?.isConnected()) {
+        return { problem: "the PV is not connected" };
+    }
+    if (describePvType(channel) !== pvType) {
+        return { problem: "the PV has another type now" };
+    }
+    const itemValue = itemValues[item];
+    if (itemValue === undefined) {
+        return { problem: `it has no state ${item}` };
+    }
+    const bit = findItemBit(target, item);
+    const write = bit === undefined ? { value: itemValue } : changeBit(widget, channel, channelName, bit, Number(itemValue));
+    const problem = write.value === undefined
+        ? write.problem
+        : channels.findArrayProblem(channelName, write.value) ?? channels.findInputProblem(channelName, write.value);
+    return problem === undefined ? write : { problem };
+};
+
+const changeBit = (widget: BaseWidget, channel: RendererChannel, channelName: string, bit: number, bitValue: number): type_itemWrite => {
+    const channels = g_widgets1.getChannelsManager();
+    // not _getChannelValue(): this is a text if the PV has no value
+    const pvValue = channels.getWidgetValue(channelName, true);
+    if (typeof pvValue !== "number") {
+        return { problem: pvValue === undefined ? "it has no value yet" : `one bit of the value ${pvValue} cannot be changed` };
+    }
+    if (!Number.isInteger(bit) || bit >= countBits(channel)) {
+        return { problem: `it has no bit ${bit}` };
+    }
+    // another bit that was written just before may not have arrived yet
+    const word = Math.trunc(channels.getWrittenWord(channelName) ?? pvValue);
+    if (!Number.isFinite(word)) {
+        // there are no other bits to keep
+        return { value: bitValue };
+    }
+    const result = setBit(word, bit, bitValue, calcWordSize(widget, channel, word, bit));
+    // the other bits of a very large number would not be kept
+    if (!Number.isSafeInteger(result) || (isFloat32(channel) && Math.fround(result) !== result)) {
+        return { problem: `one bit of the value ${pvValue} cannot be changed` };
+    }
+    // the changed number of an enum PV may be a state that does not exist
+    const numStates = channels.getNumerOfStringsUsed(channelName) ?? 0;
+    return numStates > 0 && result >= numStates ? { problem: `it has no state ${result}` } : { value: result };
+};
+
+/** A 64-bit integer that does not fit in a number arrives as text, too. Its other bits would be lost. */
+const isLongInteger = (text: string): boolean => /^-?\d+$/.test(text) && !Number.isSafeInteger(Number(text));
 
 /**
  * Size in bits of a word whose top bit makes it negative, undefined if there is no such bit.
@@ -145,13 +248,34 @@ const calcWordSize = (widget: BaseWidget, channel: RendererChannel, word: number
     if (size !== undefined || bit > 31 || word < -(2 ** 31) || word >= 2 ** 31) {
         return size;
     }
-    return word < 0 || (isPhoebusWidget(widget) && !isUnsignedInteger(channel)) ? 32 : undefined;
+    return word < 0 || (isPhoebusWidget(widget) && unsignedIntegerSize(channel) === undefined) ? 32 : undefined;
 };
 
-const isUnsignedInteger = (channel: RendererChannel): boolean => {
-    if (channel.protocol !== ChannelProtocol.PVA) {
-        return false;
+/** The type of the PVA field with the value, NaN if it is not known or for another protocol. */
+const pvaTypeIndex = (channel: RendererChannel): number => {
+    return channel.protocol === ChannelProtocol.PVA ? Number(channel.getPvaFieldType(channel.getValuePvRequest())?.typeIndex) : NaN;
+};
+
+const isBoolean = (channel: RendererChannel): boolean => pvaTypeIndex(channel) === 0;
+
+const isFloat32 = (channel: RendererChannel): boolean => {
+    return channel.protocol === ChannelProtocol.CA ? channel.getValueType() === Channel_DBR_TYPE.DBR_FLOAT : pvaTypeIndex(channel) === 0x42;
+};
+
+const unsignedIntegerSize = (channel: RendererChannel): number | undefined => {
+    const typeIndex = pvaTypeIndex(channel);
+    return typeIndex >= 0x24 && typeIndex <= 0x27 ? 8 * 2 ** (typeIndex - 0x24) : undefined;
+};
+
+/** The number of single bits in a value. A floating-point or local PV holds each whole number up to 53 bits. */
+const countBits = (channel: RendererChannel): number => {
+    return isBoolean(channel) ? 1 : signedIntegerSize(channel) ?? unsignedIntegerSize(channel) ?? 53;
+};
+
+/** A text that is different for PVs of different types. */
+export const describePvType = (channel: RendererChannel): string => {
+    if (channel.protocol === ChannelProtocol.CA) {
+        return `${channel.getValueType()}`;
     }
-    const typeIndex = Number(channel.getPvaFieldType(channel.getValuePvRequest())?.typeIndex);
-    return typeIndex >= 0x24 && typeIndex <= 0x27;
+    return channel.protocol === ChannelProtocol.PVA ? `${channel.getValuePvRequest()} ${pvaTypeIndex(channel)}` : "";
 };

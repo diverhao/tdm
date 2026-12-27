@@ -137,5 +137,6 @@ test("the arrows of a Spinner count in the same steps when it shows hexadecimal 
     widget.changeChannelValue("positive");
     widget.changeChannelValue("negative");
     await new Promise(setImmediate);
-    assert.deepEqual(sent, [10, 8]);
+    // the PV has not answered, the second step takes the first one back
+    assert.deepEqual(sent, [10, 9]);
 });

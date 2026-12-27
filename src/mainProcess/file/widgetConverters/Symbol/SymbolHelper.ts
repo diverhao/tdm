@@ -36,7 +36,7 @@ export class SymbolHelper extends BaseWidgetHelper {
             "border_alarm_sensitive",
             "symbols",
             "background_color",
-            "initial_index", // not in tdm
+            "initial_index", // only without a PV, see below
             "rotation",
             "show_index",
             "transparent",
@@ -99,6 +99,13 @@ export class SymbolHelper extends BaseWidgetHelper {
 
         for (let ii = 0; ii < tdl["itemNames"].length; ii++) {
             tdl["itemValues"].push(ii);
+        }
+        // without a PV, TDM shows the first picture
+        const initialIndex = BobPropertyConverter.convertBobNum(bobWidgetJson["initial_index"]);
+        if (tdl["channelNames"].length === 0 && initialIndex > 0 && tdl["itemNames"][initialIndex] !== undefined) {
+            for (const list of [tdl["itemNames"], tdl["itemValues"]] as unknown[][]) {
+                list.unshift(...list.splice(initialIndex, 1));
+            }
         }
 
         if (isTransparent) {

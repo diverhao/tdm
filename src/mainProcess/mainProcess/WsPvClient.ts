@@ -18,14 +18,16 @@ export class WsPvClient {
         string, // channel name
         {
             callback: ((dbrData: Record<string, any>) => void) | undefined;
+            /** whether the monitor has sent something */
+            hasData: boolean;
         }
     > = {};
     /**
-    {val1: {
-        aaa-1111-22222: {
+    {val1: Map {
+        aaa-1111-22222 => {
             callback: ...,
         },
-        112-bbb-fff-ggg: {
+        112-bbb-fff-ggg => {
             callback: ...,
         },
 
@@ -33,7 +35,7 @@ export class WsPvClient {
      */
     getChannels: Record<
         string, // channel name
-        Record<
+        Map<
             string, // id
             {
                 callback: ((dbrData: Record<string, any>) => void) | undefined;
@@ -75,21 +77,27 @@ export class WsPvClient {
                     return;
                 }
                 for (let channelNameRaw of Object.keys(dbrDataObj)) {
-                    const channelName = this.stripChannelName(channelNameRaw);
-                    this.monitorChannels[channelName]?.callback?.(dbrDataObj[channelNameRaw]);
+                    const monitor = this.monitorChannels[this.stripChannelName(channelNameRaw)];
+                    if (!monitor) continue;
+                    monitor.hasData = true;
+                    monitor.callback?.(dbrDataObj[channelNameRaw]);
                 }
             } else if (command === "GET") {
-                const channelName = this.stripChannelName(data["channelName"]);
-                const id = data["id"];
-                const getChannel = this.getChannels[channelName];
-                const request = getChannel?.[id];
-                if (!request) return;
-                delete getChannel[id];
-                if (Object.keys(getChannel).length === 0) delete this.getChannels[channelName];
-                request.callback?.({ ...data, channelName });
+                this.takeRequest(data)?.callback?.({ ...data, channelName: this.stripChannelName(data["channelName"]) });
             }
         });
     }
+
+    /** The read that this GET message belongs to. It is not waited for any more. */
+    private takeRequest = (data: Record<string, any>) => {
+        const channelName = this.stripChannelName(data["channelName"]);
+        const getChannel = this.getChannels[channelName];
+        const request = getChannel?.get(data["id"]);
+        if (!request) return undefined;
+        getChannel.delete(data["id"]);
+        if (getChannel.size === 0) delete this.getChannels[channelName];
+        return request;
+    };
 
     // PUT
     put = (channelName: string, value: any) => {
@@ -118,7 +126,9 @@ export class WsPvClient {
         } else {
             this.dataTmp.push(data);
             if (this.dataTmp.length > this.dataTmpMax) {
-                this.dataTmp.splice(0, 1);
+                const dropped = this.dataTmp.shift();
+                // there will be no answer
+                if (dropped["command"] === "GET") this.takeRequest(dropped);
             }
         }
     };
@@ -129,12 +139,12 @@ export class WsPvClient {
     get = (channelName: string, timeout: number = 1, callback: ((dbrData: Record<string, any>) => void) | undefined) => {
         const id = uuidv4();
         if (this.getChannels[channelName] === undefined) {
-            this.getChannels[channelName] = {};
+            this.getChannels[channelName] = new Map();
         }
 
-        this.getChannels[channelName][id] = {
+        this.getChannels[channelName].set(id, {
             callback: callback,
-        };
+        });
 
         const data: Record<string, any> = {
             channelName: this.parseChannelName(channelName),
@@ -153,10 +163,12 @@ export class WsPvClient {
             this.log("error", "Monitor", channelName, "already exists, ignore this monitor request");
             return;
         }
-        this.get(channelName, 1, callback);
-        this.monitorChannels[channelName] = {
-            callback: callback,
-        };
+        const monitor = { callback: callback, hasData: false };
+        this.monitorChannels[channelName] = monitor;
+        // when the monitor was faster, this value is an older one, or there is none
+        this.get(channelName, 1, (dbrData) => {
+            if (!monitor.hasData) callback?.(dbrData);
+        });
         let data: Record<string, any> = {
             channelName: this.parseChannelName(channelName),
             command: "MONITOR",

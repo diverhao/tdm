@@ -1,22 +1,37 @@
-import type { ChannelMonitor } from "../epics-tca";
+import { type ChannelMonitor, ChannelMonitor_STATES, Channel_STATES } from "../epics-tca";
 import type { ChannelSample } from "../../common/Epics";
 import { Log } from "../../common/Log";
 import type { ChannelListener } from "./ChannelAgentsManager";
+
+/** Seconds until a refused subscription is requested again: after the first, second ... refusal. The last one is used from then on. */
+const RETRY_DELAYS = [5, 10, 30, 60, 300];
+
+/** Without a server a subscription has failed, too, but then the library requests it again when the server is back. */
+const isRefused = (monitor: ChannelMonitor | undefined) =>
+    monitor?.getState() === ChannelMonitor_STATES.FAILED && monitor.getChannel().getState() === Channel_STATES.CREATED;
+
+/** @param onCreated gets the subscription before its first value, if this may take long */
+type Start = (onCreated: (monitor: ChannelMonitor) => void) => Promise<ChannelMonitor | undefined>;
 
 /** Fan out one CA or PVA subscription to the windows and scripts that requested it. */
 export class EpicsMonitor {
     private readonly listeners = new Set<ChannelListener>();
     private pending?: Promise<ChannelMonitor | undefined>;
+    /** It waits for its first value. */
+    private starting?: ChannelMonitor;
     private active?: ChannelMonitor;
+    private refusals = 0;
+    /** The next request after a refusal. */
+    private retry?: { now: () => void, timer: NodeJS.Timeout };
     /** All that is known about the PV now, undefined while it is disconnected. */
     private present?: ChannelSample;
     private revision = 0;
     private closed = false;
 
-    private async open(start: () => Promise<ChannelMonitor | undefined>) {
+    private async open(start: Start) {
         try {
-            const monitor = await start();
-            if (this.closed) {
+            const monitor = await start(created => { this.starting = created; });
+            if (this.closed || isRefused(monitor)) {
                 monitor?.destroyHard();
                 return undefined;
             }
@@ -31,16 +46,15 @@ export class EpicsMonitor {
     /**
      * The listener gets the present value and all updates that follow.
      *
-     * A subscription that is lost with its IOC stays: the library subscribes again when the IOC is back.
+     * A subscription that is lost with its IOC stays: the library subscribes again when the IOC is back. One that the
+     * server refuses is requested again after a while, or when the IOC was restarted.
+     *
+     * @param start waits until the PV is connected
      *
      * @param read read the present value for a listener that joins an existing subscription. Without it the listener
      * gets the present sample.
      */
-    async subscribe(
-        listener: ChannelListener,
-        start: () => Promise<ChannelMonitor | undefined>,
-        read?: () => Promise<ChannelSample | undefined>,
-    ) {
+    async subscribe(listener: ChannelListener, start: Start, read?: () => Promise<ChannelSample | undefined>) {
         if (this.closed) return false;
         if (!this.listeners.has(listener)) {
             this.listeners.add(listener);
@@ -55,8 +69,11 @@ export class EpicsMonitor {
             const monitor = await pending;
             if (this.pending === pending) this.pending = undefined;
             if (!monitor) {
-                this.listeners.delete(listener);
-                return false;
+                if (!this.listeners.has(listener)) return false;
+                // The metadata of a CA PV has a value, too. It must not look like a live one.
+                if (read) listener.onDisconnect();
+                this.retryLater(start, read);
+                return true;
             }
         }
         // A new listener needs this only if it missed the initial event.
@@ -70,10 +87,24 @@ export class EpicsMonitor {
                 // A failed one-shot read does not invalidate the live subscription.
                 Log.warn("Could not read initial channel value", error);
             }
-            sample ??= this.present;
-            if (sample !== undefined && needsRead()) listener.onData(sample);
+            if (needsRead()) {
+                // It may be newer than the last update, which is not sent for a small change.
+                this.present = sample ?? this.present;
+                if (this.present !== undefined) listener.onData(this.present);
+            }
         }
         return this.listeners.has(listener);
+    }
+
+    private retryLater(start: Start, read?: () => Promise<ChannelSample | undefined>) {
+        if (this.retry !== undefined) return;
+        const delay = RETRY_DELAYS[Math.min(this.refusals++, RETRY_DELAYS.length - 1)];
+        const now = () => {
+            clearTimeout(this.retry?.timer);
+            this.retry = undefined;
+            for (const listener of this.listeners) void this.subscribe(listener, start, read);
+        };
+        this.retry = { now, timer: setTimeout(now, delay * 1000) };
     }
 
     /** @param present the sample together with what is still valid from the previous ones */
@@ -86,6 +117,11 @@ export class EpicsMonitor {
     /** The PV may come back with other fields, and its first update has all of them. */
     disconnected() {
         this.present = undefined;
+        if (this.retry !== undefined) {
+            // the server may accept the subscription when it is back
+            this.refusals = 0;
+            this.retry.now();
+        }
     }
 
     getPresentSample = () => this.present;
@@ -97,6 +133,8 @@ export class EpicsMonitor {
     close() {
         this.closed = true;
         this.listeners.clear();
+        clearTimeout(this.retry?.timer);
+        this.starting?.destroyHard();
         this.active?.destroyHard();
         this.active = undefined;
         this.present = undefined;

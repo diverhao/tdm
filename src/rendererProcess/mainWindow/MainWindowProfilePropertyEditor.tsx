@@ -4,6 +4,7 @@ import { ElementArrayPropertyItem, ElementArrayPropertyItemRight } from "./MainW
 import type { MainWindowProfileEditPage } from "./MainWindowProfileEditPage";
 import { ElementDropDownMenu } from "../helperWidgets/SharedElements/DropDownMenu";
 import { ElementRectangleButton } from "../helperWidgets/SharedElements/RectangleButton";
+import { isCategoryDescription } from "../../common/ProfileCategoryGenerators";
 import { getBasePath } from "../global/GlobalVariables";
 import { moveShownProperty } from "./moveShownProperty";
 
@@ -147,6 +148,11 @@ export class MainWindowProfilePropertyEditor {
             propertyNames.splice(propertyIndex, 1);
             if (propertyNames.includes(localPropertyName)) {
                 this._page.showErrorMessage(`${localPropertyName} conflicts with an existing property name.`);
+                return;
+            }
+            if (isCategoryDescription(localPropertyName)) {
+                // TDM would refuse the whole file the next time
+                this._page.showErrorMessage(`${localPropertyName} conflicts with the name of a category description.`);
                 return;
             }
 
@@ -560,6 +566,8 @@ export class MainWindowProfilePropertyEditor {
                         {choices.map((choice: string, index: number) => {
                             return <option key={index} value={choice}>{choice}</option>;
                         })}
+                        {/* otherwise the first choice would look like the value */}
+                        {choices.includes(property["value"]) ? null : <option value={property["value"]}>{property["value"]}</option>}
                     </select>
                 </div>
         )
@@ -756,9 +764,11 @@ export class MainWindowProfilePropertyEditor {
 
         const [isEditing, setIsEditing] = React.useState(false);
         const refSubElement = React.useRef<HTMLDivElement>(null);
+        const refIsNew = React.useRef(false);
 
         React.useEffect(() => {
             if (propertyName === this.getNewArrayPropertyItemAddress()[1] && index === this.getNewArrayPropertyItemAddress()[2]) {
+                refIsNew.current = true;
                 setIsEditing(true);
                 this.setNewArrayPropertyItemAddress([]);
             }
@@ -779,6 +789,7 @@ export class MainWindowProfilePropertyEditor {
                     setLocalItemValue={setLocalItemValue as (value: string | [string, string]) => void}
                     localItemValue={localItemValue}
                     refSubElement={refSubElement}
+                    refIsNew={refIsNew}
                 ></this._ElementArrayAndMapPropertyValueItemControls>
             </ElementArrayPropertyItem>
         )
@@ -870,9 +881,11 @@ export class MainWindowProfilePropertyEditor {
 
         const [isEditing, setIsEditing] = React.useState(false);
         const refSubElement = React.useRef<HTMLDivElement>(null);
+        const refIsNew = React.useRef(false);
 
         React.useEffect(() => {
             if (propertyName === this.getNewArrayPropertyItemAddress()[1] && index === this.getNewArrayPropertyItemAddress()[2]) {
+                refIsNew.current = true;
                 setIsEditing(true);
                 this.setNewArrayPropertyItemAddress([]);
             }
@@ -894,6 +907,7 @@ export class MainWindowProfilePropertyEditor {
                     setLocalItemValue={setLocalItemValue as (value: string | [string, string]) => void}
                     localItemValue={localItemValue}
                     refSubElement={refSubElement}
+                    refIsNew={refIsNew}
                 ></this._ElementArrayAndMapPropertyValueItemControls>
 
             </ElementArrayPropertyItem>
@@ -1022,7 +1036,7 @@ export class MainWindowProfilePropertyEditor {
     /**
      * The controls buttons on each item for map and array property
      */
-    private _ElementArrayAndMapPropertyValueItemControls = ({ propertyValue, index, isEditing, setIsEditing, setLocalItemValue, localItemValue, refSubElement }: {
+    private _ElementArrayAndMapPropertyValueItemControls = ({ propertyValue, index, isEditing, setIsEditing, setLocalItemValue, localItemValue, refSubElement, refIsNew }: {
         propertyValue: (string | [string, string])[];
         index: number;
         isEditing: boolean;
@@ -1030,6 +1044,8 @@ export class MainWindowProfilePropertyEditor {
         setLocalItemValue: (value: string | [string, string]) => void;
         localItemValue: string | [string, string];
         refSubElement: React.RefObject<HTMLDivElement | null>;
+        // whether the item was just added and not confirmed yet
+        refIsNew: React.RefObject<boolean>;
     }) => {
 
         const deleteItem = () => {
@@ -1074,6 +1090,7 @@ export class MainWindowProfilePropertyEditor {
                         paddingRight={5}
                         handleClick={() => {
                             propertyValue[index] = localItemValue;
+                            refIsNew.current = false;
                             setIsEditing(false);
                             this._page.forceUpdatePage();
                         }}
@@ -1087,6 +1104,10 @@ export class MainWindowProfilePropertyEditor {
                         paddingLeft={5}
                         paddingRight={5}
                         handleClick={() => {
+                            if (refIsNew.current) {
+                                deleteItem();
+                                return;
+                            }
                             setLocalItemValue(propertyValue[index]);
                             setIsEditing(false);
                             this._page.forceUpdatePage();

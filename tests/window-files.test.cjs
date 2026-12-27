@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { copyFileSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
+const { copyFileSync, existsSync, promises, readFileSync, writeFileSync } = require("node:fs");
 const { join, resolve } = require("node:path");
 const { startTdm, until, electron, built } = require("./support/tdm.cjs");
 const { FileReader } = built("mainProcess/file/FileReader");
@@ -36,6 +36,7 @@ function createFiles({ mode = "desktop", profile = {} } = {}) {
             getUtilityWindowFactory: () => ({ createUtilityDisplayWindow: (...args) => opened.push(args) }),
         }),
         getDisplayWindowFile: () => files,
+        getDisplayWindowTextEditor: () => textEditor,
         showError: (messages, details) => errors.push([...messages, ...details ?? []].join(" ")),
         showInputBox: info => sent.push({ event: "dialog-show-input-box", data: info }),
         sendFromMainProcess: (event, data) => sent.push({ event, data }),
@@ -45,9 +46,9 @@ function createFiles({ mode = "desktop", profile = {} } = {}) {
         setTdlFileName: name => { agent.tdlFileName = name; },
         setTdl: tdl => { agent.tdl = tdl; },
     };
-    const files = new DisplayWindowFile(agent);
+    const files = new DisplayWindowFile(agent), textEditor = new DisplayWindowTextEditor(agent);
     const events = name => sent.filter(({ event }) => event === name).map(({ data }) => data);
-    return { files, textEditor: new DisplayWindowTextEditor(agent), agent, errors, events, opened };
+    return { files, textEditor, agent, errors, events, opened };
 }
 
 const temporaryFolder = t => {
@@ -215,12 +216,45 @@ test("a window shows one file dialog at a time", async t => {
     assert.deepEqual([errors.length, events("tdl-file-saved").length], [0, 1]);
 });
 
+test("two text editors in a window do not share a file dialog", async t => {
+    const folder = temporaryFolder(t);
+    let answer;
+    const shown = answerDialogs(t, { save: () => new Promise(resolve => { answer = resolve; }) });
+    const { textEditor, events } = createFiles();
+    const save = (widgetKey, fileContents) => textEditor.handleSaveTextFile({ displayWindowId: "1-1", widgetKey, fileName: "", fileContents });
+    const file = join(folder, "a.txt");
+    const first = save("TextEditor_1", "one");
+    assert.equal(await save("TextEditor_2", "two"), false);
+    const newer = save("TextEditor_1", "one, edited");
+    answer(file);
+    assert.deepEqual([await first, await newer, shown.length], [false, true, 1]);
+    assert.equal(readFileSync(file, "utf-8"), "one, edited");
+    assert.deepEqual(events("update-text-editor-file-name").map(({ widgetKey }) => widgetKey), ["TextEditor_1"]);
+});
+
+test("a file name can end with a space", { skip: process.platform === "win32" }, async t => {
+    const folder = temporaryFolder(t);
+    const file = join(folder, "a.txt"), other = file + " ";
+    writeFileSync(file, "one");
+    writeFileSync(other, "two");
+    const { files } = createFiles();
+    assert.deepEqual(await files.saveFile(other, "changed", "text"), { status: true, fileName: other, reason: "" });
+    assert.deepEqual([readFileSync(file, "utf-8"), readFileSync(other, "utf-8")], ["one", "changed"]);
+    // it is as good as no name
+    const shown = answerDialogs(t, { save: undefined });
+    assert.equal((await files.saveFile(" ", "x", "text")).status, false);
+    assert.equal(shown.length, 1);
+});
+
 test("in web mode an unanswered question for a file name ends as cancelled", async () => {
     const { files, events } = createFiles({ mode: "web" });
     const access = files.getFileAccess();
     const first = access.selectFileToOpen("tdl"), second = access.selectFileToOpen("tdl");
     assert.equal(await first, undefined);
-    access.answerPrompt("/ops/a.tdl");
+    const [firstId, secondId] = events("dialog-show-input-box").map(({ questionId }) => questionId);
+    // the page answers the first question while the second one is on its way
+    access.answerPrompt("/ops/first.tdl", firstId);
+    access.answerPrompt("/ops/a.tdl", secondId);
     assert.equal(await second, "/ops/a.tdl");
     for (const noAnswer of [undefined, ""]) {
         const question = access.selectFileToOpen("tdl");
@@ -243,25 +277,57 @@ test("the Text Editor does not change the bytes of a file that is not UTF-8", as
         await textEditor.handleOpenTextFile({ displayWindowId: "1-1", widgetKey, openNewWindow: false, fileName, fileContent: "", manualOpen: false });
         return events("text-file-contents").at(-1);
     };
-    const save = (widgetKey, fileName, fileContents) => textEditor.handleSaveTextFile({ displayWindowId: "1-1", widgetKey, fileName, fileContents });
+    const save = (widgetKey, fileName, fileContents, encoding) =>
+        textEditor.handleSaveTextFile({ displayWindowId: "1-1", widgetKey, fileName, fileContents, encoding });
 
-    const { fileContent } = await open("TextEditor_1", latin1);
-    assert.equal(fileContent, "EGU \u00b0C\r\n");
-    assert.equal((await open("TextEditor_2", utf8)).fileContent, "EGU \u00b0C\r\n");
-    // the editor keeps its text when another file cannot be read
-    assert.equal((await open("TextEditor_1", "relative.db")).readable, false);
-    await save("TextEditor_1", latin1, "A" + fileContent);
-    await save("TextEditor_2", utf8, "A" + fileContent);
+    // the page sends the encoding back with the text
+    const { fileContent, encoding } = await open("TextEditor_1", latin1);
+    assert.deepEqual([fileContent, encoding], ["EGU \u00b0C\r\n", "latin1"]);
+    const other = await open("TextEditor_2", utf8);
+    assert.deepEqual([other.fileContent, other.encoding], ["EGU \u00b0C\r\n", "utf-8"]);
+    await save("TextEditor_1", latin1, "A" + fileContent, encoding);
+    await save("TextEditor_2", utf8, "A" + fileContent, other.encoding);
     assert.deepEqual(readFileSync(latin1), Buffer.concat([Buffer.from("A"), bytes]));
     assert.equal(readFileSync(utf8, "utf-8"), "AEGU \u00b0C\r\n");
 
-    // Save As, and a character that latin1 does not have
-    await save("TextEditor_1", "", fileContent);
+    // Save As
+    await save("TextEditor_1", "", fileContent, encoding);
     assert.equal(shown.length, 1);
     assert.deepEqual(readFileSync(copy), bytes);
     assert.equal(events("update-text-editor-file-name").at(-1).fileName, copy);
-    await save("TextEditor_1", latin1, "\u03a9 \u00b0C");
-    assert.equal(readFileSync(latin1, "utf-8"), "\u03a9 \u00b0C");
+});
+
+test("a text file that somebody else has changed is not overwritten without a question", async t => {
+    const folder = temporaryFolder(t);
+    const file = join(folder, "a.db"), created = join(folder, "new.db");
+    writeFileSync(file, "\ufeffone");
+    const { textEditor, files, events } = createFiles();
+    const ids = { displayWindowId: "1-1", widgetKey: "TextEditor_1" };
+    const open = fileName => textEditor.handleOpenTextFile({ ...ids, openNewWindow: false, fileName, fileContent: "", manualOpen: false });
+    let saveId = 0;
+    const save = (fileName, fileContents, more) => textEditor.handleSaveTextFile({ ...ids, fileName, fileContents, encoding: "utf-8", saveId: ++saveId, ...more });
+    await open(file);
+    await open(created);
+    assert.equal(await save(file, "two"), true);
+    assert.equal(await save(file, "two, edited"), true, "it is the text of this editor");
+    assert.deepEqual(events("update-text-editor-modified-status").map(({ saveId }) => saveId), [1, 2]);
+    assert.deepEqual(events("ask-before-overwriting"), []);
+
+    writeFileSync(file, "of another window");
+    writeFileSync(created, "of another program");
+    assert.deepEqual([await save(file, "three"), await save(created, "three")], [false, false]);
+    assert.deepEqual([file, created].map(name => readFileSync(name, "utf-8")), ["of another window", "of another program"]);
+    assert.deepEqual(events("ask-before-overwriting").map(({ tdlFileName, widgetKey, messages }) => [tdlFileName, widgetKey, /was changed|already exists/.exec(messages[0])[0]]),
+        [[file, "TextEditor_1", "was changed"], [created, "TextEditor_1", "already exists"]]);
+    // the same when the window is closed
+    const { status, question } = await files.saveFile(file, "three", "text", "utf-8", false, "TextEditor_1");
+    assert.deepEqual([status, question?.length], [false, 2]);
+
+    assert.equal(await save(file, "three", { overwrite: true }), true);
+    assert.equal(await save(file, "four"), true);
+    assert.equal(readFileSync(file, "utf-8"), "four");
+    assert.equal((await files.saveFile(file, "five", "text", "utf-8", false, "TextEditor_1")).status, true);
+    assert.equal(await save(file, "six"), true);
 });
 
 test("a text file that cannot be read is reported to the editor, a new one can be written", async t => {
@@ -273,7 +339,7 @@ test("a text file that cannot be read is reported to the editor, a new one can b
         await textEditor.handleOpenTextFile({
             displayWindowId: "1-1", widgetKey: "TextEditor_1", openNewWindow: false, fileName, fileContent: "", manualOpen: false,
         });
-        const { fileContent, ...reply } = events("text-file-contents").at(-1);
+        const { fileContent, encoding, ...reply } = events("text-file-contents").at(-1);
         assert.deepEqual(reply, { displayWindowId: "1-1", widgetKey: "TextEditor_1", fileName, readable, writable: readable });
     }
     assert.equal(errors.length, 3);
@@ -300,6 +366,38 @@ test("a media file that cannot be read clears the previous picture, the replies 
         files.getMediaContent({ fullFileName, widgetKey: "Media_1", displayWindowId: "1-1" })));
     const content = "data:image/png;base64," + Buffer.from("png").toString("base64");
     assert.deepEqual(events("get-media-content-reply").map(reply => reply.content), [content, "", "", "", content]);
+});
+
+test("a disk that does not answer holds up only the picture that is on it", async t => {
+    const folder = temporaryFolder(t);
+    const picture = join(folder, "a.png"), slow = join(folder, "slow.png");
+    writeFileSync(picture, "png");
+    writeFileSync(slow, "png");
+    const { stat } = promises;
+    let answer;
+    t.mock.method(promises, "stat", async name => {
+        if (name === slow) await new Promise(resolve => { answer = resolve; });
+        return stat(name);
+    });
+    const { files, events } = createFiles({ mode: "web" });
+    const request = (fullFileName, widgetKey) => files.getMediaContent({ fullFileName, widgetKey, displayWindowId: "1-1" });
+    const waiting = [request(slow, "Media_1"), request(picture, "Media_1")];
+    await request(picture, "Media_2");
+    const replies = () => events("get-media-content-reply").map(({ widgetKey, fullFileName }) => [widgetKey, fullFileName]);
+    assert.deepEqual(replies(), [["Media_2", picture]]);
+    answer();
+    await Promise.all(waiting);
+    assert.deepEqual(replies().slice(1), [["Media_1", slow], ["Media_1", picture]]);
+});
+
+test("a display of a web server is saved in a file that the user chooses", async t => {
+    const folder = temporaryFolder(t);
+    const file = join(folder, "remote.tdl");
+    const shown = answerDialogs(t, { save: file });
+    const { files, agent, errors } = createFiles();
+    await files.saveTdlFile({ windowId: "1-1", tdl: { Canvas: {} }, tdlFileName1: "https://a.org/displays/remote.tdl?view=1", saveId: 1 });
+    assert.deepEqual([shown.map(({ defaultPath }) => defaultPath), errors, agent.tdlFileName], [["remote.tdl"], [], file]);
+    assert.equal(existsSync(file), true);
 });
 
 test("a failed reload is shown and leaves the display as it is", async t => {

@@ -31,10 +31,7 @@ export class DataViewerSidebar extends BaseWidgetSidebar {
             marginBottom: 4,
         };
 
-        this._sidebarFontFamily_setting_page = new SidebarStringChoices(this, style, "fontFamily", "Font family", {
-            "TDM Fonts": Object.fromEntries(Object.keys(FontsData.g_fonts).map((k) => [k, k])),
-            "OS fonts (not recommended)": Object.fromEntries(FontsData.g_localFonts.map((k) => [k, k])),
-        }, extraStyle);
+        this._sidebarFontFamily_setting_page = new SidebarStringChoices(this, style, "fontFamily", "Font family", FontsData.getFontChoices(), extraStyle);
         this._sidebarFontSize_setting_page = new SidebarNumberChoices(this, style, "fontSize", "Font size",
             Object.fromEntries(FontsData.g_fontSizes.map((n) => [`${n}`, n])), extraStyle
         );

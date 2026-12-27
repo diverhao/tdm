@@ -2,6 +2,7 @@ import { setBit } from "../../../common/bits";
 import type { type_pva_value } from "../../../common/Epics";
 import { Log } from "../../../common/Log";
 import type { IpcDispWinToMainProc } from "../../../common/types/IpcEventArgType";
+import type { DisplayChannelAgent } from "../../channel/ChannelAgentsManager";
 import type { DisplayWindowAgent } from "./DisplayWindowAgent";
 
 type type_heldButton = IpcDispWinToMainProc["push-button-held"];
@@ -13,9 +14,10 @@ const maxMissingAnswers = 2;
 
 /** The number in a sample of a PV, `undefined` if there is none. */
 const findNumber = (channelName: string, valuePvRequest: string | undefined, sample: unknown): number | undefined => {
-    // the samples of a PVA channel start at the PV, also if the channel is one field of it
+    // The samples of a PVA channel start at the PV, also if the channel is one field of it. The path of a field may have
+    // points, too: PV/a.b is the same as PV/a/b.
     const fields = channelName.startsWith("pva://")
-        ? [...channelName.slice("pva://".length).split("/").slice(1), ...(valuePvRequest ?? "").split(".")]
+        ? [...channelName.slice("pva://".length).split("/").slice(1), valuePvRequest ?? ""].join(".").split(".")
         : ["value"];
     let value: any = sample;
     for (const field of fields) {
@@ -23,6 +25,12 @@ const findNumber = (channelName: string, valuePvRequest: string | undefined, sam
     }
     return typeof value === "number" || typeof value === "bigint" ? Number(value) : undefined;
 };
+
+/**
+ * The last words that were written here, each with the sample it was calculated from. When the pages of two windows go
+ * away at the same time, the second release must not undo the first one, which the PV has not answered yet.
+ */
+const releasedWords = new WeakMap<DisplayChannelAgent, { sample: unknown, word: number }>();
 
 /**
  * The push buttons that are held down in the page of one window.
@@ -34,6 +42,7 @@ export class HeldPushButtons {
     private readonly window: DisplayWindowAgent;
     private readonly buttons = new Map<string, type_heldButton>();
     private checkTimer: NodeJS.Timeout | undefined = undefined;
+    private stopListening: (() => void) | undefined = undefined;
 
     constructor(window: DisplayWindowAgent) {
         this.window = window;
@@ -77,11 +86,17 @@ export class HeldPushButtons {
     private calcReleaseValue({ channelName, value, valuePvRequest, bit, signedSize }: type_heldButton): type_pva_value | undefined {
         if (bit === undefined) return value;
         const agent = this.window.getDisplayWindowChannelsManager().getChannelAgent(channelName);
-        const present = findNumber(channelName, valuePvRequest, agent?.getPresentSample());
+        if (agent === undefined) return undefined;
+        const sample = agent.getPresentSample();
+        const released = releasedWords.get(agent);
+        const present = released !== undefined && released.sample === sample ? released.word : findNumber(channelName, valuePvRequest, sample);
         if (present === undefined) return undefined;
+        // NaN and Infinity have no other bits to keep
         if (!Number.isFinite(present)) return value;
         const result = setBit(present, bit, Number(value), signedSize);
-        return Number.isSafeInteger(result) ? result : undefined;
+        if (!Number.isSafeInteger(result)) return undefined;
+        releasedWords.set(agent, { sample, word: result });
+        return result;
     }
 
     /**
@@ -92,6 +107,9 @@ export class HeldPushButtons {
         const client = this.window.getDisplayWindowIpc().getClient();
         if (this.checkTimer !== undefined || client === undefined) return;
         let numMissingAnswers = 0;
+        const handlePong = () => { numMissingAnswers = 0; };
+        client.on("pong", handlePong);
+        this.stopListening = () => client.off("pong", handlePong);
         const check = () => {
             if (numMissingAnswers === maxMissingAnswers) {
                 Log.error(`The page of window ${this.window.getId()} does not answer while a push button is held down, end its connection`);
@@ -100,7 +118,6 @@ export class HeldPushButtons {
                 return;
             }
             numMissingAnswers++;
-            client.once("pong", () => { numMissingAnswers = 0; });
             client.ping();
         };
         check();
@@ -110,5 +127,7 @@ export class HeldPushButtons {
     private stopCheckingPage() {
         clearInterval(this.checkTimer);
         this.checkTimer = undefined;
+        this.stopListening?.();
+        this.stopListening = undefined;
     }
 }

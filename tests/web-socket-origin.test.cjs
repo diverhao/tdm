@@ -1,6 +1,5 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { once } = require("node:events");
 const WebSocket = require("ws");
 const { startTdm, until, built } = require("./support/tdm.cjs");
 const { createOriginVerifier, isDesktopWindowOrigin, isLocalProgramOrigin, isWebPageOrigin } = built("mainProcess/mainProcess/webSocketOrigin");
@@ -56,15 +55,21 @@ test("a rejected origin is logged once", t => {
     assert.match(String(log.mock.calls[0].arguments), /https:\/\/evil\.example/);
 });
 
+/** Try to connect. @returns "open", or the message of the error */
+const connect = (port, options) => new Promise(resolve => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}`, { handshakeTimeout: 5000, ...options });
+    const finish = result => {
+        resolve(result);
+        socket.terminate();
+    };
+    socket.once("open", () => finish("open")).on("error", error => finish(error.message));
+});
+
 test("a web page cannot connect to the IPC server and the opener server", async t => {
     const tdm = await startTdm(t);
     const ports = [tdm.main.getIpcManager().getPort(), tdm.main.getWsOpenerServer().server.address().port];
     for (const port of ports) {
-        const page = new WebSocket(`ws://127.0.0.1:${port}`, { origin: "https://evil.example" });
-        const [error] = await once(page, "error");
-        assert.match(error.message, /401/);
-        const program = new WebSocket(`ws://127.0.0.1:${port}`);
-        await once(program, "open");
-        program.terminate();
+        assert.match(await connect(port, { origin: "https://evil.example" }), /401/);
+        assert.equal(await connect(port), "open");
     }
 });

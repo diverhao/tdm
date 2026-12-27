@@ -1,7 +1,7 @@
 import * as React from "react";
 import { rgb2hsv, hsv2rgb } from "./Helper";
 import { getElementAbsolutePosition } from "./getElementAbsolutePosition";
-import { g_widgets1 } from "../../global/GlobalVariables";
+import { useSliderDrag } from "../SharedElements/useSliderDrag";
 
 /** The positions of the handles: x of the hue, x of the saturation and y of the brightness. The opacity is only passed on. */
 const hsv2xxy = (
@@ -161,25 +161,11 @@ const _SatLitPicker = ({ hsv, handleColorUpdate, setHsv}: any) => {
 		handleColorUpdate(hsv2rgb(newHsv));
 	};
 
+	const startDrag = useSliderDrag(moveTo);
+
 	const handleMouseDown = (event: React.MouseEvent<HTMLDivElement>): void => {
 		event.preventDefault();
-		moveTo(event.clientX, event.clientY);
-
-		window.addEventListener("mousemove", handleMouseMove);
-		window.addEventListener("mouseup", handleMouseUp);
-	};
-
-	const handleMouseMove = (event: MouseEvent) => {
-		event.preventDefault();
-		moveTo(event.clientX, event.clientY);
-	};
-
-	const handleMouseUp = (event: MouseEvent) => {
-		event.preventDefault();
-		window.removeEventListener("mousemove", handleMouseMove);
-		window.removeEventListener("mouseup", handleMouseUp);
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
+		startDrag(event);
 	};
 
 	return (
@@ -271,25 +257,11 @@ const _HuePicker = ({ setHsv, hsv, handleColorUpdate}: any) => {
 		handleColorUpdate(hsv2rgb(newHsv));
 	};
 
-	const handleMouseMove = (event: MouseEvent) => {
-		event.preventDefault();
-		moveTo(event.clientX);
-	};
+	const startDrag = useSliderDrag(moveTo);
 
 	const handleMouseDown = (event: React.MouseEvent<HTMLDivElement>): void => {
 		event.preventDefault();
-		moveTo(event.clientX);
-
-		window.addEventListener("mousemove", handleMouseMove);
-		window.addEventListener("mouseup", handleMouseUp);
-	};
-
-	const handleMouseUp = (event: MouseEvent) => {
-		event.preventDefault();
-		window.removeEventListener("mousemove", handleMouseMove);
-		window.removeEventListener("mouseup", handleMouseUp);
-        const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();
-        history.registerAction();
+		startDrag(event);
 	};
 
 	return (

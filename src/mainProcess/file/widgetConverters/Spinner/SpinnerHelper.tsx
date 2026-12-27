@@ -41,9 +41,9 @@ export class SpinnerHelper extends BaseWidgetHelper {
             "show_units",
             "foreground_color",
             "background_color",
-            "minimum", // not in tdm
-            "maximum", // not in tdm
-            "limits_from_pv", // not in tdm
+            "minimum",
+            "maximum",
+            "limits_from_pv",
             "increment",
             "buttons_on_left", // not in tdm
             "enabled",
@@ -56,6 +56,7 @@ export class SpinnerHelper extends BaseWidgetHelper {
         tdl["style"]["width"] = 100;
         tdl["style"]["height"] = 20;
         tdl["text"]["showUnit"] = false;
+        Object.assign(tdl["text"], { minPvValue: 0, maxPvValue: 100, usePvLimits: true });
         tdl["text"]["highlightBackgroundColor"] = "rgba(255, 255, 0, 1)";
         Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
@@ -93,6 +94,12 @@ export class SpinnerHelper extends BaseWidgetHelper {
                     tdl["style"]["backgroundColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "increment") {
                     tdl["text"]["stepSize"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["stepSize"]);
+                } else if (propertyName === "minimum") {
+                    tdl["text"]["minPvValue"] = BobPropertyConverter.convertBobNum(propertyValue);
+                } else if (propertyName === "maximum") {
+                    tdl["text"]["maxPvValue"] = BobPropertyConverter.convertBobNum(propertyValue, 100);
+                } else if (propertyName === "limits_from_pv") {
+                    tdl["text"]["usePvLimits"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "horizontal_alignment") {
                     tdl["text"]["horizontalAlign"] = BobPropertyConverter.convertBobAlignment(propertyValue);
                 } else if (propertyName === "vertical_alignment") {
@@ -103,6 +110,10 @@ export class SpinnerHelper extends BaseWidgetHelper {
             }
         }
 
+        const { minPvValue = 0, maxPvValue = 100 } = tdl["text"];
+        if (minPvValue > maxPvValue) {
+            Object.assign(tdl["text"], { minPvValue: 0, maxPvValue: 100 });
+        }
         BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl);
 
         return tdl;

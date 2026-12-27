@@ -58,6 +58,8 @@ const NOT_SET_ADDRESS = "0.0.0.0.0";
 type type_number_rule = { min: number, max?: number, isInteger?: boolean, raiseTo?: number };
 
 const portRule: type_number_rule = { min: 5001, max: 65535, isInteger: true };
+// PVXS accepts any port
+const pvaPortRule: type_number_rule = { min: 1, max: 65535, isInteger: true };
 const periodRule: type_number_rule = { min: 0.05, max: 60 };
 
 const numberRules: Partial<Record<type_environment_name, type_number_rule>> = {
@@ -68,8 +70,8 @@ const numberRules: Partial<Record<type_environment_name, type_number_rule>> = {
     EPICS_PVA_CONN_TMO: { min: 0.001, raiseTo: 2 },
     EPICS_CA_REPEATER_PORT: portRule,
     EPICS_CA_SERVER_PORT: portRule,
-    EPICS_PVA_SERVER_PORT: portRule,
-    EPICS_PVA_BROADCAST_PORT: portRule,
+    EPICS_PVA_SERVER_PORT: pvaPortRule,
+    EPICS_PVA_BROADCAST_PORT: pvaPortRule,
     EPICS_CA_MAX_ARRAY_BYTES: { min: 1, isInteger: true },
     // the lower limit of libca (udpiiu.cpp, getMaxPeriod)
     EPICS_CA_MAX_SEARCH_PERIOD: { min: 0, raiseTo: 60 },
@@ -95,7 +97,8 @@ const numberRules: Partial<Record<type_environment_name, type_number_rule>> = {
  */
 function parseNumber(name: type_environment_name, text: string): number {
     const { min, max, isInteger = false, raiseTo = min } = numberRules[name] ?? { min: 0 };
-    const value = parseFloat(text);
+    // libca ignores a text after the number, PVXS refuses it
+    const value = name.startsWith("EPICS_PVA_") ? Number(text) : parseFloat(text);
     if (!Number.isFinite(value) || value < min || (max !== undefined && value > max) || (isInteger && !Number.isInteger(value))) {
         throw new Error(`it must be ${isInteger ? "an integer" : "a number"} ${max === undefined ? `of at least ${min}` : `from ${min} to ${max}`}`);
     }
@@ -214,6 +217,10 @@ export class Environment {
             return parseNumber(name, text);
         }
         const answer = text.trim();
+        // as in PVXS (config.cpp, parse_bool)
+        if (name === "EPICS_PVA_AUTO_ADDR_LIST" && /^[01]$/.test(answer)) {
+            return answer === "1" ? "Yes" : "No";
+        }
         if (!/^(yes|no)$/i.test(answer)) {
             throw new Error("it must be Yes or No");
         }

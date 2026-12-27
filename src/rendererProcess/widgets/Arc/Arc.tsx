@@ -130,12 +130,13 @@ export class Arc extends BaseWidget {
         const showArrowTail = allText["showArrowTail"];
         const showArrowHead = allText["showArrowHead"];
 
-        // Compute tangent angle (SVG rotation degrees) at a point on the
+        // Compute tangent angle (SVG rotation degrees) at an angle of the
         // ellipse.  The tangent follows the CCW (sweep-flag=0) path direction.
-        const tangentAngleDeg = (px: number, py: number): number => {
-            const tdx = rX * (py - centerY) / rY;
-            const tdy = -rY * (px - centerX) / rX;
-            return Math.atan2(tdy, tdx) * 180 / Math.PI;
+        // A radius is 0 if the arc is as thin as its line.
+        const [tailAngle, headAngle] = this.calcEndAngles();
+        const tangentAngleDeg = (angle: number): number => {
+            const radian = angle * Math.PI / 180;
+            return Math.atan2(-rY * Math.cos(radian), -rX * Math.sin(radian)) * 180 / Math.PI;
         };
         // Arrow size in SVG user units (original markers used markerUnits="strokeWidth")
         const aLen = arrowLength * lineWidth;
@@ -169,7 +170,7 @@ export class Arc extends BaseWidget {
                     <polygon
                         points={`0,${-aHalf} ${-aLen},0 0,${aHalf}`}
                         fill={lineColor}
-                        transform={`translate(${points[0][0]},${points[0][1]}) rotate(${tangentAngleDeg(points[0][0], points[0][1])})`}
+                        transform={`translate(${points[0][0]},${points[0][1]}) rotate(${tangentAngleDeg(tailAngle)})`}
                     />
                 )}
                 {/* Arrow head at path end (points[1]) */}
@@ -177,7 +178,7 @@ export class Arc extends BaseWidget {
                     <polygon
                         points={`0,${-aHalf} ${aLen},0 0,${aHalf}`}
                         fill={lineColor}
-                        transform={`translate(${points[1][0]},${points[1][1]}) rotate(${tangentAngleDeg(points[1][0], points[1][1])})`}
+                        transform={`translate(${points[1][0]},${points[1][1]}) rotate(${tangentAngleDeg(headAngle)})`}
                     />
                 )}
             </svg>
@@ -191,6 +192,13 @@ export class Arc extends BaseWidget {
         return Math.max(-359.5, Math.min(359.5, this.getAllText()["angleRange"]));
     };
 
+    /** The angles of both ends in degree, the second one is counterclockwise from the first one. */
+    private calcEndAngles = (): [number, number] => {
+        const angleRange = this.calcAngleRange();
+        const angleStart = this.getAllText()["angleStart"];
+        return angleRange < 0 ? [angleStart + angleRange, angleStart] : [angleStart, angleStart + angleRange];
+    };
+
     calcPoints = (): [[number, number], [number, number]] => {
         const pi = 3.1415926;
 
@@ -199,14 +207,7 @@ export class Arc extends BaseWidget {
         const a = this.getAllStyle()["width"] / 2;
         const b = this.getAllStyle()["height"] / 2;
 
-        const angleRange = this.calcAngleRange();
-        let angleStart = this.getAllText()["angleStart"];
-        let angleEnd = angleRange + angleStart;
-        if (angleRange < 0) {
-            const tmp = angleEnd;
-            angleEnd = angleStart;
-            angleStart = tmp;
-        }
+        const [angleStart, angleEnd] = this.calcEndAngles();
 
         return [
             [a + (a - lineWidth / 2) * Math.cos((angleStart * pi) / 180), b - (b - lineWidth / 2) * Math.sin((angleStart * pi) / 180)],

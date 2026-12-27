@@ -6,13 +6,14 @@ const { spawn, execFile } = require("node:child_process");
 const { randomUUID } = require("node:crypto");
 const { createSocket } = require("node:dgram");
 const { once } = require("node:events");
-const { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { homedir, tmpdir } = require("node:os");
 const { resolve, join, delimiter } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { promisify } = require("node:util");
 const { Context } = require("../../dist/mainProcess/epics-tca");
 const { Profile } = require("../../dist/mainProcess/profile/Profile");
+const { isRunning, readProcessIds, stopAll } = require("../support/child-process.cjs");
 const { createDisplay, createMain } = require("../support/display.cjs");
 const { decodeText } = require("../../dist/rendererProcess/channel/characterText");
 
@@ -294,9 +295,8 @@ test("the caRepeater of EPICS base gives us the beacons, and goes on after TDM",
     const [ca, repeater, , search, beacon] = await ports();
     const root = mkdtempSync(join(tmpdir(), "tdm-repeater-"));
     // it becomes the real program with the same process ID, which is needed to stop it
-    writeFileSync(join(root, "caRepeater"), `#!/bin/sh\necho $$ > '${root}/pid'\nexec '${program}'\n`, { mode: 0o755 });
-    const pid = () => existsSync(join(root, "pid")) ? Number(readFileSync(join(root, "pid"), "utf8")) : 0;
-    const isRunning = () => { try { return process.kill(pid(), 0); } catch { return false; } };
+    const pidFile = join(root, "pid");
+    writeFileSync(join(root, "caRepeater"), `#!/bin/sh\necho $$ > '${pidFile}' || exit 1\nexec '${program}'\n`, { mode: 0o755 });
     const until = async (description, ready) => {
         for (const start = Date.now(); !ready(); await delay(20)) assert.ok(Date.now() - start < 5000, description);
     };
@@ -309,9 +309,9 @@ test("the caRepeater of EPICS base gives us the beacons, and goes on after TDM",
     t.after(() => {
         context.destroyHard();
         ioc.close();
-        if (pid() > 0 && isRunning()) process.kill(pid());
-        rmSync(root, { recursive: true, force: true });
         delete process.env.PATH;
+        stopAll(pidFile);
+        rmSync(root, { recursive: true, force: true });
     });
     await context.initialize();
     const udp = context.getUdpTransport();
@@ -323,7 +323,8 @@ test("the caRepeater of EPICS base gives us the beacons, and goes on after TDM",
     assert.equal(context.caRepeaterLauncher.thread, undefined);
     context.destroyHard();
     await delay(100);
-    assert.equal(isRunning(), true);
-    process.kill(pid());
-    await until("the process is still in the list of the system", () => !isRunning());
+    const pids = readProcessIds(pidFile);
+    assert.deepEqual(pids.map(isRunning), [true], "our repeater is running, not another one on the same port");
+    process.kill(pids[0]);
+    await until("the process is still in the list of the system", () => !isRunning(pids[0]));
 });

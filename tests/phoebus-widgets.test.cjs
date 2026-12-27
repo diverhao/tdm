@@ -134,7 +134,7 @@ const widgets = {
         },
         defaults: {
             channelNames: [], style: { ...at(100, 30), ...plain, color: black, backgroundColor: "rgba(210,210,210,1)" },
-            text: { ...alarm, ...noConfirm, useChannelItems: true, horizontalAlign: "flex-start" }, itemNames: ["item 0"], itemValues: [0],
+            text: { ...alarm, ...noConfirm, useChannelItems: true, horizontalAlign: "flex-start" }, itemNames: ["item 0"], itemValues: ["item 0"],
         },
     },
     choice: {

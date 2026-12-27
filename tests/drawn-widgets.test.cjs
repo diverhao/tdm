@@ -76,6 +76,27 @@ test("an LED with several states has the color of the state whose value the PV h
     }
 });
 
+test("the color of a Text Symbol's state does not hide the alarm of the background", t => {
+    const open = (text, mode) => run(t, "TextSymbol", {
+        itemColors: [red, green], itemNames: ["a", "b"], itemValues: [0, 1],
+        text: { alarmBackground: true, alarmLevel: "MAJOR", fallbackColor: pink, useChannelItems: false, ...text },
+    }, { value: 1 }, mode);
+    const colorOf = (symbol, pv) => {
+        symbol.show(pv);
+        return symbol.widget._ElementTextSymbol().props.style.backgroundColor;
+    };
+    const symbol = open();
+    const major = { value: 1, severity: ChannelSeverity.MAJOR };
+    assert.equal(colorOf(symbol, { value: 1, severity: ChannelSeverity.MINOR }), green);
+    assert.equal(colorOf(symbol, major), "rgba(255,0,0,1)");
+    assert.equal(colorOf(symbol, { ...major, value: 7 }), "rgba(255,0,0,1)", "nor does the fallback color");
+    assert.equal(colorOf(symbol, { value: 1 }), green);
+    // these show no alarm in the background
+    assert.equal(colorOf(open({ alarmBackground: false }), major), green);
+    assert.equal(colorOf(open({ invisibleInOperation: true }), major), green);
+    assert.notEqual(colorOf(open({}, editing), major), "rgba(255,0,0,1)");
+});
+
 test("while it is edited, a square LED shows the colors of all states, and they fill the square", t => {
     const area = d => {
         const points = d.match(/-?[\d.]+ -?[\d.]+/g).map(point => point.split(" ").map(Number));
@@ -99,6 +120,17 @@ test("while it is edited, a square LED shows the colors of all states, and they 
 test("a mistyped number of bits does not block the page", t => {
     const monitor = run(t, "ByteMonitor", { text: { bitLength: 1e9, shape: "square" }, style: { width: 60, height: 20 } }, { value: 1 });
     assert.equal(monitor.drawn("rect").length, 1000);
+});
+
+test("a Byte Monitor with an unusual start or length pairs each bit with its name and always ends", t => {
+    const bitsAndNames = (text, value) => {
+        const { widget } = run(t, "ByteMonitor", { itemColors: [red, green], bitNames: ["LSB", "MID", "MSB"], text: { bitStart: 0, sequence: "positive", ...text } }, { value });
+        return [widget.calcBitValues(), widget.calcBitNames()];
+    };
+    assert.deepEqual(bitsAndNames({ bitLength: 2.5 }, 0b010), [[1, 0], ["MID", "LSB"]]);
+    assert.deepEqual(bitsAndNames({ bitLength: -1 }, 1), [[], []]);
+    assert.deepEqual(bitsAndNames({ bitStart: 2 ** 53, bitLength: 3 }, 5), [[0, 0, 0], ["MSB", "MID", "LSB"]]);
+    assert.deepEqual(bitsAndNames({ bitStart: 31, bitLength: 3, sequence: "reverse" }, 2 ** 32), [[0, 1, 0], ["LSB", "MID", "MSB"]]);
 });
 
 test("a Byte Monitor shows its bits in both directions, with their names", t => {
@@ -154,10 +186,28 @@ test("the arrows of a line end where the line ended without them", t => {
     const tail = draw({ showArrowTail: true });
     assert.deepEqual([tail.points, tail.end], ["20,30 100,30", undefined]);
     assert.equal(draw({ showArrowHead: true, showArrowTail: true }).points, "20,30 80,30");
-    // a line that is shorter than its arrows is all arrow
-    assert.equal(draw({ showArrowHead: true, showArrowTail: true }, { pointsX: [0, 30], pointsY: [5, 5] }).points, "15,5 15,5");
     // the arrow follows the last part of the line
     assert.equal(draw({ showArrowHead: true }, { pointsX: [0, 50, 50], pointsY: [0, 0, 60] }).points, "0,0 50,0 50,40");
+
+    // in a part of the line that is shorter than the arrow, the arrow goes back over the line: its tip, direction and size stay
+    const tips = (text, pointsX, pointsY) => {
+        const { points, end, start } = draw(text, { pointsX, pointsY });
+        const xy = points.split(" ").map(point => point.split(",").map(Number));
+        // sizes are in line widths, refX is the place of the end of the line in the arrow, the tip of the tail is at -10
+        assert.deepEqual([start?.markerwidth ?? "20", end?.markerwidth ?? "10"], ["20", "10"]);
+        const tip = ([x, y], [neighborX, neighborY], length) => {
+            const distance = Math.hypot(x - neighborX, y - neighborY);
+            assert.ok(distance > 0, "without a direction the browser draws the arrow to the right");
+            return [x + (x - neighborX) / distance * length, y + (y - neighborY) / distance * length].map(value => Math.round(value * 1000) / 1000 + 0);
+        };
+        return [start && tip(xy[0], xy[1], (10 + Number(start.refx)) * 2), end && tip(xy.at(-1), xy.at(-2), (10 - end.refx) * 2)];
+    };
+    const [head1, both] = [{ showArrowHead: true }, { showArrowHead: true, showArrowTail: true }];
+    assert.deepEqual(tips(both, [0, 30], [5, 5]), [[0, 5], [30, 5]]);
+    assert.deepEqual(tips(both, [5, 5], [0, 30]), [[5, 0], [5, 30]]);
+    assert.deepEqual(tips(head1, [0, 50, 50], [0, 0, 5]), [undefined, [50, 5]]);
+    assert.deepEqual(tips(both, [0, 3, 50, 54], [4, 0, 0, 3]), [[0, 4], [54, 3]]);
+    assert.deepEqual(tips(both, [0, 0, 50, 50, 50], [0, 0, 0, 60, 60]), [[0, 0], [50, 60]], "points that are there twice");
 });
 
 test("a line and a Meter show the color of the alarm, if this is set and the alarm is high enough", t => {

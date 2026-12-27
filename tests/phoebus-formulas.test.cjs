@@ -27,9 +27,30 @@ test("round goes up at a half, also for negative numbers", () => {
     check([[-1.5, -1], [-0.5, 0], [0.5, 1], [1.5, 2], [2.5, 3], [-1.6, -2], [-1.4, -1], [2.4999999999999996, 2], [7, 7], [NaN, NaN]].map(([x, result]) => ["=round(X)+0", x, , result]));
 });
 
+test("degrees and radians", () => {
+    check([["=toDegrees(X)", 0, , 0], ["=round(toDegrees(X))", Math.PI, , 180], ["=round(1000 * toRadians(X))", 180, , 3142], ["=round(1000 * toRadians(X))", -180, , -3142]]);
+});
+
+test("a condition that is NaN or infinite is the result", () => {
+    check([
+        ["=X ? 1 : 9", 2, , 1], ["=X ? 1 : 9", -1, , 1], ["=X ? 1 : 9", 0, , 9], ["=X ? 1 : 9", NaN, , NaN], ["=sqrt(X) ? 1 : 9", -1, , NaN], ["=sqrt(X) ? 1 : 9", 4, , 1],
+        ["=X / 0 ? 1 : 9", 2, , Infinity], ["=X / 0 ? 1 : 9", -2, , -Infinity], ['=X ? "On" : "Off"', NaN, , NaN], ['=X ? "On" : "Off"', 3, , "On"], ["=(X ? 1 : 9) + 1", 0, , 10],
+        // a comparison is always true or false
+        ["=X > 1 ? 1 : 9", NaN, , 9],
+    ]);
+});
+
+test("min and max skip a number that is NaN, unless it is the first one", () => {
+    check([
+        ["=min(X, sqrt(Y))", 5, -1, 5], ["=max(X, sqrt(Y))", 5, -1, 5], ["=min(sqrt(Y), X)", 5, -1, NaN], ["=max(sqrt(Y), X)", 5, -1, NaN], ["=min(X, sqrt(Y), 2)", 5, -1, 2], ["=max(X, sqrt(Y), 7)", 5, -1, 7],
+        ["=min(X, Y)", 5, 3, 3], ["=max(X, Y)", 5, 3, 5],
+    ]);
+});
+
 test("bits are calculated with 64 bits", () => {
     const high = 2 ** 32;
     check([
+        ["=bitNOT(X)", 2, , -3], ["=bitNOT(X)", -1, , 0], ["=bitNOT(X)", high, , -high - 1], ["=bitNOT(bitNOT(X))", 5, , 5], ["=bitNOT(X)", 1.5, , NaN],
         ["=bitOR(X,Y)", high, 1, high + 1], ["=bitAND(X,Y)", high + 1, high, high], ["=bitXOR(X,Y)", high + 1, 1, high], ["=bitAND(X,Y)", 2 ** 31, 2 ** 31, 2 ** 31],
         ["=bitAND(X,Y)", -1, 255, 255], ["=bitOR(X,Y)", -8, 1, -7], ["=bitAND(X,Y)", 7, 3, 3], ["=bitOR(X, 6)", 9, , 15],
         ["=bitLeftShift(X,Y)", 1, 63, -(2 ** 63)], ["=bitLeftShift(X,Y)", 1, 40, 2 ** 40], ["=bitLeftShift(X,Y)", 3, 2, 12], ["=bitLeftShift(X,Y)", 5, 64, 5],
@@ -77,8 +98,20 @@ test("a function without a real result gives NaN, as in Java", () => {
 });
 
 test("a formula has no result while a PV has no value, or a waveform instead of a number", () => {
-    for (const formula of ["=bitAND(X,1)", "=round(X)", "=X == Y", "=sqrt(X)"]) {
+    assert.equal(show("=min(X, 3)", {}), "firstMin([X], 3)");
+    for (const formula of ["=bitAND(X,1)", "=round(X)", "=X == Y", "=sqrt(X)", "=X ? 1 : 2"]) {
         // the name is shown instead
         for (const X of [undefined, [1, 2]]) assert.equal(show(formula, { X, Y: 1 }), convertBobPvName(formula), `${formula} with ${X}`);
     }
+});
+
+test("the largest element of a waveform is not what Phoebus calculates", () => {
+    const value = (formula, X, phoebus) => {
+        const channelNames = [convertBobPvName(formula)];
+        const widget = openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames })], { values: { X }, canvas: { phoebus } }).get("TextUpdate_1");
+        return widget.getChannelValueForMonitorWidget(true);
+    };
+    assert.deepEqual([value("=max(X, 7)", [1, 99], true), value("=max(X, 7)", [1], true), value("=max(X, 7)", 99, true)], ["firstMax([X], 7)", 7, 99]);
+    const own = openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames: ["max([X], 7)"] })], { values: { X: [1, 99] } });
+    assert.equal(own.get("TextUpdate_1").getChannelValueForMonitorWidget(true), 99);
 });

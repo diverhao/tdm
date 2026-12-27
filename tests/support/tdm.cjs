@@ -83,6 +83,8 @@ class Page {
         }
         this.received.push({ eventName, data: this.isMainWindow ? data[0] : data });
         if (eventName === "new-tdl" && this.rendersAtOnce) this.render(data);
+        // the profiles are saved
+        if (eventName === "log-file-name") this.hasChanges = false;
         if (eventName === "window-will-be-closed") {
             if (this.hasChanges) this.isAsking = true;
             else this.answer("don't save");
@@ -93,14 +95,14 @@ class Page {
             displayWindowId: this.id, windowName: newTdl.Canvas.windowName, tdlFileName, mode: "operating", updateId,
         });
     }
-    answer(select, fileName = "") {
+    answer(select, fileName = "", fields = {}) {
         this.isAsking = false;
         if (this.isMainWindow) {
             this.send("main-window-will-be-closed-user-select", { select, modifiedProfiles: this.modifiedProfiles });
             return;
         }
         this.send("window-will-be-closed-user-select", {
-            displayWindowId: this.id, widgetKey: "", select, fileName, fileContent: "{}", dataType: "tdl",
+            displayWindowId: this.id, widgetKey: "", select, fileName, fileContent: "{}", dataType: "tdl", ...fields,
         });
     }
     edit() {

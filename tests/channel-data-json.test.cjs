@@ -39,6 +39,11 @@ test("64-bit integers are exact with and without the BigInt.toJSON that epics-tc
     assert.equal(stringifyChannelData(data), expected);
 });
 
+test("a PVA field with the name toJSON does not change the other fields", () => {
+    const text = stringifyChannelData({ toJSON: 7, value: 9007199254740993n, code: NaN });
+    assert.deepEqual(parseChannelData(text), { toJSON: 7, value: "9007199254740993", code: NaN });
+});
+
 test("a text that only looks like the tag stays a text", () => {
     const data = { value: '{"~num":"NaN"}', other: "~num", list: [{ "~num": 1, more: 2 }] };
     assert.deepEqual(parseChannelData(stringifyChannelData(data)), data);
@@ -52,6 +57,13 @@ test("a sample of an IOC may hold NaN, a written or internal value may not", () 
         assert.ok(!isInternalChannelData({ value, enumChoices: [], secondsSinceEpoch: 1, nanoSeconds: 0 }));
         assert.throws(() => verifyIpcDispWinToMainProcEvent("ca-put", { channelName: "A", dbrData: { value } }));
         assert.throws(() => verifyIpcDispWinToMainProcEvent("local-channel-put", { channelName: "A", value }));
+    }
+    // what comes from the page has no element where it wrote NaN
+    for (const value of [[1, , 2], [, ,], ["a", , "b"]]) {
+        assert.ok(!isIaValue(value));
+        assert.throws(() => verifyIpcDispWinToMainProcEvent("ca-put", { channelName: "A", dbrData: { value } }));
+        assert.throws(() => verifyIpcDispWinToMainProcEvent("local-channel-put", { channelName: "A", value }));
+        assert.throws(() => verifyIpcDispWinToMainProcEvent("pva-put", { channelName: "A", value, valuePvRequest: "value" }));
     }
     for (const value of [null, undefined, [1, "a"], [1, null], {}]) assert.ok(!isDbrValue(value));
     for (const value of ["", 0, [], ["a"], [1, 2]]) assert.ok(isDbrValue(value) && isIaValue(value));
