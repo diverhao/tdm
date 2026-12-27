@@ -28,6 +28,7 @@ export class SlideButtonRule extends BaseWidgetRule {
 			"Alarm Border": "RuleAlarmBorder",
             "Fallback Color": "RuleLEDFallbackColor",
 			"Invisible in Operation": "RuleInvisibleInOperation",
+			Disabled: "RuleDisabled",
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));

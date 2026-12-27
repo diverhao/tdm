@@ -191,7 +191,9 @@ export class BobPropertyConverter {
             return Object.fromEntries(ledTdls.map((ledTdl) => [ledTdl["widgetKey"], ledTdl]));
         }
 
-        const convertWidget = (widgetJson: Record<string, any>) => this.convertSingleBobWidget(this.limitPlace(widgetJson), type, convertBobSuffix);
+        // a rule that enables and disables a control becomes a rule of TDM, the control itself is converted as an enabled one
+        const enabled = this.hasRuleFor(bobWidgetJson, "enabled") ? { enabled: ["true"] } : {};
+        const convertWidget = (widgetJson: Record<string, any>) => this.convertSingleBobWidget({ ...this.limitPlace(widgetJson), ...enabled }, type, convertBobSuffix);
         const widgetTdl = type === "stripchart" || type === "databrowser"
             ? await DataViewerHelper.convertBobToTdl(bobWidgetJson, type, fullTdlFileName, openFileNames)
             : convertWidget(bobWidgetJson);
@@ -999,12 +1001,9 @@ export class BobPropertyConverter {
         return this.isNeverEnabled(bobWidgetJson) || this.findWriteObstacle(bobWidgetJson) !== undefined;
     };
 
-    /**
-     * Whether the user can never operate the widget. TDM has no rule for this property, so a widget with such a rule can
-     * always be operated.
-     */
+    /** Whether the user can never operate the widget. A widget with a rule for this property is converted as an enabled one. */
     static isNeverEnabled = (bobWidgetJson: Record<string, any>): boolean => {
-        return !this.convertBobBoolean(bobWidgetJson["enabled"], true) && !this.hasRuleFor(bobWidgetJson, "enabled");
+        return !this.convertBobBoolean(bobWidgetJson["enabled"], true);
     };
 
     /** Why TDM cannot write what this control writes in Phoebus, undefined if it can. */
@@ -1094,7 +1093,7 @@ export class BobPropertyConverter {
 
     /**
      * The rule that changes a setting of a button while the button is on in Phoebus: its bit is set, or without a bit
-     * number the whole part of the value is not 0. The rule must not apply while the PV has no value, as "!= 0" would.
+     * number the whole part of the value is not 0.
      */
     static changeWhenOn = (tdl: { channelNames: string[], text: { bit: number } }, propertyName: string, propertyValue: string) => {
         const channelName = tdl["channelNames"][0];

@@ -36,6 +36,7 @@ export const ruleComponentCreators: Record<string, ((rule: BaseWidgetRule) => Ru
     RuleShowArrowTail: (rule) => new RuleCheckBoxComponent(rule, "text", "showArrowTail"),
     RuleFillColor: (rule) => new RuleColorComponent(rule, "text", "fillColor"),
     RuleInvisibleInOperation: (rule) => new RuleCheckBoxComponent(rule, "text", "invisibleInOperation"),
+    RuleDisabled: (rule) => new RuleCheckBoxComponent(rule, "text", "disabled", undefined, false),
     RulePolylineSmootherize: (rule) => new RuleCheckBoxComponent(rule, "text", "smootherize"),
     RulePolylineFill: (rule) => new RuleCheckBoxComponent(rule, "text", "fill"),
     RulePolylineClosed: (rule) => new RuleCheckBoxComponent(rule, "text", "closed"),

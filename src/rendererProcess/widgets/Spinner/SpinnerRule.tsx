@@ -25,6 +25,7 @@ export class SpinnerRule extends BaseWidgetRule {
 			"Step Size": "RuleStepSize",
 			"Alarm Border": "RuleAlarmBorder",
 			"Invisible in Operation": "RuleInvisibleInOperation",
+			Disabled: "RuleDisabled",
 		};
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));
 

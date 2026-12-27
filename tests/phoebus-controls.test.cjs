@@ -7,6 +7,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { Log } = require("../dist/common/Log");
+const { openLiveDisplay, widgetTdl } = require("./support/live-display.cjs");
 
 const xml = properties => Object.entries(properties).map(([name, value]) => `<${name}>${value}</${name}>`).join("");
 
@@ -47,18 +48,74 @@ test("a widget that is disabled for ever writes nothing", async t => {
 
 const rule = (property, value) => `<rules><rule name="r" prop_id="${property}" out_exp="false"><exp bool_exp="pv0==1"><value>${value}</value></exp><pv_name>A</pv_name></rule></rules>`;
 
-test("a control that Phoebus enables and disables with a rule can always be operated, and this is reported", async t => {
+test("a rule that enables and disables a control becomes the rule Disabled", async t => {
     const warn = warnings(t);
     const actions = '<actions><action type="write_pv"><description>Go</description><pv_name>A</pv_name><value>1</value></action></actions>';
-    for (const [enabled, content] of [[true, rule("enabled", false)], [false, rule("enabled", true)], ["$(PERMIT)", ""]]) {
-        for (const type of ["checkbox", "choice", "spinner", "textentry", "action_button"]) {
-            warn.mock.resetCalls();
-            const tdl = await convert(t, type, { pv_name: "SR:X", enabled }, content + (type === "action_button" ? actions : ""));
-            assert.equal(tdl.type === "ActionButton" ? tdl.actions[0].type : tdl.channelNames[0], tdl.type === "ActionButton" ? "WritePV" : "SR:X", type);
-            assert.notEqual(tdl.type, "TextUpdate");
-            assert.match(warn.mock.calls.map(({ arguments: texts }) => texts.join(" ")).join("\n"), /"enabled"/);
-        }
+    const types = { bool_button: "BooleanButton", checkbox: "CheckBox", slide_button: "SlideButton", choice: "ChoiceButton", combo: "ComboBox", radio: "RadioButton", spinner: "Spinner", scaledslider: "ScaledSlider", textentry: "TextEntry", action_button: "ActionButton" };
+    for (const [bobType, type] of Object.entries(types)) {
+        const convertRule = async (enabled, content, properties = {}) => {
+            const tdl = await convert(t, bobType, { pv_name: "SR:X", enabled, ...properties }, content + (type === "ActionButton" ? actions : ""));
+            assert.equal(tdl.type, type);
+            assert.equal(type === "ActionButton" ? tdl.actions[0].type : tdl.channelNames[0], type === "ActionButton" ? "WritePV" : "SR:X", type);
+            return [tdl.text.disabled, rulesOf(tdl).filter(([, name]) => name === "Disabled")];
+        };
+        assert.deepEqual(await convertRule(true, rule("enabled", false)), [undefined, [["[A] == 1", "Disabled", "true"]]], type);
+        assert.deepEqual(await convertRule(false, rule("enabled", true)), [true, [["[A] == 1", "Disabled", "false"]]], type);
+        // a rule for something else does not touch it
+        assert.deepEqual(await convertRule(false, rule("enabled", true).replace("</rules>", "") + rule("width", 77).replace("<rules>", "")), [true, [["[A] == 1", "Disabled", "false"]]], type);
+        assert.equal(warn.mock.callCount(), 0, type);
     }
+    // a menu of texts for a local PV is an action button
+    const menu = await convert(t, "combo", { pv_name: 'loc://X("a")', enabled: false }, rule("enabled", true) + items("a", "b"));
+    assert.deepEqual([menu.type, menu.actions.length, menu.text.disabled, rulesOf(menu).at(-1)], ["ActionButton", 2, true, ["[A] == 1", "Disabled", "false"]]);
+    // a macro from outside is not known here
+    assert.equal((await convert(t, "checkbox", { pv_name: "SR:X", enabled: "$(PERMIT)" })).channelNames[0], "SR:X");
+    assert.match(warn.mock.calls[0].arguments.join(" "), /"enabled"/);
+});
+
+test("a rule can calculate whether a control is enabled, other numbers than 1 and 0 leave it as in the file", async t => {
+    const warn = warnings(t);
+    const convertRule = async (enabled, expression) => {
+        const tdl = await convert(t, "checkbox", { pv_name: "SR:X", enabled }, rule("enabled", expression).replace('out_exp="false"', 'out_exp="true"').replace("value>", "expression>").replace("/value>", "/expression>"));
+        return [tdl.text.disabled, ...rulesOf(tdl).map(([condition, , value]) => `${condition}: ${value}`)];
+    };
+    assert.deepEqual(await convertRule(false, "pvInt0"), [true, "[A] == 1 and fix([A]) == 1: false"]);
+    assert.deepEqual(await convertRule(true, "0"), [undefined, "[A] == 1: true"]);
+    assert.deepEqual(await convertRule(false, "5"), [true]);
+    assert.equal(warn.mock.callCount(), 0);
+    // these are neither true nor false
+    for (const expression of ["pv0", "pvStr0"]) {
+        assert.deepEqual(await convertRule(false, expression), [undefined], expression);
+        assert.match(warn.mock.calls.at(-1)?.arguments.join(" ") ?? "", /neither true nor false/, expression);
+    }
+});
+
+test("the log names the rules that are missing beside the one for enabled", async t => {
+    const warn = warnings(t);
+    await convert(t, "checkbox", { pv_name: "SR:X", enabled: false }, rule("enabled", true).replace("</rules>", "") + rule("tooltip", "a").replace("<rules>", ""));
+    assert.match(warn.mock.calls.map(({ arguments: texts }) => texts.join(" ")).join(), /"tooltip"/);
+});
+
+test("the buttons of a power supply are enabled as in Phoebus", async t => {
+    const { type, text, rules: [ruleTdl, ...others] } = await convert(t, "action_button", {}, `<rules><rule name="r" prop_id="enabled" out_exp="false">
+        <exp bool_exp="pvStr0==&quot;ON&quot;"><value>false</value></exp><exp bool_exp="pvStr0==&quot;STANDBY&quot;"><value>true</value></exp><pv_name>PS:state_rb</pv_name></rule></rules>`);
+    assert.deepEqual([type, text.disabled, others, ruleTdl.propertyName, ruleTdl.propertyValue], ["ActionButton", undefined, [], "Disabled", "true"]);
+    for (const [pv, isDisabled] of [
+        [{ type: "ENUM", labels: ["OFF", "STANDBY", "ON"], value: 2 }, true], [{ type: "ENUM", labels: ["OFF", "STANDBY", "ON"], value: 1 }, false],
+        [{ type: "STRING", value: "ON" }, true], [{ type: "STRING", value: "STANDBY" }, false],
+    ]) {
+        const display = await openLiveDisplay(t, { "ca://PS:state_rb": pv }, [widgetTdl("ActionButton", "Button", { text: { phoebus: true }, rules: [ruleTdl] })], { canvas: { phoebus: true } });
+        await display.settle();
+        assert.equal(display.get("Button").isDisabled(), isDisabled, `${pv.type} ${pv.value}`);
+    }
+});
+
+test("no rule enables a control that would write something else than in Phoebus", async t => {
+    warnings(t);
+    const both = rule("pv_name", "loc://Y").replace("</rules>", "") + rule("enabled", true).replace("<rules>", "");
+    const local = await convert(t, "checkbox", { pv_name: "loc://X(0)", enabled: false }, both);
+    assert.deepEqual([local.text.disabled, rulesOf(local)], [true, []]);
+    assert.equal((await convert(t, "checkbox", { pv_name: "SR:X", enabled: false }, both)).channelNames[0], "[SR:X]");
 });
 
 test("a control writes nothing if TDM cannot tell what it writes", async t => {

@@ -217,6 +217,14 @@ export class Spinner extends BaseWidget {
         const shownValue = findShownValue(this);
         const keyRef = React.useRef<HTMLInputElement>(null);
 
+        // see TextEntry
+        const mustLeave = draft !== undefined && this.isDisabled();
+        React.useEffect(() => {
+            if (mustLeave) {
+                keyRef.current?.blur();
+            }
+        }, [mustLeave]);
+
         const handleSubmit = (event: React.KeyboardEvent<HTMLInputElement>) => {
             event.currentTarget.blur();
             if (draft !== undefined) {
@@ -262,14 +270,14 @@ export class Spinner extends BaseWidget {
                     onMouseOver={(event) => {
                         event.preventDefault();
                         if (!g_widgets1.isEditing()) {
-                            (event.target as HTMLElement).style["cursor"] = canEditDraft(this) ? "text" : "not-allowed";
+                            this.showCursor(event.target as HTMLElement, () => canEditDraft(this) ? "text" : "not-allowed");
                         } else {
                             (event.target as HTMLElement).style["cursor"] = "default";
                         }
                     }}
                     onMouseOut={(event) => {
                         event.preventDefault();
-                        (event.target as HTMLElement).style["cursor"] = "default";
+                        this.resetCursor(event.target as HTMLElement);
                     }}
                     type="text"
                     name="value"
@@ -317,7 +325,12 @@ export class Spinner extends BaseWidget {
     // ---------------------- change the PV by one step ----------------------
 
     handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-        if ((event.key !== "ArrowUp" && event.key !== "ArrowDown") || !canWriteNow(this)) {
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") {
+            return;
+        }
+        if (!canWriteNow(this)) {
+            // the held key must not go on by itself when the control can be operated again
+            this._isKeyStopped = true;
             return;
         }
         // each write asks for a confirmation, so a held key counts once

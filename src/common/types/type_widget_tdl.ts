@@ -58,8 +58,10 @@ export type type_macros_tdl = type_macro_tdl[];
 // `phoebus: true` marks a display (Canvas) or a widget (text) that was converted from a .bob file, where TDM has to
 // react as Phoebus does instead of as its own displays do. It is not there for all others. There is no editor for it.
 //
-// `disabled: true` marks a control of a local PV that only shows its value: it can never be operated in the .bob file, or
-// TDM would write something else than Phoebus. The name of another PV gets brackets instead, which make it a calculation.
+// `disabled: true` is a control that the user cannot operate. The rule "Disabled" sets it while the display runs. A control
+// from a .bob file has it in the file if only such a rule enables it. A control of a local PV also has it if it can never be
+// operated in the .bob file, or if TDM would write something else than Phoebus. The name of another PV gets brackets
+// instead, which make it a calculation.
 
 // ======================== Canvas Schema ========================
 
@@ -1757,6 +1759,7 @@ export const type_TextEntry_text_tdl_schema = {
     confirmOnWrite: "boolean",
     confirmOnWriteUsePassword: "boolean",
     confirmOnWritePassword: "string",
+    disabled: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_TextEntry_tdl_schema = {
@@ -1815,6 +1818,7 @@ export const defaultTextEntryTdl: type_TextEntry_tdl = {
         confirmOnWrite: false,
         confirmOnWriteUsePassword: false,
         confirmOnWritePassword: "",
+        disabled: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -2637,6 +2641,7 @@ export const type_ActionButton_tdl_schema = {
         alarmText: "boolean",
         alarmLevel: "string",
         phoebus: ["boolean", "undefined"],
+        disabled: ["boolean", "undefined"],
     },
     channelNames: "string[]",
     groupNames: "string[]",
@@ -2694,6 +2699,7 @@ export const defaultActionButtonTdl: type_ActionButton_tdl = {
         alarmText: false,
         alarmLevel: "MINOR",
         phoebus: undefined,
+        disabled: undefined,
     },
     channelNames: [],
     groupNames: [],

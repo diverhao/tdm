@@ -232,6 +232,7 @@ export class ActionButton extends BaseWidget {
         const [dropDownActivated, setDropDownActivated] = React.useState(this.dropDownActivated);
         this.setDropDownActivated = setDropDownActivated;
         const numActions = this.getActions().length;
+        const isDisabled = this.isDisabled();
 
         if (numActions <= 1) {
             return null;
@@ -245,6 +246,7 @@ export class ActionButton extends BaseWidget {
             <select
                 ref={selectRef}
                 defaultValue={"-1"}
+                disabled={isDisabled}
                 style={{
                     position: "absolute",
                     top: 0,
@@ -258,6 +260,8 @@ export class ActionButton extends BaseWidget {
                     WebkitAppearance: "none",
                     overflow: "hidden",
                     cursor: "inherit",
+                    // the button behind it shows with its cursor that it is disabled
+                    pointerEvents: isDisabled ? "none" : undefined,
                 }}
                 onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
                     this.handleChangeOnSelect(event);
@@ -328,7 +332,7 @@ export class ActionButton extends BaseWidget {
     executeAction = (index: number) => {
 
         const tdl = this.getActions()[index];
-        if (tdl === undefined) {
+        if (tdl === undefined || this.isDisabled()) {
             return;
         }
 
@@ -411,7 +415,7 @@ export class ActionButton extends BaseWidget {
         if (isOver()) {
             return;
         }
-        const problem = await channelsManager.writeOnce(channelName, value, this.getWidgetKey());
+        const problem = this.isDisabled() ? "the button is disabled now" : await channelsManager.writeOnce(channelName, value, this.getWidgetKey());
         if (problem === undefined || isOver()) {
             return;
         }
@@ -447,6 +451,10 @@ export class ActionButton extends BaseWidget {
         const ipcManager = displayWindowClient.getIpcManager();
         const displayWindowId = displayWindowClient.getWindowId();
         confirmAction(ipcManager, text, "You are about to execute command " + command, () => {
+            if (this.isDisabled()) {
+                ipcManager.showError(["The button is disabled now, so nothing was done."]);
+                return;
+            }
             ipcManager.sendFromRendererProcess("execute-command", {
                 displayWindowId: displayWindowId,
                 command: command,

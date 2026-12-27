@@ -188,6 +188,52 @@ runWithElectron("setpoints", async () => {
     });
     await d.settle();
     assert.deepEqual(writes(), []);
+    d.ioc.set("ca://HIDE", { value: 0 });
+
+    // a rule disables an input box: it has no text of its own then, which would be written later, and shows the PV
+    const disable = isDisabled => {
+        d.ioc.set("ca://HIDE", { value: Number(isDisabled) });
+        return d.settle();
+    };
+    const rules = [{ id: "1", boolExpression: "[HIDE] == 1", propertyName: "Disabled", propertyValue: "true" }];
+    for (const type of ["TextEntry", "Spinner"]) {
+        await d.load([widget(type, `${type}_1`, { place: [100, 200, 200, 40], pvs: [pv], text: { showUnit: false }, rules })], { canvas });
+        const shown = async () => Number((await d.find("input"))[0].value);
+        const enter = async () => {
+            await d.key("Enter");
+            await d.settle();
+            return writes();
+        };
+        await disable(true);
+        await d.click(150, 220);
+        assert.equal(await d.cursor(150, 220), "not-allowed", type);
+        await set(61);
+        assert.equal(await shown(), 61, type);
+        await disable(false);
+        assert.equal(await d.cursor(150, 220), "text", type);
+        assert.deepEqual(await enter(), [], type);
+        await d.click(150, 220);
+        await d.type("33");
+        await disable(true);
+        assert.equal(await shown(), 61, type);
+        assert.deepEqual(await enter(), [], type);
+        await disable(false);
+        await d.click(150, 220);
+        await d.type("34");
+        assert.deepEqual(await enter(), [34], type);
+    }
+    // a held key does not go on by itself when the Spinner is enabled again
+    const holdKey = async autoRepeat => {
+        await d.devtools("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "ArrowUp", code: "ArrowUp", windowsVirtualKeyCode: 38, autoRepeat });
+        await d.settle();
+        return writes();
+    };
+    await d.move(290, 210);
+    assert.deepEqual([await holdKey(false), await holdKey(true)], [[35], [36]]);
+    await disable(true);
+    assert.deepEqual(await holdKey(true), []);
+    await disable(false);
+    assert.deepEqual([await holdKey(true), await holdKey(false)], [[], [37]]);
     await openSlider({});
 
     // without the permission to write

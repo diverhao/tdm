@@ -10,14 +10,17 @@ export class RuleCheckBoxComponent extends RuleComponent {
     private _objName: string;
     private _propertyName: string;
     private readonly _choices: { checked: string, unchecked: string } | undefined;
+    private readonly _missingValue: boolean | undefined;
 
     /**
      * @param choices what the property is when the box is checked or not, for a property that is not true or false
+     * @param missingValue what the property is in a file that does not have it
      */
-    constructor(rule: BaseWidgetRule, objName: "text" | "style", propertyName: string, choices?: { checked: string, unchecked: string }) {
+    constructor(rule: BaseWidgetRule, objName: "text" | "style", propertyName: string, choices?: { checked: string, unchecked: string }, missingValue?: boolean) {
         super(rule);
         this._propertyName = propertyName;
         this._choices = choices;
+        this._missingValue = missingValue;
         this._objName = objName;
         const mainWidget = this.getRule().getRules().getMainWidget();
         this._obj = objName === "style" ? mainWidget.getStyle() : mainWidget.getText();
@@ -95,7 +98,7 @@ export class RuleCheckBoxComponent extends RuleComponent {
      * value by retrieving the current static value, e.g. style["left"]
      */
     getWidgetValue = () => {
-        const value = this.getObj()[this.getPropertyName()];
+        const value = this.getObj()[this.getPropertyName()] ?? this._missingValue;
         return this._choices === undefined ? value : value === this._choices.checked;
     };
 }

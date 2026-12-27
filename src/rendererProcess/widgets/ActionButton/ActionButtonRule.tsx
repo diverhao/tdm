@@ -22,6 +22,7 @@ export class ActionButtonRule extends BaseWidgetRule {
             "Wrap Word": "RuleWrapWord",
             "Alarm Border": "RuleAlarmBorder",
 			"Invisible in Operation": "RuleInvisibleInOperation",
+			Disabled: "RuleDisabled",
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));

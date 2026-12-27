@@ -109,6 +109,16 @@ export class TextEntry extends BaseWidget {
         const text = draft?.text ?? this.calcValueText();
         const shownValue = findShownValue(this);
 
+        // A disabled box does not keep the focus. The text in it would be out of date when the box is enabled again, and the
+        // enter key would write it.
+        const inputRef = React.useRef<HTMLInputElement>(null);
+        const mustLeave = isFocused && this.isDisabled();
+        React.useEffect(() => {
+            if (mustLeave) {
+                inputRef.current?.blur();
+            }
+        }, [mustLeave]);
+
         // event handlers
         /**
          * submit the new value
@@ -163,7 +173,7 @@ export class TextEntry extends BaseWidget {
         const handleMouseOver = (event: React.MouseEvent<HTMLElement>) => {
             event.preventDefault();
             if (!g_widgets1.isEditing()) {
-                (event.target as HTMLElement).style["cursor"] = canEditDraft(this) ? "text" : "not-allowed";
+                this.showCursor(event.target as HTMLElement, () => canEditDraft(this) ? "text" : "not-allowed");
             } else {
                 (event.target as HTMLElement).style["cursor"] = "default";
             }
@@ -171,7 +181,7 @@ export class TextEntry extends BaseWidget {
 
         const handleMouseOut = (event: React.MouseEvent<HTMLElement>) => {
             event.preventDefault();
-            (event.target as HTMLElement).style["cursor"] = "default";
+            this.resetCursor(event.target as HTMLElement);
         };
 
         return (
@@ -182,6 +192,7 @@ export class TextEntry extends BaseWidget {
                 }}
             >
                 <input
+                    ref={inputRef}
                     style={{
                         // transparent, the background and alarm colors are on the element behind it
                         backgroundColor: isFocused ? allText["highlightBackgroundColor"] : "rgba(0,0,0,0)",

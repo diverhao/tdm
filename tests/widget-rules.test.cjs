@@ -19,7 +19,14 @@ test("the condition of a rule is calculated from the PV values", () => {
         ["[a] > 3", true], ["[a] > 9", false], ["true", true], ["", false],
         ["[12IDA:m1] > 50", true], ["[7] == 7", true], ["[7] == [a]", false],
         ["[n]^2 > 5", true], ["[n]*[n] == 9", true], ["2 - [n] == 5", true],
-        ["[missing] == undefined", true], ["[a] == undefined", false], ["[missing] > 3", false],
+        // a condition is false without one of its PVs
+        ["[missing] > 3", false], ["[missing] != 3", false], ["[a] == 5 or [missing] == 1", false], ["[missing] == 1 or [a] == 5", false],
+        ["not ([missing] == 1)", false], ["[a] == 5 ? true : [missing] == 1", false], ['equalText("[undefined]", "")', false], ["[undefined] != 3", false],
+        // unless it asks for this
+        ["[missing] == undefined", true], ["[a] == undefined", false], ["[missing] != undefined", false], ['equalText("[missing]", "undefined")', true],
+        ["[missing] == undefined or [a] == 5", true], ["[a] == 5 and [missing] == undefined", true], ["[a] == 6 or [missing] == undefined", true],
+        ["[missing] == undefined and [missing] > 3", false], ["not ([missing] == undefined)", false],
+        ['"[missing]" != "[a]"', false], ["[missing.SEVR] == 3", false], ["[a] == 5 or [zero] == 1", true], ["[a] != undefined", true],
         ['equalText("[s]", "abc")', true], ['equalText("[n]", "-3")', true], ['"[s]" == "abc"', false],
         ["[nan] > 3", false], ["[a", false],
         // a number other than 0 counts as true
@@ -38,7 +45,7 @@ test("a condition without a usable result is reported once, but not while a PV i
     const warnings = [];
     t.mock.method(Log, "warn", (...args) => warnings.push(args.join(" ")));
     const values = {};
-    const display = openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { rules: [rule('"[a]"'), rule("[b] > 1"), rule("[b]")] })], { values });
+    const display = openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { rules: [rule('"[a]"'), rule("[b] > 1"), rule("[b]"), rule("[b] != undefined and [b] > 1"), rule("[b] > 1 or [b] == undefined")] })], { values });
     const widget = display.get("TextUpdate_1");
     assert.deepEqual(warnings, []);
     for (let value = 0; value < 4; value++) {

@@ -24,6 +24,7 @@ export class TextEntryRule extends BaseWidgetRule {
             "Highlight BG Color": "RuleHighlightBackgroundColor",
 			"Alarm Border": "RuleAlarmBorder",
 			"Invisible in Operation": "RuleInvisibleInOperation",
+			Disabled: "RuleDisabled",
 		};
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));
 

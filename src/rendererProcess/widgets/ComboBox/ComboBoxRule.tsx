@@ -20,6 +20,7 @@ export class ComboBoxRule extends BaseWidgetRule {
 			"Use Channel Items": "RuleChoiceButtonUseChannelItems",
 			"Alarm Border": "RuleAlarmBorder",
 			"Invisible in Operation": "RuleInvisibleInOperation",
+			Disabled: "RuleDisabled",
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));

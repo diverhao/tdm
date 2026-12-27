@@ -33,6 +33,7 @@ export class BooleanButtonRule extends BaseWidgetRule {
             "Outline Width": "RuleOutlineWidth",
             "Outline Style": "RuleOutlineStyle",
 			"Invisible in Operation": "RuleInvisibleInOperation",
+			Disabled: "RuleDisabled",
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));

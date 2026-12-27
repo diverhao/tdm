@@ -169,6 +169,20 @@ test("a rule for the visibility of a group hides all its widgets, together with 
     }
 });
 
+test("two rules for the visibility do not need the PVs of each other", async t => {
+    for (const visible of [true, false]) {
+        const rules = ["A", "B"].map(pv => rule("visible", [["pv0==1", `${!visible}`]], [pv]));
+        // the rule of the widget inside applies while the group is shown
+        const inside = widget("rectangle", "", [rule("visible", [["pv0==1", "false"]], ["C"])]);
+        const look = await open(t, widget("label", `<visible>${visible}</visible>`, rules) + group(`<visible>${visible}</visible>${widget("rectangle")}${inside}`, rules));
+        const isOpposite = values => look(values).filter(({ type }) => type !== "Group").map(widget => isShown(widget) !== visible);
+        for (const [values, expected] of [[{ A: 1 }, true], [{ B: 1 }, true], [{ A: 1, B: 0 }, true], [{ A: 0, B: 1 }, true], [{ A: 0 }, false], [{}, false]]) {
+            assert.deepEqual([...new Set(isOpposite({ ...values, C: 0 }))], [expected], `${visible} ${JSON.stringify(values)}`);
+        }
+        for (const values of [{ A: 1 }, { B: 1 }, { A: 1, B: 1 }, {}]) assert.equal(isOpposite({ ...values, C: 1 }).at(-1), visible, `${visible} ${JSON.stringify(values)}`);
+    }
+});
+
 test("rules for the position follow when a group moves its widgets", async t => {
     const look = await open(t, group(group(widget("rectangle", "<x>5</x><y>6</y>", [rule("x", [["pv0==1", "50"]]), rule("y", [["true", "pv0*10"]], ["A"], { isCalculated: true })]), [], "<x>10</x><y>20</y>"), [], "<x>100</x><y>200</y>"));
     const place = values => look(values).filter(({ text }) => text.fill !== undefined).map(({ style }) => [style.left, style.top]);
@@ -400,6 +414,31 @@ test("an embedded display goes back to the file of the display when the PV of it
     // two PVs are compared by a function of the converter
     assert.deepEqual(await selected([rule("file", [["pv0>pv1", "alternate.bob"]], ["A", "B"])], [{ A: 2, B: 1 }, { A: 1, B: 2 }, { A: 2 }, { B: 1 }]),
         ["alternate.bob", "base.bob", "base.bob", "base.bob"]);
+});
+
+test("two rules for the file of an embedded display do not need the PVs of each other", async t => {
+    const file = (value, pv, more = []) => rule("file", [["pv0==1", value], ...more], [pv]);
+    // where it is, or "hidden", and its file
+    const open = async (base, rules, more = "") => {
+        const tdls = await convert(t, widget("embedded", `${base}<x>30</x>${more}`, rules));
+        return values => {
+            const { root, setMode, get } = openDisplay([structuredClone(tdls[1])], { values, canvas: structuredClone(tdls[0]), mode: editing });
+            root.getDisplayWindowClient().getTdlFolder = () => "/a";
+            setMode(operating);
+            const display = get(tdls[1].widgetKey), { left } = display.getAllStyle();
+            return left < -9999 ? "hidden" : `${display.getDisplay(display.getRulesText().selectedTab ?? 0).tdlFileName} ${left}`;
+        };
+    };
+    const states = [{}, { A: 1 }, { B: 1 }, { A: 1, B: 0 }, { A: 0, B: 1 }, { A: 1, B: 1 }];
+    const base = "<file>base.bob</file>";
+    for (const [label, look, expected] of [
+        ["no file", await open("", [file("a.bob", "A"), file("b.bob", "B")]), ["hidden", "a.bob 30", "b.bob 30", "a.bob 30", "b.bob 30", "b.bob 30"]],
+        ["the first rule hides", await open(base, [file("", "A"), file("b.bob", "B")]), ["base.bob 30", "hidden", "b.bob 30", "hidden", "b.bob 30", "b.bob 30"]],
+        ["the second rule hides", await open(base, [file("a.bob", "A"), file("", "B")]), ["base.bob 30", "a.bob 30", "hidden", "a.bob 30", "hidden", "hidden"]],
+        ["no file, the second rule hides", await open("", [file("a.bob", "A"), file("", "B")]), ["hidden", "a.bob 30", "hidden", "a.bob 30", "hidden", "hidden"]],
+        ["with a place", await open(base, [rule("x", [["true", "70"]], ["B"]), file("", "A"), file("b.bob", "B")]), ["base.bob 30", "hidden", "b.bob 70", "hidden", "b.bob 70", "b.bob 70"]],
+        ["with the visibility", await open("", [file("a.bob", "A"), rule("visible", [["pv0==1", "true"]], ["B"])], "<visible>false</visible>"), ["hidden", "hidden", "hidden", "hidden", "hidden", "a.bob 30"]],
+    ]) assert.deepEqual(states.map(look), expected, label);
 });
 
 test("a calculated value can compare two PVs", async t => {

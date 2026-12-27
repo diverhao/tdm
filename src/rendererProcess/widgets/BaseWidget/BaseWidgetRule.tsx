@@ -34,6 +34,8 @@ export abstract class BaseWidgetRule {
 
     // the expressions with the PV names as written in the tdl. The bool expression is undefined until the display operates.
     private _boolExpression: type_pv_expression | undefined = undefined;
+    // the bool expression asks whether a PV is missing, as in "[val0] == undefined"
+    private _asksForMissingPv: boolean = false;
     private _propertyValue: type_pv_expression = { pvNames: [], parts: [] };
     // the PV names in these expressions after the expansion of macros
     private _expandedChannelNamesInBoolExpression: string[] = [];
@@ -137,6 +139,7 @@ export abstract class BaseWidgetRule {
         this._boolExpression = parsePvExpression(boolExpression);
         this._expandedChannelNamesInBoolExpression = this.expandChannelNames(this._boolExpression.pvNames);
         this._statePvsInBoolExpression = this.isFromPhoebus() ? findQuotedPvs(this._boolExpression.parts) : new Set();
+        this._asksForMissingPv = this._boolExpression.parts.some((part) => typeof part === "string" && /\bundefined\b/.test(part));
     };
 
     /**
@@ -189,8 +192,21 @@ export abstract class BaseWidgetRule {
         }
     };
 
+    /** The present values of these PVs, undefined for a PV that is missing. A number in brackets is a constant. */
+    private getPvValues = (pvNames: string[], statePvs: Set<number>) => {
+        const channelsManager = g_widgets1.getChannelsManager();
+        return pvNames.map((pvName, index) => {
+            if (isNumericText(pvName)) return pvName;
+            // an empty structure is no value
+            return channelsManager.isWithoutSample(pvName) ? undefined : channelsManager.getWidgetValue(pvName, !statePvs.has(index));
+        });
+    };
+
     /**
      * Evaluate bool expression <br>
+     *
+     * As long as one of its PVs is missing, i.e. it is not connected or has no value yet, the result is false. Only an
+     * expression that asks for this, such as "[val0] == undefined", is calculated also without the PV.
      *
      * @returns {boolean} A finite number other than 0 counts as true. Anything else that is not true or false counts as false.
      */
@@ -200,15 +216,16 @@ export abstract class BaseWidgetRule {
         if (g_widgets1.isEditing() || expression === undefined) {
             return false;
         }
-        const channelsManager = g_widgets1.getChannelsManager();
-        let hasAllValues = true;
+        let isPvMissing = false;
         let problem: unknown;
         try {
-            const result = evaluatePvExpression(expression.parts, this._expandedChannelNamesInBoolExpression, (channelName, index) => {
-                const value = channelsManager.getWidgetValue(channelName, !this._statePvsInBoolExpression.has(index));
-                hasAllValues = hasAllValues && value !== undefined;
-                return value;
-            });
+            const pvNames = this._expandedChannelNamesInBoolExpression;
+            const values = this.getPvValues(pvNames, this._statePvsInBoolExpression);
+            isPvMissing = values.includes(undefined);
+            if (isPvMissing && !this._asksForMissingPv) {
+                return false;
+            }
+            const result = evaluatePvExpression(expression.parts, pvNames, (_, index) => values[index]);
             const isTrue = toBoolean(result);
             if (isTrue !== undefined) {
                 return isTrue;
@@ -217,8 +234,8 @@ export abstract class BaseWidgetRule {
         } catch (e) {
             problem = e;
         }
-        // it is normal that a comparison fails as long as a PV is not connected
-        if (hasAllValues) {
+        // it is normal that a comparison fails without a PV
+        if (!isPvMissing) {
             this.reportBoolExpression(problem);
         }
         return false;
@@ -253,12 +270,8 @@ export abstract class BaseWidgetRule {
             return undefined;
         }
         try {
-            const channelsManager = g_widgets1.getChannelsManager();
             const pvNames = this._expandedChannelNamesInPropertyValue;
-            const values = pvNames.map((pvName, index) => (
-                // a number in brackets is a constant
-                isNumericText(pvName) ? pvName : channelsManager.getWidgetValue(pvName, !this._statePvsInPropertyValue.has(index))
-            ));
+            const values = this.getPvValues(pvNames, this._statePvsInPropertyValue);
             if (values.includes(undefined) && !this._canMissValues) {
                 return undefined;
             }

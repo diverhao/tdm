@@ -26,6 +26,7 @@ export class CheckBoxRule extends BaseWidgetRule {
             "Bit": "RuleLEDBit",
             "Alarm Border": "RuleAlarmBorder",
 			"Invisible in Operation": "RuleInvisibleInOperation",
+			Disabled: "RuleDisabled",
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));

@@ -108,6 +108,9 @@ export abstract class BaseWidget {
     _allStyle: Record<string, any> = {};
     _allText: Record<string, any> = {};
 
+    /** Sets the cursor again while the mouse is on this control, see showCursor() */
+    private _updateCursor: (() => void) | undefined = undefined;
+
     /**
      * channel names from widgetTdl.channelNames as they are written: regular channel names or a formula
      */
@@ -513,11 +516,10 @@ export abstract class BaseWidget {
             elementRef.current.style["outlineStyle"] = "solid";
             elementRef.current.style["outlineWidth"] = "3px";
             elementRef.current.style["outlineColor"] = "rgba(105,105,105,1)";
-            if (this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.READ_WRITE && checkWritePermission === true) {
-                elementRef.current.style["cursor"] = "not-allowed";
-            } else {
-                elementRef.current.style["cursor"] = "pointer";
-            }
+            this.showCursor(elementRef.current, () => {
+                const isReadOnly = this._getChannelAccessRight() < Channel_ACCESS_RIGHTS.READ_WRITE && checkWritePermission === true;
+                return this.isDisabled() || isReadOnly ? "not-allowed" : "pointer";
+            });
         }
     };
 
@@ -528,8 +530,21 @@ export abstract class BaseWidget {
         event.preventDefault();
         if (!g_widgets1.isEditing() && elementRef.current !== null) {
             elementRef.current.style["outline"] = "none";
-            elementRef.current.style["cursor"] = "default";
+            this.resetCursor(elementRef.current);
         }
+    };
+
+    /** Set the cursor of an element when the mouse enters it, and again when a rule disables or enables this control. */
+    showCursor = (element: HTMLElement, calcCursor: () => string) => {
+        this._updateCursor = () => {
+            element.style["cursor"] = calcCursor();
+        };
+        this._updateCursor();
+    };
+
+    resetCursor = (element: HTMLElement) => {
+        this._updateCursor = undefined;
+        element.style["cursor"] = "default";
     };
 
     // ------------------ mouse events on the resizers ------------------
@@ -1213,7 +1228,7 @@ export abstract class BaseWidget {
     /**
      * What the operator may do with the PV of this widget. Without a PV of its own this is nothing, whatever the
      * PVs of the rules allow. The result of a formula can only be read, as in Phoebus and EDM. The same is true for
-     * some elements of a waveform, and for a control that is disabled in the Phoebus file.
+     * some elements of a waveform, and for a control that is disabled.
      */
     _getFirstChannelAccessRight = (): Channel_ACCESS_RIGHTS => {
         if (g_widgets1.getRendererWindowStatus() !== rendererWindowState.operating) {
@@ -1325,6 +1340,10 @@ export abstract class BaseWidget {
                 this.showWriteProblem(channelName, "the control is not on the display any more");
                 return;
             }
+            if (this.isDisabled()) {
+                this.showWriteProblem(channelName, "the control is disabled now");
+                return;
+            }
             try {
                 const newValue = calcValue();
                 if (newValue === undefined) {
@@ -1349,8 +1368,8 @@ export abstract class BaseWidget {
         });
     }
 
-    /** The user can never operate this control. The .bob file says so, see "Phoebus Mark" in type_widget_tdl.ts */
-    private isDisabled = () => this.getText()["disabled"] === true;
+    /** The user cannot operate this control at the moment, or never. A rule or the .bob file says so. */
+    isDisabled = (): boolean => this.getAllText()["disabled"] === true && !g_widgets1.isEditing();
 
     /** A text for a widget that shows hexadecimal numbers is hexadecimal, too. */
     private getInputOptions = (): type_inputOptions | undefined => {
@@ -1797,6 +1816,7 @@ export abstract class BaseWidget {
         if (typesWithoutValue.has(this._type)) {
             this._drawnSeverity = this._getChannelSeverity();
         }
+        const wasDisabled = this.isDisabled();
         this.setRulesStyle({});
         this.setRulesText({});
         const rulesValues = this.getRules()?.getValues();
@@ -1806,6 +1826,9 @@ export abstract class BaseWidget {
         }
         this.setAllStyle({ ...this.getStyle(), ...this.getRulesStyle() });
         this.setAllText({ ...this.getText(), ...this.getRulesText() });
+        if (this.isDisabled() !== wasDisabled) {
+            this._updateCursor?.();
+        }
     }
 
     /**
@@ -1832,7 +1855,8 @@ export abstract class BaseWidget {
 
             left: allStyle["left"] - allStyle["borderWidth"],
             top: allStyle["top"] - allStyle["borderWidth"],
-            opacity: isInvisible ? 0 : 1,
+            // a disabled control is as pale as in Phoebus
+            opacity: isInvisible ? 0 : this.isDisabled() ? 0.4 : 1,
             // neither the mouse nor the keyboard finds an invisible widget, what is behind it gets the click
             visibility: isInvisible && !this.reactsWhileInvisible() ? "hidden" : undefined,
             // if it is a readback-type widget, we skip the mouse left-button-down event in operating mode, 

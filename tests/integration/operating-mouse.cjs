@@ -64,6 +64,22 @@ runWithElectron("operating-mouse", async () => {
         assert.equal(await d.cursor(x, y), "not-allowed", type);
     }
 
+    // ---- a rule disables and enables the control under the mouse ----
+    for (const [type, [fields, dx, dy]] of Object.entries(controls)) {
+        const [x, y] = [place[0] + dx, place[1] + dy];
+        await d.move(500, 500);
+        await d.load([widget(type, type + "_1", { place, pvs: ["TOP"], ...fields, rules: [rule("Disabled", "true")] })]);
+        await d.move(x, y);
+        for (const isDisabled of [true, false, true]) {
+            d.ioc.set("ca://RULE", { value: Number(isDisabled) });
+            await reset();
+            assert.equal(await d.cursor(x, y), isDisabled ? "not-allowed" : "pointer", type);
+            await d.click(x, y);
+            await d.settle();
+            assert.equal(writes(), isDisabled ? "" : "TOP=1", `${type}, disabled: ${isDisabled}`);
+        }
+    }
+
     // ---- an invisible control does not exist, the one behind it gets the click ----
     const isHidden = { rules: [rule("Invisible in Operation", "true")] }, isShown = { text: { invisibleInOperation: true }, rules: [rule("Invisible in Operation", "false")] };
     for (const [type, [fields, dx, dy]] of Object.entries(controls)) {

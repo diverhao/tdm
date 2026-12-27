@@ -3,7 +3,7 @@ import { stripIaDeclaration } from "../../common/Epics";
 import { Log } from "../../common/Log";
 import { BobExpressionParser } from "./BobExpressionParser";
 import { bobRuleNames } from "./bobRuleNames";
-import { addTerms, andTerms, chooseTerm, compareTerms, constantTerm, isKnownTerm, multiplyTerms, orTerms, truthOf, type_pvUse, type_term } from "./bobTerms";
+import { addTerms, andTerms, chooseTerm, compareTerms, constantTerm, isKnownTerm, multiplyTerms, truthOf, type_pvUse, type_term } from "./bobTerms";
 import { convertBobPvName } from "./convertBobPvName";
 
 type type_bobJson = Record<string, any>;
@@ -17,8 +17,11 @@ type type_rule = { name: string; property: string; pvNames: string[]; cases: typ
 /** What a case changes in the TDL: numbers, texts and booleans, or the expression of a number */
 type type_changes = Record<string, string | number | boolean>;
 
-/** Whether a widget is shown, and the condition for the opposite */
-type type_visibility = { isVisible: boolean; opposite?: string };
+/**
+ * Whether a widget is shown, and what changes this: the last change whose condition is true counts. Each rule has its
+ * own changes, because a condition needs all its PVs.
+ */
+type type_visibility = { isVisible: boolean; changes: { condition: string; isShown: boolean }[] };
 
 const invisibleSetting = "text.invisibleInOperation";
 
@@ -30,7 +33,7 @@ const farAway = "-100000";
 
 /** Properties that are true or false */
 const booleanProperties = new Set([
-    "visible", "transparent", "border_alarm_sensitive", "wrap_words", "show_units", "show_value", "show_scale", "show_led",
+    "visible", "enabled", "transparent", "border_alarm_sensitive", "wrap_words", "show_units", "show_value", "show_scale", "show_led",
     "items_from_pv", "labels_from_pv", "limits_from_pv",
 ]);
 
@@ -48,7 +51,8 @@ const oldPropertyNames: Record<string, Record<string, string>> = {
  *
  * A rule of Phoebus belongs to one property and has a list of expressions. The first one that is true gives the value,
  * otherwise the property has the value in the file, also if a PV is not connected or an expression cannot be calculated.
- * In TDM each expression is a rule of its own, all rules that are true are applied, and the last one wins.
+ * In TDM each expression is a rule of its own, all rules that are true are applied, and the last one wins. A rule is
+ * false while one of the PVs in its condition is missing, unless the condition asks for "undefined".
  */
 export class BobRuleConverter {
     /** Where the widgets were when their rules were converted. Groups and templates move their widgets afterwards. */
@@ -64,14 +68,18 @@ export class BobRuleConverter {
      */
     static addRules = (bobWidgetJson: type_bobJson, widgetTdl: type_widgetTdl, convertWidget: (bobWidgetJson: type_bobJson) => type_widgetTdl) => {
         const isEmbeddedDisplay = widgetTdl["type"] === "EmbeddedDisplay";
-        const rules = this.readRules(bobWidgetJson);
+        // TDM would write something else than Phoebus, so no rule must enable it
+        const isAlwaysDisabled = widgetTdl["text"]?.["disabled"] === true;
+        const rules = this.readRules(bobWidgetJson).filter(({ property }) => !(isAlwaysDisabled && property === "enabled"));
         const rulesTdl: type_ruleTdl[] = [...widgetTdl["rules"]];
+        // a rule for "enabled" changes the TDL
+        const settings = this.getSettings(widgetTdl);
         for (const rule of rules) {
             if (isEmbeddedDisplay && ["file", "visible"].includes(rule.property)) {
                 continue;
             }
             try {
-                rulesTdl.push(...this.convertRule(rule, bobWidgetJson, widgetTdl, convertWidget));
+                rulesTdl.push(...this.convertRule(rule, bobWidgetJson, widgetTdl, settings, convertWidget));
             } catch (e) {
                 this.report(rule.name, bobWidgetJson, e);
             }
@@ -95,13 +103,12 @@ export class BobRuleConverter {
         rule: type_rule,
         bobWidgetJson: type_bobJson,
         widgetTdl: type_widgetTdl,
+        settings: type_changes,
         convertWidget: (bobWidgetJson: type_bobJson) => type_widgetTdl,
     ): type_ruleTdl[] => {
         if (rule.property === "enabled") {
-            // nothing changes in the TDL of a text entry that such a rule can only enable
-            throw new Error(`TDM has no rule for "${rule.property}"`);
+            return this.convertEnabledRule(rule, bobWidgetJson, widgetTdl);
         }
-        const settings = this.getSettings(widgetTdl);
         const convertProperty = (value: unknown) => this.getChanges(settings, convertWidget({ ...bobWidgetJson, [rule.property]: [value], rules: undefined }));
         const cases = rule.cases.map((ruleCase) => ({ condition: ruleCase.condition, changes: this.getChangesOfCase(ruleCase, bobWidgetJson[rule.property]?.[0], convertProperty) }));
 
@@ -136,6 +143,25 @@ export class BobRuleConverter {
             result.push(...rulesOfSetting);
         }
         return result;
+    };
+
+    /** A control has the opposite setting in TDM, "disabled". */
+    private static convertEnabledRule = (rule: type_rule, bobWidgetJson: type_bobJson, widgetTdl: type_widgetTdl): type_ruleTdl[] => {
+        const ruleName = bobRuleNames[widgetTdl["type"]]?.["text.disabled"];
+        if (ruleName === undefined) {
+            throw new Error(`TDM has no rule for "${rule.property}"`);
+        }
+        if (rule.cases.some(({ calculated }) => calculated !== undefined && typeof calculated.constant !== "string")) {
+            throw new Error("its value is neither true nor false");
+        }
+        const isEnabled = this.isTrue(bobWidgetJson["enabled"]?.[0]);
+        const isOpposite = rule.cases.reduceRight((otherwise, { condition, value }) => (
+            chooseTerm(condition, constantTerm(this.isTrue(value) !== isEnabled), otherwise)
+        ), constantTerm(false));
+        if (!isEnabled) {
+            widgetTdl["text"]["disabled"] = true;
+        }
+        return this.createRules(isOpposite, ruleName, `${isEnabled}`, rule);
     };
 
     /** No rule if the condition is never true. */
@@ -316,21 +342,31 @@ export class BobRuleConverter {
 
         const isVisible = getTabIndex(widgetTdl) !== undefined;
         let tabIndex = constantTerm(0);
-        let isOpposite = constantTerm(false);
+        let changes: type_visibility["changes"] = [];
         for (const rule of rules) {
             try {
                 if (rule.cases.some(({ calculated }) => calculated !== undefined)) throw new Error("the name of the file is calculated");
                 if (rule.cases.some(({ condition }) => condition.constant === true)) {
                     // this rule always applies, so the ones before it never do
                     tabIndex = constantTerm(0);
-                    isOpposite = constantTerm(false);
+                    changes = [];
                 }
+                let hides = constantTerm(false);
+                let shows = constantTerm(false);
                 for (const { condition: isTrue, value } of [...rule.cases].reverse()) {
                     const condition = this.whenKnown(isTrue, rule);
                     const index = getTabIndex(convertWidget({ ...bobWidgetJson, file: [value], rules: undefined }));
-                    isOpposite = chooseTerm(condition, constantTerm((index !== undefined) !== isVisible), isOpposite);
+                    hides = chooseTerm(condition, constantTerm(index === undefined), hides);
+                    shows = chooseTerm(condition, constantTerm(index !== undefined), shows);
                     if (index !== undefined) tabIndex = chooseTerm(condition, constantTerm(index), tabIndex);
                 }
+                // what is like that in the file needs no change, unless a rule before this one has changed it
+                const isChanged = changes.some((change) => change.isShown !== isVisible);
+                changes = [
+                    ...changes,
+                    ...(isVisible || isChanged ? this.createChanges([hides], false) : []),
+                    ...(!isVisible || isChanged ? this.createChanges([shows], true) : []),
+                ];
             } catch (e) {
                 this.report(rule.name, bobWidgetJson, e);
             }
@@ -340,7 +376,7 @@ export class BobRuleConverter {
             widgetTdl["text"]["showTab"] = false;
             widgetTdl["rules"].push({ boolExpression: "true", propertyName: "Select Tab Index", propertyValue: tabIndex.text, id: uuidv4() });
         }
-        this.hideWith({ isVisible, opposite: isOpposite.constant === false ? undefined : isOpposite.text }, widgetTdl);
+        this.hideWith({ isVisible, changes }, widgetTdl);
     };
 
     // ------------------------- groups, tabs and templates -------------------------
@@ -368,26 +404,31 @@ export class BobRuleConverter {
         return (bobWidgetJson["rules"]?.[0]?.["rule"] ?? []).some((ruleJson: type_bobJson) => ruleJson["$"]?.["prop_id"] === "visible");
     };
 
+    /** Whether a widget is visible or enabled. Everything else, for example a macro, is true, the default of these properties. */
+    private static isTrue = (element: unknown) => !["false", "no", "0"].includes(this.textOf(element).toLowerCase());
+
     private static getVisibility = (bobWidgetJson: type_bobJson, rules: type_rule[]): type_visibility => {
-        // everything else, for example a macro, is true, the default of this property
-        const isTrue = (element: unknown) => !["false", "no", "0"].includes(this.textOf(element).toLowerCase());
-        const isVisible = isTrue(bobWidgetJson["visible"]?.[0]);
-        const isOpposite = rules
+        const isVisible = this.isTrue(bobWidgetJson["visible"]?.[0]);
+        const conditions = rules
             .filter(({ property }) => property === "visible")
             .map((rule) => this.whenKnown(rule.cases.reduceRight((otherwise, { condition, value }) => (
-                chooseTerm(condition, constantTerm(isTrue(value) !== isVisible), otherwise)
-            ), constantTerm(false)), rule))
-            .reduce(orTerms, constantTerm(false));
-        return { isVisible, opposite: isOpposite.constant === false ? undefined : isOpposite.text };
+                chooseTerm(condition, constantTerm(this.isTrue(value) !== isVisible), otherwise)
+            ), constantTerm(false)), rule));
+        return { isVisible, changes: this.createChanges(conditions, !isVisible) };
     };
+
+    /** A change for each condition that can be true */
+    private static createChanges = (conditions: type_term[], isShown: boolean): type_visibility["changes"] => (
+        conditions.filter(({ constant }) => constant !== false).map(({ text }) => ({ condition: text, isShown }))
+    );
 
     /**
      * Hide a widget together with the widget around it.
      *
      * @returns false if a rule cannot hide this type of widget
      */
-    private static hideWith = ({ isVisible, opposite }: type_visibility, widgetTdl: type_widgetTdl): boolean => {
-        if (isVisible && opposite === undefined) return true;
+    private static hideWith = ({ isVisible, changes }: type_visibility, widgetTdl: type_widgetTdl): boolean => {
+        if (isVisible && changes.length === 0) return true;
 
         const isEmbeddedDisplay = widgetTdl["type"] === "EmbeddedDisplay";
         const propertyName = isEmbeddedDisplay ? "X" : bobRuleNames[widgetTdl["type"]]?.[invisibleSetting];
@@ -395,29 +436,27 @@ export class BobRuleConverter {
         const createRule = (boolExpression: string, propertyValue: string): type_ruleTdl => ({ boolExpression, propertyName, propertyValue, id: uuidv4() });
         if (propertyName === undefined) {
             if (!isVisible) widgetTdl["text"]["invisibleInOperation"] = true;
-            return opposite === undefined || this.isContainerWithoutLook(widgetTdl);
+            return changes.length === 0 || this.isContainerWithoutLook(widgetTdl);
         }
-        const rules: type_ruleTdl[] = widgetTdl["rules"];
-        if (isVisible) {
-            rules.push(createRule(opposite as string, hidden));
-            return true;
-        }
-
-        const isShown = isEmbeddedDisplay
-            ? !rules.some((rule) => rule.propertyName === propertyName && rule.boolExpression === "true")
+        const ownRules: type_ruleTdl[] = widgetTdl["rules"].filter((rule: type_ruleTdl) => rule.propertyName === propertyName);
+        const isShownItself = isEmbeddedDisplay
+            ? !ownRules.some((rule) => rule.boolExpression === "true")
             : widgetTdl["text"]["invisibleInOperation"] !== true;
-        const ownRules = rules.filter((rule) => rule.propertyName === propertyName);
-        const otherRules = rules.filter((rule) => rule.propertyName !== propertyName);
-        if (isEmbeddedDisplay) {
-            otherRules.push(createRule("true", hidden));
-        } else {
+        const rules: type_ruleTdl[] = widgetTdl["rules"].filter((rule: type_ruleTdl) => isVisible || rule.propertyName !== propertyName);
+        if (!isVisible && isEmbeddedDisplay) {
+            rules.push(createRule("true", hidden));
+        } else if (!isVisible) {
             widgetTdl["text"]["invisibleInOperation"] = true;
         }
-        if (opposite !== undefined) {
-            if (isShown) otherRules.push(createRule(opposite, shown));
-            otherRules.push(...ownRules.map((rule) => ({ ...rule, boolExpression: `(${opposite}) and (${rule.boolExpression})` })));
+        for (const { condition, isShown } of changes) {
+            if (!isShown) {
+                rules.push(createRule(condition, hidden));
+                continue;
+            }
+            if (isShownItself) rules.push(createRule(condition, shown));
+            rules.push(...ownRules.map((rule) => ({ ...rule, id: uuidv4(), boolExpression: `(${condition}) and (${rule.boolExpression})` })));
         }
-        widgetTdl["rules"] = otherRules;
+        widgetTdl["rules"] = rules;
         return true;
     };
 

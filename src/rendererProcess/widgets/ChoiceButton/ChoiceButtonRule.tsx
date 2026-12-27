@@ -26,6 +26,7 @@ export class ChoiceButtonRule extends BaseWidgetRule {
             "Unselected BG Color": "RuleChoiceButtonUnselectedBackgroundColor",
 			"Alarm Border": "RuleAlarmBorder",
 			"Invisible in Operation": "RuleInvisibleInOperation",
+			Disabled: "RuleDisabled",
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));

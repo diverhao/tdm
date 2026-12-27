@@ -28,6 +28,7 @@ export class ScaledSliderRule extends BaseWidgetRule {
             "Outline Style": "RuleOutlineStyle",
 			"Alarm Border": "RuleAlarmBorder",
 			"Invisible in Operation": "RuleInvisibleInOperation",
+			Disabled: "RuleDisabled",
 		};
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));
 
