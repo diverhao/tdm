@@ -1,7 +1,5 @@
 # TDM coding conventions
 
-- AI agents must obtain the user's explicit approval before creating any new
-  file or class. This includes adding a new class to an existing file.
 - Prefer independent concrete classes. Avoid parent/child hierarchies and
   abstract base classes. Classes with similar responsibilities can each define
   their own methods. Use composition or small functions for shared behavior
