@@ -201,6 +201,7 @@ The Channel Access and PV Access client is [epics-tca](https://github.com/diverh
 ```sh
 cd ../epics-tca
 npm ci
+npm test
 npm pack --pack-destination ../tdm/vendor
 cd ../tdm
 npm install ./vendor/epics-tca-<version>.tgz
