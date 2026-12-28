@@ -37,7 +37,7 @@ test("the TDL Viewer gets the script beside the display", async t => {
 
 test("each utility window has its own title", () => {
     const types = ["Probe", "PvTable", "DataViewer", "ProfilesViewer", "LogViewer", "TdlViewer", "TextEditor", "Terminal", "Calculator",
-        "ChannelGraph", "CaSnooper", "Casw", "PvMonitor", "Help", "FileConverter", "Talhk", "FileBrowser", "SeqGraph"];
+        "ChannelGraph", "CaSnooper", "Casw", "PvMonitor", "Help", "FileConverter", "FileBrowser", "SeqGraph"];
     const titles = types.map(type => UtilityWindowFactory.creatUtilityBlankTdl(type).Canvas.windowName);
     assert.equal(new Set(titles).size, types.length);
 });

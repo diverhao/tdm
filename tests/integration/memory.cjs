@@ -29,7 +29,7 @@ async function change(display, step) {
 
 /** One widget of every type that can be put on a display */
 function everyWidget() {
-    const others = /^(Canvas|Talhk|FileConverter|GroupSelection2|MouseSelectionRegion|ErrorBox|ProfilesViewer|TdlViewer)$/;
+    const others = /^(Canvas|FileConverter|GroupSelection2|MouseSelectionRegion|ErrorBox|ProfilesViewer|TdlViewer)$/;
     const types = Object.entries(definitions).filter(([name, { type }]) => /^default\w+Tdl$/.test(name) && !others.test(type)).map(([, { type }]) => type);
     const names = ["ca://NUM", "ca://TEXT", "ca://STATE", "pva://NUM"];
     const fields = {

@@ -13,7 +13,6 @@ import type { type_tdl } from "../../common/types/type_widget_tdl";
 import { WidgetMouseCreator } from "./WidgetMouseCreator";
 import { Probe } from "../widgets/Probe/Probe";
 import { DataViewer } from "../widgets/DataViewer/DataViewer";
-import { Talhk } from "../widgets/Talhk/Talhk";
 import { XYPlot } from "../widgets/XYPlot/XYPlot";
 import { PvTable } from "../widgets/PvTable/PvTable";
 import { TextEntry } from "../widgets/TextEntry/TextEntry";
@@ -113,8 +112,8 @@ export class WidgetCreator {
      * @param width width, in pixels
      * @param height height, in pixels
      * @returns the widget's TDL
-     * @throws {Error} when `widgetTypeName` has no case here. This includes 9 names
-     * that are in {@link type_base_widget_type_name}: `Talhk`, `ProfilesViewer`,
+     * @throws {Error} when `widgetTypeName` has no case here. This includes 8 names
+     * that are in {@link type_base_widget_type_name}: `ProfilesViewer`,
      * `LogViewer`, `TdlViewer`, `TextEditor`, `CaSnooper`, `Casw`, `FileConverter`,
      * `ErrorBox`.
      */
@@ -494,9 +493,6 @@ export class WidgetCreator {
                 }
                 case "DataViewer": {
                     return new DataViewer(widgetTdl);
-                }
-                case "Talhk": {
-                    return new Talhk(widgetTdl);
                 }
                 case "XYPlot": {
                     return new XYPlot(widgetTdl);

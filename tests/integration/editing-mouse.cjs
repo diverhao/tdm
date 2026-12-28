@@ -45,7 +45,7 @@ runWithElectron("editing-mouse", async () => {
 
     // ---- all widgets of TDM in one display ----
     const types = [...new Set(Object.entries(definitions).filter(([name]) => /^default\w+Tdl$/.test(name)).map(([, { type }]) => type))]
-        .filter(type => !["Canvas", "ErrorBox", "Talhk", "Terminal", "ProfilesViewer", "TdlViewer", "FileConverter"].includes(type));
+        .filter(type => !["Canvas", "ErrorBox", "Terminal", "ProfilesViewer", "TdlViewer", "FileConverter"].includes(type));
     const isState = type => ["BooleanButton", "CheckBox", "ChoiceButton", "ComboBox", "RadioButton", "SlideButton"].includes(type);
     const writesPv = type => isState(type) || ["TextEntry", "ScaledSlider", "Spinner", "ThumbWheel"].includes(type);
     const all = types.map((type, i) => widget(type, type + "_1", {

@@ -10,7 +10,7 @@ const { truthOf } = require("../dist/mainProcess/file/bobTerms");
 /** What a Text Update with this PV name of Phoebus shows */
 function show(formula, values = {}) {
     const widget = openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames: [convertBobPvName(formula)] })], { values }).get("TextUpdate_1");
-    return widget.getChannelValueForMonitorWidget(true);
+    return widget._getFirstChannelValue(true);
 }
 const check = (cases) => {
     for (const [formula, X, Y, expected] of cases) assert.equal(show(formula, { X, Y }), expected, `${formula} with ${X}, ${Y}`);
@@ -93,15 +93,15 @@ test("a function without a real result gives NaN, as in Java", () => {
         ["=sqrt(X) > 0", -1, , 0], ["=sqrt(X) * sqrt(X)", -1, , NaN],
     ]);
     // a formula of a TDL file, too
-    const own = (formula, X) => openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames: [formula] })], { values: { X } }).get("TextUpdate_1").getChannelValueForMonitorWidget(true);
+    const own = (formula, X) => openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames: [formula] })], { values: { X } }).get("TextUpdate_1")._getFirstChannelValue(true);
     assert.deepEqual([own("sqrt([X])", -1), own("sqrt([X])", 9), own("log([X])", -1), own("bitAnd([X], 1)", 3)], [NaN, 3, NaN, 1]);
 });
 
 test("a formula has no result while a PV has no value, or a waveform instead of a number", () => {
-    assert.equal(show("=min(X, 3)", {}), "firstMin([X], 3)");
+    assert.equal(show("=min(X, 3)", {}), "<X>");
     for (const formula of ["=bitAND(X,1)", "=round(X)", "=X == Y", "=sqrt(X)", "=X ? 1 : 2"]) {
-        // the name is shown instead
-        for (const X of [undefined, [1, 2]]) assert.equal(show(formula, { X, Y: 1 }), convertBobPvName(formula), `${formula} with ${X}`);
+        // the name of the PV is shown instead
+        for (const X of [undefined, [1, 2]]) assert.equal(show(formula, { X, Y: 1 }), "<X>", `${formula} with ${X}`);
     }
 });
 
@@ -109,9 +109,9 @@ test("the largest element of a waveform is not what Phoebus calculates", () => {
     const value = (formula, X, phoebus) => {
         const channelNames = [convertBobPvName(formula)];
         const widget = openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames })], { values: { X }, canvas: { phoebus } }).get("TextUpdate_1");
-        return widget.getChannelValueForMonitorWidget(true);
+        return widget._getFirstChannelValue(true);
     };
-    assert.deepEqual([value("=max(X, 7)", [1, 99], true), value("=max(X, 7)", [1], true), value("=max(X, 7)", 99, true)], ["firstMax([X], 7)", 7, 99]);
+    assert.deepEqual([value("=max(X, 7)", [1, 99], true), value("=max(X, 7)", [1], true), value("=max(X, 7)", 99, true)], ["<X>", 7, 99]);
     const own = openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames: ["max([X], 7)"] })], { values: { X: [1, 99] } });
-    assert.equal(own.get("TextUpdate_1").getChannelValueForMonitorWidget(true), 99);
+    assert.equal(own.get("TextUpdate_1")._getFirstChannelValue(true), 99);
 });

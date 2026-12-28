@@ -11,7 +11,7 @@ const { FileReader } = built("mainProcess/file/FileReader");
 
 test("a running display is saved without its values, its rules and its macros", async t => {
     // these have no definition that a display file can hold, or need a real browser
-    const others = ["Canvas", "GroupSelection2", "MouseSelectionRegion", "ErrorBox", "Talhk", "FileConverter", "ProfilesViewer", "TdlViewer", "TextEditor", "ChannelGraph"];
+    const others = ["Canvas", "GroupSelection2", "MouseSelectionRegion", "ErrorBox", "FileConverter", "ProfilesViewer", "TdlViewer", "TextEditor", "ChannelGraph"];
     const rules = [{ id: "1", boolExpression: "[ca://$(P)] > 6", propertyName: "X", propertyValue: "[ca://$(P)] * 10" }];
     const pvs = () => ({ "ca://A": { value: 7, units: "mm" }, "pva://A": { value: 7 } });
     let numMoved = 0;

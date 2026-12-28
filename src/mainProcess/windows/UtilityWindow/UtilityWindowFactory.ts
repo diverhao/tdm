@@ -27,7 +27,6 @@ const utilityCanvases: Record<type_utilityWindowType, { windowName: string, widt
     PvMonitor: { windowName: "TDM PV Monitor", width: 1050, height: 800 },
     Help: { windowName: "TDM Help", width: 1200, height: 1000 },
     FileConverter: { windowName: "TDM File Converter", width: 1050, height: 800 },
-    Talhk: { windowName: "T Alarm Handler Kit", width: 1050, height: 800 },
     FileBrowser: { windowName: "TDM File Browser", width: 1050, height: 800 },
     SeqGraph: { windowName: "TDM Seq Graph", width: 800, height: 500 },
 };

@@ -1,5 +1,4 @@
 import * as React from "react";
-import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../../common/GlobalVariables";
 import { Channel_ACCESS_RIGHTS, ChannelSeverity, isNumericText, stripIaDeclaration } from "../../../common/Epics";
 import { g_widgets1, getMouseEventClientX, getMouseEventClientY } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
@@ -1189,14 +1188,6 @@ export abstract class BaseWidget {
     };
 
     // this function is used in monitor widgets: TextUpdate, ProgressBar, Meter, Tank, Thermometer, LED, LEDMultiState, ByteMonitor
-    getChannelValueForMonitorWidget = (raw: boolean = false) => {
-        const value: string | number | undefined | string[] | number[] = this._formula !== undefined
-            ? this.evaluateFormula(this._formula)
-            : this._getFirstChannelValue(raw);
-
-        return value ?? this.getChannelNamesLevel0()[0];
-    };
-
     /**
      * Most widgets has only one channel, invoke this function in these widgets' getChannelSeverity() method
      *
@@ -1744,56 +1735,6 @@ export abstract class BaseWidget {
         );
     };
     _ElementResizer = React.memo(this._ElementResizerRaw, () => this._useMemoedElement());
-
-    // only Talhk refers to it, all other widgets are protected by <ErrorBoundary />
-    _ElementFallback = () => {
-        let left = 0;
-        let top = 0;
-        let width = 100;
-        let height = 100;
-        let widgetKey = this.getWidgetKey();
-        const style = this.getStyle();
-        if (style !== undefined && style !== null) {
-            left = this.getStyle()["left"];
-            top = this.getStyle()["top"];
-            width = this.getStyle()["width"];
-            height = this.getStyle()["height"];
-        }
-        return (
-            <div
-                style={{
-                    position: "absolute",
-                    display: "inline-flex",
-                    alignItems: "flex-start",
-                    justifyContent: "flex-start",
-                    // dimensions
-                    left: left,
-                    top: top,
-                    width: width,
-                    height: height,
-                    backgroundColor: "rgba(255, 255, 0, 1)",
-                    // angle
-                    transform: "rotate(0deg)",
-                    // border, it is different from the "alarmBorder" below,
-                    borderStyle: "solid",
-                    borderWidth: 1,
-                    borderColor: "rgba(255, 0, 0, 1)",
-                    // font
-                    color: "rgba(255,0,0,1)",
-                    fontFamily: defaultFontFamily,
-                    fontSize: defaultFontSize,
-                    fontStyle: defaultFontStyle,
-                    fontWeight: defaultFontWeight,
-                    // shows when the widget is selected
-                    outlineStyle: "none",
-                    outlineWidth: 1,
-                    outlineColor: "black",
-                }}
-            >
-                TDM internal error on widget {widgetKey}
-            </div>
-        );
-    };
 
     _useMemoedElement(): boolean {
         if (g_widgets1.getForceUpdateWidgets().has(this.getWidgetKey()) === true || this.widgetBeingRendered === true) {

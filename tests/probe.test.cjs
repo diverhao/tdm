@@ -425,7 +425,6 @@ test("a menu has the choices of the IOC, and tells when one is refused", async t
 
 test("the value of the PV is written after the Enter key, and the Escape key gives it up", async t => {
     const { page, probe, writes, input, channels } = await showProbe(t);
-    probe.getChannelValueForMonitorWidget = () => 12;
     page.type(input("Value"), "13");
     page.press("Escape");
     assert.equal(input("Value").value, "12");

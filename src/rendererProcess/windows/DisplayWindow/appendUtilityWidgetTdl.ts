@@ -13,7 +13,6 @@ import { ChannelGraph } from "../../widgets/ChannelGraph/ChannelGraph";
 import { SeqGraph } from "../../widgets/SeqGraph/SeqGraph";
 import { FileBrowser } from "../../widgets/FileBrowser/FileBrowser";
 import { CaSnooper } from "../../widgets/CaSnooper/CaSnooper";
-import { Talhk } from "../../widgets/Talhk/Talhk";
 import { Casw } from "../../widgets/Casw/Casw";
 import { PvMonitor } from "../../widgets/PvMonitor/PvMonitor";
 import { Probe } from "../../widgets/Probe/Probe";
@@ -174,16 +173,6 @@ export const appendUtilityWidgetTdl = (
 
         tdl[widgetKey] = widgetTdl;
         tdl[widgetKey2] = widgetTdl2;
-    } else if (utilityType === "Talhk") {
-        // default size is 100%
-        const widgetTdl = Talhk.generateWidgetTdl(utilityOptions); // set server address from utilityOptions
-        widgetTdl.style.width = "100%";
-        widgetTdl.style.height = "100%";
-        widgetTdl.style.boxSizing = "border-box";
-        tdl["Canvas"].style.backgroundColor = "rgba(255, 255, 255, 1)";
-
-        const widgetKey = widgetTdl.widgetKey;
-        tdl[widgetKey] = widgetTdl;
     } else if (utilityType === "Casw") {
         // default size is 100%
         const widgetTdl = Casw.generateWidgetTdl(utilityOptions);

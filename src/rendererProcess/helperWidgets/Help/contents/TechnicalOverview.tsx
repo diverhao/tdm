@@ -222,13 +222,10 @@ const treeStr = `
 │   │   ├── tdls
 │   │   │   └── blank.html
 │   │   └── webpages
-│   │       ├── add-child-symbol.svg
 │   │       ├── add-symbol.svg
-│   │       ├── arrowDown-2.svg
 │   │       ├── arrowDown-thin.svg
 │   │       ├── arrowDown.svg
 │   │       ├── arrowRight-thin-white.svg
-│   │       ├── arrowUp-2.svg
 │   │       ├── arrowUp-thin.svg
 │   │       ├── arrowUp.svg
 │   │       ├── atom.svg
@@ -928,19 +925,6 @@ const treeStr = `
 │   │   ├── Table
 │   │   │   ├── Table.tsx
 │   │   │   └── TableSidebar.tsx
-│   │   ├── Talhk
-│   │   │   ├── client
-│   │   │   │   ├── AreaPage.tsx
-│   │   │   │   ├── BasePage.tsx
-│   │   │   │   ├── ConfigPage.tsx
-│   │   │   │   ├── GlobalMethod.ts
-│   │   │   │   ├── MainPage.tsx
-│   │   │   │   ├── PA.ts
-│   │   │   │   ├── RectangleButton.tsx
-│   │   │   │   ├── Table.tsx
-│   │   │   │   ├── TablePage.tsx
-│   │   │   │   └── TreePage.tsx
-│   │   │   └── Talhk.tsx
 │   │   ├── Tank
 │   │   │   ├── Tank.tsx
 │   │   │   ├── TankRule.tsx
@@ -1549,7 +1533,6 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/widgets/strokeDasharray.ts": "dash pattern of a line style",
                 "/rendererProcess/widgets/Symbol": "shows a picture for each state of a PV",
                 "/rendererProcess/widgets/Table": "shows the table of a PVA channel",
-                "/rendererProcess/widgets/Talhk": "alarm handler",
                 "/rendererProcess/widgets/Tank": "shows a level in a tank",
                 "/rendererProcess/widgets/TdlViewer": "shows the contents of a TDL file",
                 "/rendererProcess/widgets/Terminal": "terminal with commands for PVs",

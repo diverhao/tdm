@@ -131,10 +131,6 @@ export class MainWindowProfileRunPage {
         const quitTdmProcess = () => {
             this.getMainWindowClient().getIpcManager().sendFromRendererProcess("quit-tdm-process", { confirmToQuit: false });
         }
-        const openTalhk = () => {
-            // todo: include alarm handler server address
-            this.openUtilityWindow("Talhk", { serverAddress: "http://127.0.0.1:4000" });
-        }
 
         const buttonFunctions: Record<string, () => void> = {
             "Open file": openFile,
@@ -148,7 +144,6 @@ export class MainWindowProfileRunPage {
             "Seq Graph": () => this.openUtilityWindow("SeqGraph"),
             "PV Table": () => this.openUtilityWindow("PvTable", { channelNames: [] }),
             "PV Monitor": () => this.openUtilityWindow("PvMonitor", { channelNames: [] }),
-            // "Talhk": openTalhk,
             "CaSnooper": () => this.openUtilityWindow("CaSnooper"),
             "Casw": () => this.openUtilityWindow("Casw"),
             "Calculator": () => this.openUtilityWindow("Calculator"),

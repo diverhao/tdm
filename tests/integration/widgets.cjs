@@ -21,8 +21,8 @@ app.setPath("userData", userData);
 app.dock?.hide();
 app.on("window-all-closed", () => {});
 
-// Talhk and the file converter are programs of their own, the Canvas is in every display
-const skipped = ["Canvas", "Talhk", "FileConverter"];
+// The file converter is a program of its own, the Canvas is in every display
+const skipped = ["Canvas", "FileConverter"];
 const channels = { loc: "loc://value = 42.5", enum: "ca://STATE", pva: "pva://VAL", none: undefined };
 // they never ask for a PV
 const withoutChannel = ["Terminal", "ProfilesViewer", "TdlViewer", "ErrorBox"];

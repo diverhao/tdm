@@ -518,7 +518,7 @@ test("tcamonitor also shows the present value of a PV that is used in the displa
 });
 
 /** They need a real browser, or data that no display file has. */
-const notDrawn = ["Canvas", "GroupSelection2", "MouseSelectionRegion", "ErrorBox", "Talhk", "FileConverter", "ProfilesViewer", "TdlViewer", "TextEditor", "ChannelGraph"];
+const notDrawn = ["Canvas", "GroupSelection2", "MouseSelectionRegion", "ErrorBox", "FileConverter", "ProfilesViewer", "TdlViewer", "TextEditor", "ChannelGraph"];
 
 test("a display writes nothing by itself, whatever happens to its PVs", async t => {
     const types = Object.keys(definitions.type_widget_tdl_schema_registry).filter(type => !notDrawn.includes(type));

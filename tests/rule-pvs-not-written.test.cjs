@@ -112,7 +112,7 @@ test("a widget without a PV of its own shows that it cannot be changed", () => {
 test("this holds for each widget that can have rules", () => {
     let count = 0;
     for (const type of Object.keys(definitions.type_widget_tdl_schema_registry)) {
-        if (["Canvas", "GroupSelection2", "MouseSelectionRegion", "ErrorBox", "Talhk"].includes(type)) continue;
+        if (["Canvas", "GroupSelection2", "MouseSelectionRegion", "ErrorBox"].includes(type)) continue;
         const { get } = openDisplay([widgetTdl(type, `${type}_1`)], { mode: editing });
         if (get(`${type}_1`).getRules() === undefined) continue;
         count++;

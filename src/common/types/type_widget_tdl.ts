@@ -4557,104 +4557,6 @@ export const defaultErrorBoxTdl: type_ErrorBox_tdl = {
     originalTdl: {},
 };
 
-// ======================== Talhk TDL Schema ========================
-
-export const type_Talhk_style_tdl_schema = {
-    position: "string",
-    display: "string",
-    left: "number",
-    top: "number",
-    width: ["number", "string"],
-    height: ["number", "string"],
-    backgroundColor: "string",
-    transform: "string",
-    borderStyle: "string",
-    borderWidth: "number",
-    borderColor: "string",
-    color: "string",
-    fontFamily: "string",
-    fontSize: "number",
-    fontStyle: "string",
-    fontWeight: "string",
-    outlineStyle: "string",
-    outlineWidth: "number",
-    outlineColor: "string",
-    boxSizing: "string",
-} as const satisfies TypeSchema;
-
-export const type_Talhk_text_tdl_schema = {
-    horizontalAlign: "string",
-    verticalAlign: "string",
-    wrapWord: "boolean",
-    showUnit: "boolean",
-    invisibleInOperation: "boolean",
-    format: "string",
-    scale: "number",
-    alarmBorder: "boolean",
-    alarmText: "boolean",
-    alarmBackground: "boolean",
-    alarmLevel: "string",
-    serverAddress: "string",
-} as const satisfies TypeSchema;
-
-export const type_Talhk_tdl_schema = {
-    type: { literalUnion: ["Talhk"] },
-    widgetKey: "string",
-    key: "string",
-    style: type_Talhk_style_tdl_schema,
-    text: type_Talhk_text_tdl_schema,
-    channelNames: "string[]",
-    groupNames: "string[]",
-    rules: type_rules_tdl_schema,
-} as const satisfies TypeSchema;
-
-export type type_Talhk_tdl = Mutable<InferType<typeof type_Talhk_tdl_schema>>;
-
-export const defaultTalhkTdl: type_Talhk_tdl = {
-    type: "Talhk",
-    widgetKey: "",
-    key: "",
-    style: {
-        position: "absolute",
-        display: "inline-flex",
-        left: 0,
-        top: 0,
-        width: 100,
-        height: 100,
-        backgroundColor: "rgba(0, 0, 0, 0)",
-        transform: "rotate(0deg)",
-        borderStyle: "solid",
-        borderWidth: 0,
-        borderColor: "rgba(0, 0, 0, 1)",
-        color: "rgba(0,0,0,1)",
-        fontFamily: defaultFontFamily,
-        fontSize: defaultFontSize,
-        fontStyle: defaultFontStyle,
-        fontWeight: defaultFontWeight,
-        outlineStyle: "none",
-        outlineWidth: 1,
-        outlineColor: "black",
-        boxSizing: "content-box",
-    },
-    text: {
-        horizontalAlign: "flex-start",
-        verticalAlign: "flex-start",
-        wrapWord: false,
-        showUnit: true,
-        invisibleInOperation: false,
-        format: "default",
-        scale: -1,
-        alarmBorder: true,
-        alarmText: false,
-        alarmBackground: false,
-        alarmLevel: "MINOR",
-        serverAddress: "",
-    },
-    channelNames: [],
-    groupNames: [],
-    rules: [],
-};
-
 // ======================== Complete TDL ========================
 
 /**
@@ -4702,7 +4604,6 @@ export type type_base_widget_tdl =
     | type_Spinner_tdl
     | type_Symbol_tdl
     | type_Table_tdl
-    | type_Talhk_tdl
     | type_Tank_tdl
     | type_TdlViewer_tdl
     | type_Terminal_tdl
@@ -4765,7 +4666,6 @@ export const type_widget_tdl_schema_registry = {
     Spinner: type_Spinner_tdl_schema,
     Symbol: type_Symbol_tdl_schema,
     Table: type_Table_tdl_schema,
-    Talhk: type_Talhk_tdl_schema,
     Tank: type_Tank_tdl_schema,
     TdlViewer: type_TdlViewer_tdl_schema,
     Terminal: type_Terminal_tdl_schema,

@@ -6,7 +6,7 @@
 export const utilityWindowTypes = [
     "Probe", "PvTable", "DataViewer", "ProfilesViewer", "LogViewer", "TdlViewer", "TextEditor",
     "Terminal", "Calculator", "ChannelGraph", "CaSnooper", "Casw", "PvMonitor", "Help",
-    "FileConverter", "Talhk", "FileBrowser", "SeqGraph",
+    "FileConverter", "FileBrowser", "SeqGraph",
 ] as const;
 
 export type type_utilityWindowType = typeof utilityWindowTypes[number];

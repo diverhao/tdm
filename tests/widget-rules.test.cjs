@@ -108,7 +108,7 @@ test("each property that a rule can change is a property of the widget", () => {
         "Thermometer Show Channel Value"]);
     const unknown = [];
     for (const type of Object.keys(definitions.type_widget_tdl_schema_registry)) {
-        if (["Canvas", "GroupSelection2", "MouseSelectionRegion", "ErrorBox", "Talhk"].includes(type)) continue;
+        if (["Canvas", "GroupSelection2", "MouseSelectionRegion", "ErrorBox"].includes(type)) continue;
         const widget = openDisplay([widgetTdl(type, `${type}_1`)], { mode: editing }).get(`${type}_1`);
         const rules = widget.getRules();
         if (rules === undefined) continue;

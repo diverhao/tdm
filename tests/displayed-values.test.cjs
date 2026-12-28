@@ -52,14 +52,14 @@ test("the widget forgets a formula that is replaced by a plain PV", () => {
     widget.getChannelNamesLevel0()[0] = "b";
     display.setMode(operating);
     assert.equal(widget.getFormattedChannelValue(), "100");
-    assert.equal(widget.getChannelValueForMonitorWidget(), 100);
+    assert.equal(widget._getFirstChannelValue(), 100);
 });
 
 test("a formula is evaluated once for one value", () => {
     const display = openDisplay([widgetTdl("TextUpdate", "TextUpdate_1", { channelNames: ["[a]+1"] })], { values: { a: 1 } });
     let reads = 0;
     display.root.getChannelsManager().getWidgetValue = () => { reads++; return 1; };
-    assert.equal(display.get("TextUpdate_1").getChannelValueForMonitorWidget(), 2);
+    assert.equal(display.get("TextUpdate_1")._getFirstChannelValue(), 2);
     assert.equal(reads, 1);
 });
 
