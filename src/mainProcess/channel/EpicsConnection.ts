@@ -1,4 +1,4 @@
-import { Channel_ACCESS_RIGHTS, Channel_STATES, type Channel } from "../epics-tca";
+import { Channel_ACCESS_RIGHTS, Channel_STATES, type Channel } from "epics-tca";
 import { Log } from "../../common/Log";
 import type { ChannelAgentsManager, ChannelListener } from "./ChannelAgentsManager";
 import type { CaChannelAgent } from "./CaChannelAgent";

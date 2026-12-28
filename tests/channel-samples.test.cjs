@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { network } = require("./support/network.cjs");
 const { createDisplay } = require("./support/display.cjs");
 const { ChannelSeverity } = require("../dist/common/Epics");
-const { ChannelMonitor_STATES } = require("../dist/mainProcess/epics-tca");
+const { ChannelMonitor_STATES } = require("epics-tca");
 
 const key = "pva://PV";
 const samplesOf = (window, name) => window.replies.filter(reply => reply.event === "new-channel-data")

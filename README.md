@@ -189,14 +189,22 @@ TDM is written in TypeScript with [Electron](https://www.electronjs.org/) and Re
 | Folder | Content |
 | --- | --- |
 | `src/mainProcess` | The main process: windows, files, PVs, web server |
-| `src/mainProcess/epics-tca` | The Channel Access and PV Access client |
 | `src/mainProcess/file` | Reading displays, and the converters for EDM, Phoebus and StripTool |
 | `src/rendererProcess` | The windows: widgets, sidebars, tools and help pages |
 | `src/common` | What both sides use, for example the form of the messages |
 | `src/test/tdmDemo` | The demo displays, their database and scripts |
 | `scripts` | Helpers for the build |
+| `vendor` | The package file of the EPICS client |
 
-`epics-tca` is TDM's own copy of the library with this name. It is developed here, the npm package is not used.
+The Channel Access and PV Access client is [epics-tca](https://github.com/diverhao/epics-tca). It has its own repository and its own tests. TDM does not get it from npm, but from the file `vendor/epics-tca-2.0.0.tgz` in this project. After a change in the library, make a new file and install it:
+
+```sh
+cd ../epics-tca
+npm ci
+npm pack --pack-destination ../tdm/vendor
+cd ../tdm
+npm install ./vendor/epics-tca-<version>.tgz
+```
 
 Please read [AGENTS.md](AGENTS.md) for the coding conventions before you change something.
 

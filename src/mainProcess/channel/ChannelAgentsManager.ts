@@ -1,4 +1,4 @@
-import { type Channel, Context, type_log_levels } from "../epics-tca";
+import { type Channel, Context, type_log_levels } from "epics-tca";
 import { ChannelProtocol, type ChannelSample, getChannelProtocol, normalizeChannelName } from "../../common/Epics";
 import { Log } from "../../common/Log";
 import type { Dbd } from "../../common/Dbd";

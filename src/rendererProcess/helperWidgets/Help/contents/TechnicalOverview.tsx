@@ -317,54 +317,6 @@ const treeStr = `
 │   │   ├── PropertyMonitor.ts
 │   │   ├── PropertyMonitorQueue.ts
 │   │   └── PvaChannelAgent.ts
-│   ├── epics-tca
-│   │   ├── Beacon
-│   │   │   └── Beacon.ts
-│   │   ├── CARepeater
-│   │   │   ├── CARepeater.ts
-│   │   │   ├── CARepeaterClient.ts
-│   │   │   ├── CARepeaterLauncher.ts
-│   │   │   └── runCARepeater.ts
-│   │   ├── Channel
-│   │   │   ├── Channel.ts
-│   │   │   ├── ChannelMonitor.ts
-│   │   │   ├── Dbr.ts
-│   │   │   └── DbrStruct.ts
-│   │   ├── Context
-│   │   │   ├── Context.ts
-│   │   │   └── ReadWriteIos.ts
-│   │   ├── ECA
-│   │   │   └── ECA.ts
-│   │   ├── Global
-│   │   │   ├── Constants.ts
-│   │   │   ├── Environment.ts
-│   │   │   └── GlobalMethods.ts
-│   │   ├── index.ts
-│   │   ├── Intervals
-│   │   │   └── Intervals.ts
-│   │   ├── NetworkStats
-│   │   │   └── NetworkStats.ts
-│   │   ├── Promises
-│   │   │   └── Promises.ts
-│   │   ├── PvaData
-│   │   │   ├── DataDecoder.ts
-│   │   │   ├── DataEncoder.ts
-│   │   │   ├── PvaData_typeEncoding.ts
-│   │   │   ├── PvaMethods.ts
-│   │   │   ├── PvRequest.ts
-│   │   │   ├── README.PvaData.md
-│   │   │   ├── TypeDecoder.ts
-│   │   │   └── TypeEncoder.ts
-│   │   ├── TCPTransport
-│   │   │   ├── ReceiveBuffer.ts
-│   │   │   ├── TCPTransport.ts
-│   │   │   └── TCPTransports.ts
-│   │   ├── Timeouts
-│   │   │   └── Timeouts.ts
-│   │   └── UDPTransport
-│   │       ├── portIsBoundInUdp.ts
-│   │       ├── SearchAddresses.ts
-│   │       └── UDPTransport.ts
 │   ├── file
 │   │   ├── BobExpressionParser.ts
 │   │   ├── BobFormulaParser.ts
@@ -1298,21 +1250,6 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/mainProcess/channel/PropertyMonitor.ts": "tell when the unit, limits, precision or state names of a CA PV are changed",
                 "/mainProcess/channel/PropertyMonitorQueue.ts": "start these subscriptions in small groups after the values",
                 "/mainProcess/channel/PvaChannelAgent.ts": "PV Access connections and field subscriptions",
-                "/mainProcess/epics-tca": "client library for Channel Access and PV Access",
-                "/mainProcess/epics-tca/Beacon": "beacons of the Channel Access servers",
-                "/mainProcess/epics-tca/CARepeater": "forwards the beacons to all CA clients on this computer",
-                "/mainProcess/epics-tca/Channel": "channels, their monitors and the CA data types",
-                "/mainProcess/epics-tca/Context": "the client with all its channels and connections",
-                "/mainProcess/epics-tca/ECA": "status codes of Channel Access",
-                "/mainProcess/epics-tca/Global": "constants and environment variables",
-                "/mainProcess/epics-tca/index.ts": "access point of the library",
-                "/mainProcess/epics-tca/Intervals": "periodic timers",
-                "/mainProcess/epics-tca/NetworkStats": "network traffic of the client",
-                "/mainProcess/epics-tca/Promises": "wait for messages from the servers",
-                "/mainProcess/epics-tca/PvaData": "encode and decode PV Access types and data",
-                "/mainProcess/epics-tca/TCPTransport": "TCP connections to the servers",
-                "/mainProcess/epics-tca/Timeouts": "one-shot timers",
-                "/mainProcess/epics-tca/UDPTransport": "search the channels and listen to the beacons",
                 "/mainProcess/file": "read and convert .tdl, .bob, .edl, .stp, .db and .dbd files, and local font loader",
                 "/mainProcess/file/BobExpressionParser.ts": "translate the expressions of Phoebus rules from Python to mathjs",
                 "/mainProcess/file/BobFormulaParser.ts": "translate the formulas of calculated Phoebus PVs",

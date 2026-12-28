@@ -1,7 +1,7 @@
 import { MainProcess } from "./MainProcess";
 import dgram from "dgram";
 import { Log } from "../../common/Log";
-import { ipInt2String } from "../epics-tca";
+import { ipInt2String } from "epics-tca";
 import { DisplayWindowAgent } from "../windows/DisplayWindow/DisplayWindowAgent";
 import { CA_PROTO_REPEATER_CONFIRM, CA_PROTO_REPEATER_REGISTER, CA_PROTO_RSRV_IS_UP, decodeCaMessages } from "./caMessages";
 

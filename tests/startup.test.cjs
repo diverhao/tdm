@@ -4,7 +4,7 @@ const { createSocket } = require("node:dgram");
 const { once } = require("node:events");
 const { existsSync, readFileSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
-const { startTdm, until, profilesJson, electron, built } = require("./support/tdm.cjs");
+const { startTdm, until, profilesJson, electron, built, epicsTca } = require("./support/tdm.cjs");
 const { FileReader } = built("mainProcess/file/FileReader");
 const { Macros } = built("common/Macros");
 const { getNewInstanceArgs } = built("mainProcess/mainProcess/MainProcess");
@@ -229,8 +229,7 @@ test("the web server uses the profile of the command line, and does not run when
 });
 
 test("the web server does not run without EPICS", async t => {
-    const { Context } = built("mainProcess/epics-tca/Context/Context");
-    const module = built("mainProcess/epics-tca/Context/Context");
+    const module = epicsTca("Context/Context"), { Context } = module;
     module.Context = class extends Context { initialize = async () => { throw new Error("no socket"); }; };
     t.after(() => { module.Context = Context; });
     await startTdm(t, { args: { mainProcessMode: "web" } });

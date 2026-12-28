@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { createMain } = require("./support/main.cjs");
 const { createDisplay } = require("./support/display.cjs");
 const { openLiveDisplay, widgetTdl } = require("./support/live-display.cjs");
-const { type_log_levels } = require("../dist/mainProcess/epics-tca");
+const { type_log_levels } = require("epics-tca");
 const { createContext, tickSeconds, tickUntil, settle, until, CA, CaServer, caMessage, caTimeDouble } = require("./support/epics-servers.cjs");
 
 const TIME_DOUBLE = 20, CTRL_DOUBLE = 34, PROPERTY = 8;

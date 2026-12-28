@@ -1,9 +1,9 @@
 // A simulated IOC behind the channel managers of the main process. Its PVs have the types that the widgets meet, they
 // can change, go away, come back with other metadata, and change their permission. It takes the place of the
 // epics-tca context, so what arrives here is what would be sent to the network.
-const { createMain, built } = require("./main.cjs");
+const { createMain, built, epicsTca } = require("./main.cjs");
 const { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE } = built("common/Epics");
-const { Channel_STATES, ChannelMonitor_MASKS, ChannelMonitor_STATES, TCPTransport_STATES } = built("mainProcess/epics-tca");
+const { Channel_STATES, ChannelMonitor_MASKS, ChannelMonitor_STATES, TCPTransport_STATES } = epicsTca();
 
 const pvaTypes = {
     BOOLEAN: "0x00", FLOAT: "0x42", DOUBLE: "0x43", LONG: "0x22", INT: "0x21", STRING: "0x60", INT64: "0x23", INT64_ARRAY: "0x2b", DOUBLE_ARRAY: "0x4b", STRING_ARRAY: "0x68",

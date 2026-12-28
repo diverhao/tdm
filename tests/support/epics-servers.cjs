@@ -3,9 +3,9 @@
 const { createSocket } = require("node:dgram");
 const { createServer } = require("node:net");
 const { once } = require("node:events");
-const { built } = require("./main.cjs");
-const tca = built("mainProcess/epics-tca");
-const { type_log_levels } = built("mainProcess/epics-tca/Global/GlobalMethods");
+const { epicsTca } = require("./main.cjs");
+const tca = epicsTca();
+const { type_log_levels } = tca;
 
 const host = "127.0.0.1";
 // The tests mock the global timers. Real time is only needed to let the sockets deliver their data.

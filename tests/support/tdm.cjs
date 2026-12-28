@@ -6,7 +6,7 @@ const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const WebSocket = require("ws");
 const electron = require("./electron.cjs");
-const { built } = require("./main.cjs");
+const { built, epicsTca } = require("./main.cjs");
 // the script server has a fixed port in the application, take any free one here
 built("mainProcess/global/GlobalVariables").websocketPvServerPort = 0;
 const { LocalFontsReader } = built("mainProcess/file/LocalFontsReader");
@@ -35,7 +35,7 @@ class OfflineContext {
         setCaBroadcastAddresses() {}, setPvaBroadcastAddresses() {},
     });
 }
-built("mainProcess/epics-tca/Context/Context").Context = OfflineContext;
+epicsTca("Context/Context").Context = OfflineContext;
 
 const until = async (description, ready) => {
     const start = Date.now();
@@ -189,4 +189,4 @@ async function startTdm(t, { profiles = profilesJson("Ops"), args = {}, profile 
     return tdm;
 }
 
-module.exports = { startTdm, until, profilesJson, electron, built };
+module.exports = { startTdm, until, profilesJson, electron, built, epicsTca };

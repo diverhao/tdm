@@ -1,4 +1,4 @@
-import { type ChannelMonitor, ChannelMonitor_STATES, Channel_STATES } from "../epics-tca";
+import { type ChannelMonitor, ChannelMonitor_STATES, Channel_STATES } from "epics-tca";
 import type { ChannelSample } from "../../common/Epics";
 import { Log } from "../../common/Log";
 import type { ChannelListener } from "./ChannelAgentsManager";

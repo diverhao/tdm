@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from "util";
-import { Channel_ACCESS_RIGHTS, type Channel } from "../epics-tca";
+import { Channel_ACCESS_RIGHTS, type Channel } from "epics-tca";
 import { type type_dbrData, verifyDbrData } from "../../common/Epics";
 import type { ChannelAgentsManager, ChannelListener } from "./ChannelAgentsManager";
 import { ANSWER_TIMEOUT, type EpicsConnection } from "./EpicsConnection";

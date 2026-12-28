@@ -1,4 +1,4 @@
-import type { TCPTransport } from "../epics-tca";
+import type { TCPTransport } from "epics-tca";
 import { Log } from "../../common/Log";
 import type { PropertyMonitor } from "./PropertyMonitor";
 

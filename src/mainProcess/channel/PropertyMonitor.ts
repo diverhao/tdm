@@ -1,4 +1,4 @@
-import { type Channel, Channel_DBR_TYPES, type ChannelMonitor, ChannelMonitor_MASKS, type TCPTransport, TCPTransport_STATES } from "../epics-tca";
+import { type Channel, Channel_DBR_TYPES, type ChannelMonitor, ChannelMonitor_MASKS, type TCPTransport, TCPTransport_STATES } from "epics-tca";
 import type { type_dbrData } from "../../common/Epics";
 import type { PropertyMonitorQueue } from "./PropertyMonitorQueue";
 

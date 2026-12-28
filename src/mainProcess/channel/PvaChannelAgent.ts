@@ -1,5 +1,5 @@
-import { PVA_STATUS_TYPE } from "../epics-tca";
-import type { ChannelMonitor, type_pva_value as LibraryPvaValue } from "../epics-tca";
+import { PVA_STATUS_TYPE } from "epics-tca";
+import type { ChannelMonitor, type_pva_value as LibraryPvaValue } from "epics-tca";
 import { Log } from "../../common/Log";
 import { mergePvaData } from "../../common/mergePvaData";
 import { canPutPvaField, pvaFieldType, pvaValueRequest } from "../../common/Epics";

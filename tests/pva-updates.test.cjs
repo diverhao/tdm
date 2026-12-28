@@ -1,8 +1,8 @@
 // Updates that a real server sends, through the connection, the monitor and the decoders.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { settle, until, tickUntil, connect, createContext, PVA, PvaServer, pvaMessage, statusOk, statusError, uint32 } = require("../support/epics-servers.cjs");
-const { createMain } = require("../support/main.cjs");
+const { settle, until, tickUntil, connect, createContext, PVA, PvaServer, pvaMessage, statusOk, statusError, uint32 } = require("./support/epics-servers.cjs");
+const { createMain } = require("./support/main.cjs");
 
 const hex = text => Buffer.from(text.replaceAll(/\s+/g, ""), "hex");
 const name = text => Buffer.from([text.length, ...Buffer.from(text)]).toString("hex");

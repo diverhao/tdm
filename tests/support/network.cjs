@@ -1,6 +1,6 @@
-const { createMain, built } = require("./main.cjs");
+const { createMain, built, epicsTca } = require("./main.cjs");
 const { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE } = built("common/Epics");
-const { Channel_STATES, ChannelMonitor_MASKS, ChannelMonitor_STATES, TCPTransport_STATES } = built("mainProcess/epics-tca");
+const { Channel_STATES, ChannelMonitor_MASKS, ChannelMonitor_STATES, TCPTransport_STATES } = epicsTca();
 
 // Simulate epics-tca's DBR cache, of which every reader gets a copy, and independent PVA field requests.
 // The optional PVXS suite exercises the actual network library and IOC.

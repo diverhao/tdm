@@ -24,7 +24,7 @@
         "bundle": "webpack --mode production && node scripts/copy-assets.cjs",
         "build": "npm run compile && npm run bundle",
         "test": "npm run compile && npm run test:unit",
-        "test:unit": "node --test \"tests/*.test.cjs\" \"tests/epics-tca/*.test.cjs\"",
+        "test:unit": "node --test \"tests/*.test.cjs\"",
         "test:ci": "npm run test:renderer:dev && npm run test:unit && npm run bundle && node tests/integration/package.cjs",
         "test:epics": "npm run compile && node --test tests/integration/epics.test.cjs",
         "test:renderer": "npm run build && node scripts/run-integration.cjs",
@@ -82,6 +82,7 @@
         "webpack-dev-server": "^5.2.2"
     },
     "dependencies": {
+        "epics-tca": "file:vendor/epics-tca-2.0.0.tgz",
         "express": "^5.1.0",
         "express-session": "^1.18.2",
         "oracledb": "^6.9.0",

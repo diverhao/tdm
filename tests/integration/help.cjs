@@ -198,12 +198,12 @@ async function checkElements({ ask, click, clickText, until, goTo, move, run }) 
 
     // the tree of the source code, with a note for the entry under the mouse
     await clickText("mainProcess", "span");
-    await until("the folder", async () => (await ask("text")).includes("epics-tca\n"));
+    await until("the folder", async () => (await ask("text")).includes("standaloneTools\n"));
     await until("the note", async () => (await ask("text")).includes("main process for the backend logic"));
     move(await ask("place", "windows", "span"));
     await until("the next note", async () => !(await ask("text")).includes("main process for the backend logic"));
     await clickText("mainProcess", "span");
-    await until("the closed folder", async () => !(await ask("text")).includes("epics-tca\n"));
+    await until("the closed folder", async () => !(await ask("text")).includes("standaloneTools\n"));
 }
 
 async function checkSizes({ ask, run, resize, goTo, until, webContents, window }) {

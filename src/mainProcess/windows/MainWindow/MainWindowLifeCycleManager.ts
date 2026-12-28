@@ -8,7 +8,7 @@ import { withTimeLimit } from "../../global/withTimeLimit";
 import { askToDiscardChanges } from "../askToDiscardChanges";
 import { getWebPreferences, getWindowIcon } from "../windowOptions";
 import { MainWindowAgent } from "./MainWindowAgent";
-import { Environment } from "../../epics-tca";
+import { Environment } from "epics-tca";
 
 /**
  *  - open: normal state

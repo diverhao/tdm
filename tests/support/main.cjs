@@ -4,6 +4,10 @@ const { join, resolve } = require("node:path");
 const archive = process.env.TDM_TEST_ASAR;
 const dist = archive ? join(archive, "dist") : resolve(__dirname, "../../dist");
 const built = name => require(join(dist, name));
+// the EPICS client that the program uses
+const library = archive ? join(archive, "node_modules/epics-tca") : resolve(__dirname, "../../node_modules/epics-tca");
+/** @param name a file of the library, for example "Context/Context" */
+const epicsTca = (name = "index") => require(join(library, "lib", name));
 const { ChannelAgentsManager } = built("mainProcess/channel/ChannelAgentsManager");
 
 function createMain(context, dbd = {}) {
@@ -22,4 +26,4 @@ function createMain(context, dbd = {}) {
     return { main, agents, profile };
 }
 
-module.exports = { createMain, built, dist };
+module.exports = { createMain, built, epicsTca, dist };
