@@ -1,18 +1,17 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
-import { g_widgets1, lastSecondCountChannelName } from "../../global/GlobalVariables";
+import { g_widgets1 } from "../../global/GlobalVariables";
 import { highlightCode } from "../../global/highlightCode";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor } from "../../helperWidgets/SharedElements/RectangleButton";
 import { DataViewer } from "../DataViewer/DataViewer";
-import { isToolWindow, movePlotIntoTool } from "../CaSnooper/packetTool";
+import { isToolWindow, movePlotIntoTool, plotTraffic } from "../CaSnooper/packetTool";
 import { EpicsEnvPage } from "./EpicsEnvPage";
 import { EpicsStatsPage, type type_epicsStats } from "./EpicsStatsPage";
 import { ProcessesPage } from "./ProcessesPage";
 import { ProfilesPage } from "./ProfilesPage";
-import { Log } from "../../../common/Log";
 import { defaultProfilesViewerTdl, type_ProfilesViewer_tdl } from "../../../common/types/type_widget_tdl";
 import type { type_process_info } from "../../../common/types/IpcEventArgType";
 
@@ -222,11 +221,7 @@ export class ProfilesViewer extends BaseWidget {
                 lastSecondCount = lastSecondCount + bytesReceivedInLastSecond;
             }
         }
-        try {
-            void g_widgets1.getChannelsManager().put(lastSecondCountChannelName, lastSecondCount);
-        } catch (e) {
-            Log.error(e);
-        }
+        plotTraffic(lastSecondCount);
 
         g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
         g_flushWidgets();

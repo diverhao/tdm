@@ -74,3 +74,28 @@ test("a tool that is opened for a PV connects it, and the PV is in the saved dis
         assert.equal(window.client.getIsUtilityWindow(), true);
     }
 });
+
+test("a conversion that cannot be started keeps the results of the last one and does not count the time", t => {
+    const { page, socket, take, tick, loadTool, receive } = openWindow(t);
+    const widgetKey = loadTool("FileConverter", {});
+    const reply = message => { receive("file-converter-command-reply", { widgetKey, ...message }); tick(100); };
+    const file = { srcFileName: "/old/a.bob", destFileName: "/new/a.tdl" };
+    page.click("Start");
+    assert.deepEqual(take("file-converter-command").map(({ command }) => command), ["start"]);
+    reply({ type: "one-file-conversion-started", ...file, status: "converting" });
+    reply({ type: "one-file-conversion-finished", ...file, status: "success", timeDurationMs: 5 });
+    reply({ type: "all-file-conversion-finished", status: "success" });
+    assert.ok(page.has("/old/a.bob"));
+
+    socket.readyState = WebSocket.CLOSING;
+    page.click("Start");
+    tick(3000);
+    assert.deepEqual(["/old/a.bob", "Start", "Stop", "Converting ...", "Elapsed 3 s"].map(text => page.has(text)), [true, true, false, false, false]);
+    assert.ok(page.has("Failed to start the conversion."));
+
+    socket.readyState = WebSocket.OPEN;
+    take();
+    page.click("Start");
+    tick(3000);
+    assert.deepEqual(["/old/a.bob", "Start", "Stop", "Converting ...", "Elapsed 3 s"].map(text => page.has(text)), [false, false, true, true, true]);
+});

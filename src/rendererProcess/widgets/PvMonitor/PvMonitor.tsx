@@ -42,6 +42,8 @@ export class PvMonitor extends BaseWidget {
     private readonly _operands = new Map<string, unknown>();
     /** Some samples of these PVs are missing before their next one. */
     private readonly _incompleteNames = new Set<string>();
+    /** The user has cleared the log, it goes on with the next sample. */
+    private _isWaitingForSample = false;
 
     constructor(widgetTdl: type_PvMonitor_tdl) {
         super(widgetTdl);
@@ -60,6 +62,7 @@ export class PvMonitor extends BaseWidget {
     // -------------------------------- log ------------------------------------
 
     clearLog = () => {
+        this._isWaitingForSample = false;
         this.getLog().clear();
         this.getTable().clearSelectedLines();
         this.getTable().dataOffset = 0;
@@ -197,7 +200,8 @@ export class PvMonitor extends BaseWidget {
     private logPresentValue = () => {
         try {
             const [channelName] = this.getLoggedNames();
-            const line = this.getLog().getLines().length === 0 && channelName !== undefined ? this.createLine(channelName) : undefined;
+            const isAtStart = this.getLog().getLines().length === 0 && !this._isWaitingForSample;
+            const line = isAtStart && channelName !== undefined ? this.createLine(channelName) : undefined;
             if (line !== undefined) {
                 this.getLog().start(line);
             }
@@ -642,6 +646,7 @@ export class PvMonitor extends BaseWidget {
             },
             "Clear data": () => {
                 this.clearLog();
+                this._isWaitingForSample = true;
                 this.redraw();
             },
             "Set buffer limit": () => {

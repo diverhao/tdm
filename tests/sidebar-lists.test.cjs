@@ -98,6 +98,10 @@ test("the tabs of an Embedded Display are edited, moved, added and deleted", t =
 
     // the button that shows the file of a tab, and the one that selects another file
     const { requests } = display;
+    change(() => display.edit("# 1/File", "b.TDL"));
+    click(display, "view-file-symbol", 1);
+    assert.deepEqual(requests.at(-1).data.tdlFileNames, ["b.TDL"]);
+    change(() => display.edit("# 1/File", "b.tdl"));
     click(display, "view-file-symbol", 1);
     assert.deepEqual(requests.at(-1).data.tdlFileNames, ["b.tdl"]);
     click(display, "open-file-symbol", 1);

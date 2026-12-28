@@ -34,7 +34,7 @@ const NO_ITEM: type_single_file_folder = {
 
 /** The preview shows a picture for these files only. */
 const hasPreview = (item: type_single_file_folder) => {
-    return item["type"] === "file" && (item["name"].endsWith(".tdl") || item["name"].endsWith(".bob"));
+    return item["type"] === "file" && /\.(tdl|bob)$/i.test(item["name"]);
 };
 
 export class FileBrowser extends BaseWidget {
@@ -1020,7 +1020,15 @@ export class FileBrowser extends BaseWidget {
         }
     }
 
+    /** After a failed read the path box has the path of the other folder until an item of the listed folder is used. */
+    private showListedFolderPath = () => {
+        if (this._listedFolderPath === this.getFolderPath()) {
+            this.setFolderPathInput(this.getFolderPath());
+        }
+    }
+
     private selectItem = (item: type_single_file_folder) => {
+        this.showListedFolderPath();
         this.setSelectedItem(item);
         this.forceUpdateTable({});
         this.forceUpdateButtons({});
@@ -1037,6 +1045,10 @@ export class FileBrowser extends BaseWidget {
         const item = this.getFolderContent().find(item => item["name"] === name);
         if (item !== undefined && this.isRowVisible(item)) {
             this.setSelectedItem(item);
+            if (this._thumbnailFileName === "") {
+                // Refresh has removed the picture
+                this.fetchThumbnail(item);
+            }
         } else {
             this.clearSelection();
         }
@@ -1077,6 +1089,7 @@ export class FileBrowser extends BaseWidget {
             this.filterText = "";
             this.goToFolder(fullName);
         } else if (isOpenableFile(fullName)) {
+            this.showListedFolderPath();
             this.openFile(fullName);
         }
     }

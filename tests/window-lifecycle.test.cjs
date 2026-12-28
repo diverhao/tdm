@@ -22,6 +22,22 @@ test("a display without changes closes on the first click, without a question", 
     assert.equal(tdm.isStopped(), false);
 });
 
+test("the mouse wheel never zooms into the wrong direction", async t => {
+    const tdm = await startTdm(t);
+    const display = await tdm.open("/a.tdl");
+    const { page, webContents } = display.getBrowserWindow();
+    const factors = [];
+    webContents.setZoomFactor = factor => factors.push(factor);
+    // the menu has 25 % to 500 %
+    for (const [factor, zoomDirection] of [[5, "in"], [2.5, "in"], [2, "in"], [1.5, "in"], [5, "out"], [0.25, "out"]]) {
+        webContents.getZoomFactor = () => factor;
+        const count = factors.length;
+        page.send("zoom-window", { displayWindowId: display.getId(), zoomDirection });
+        await until("the zoom", () => factors.length > count);
+    }
+    assert.deepEqual(factors, [5, 2.5, 2, 1.55, 4.95, 0.25]);
+});
+
 test("TDM ends after the release of a push button that was held down in its last window", async t => {
     const tdm = await startTdm(t);
     const display = await tdm.open("/a.tdl");

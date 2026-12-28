@@ -183,6 +183,8 @@ export class Keyboard {
 
     private on_Escape_down = () => {
         if (g_widgets1.isEditing()) {
+            // otherwise the release of the mouse button would select the widgets again
+            g_widgets1.getMouseSelectionRegionWidget()?.finish();
             g_widgets1.deselectAllWidgets(true);
         }
     };

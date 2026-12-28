@@ -36,13 +36,86 @@ test("a packet keeps its running number, also after the buffer was cleared", () 
     assert.deepEqual(shown(buffer), [14, 16]);
 });
 
-test("hidden and missing packets are left out of a selection and of the newest packets", () => {
+/** A buffer whose clocks belong to the test, and that gets each packet as soon as it arrives */
+function openBuffer(t, maxCount = 100) {
+    const clocks = { date: 1e12, now: 500 };
+    t.mock.method(Date, "now", () => clocks.date);
+    t.mock.method(performance, "now", () => clocks.now);
     const buffer = new PacketBuffer();
+    return {
+        buffer, clocks,
+        /** The page works on, so both clocks go on. */
+        wait: seconds => { clocks.date += seconds * 1000; clocks.now += seconds * 1000; },
+        receive: (...newPackets) => { buffer.noteArrival(newPackets); buffer.add(newPackets, maxCount); },
+        newest: seconds => buffer.getShownPacketsOfLast(seconds).map(packet => packet.value),
+    };
+}
+
+test("hidden and missing packets are left out of a selection and of the newest packets", t => {
+    const { buffer, receive, wait, newest } = openBuffer(t);
     buffer.setFilter(isEven);
-    buffer.add(packets(1, 6), 10);
+    for (const packet of packets(1, 6)) {
+        wait(1);
+        receive(packet);
+    }
     assert.deepEqual(buffer.getShownPacketsAt([0, 1, 2, 3, 9]).map(packet => packet.value), [2, 4]);
-    assert.deepEqual(buffer.getShownPacketsAfter(3000).map(packet => packet.value), [4, 6]);
-    assert.deepEqual(buffer.getShownPacketsAfter(4000).map(packet => packet.value), [6]);
-    assert.deepEqual(buffer.getShownPacketsAfter(6000), []);
-    assert.equal(buffer.getShownPacketsAfter(0).length, 3);
+    assert.deepEqual(newest(3), [4, 6]);
+    assert.deepEqual(newest(2), [6]);
+    assert.deepEqual(newest(0), []);
+    assert.equal(newest(100).length, 3);
+});
+
+test("the newest packets are those that arrived last, also when a clock is set or the computer sleeps", t => {
+    const { clocks, receive, wait, newest } = openBuffer(t);
+    const packet = value => ({ value, msSinceEpoch: clocks.date });
+    receive(packet(1));
+    wait(5);
+    // the clock of the packets goes back by an hour, then by a day
+    receive({ value: 2, msSinceEpoch: clocks.date - 3600000 });
+    wait(1);
+    receive({ value: 3, msSinceEpoch: clocks.date - 86400000 });
+    assert.deepEqual(newest(10), [1, 2, 3]);
+    wait(5);
+    assert.deepEqual(newest(10), [2, 3]);
+    wait(20);
+    assert.deepEqual(newest(10), []);
+    clocks.date -= 3600000;
+    assert.deepEqual(newest(10), []);
+    receive(packet(4));
+    assert.deepEqual(newest(10), [4]);
+    // only one of the two clocks goes on while the computer sleeps
+    clocks.date += 60000;
+    assert.deepEqual(newest(10), []);
+});
+
+test("the rate is the number of packets per second, also when nobody has asked for it for a while", t => {
+    const { buffer, receive, wait } = openBuffer(t);
+    receive(...packets(1, 5));
+    wait(1.004);
+    assert.equal(buffer.takeRate(), 5);
+    wait(1);
+    assert.equal(buffer.takeRate(), 0);
+    for (let i = 0; i < 5; i++) {
+        wait(1);
+        receive(...packets(i, i));
+    }
+    assert.equal(buffer.takeRate(), 1);
+    receive(...packets(1, 3));
+    wait(60);
+    assert.equal(buffer.takeRate(), 0.05);
+});
+
+test("it is known for how long the buffer has all packets", t => {
+    const { buffer, receive, wait, newest } = openBuffer(t, 3);
+    receive(...packets(1, 3));
+    assert.equal(buffer.getCompleteSeconds(), Infinity);
+    wait(2);
+    receive(...packets(4, 5));
+    wait(3);
+    assert.equal(buffer.getCompleteSeconds(), 5);
+    assert.deepEqual([newest(5), newest(6)], [[4, 5], [3, 4, 5]]);
+    receive(...packets(6, 9));
+    assert.equal(buffer.getCompleteSeconds(), 0);
+    buffer.clear();
+    assert.equal(buffer.getCompleteSeconds(), Infinity);
 });

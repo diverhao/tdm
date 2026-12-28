@@ -490,32 +490,31 @@ export class MainWindowProfilePropertyEditor {
         const choices: string[] = property["choices"];
         // the value and the choices are shown as they are in the profile
         const [, redraw] = React.useState({});
-        // While a choice is typed, it can have the same text as another one for a moment. So the position of
-        // the selected choice is remembered, and it is searched again only when it does not fit any more.
-        const selectedIndex = React.useRef(-1);
-        const getSelectedIndex = () => {
-            if (choices[selectedIndex.current] !== property["value"]) {
-                selectedIndex.current = choices.indexOf(property["value"]);
-            }
-            return selectedIndex.current;
-        };
+        // While a choice is typed, it can have the same text as another one, or as a value that is not in the list, for
+        // a moment. So the position of the selected choice is searched only before the choices are edited.
+        const selectedIndex = React.useRef(choices.indexOf(property["value"]));
+        if (!isEditing) {
+            selectedIndex.current = choices.indexOf(property["value"]);
+        }
+        if (choices.length === 0) {
+            // the first choice becomes the value, see addChoice()
+            selectedIndex.current = 0;
+        }
 
         const renameChoice = (index: number, newChoice: string) => {
-            const isSelected = index === getSelectedIndex();
             choices[index] = newChoice;
-            if (isSelected) {
+            if (index === selectedIndex.current) {
                 property["value"] = newChoice;
             }
             redraw({});
         };
 
         const deleteChoice = (index: number) => {
-            const oldSelectedIndex = getSelectedIndex();
             choices.splice(index, 1);
-            if (index === oldSelectedIndex) {
+            if (index === selectedIndex.current) {
                 property["value"] = choices[0] ?? "";
                 selectedIndex.current = 0;
-            } else if (index < oldSelectedIndex) {
+            } else if (index < selectedIndex.current) {
                 selectedIndex.current--;
             }
             redraw({});

@@ -207,6 +207,62 @@ for (const type of Object.keys(tools)) {
         }
     });
 
+    test(`${type} tells when it does not have all packets of the last seconds any more`, t => {
+        const { page, receive, titles, counts, tick } = showTool(t, type);
+        page.click("Source IP counts");
+        page.enter(page.inputOf("Number of entries:"), "11");
+        receive(...Array(11).fill("a"));
+        page.act(() => tick(900));
+        assert.deepEqual([titles()[1], counts()[0][1]], ["Count", "11"]);
+        page.act(() => tick(4000));
+        receive("a");
+        page.act(() => tick(900));
+        assert.deepEqual([titles()[1], counts()[0][1]], ["Count (only of the last 6.0 seconds, the number of entries is too small)", "11"]);
+        // now the dropped packet is too old anyway
+        page.act(() => tick(4000));
+        assert.deepEqual([titles()[1], counts()[0][1]], ["Count", "1"]);
+    });
+
+    test(`${type} selects the packet of the line that was clicked, also when packets are dropped before it is drawn again`, t => {
+        const window = openTool(t, type);
+        const { tool, tick, act, saves } = window;
+        window.tool.redraw.mock.restore();
+        const page = openPage(t, window.root.getElement());
+        tool.bufferSize = 11;
+        const names = Array.from({ length: 11 }, (_, i) => `p${i}`);
+        page.act(() => { window.receive(...names); tick(100); });
+        for (const [name, isKept] of [["p5", true], ["p1", false]]) {
+            const line = page.find(name);
+            page.act(() => {
+                window.receive(`${name}-next`);
+                tick(100);
+                page.click(line);
+            });
+            assert.equal(tool.getTable().selectedLines.length, 1);
+            act("Save selected data");
+            assert.deepEqual(saves().at(-1), ["p5"], isKept ? "the same packet" : "a dropped packet is not selected");
+        }
+        const line = page.find("p6");
+        page.act(() => { act("Clear data"); page.click(line); });
+        page.act(() => { window.receive(...names); tick(100); });
+        assert.deepEqual(tool.getTable().selectedLines, []);
+    });
+
+    test(`${type} plots the packets also when the profile forbids to write PVs`, t => {
+        const { load, receive, widgets, take, tick, client } = openWindow(t);
+        client.setProfileContents({ "EPICS Custom Environment": { "Disable PUT": { value: "YES" } } });
+        load([widgetTdl(type, `${type}_1`), widgetTdl("DataViewer", "DataViewer_1", { channelNames: [`${lastSecondCountChannelName}=0`] })]);
+        const packet = { msSinceEpoch: 1, channelName: "a", ip: "10.0.0.1", port: 1 };
+        receive(type === "Casw" ? "ca-sw-data" : "ca-snooper-data", { data: [packet, packet, packet] });
+        tick(1000);
+        assert.equal(widgets().getChannelsManager().getWidgetValue(lastSecondCountChannelName), 3);
+        assert.equal(widgets().getBaseWidget("DataViewer_1").getPlot().yAxes[0].yData.at(-1), 3);
+        assert.deepEqual(take("local-channel-put"), []);
+        client.setProfileContents({});
+        tick(1000);
+        assert.deepEqual(take("local-channel-put").map(({ value }) => value), [0]);
+    });
+
     test(`each ${type} of a display gets the packets, until the last one is removed`, t => {
         const { load, receive, widgets, take } = openWindow(t);
         const keys = [`${type}_1`, `${type}_2`];

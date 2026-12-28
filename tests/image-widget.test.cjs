@@ -169,6 +169,25 @@ test("only the image PV causes work on the pixels, and none while the image is p
     assert.deepEqual(levels(), [255, 0]);
 });
 
+test("an update without pixels does not calculate the image again, new pixels or another format do", t => {
+    const { plot, show, levels } = openImage();
+    const image = frame([2, 2], [0, 100, 0, 0]);
+    show(image);
+    const calculation = t.mock.method(plot, "generateTextureData").mock;
+    const isCalculated = next => { calculation.resetCalls(); show(next); return calculation.callCount() === 1; };
+    assert.equal(isCalculated({ ...image, alarm: { severity: 2 } }), false);
+    assert.deepEqual(levels(), [0, 255, 0, 0]);
+    // the same array with another shape
+    const wide = { ...image, dimension: frame([4, 1]).dimension };
+    assert.equal(isCalculated(wide), true);
+    assert.equal(isCalculated({ ...wide, value: { index: 6, value: [100, 0, 0, 0] } }), true);
+    assert.deepEqual(levels(), [255, 0, 0, 0]);
+    // an equal frame that has come from the camera
+    assert.equal(isCalculated({ ...wide, value: { index: 6, value: [100, 0, 0, 0] } }), true);
+    plot.getConfigPage().switchColorMap("jet");
+    assert.notDeepEqual(levels(), [255, 0, 0, 0], "the settings still change the colors");
+});
+
 test("a new channel does not get the paused image of the previous one", t => {
     const { plot, show, setMode, levels } = openImage();
     const button = mount(t, plot.getConfigPage()._ElementPlayPauseButton);

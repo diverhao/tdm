@@ -238,7 +238,7 @@ export class ActionHistory {
 	 *
 	 * @param tdl what is sent
 	 *
-	 * @returns the number of this request, for finishSaving(). A request that the user cancels is never finished.
+	 * @returns the number of this request, for finishSaving() or cancelSaving()
 	 */
 	startSaving = (tdl: type_tdl): number => {
 		const hasUndoStep = this._currentMaterialized === undefined || this.compare(this._currentMaterialized, tdl) === undefined;

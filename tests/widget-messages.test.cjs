@@ -7,6 +7,7 @@ const { widgetTdl } = require("./support/renderer.cjs");
 const { openWindow } = require("./support/browser-window.cjs");
 const { Log } = require("../dist/common/Log");
 const { presetColors } = require("../dist/common/GlobalVariables");
+const { findSelectedFileOptions, selectSidebarFile } = require("../dist/rendererProcess/helperWidgets/SidebarComponents/selectSidebarFile");
 
 const folder = (widgetKey, folderPath, ...names) => ({
     widgetKey, folderPath, folderContent: names.map(name => ({ name, type: "file", size: 1, timeModified: 1 })),
@@ -61,6 +62,22 @@ test("a message for a widget that was removed is ignored", t => {
     assert.equal(page.text(), "Label text");
     // a wrong message would be an error, too
     for (const { arguments: [message] } of errors.mock.calls) assert.doesNotMatch(`${message}`, /verification failed/);
+});
+
+test("a cancelled file dialog leaves the field of the sidebar as it is, and its request is over", t => {
+    const { load, receive, take, get } = openWindow(t);
+    load([widgetTdl("Media", "Media_1", { text: { fileName: "/a/old.png" } })], { mode: "editing" });
+    const media = get("Media_1");
+    media.createSidebar();
+    const ask = () => {
+        selectSidebarFile(media.getSidebar().getSidebarMediaOpenFile(), "media");
+        return take("select-a-file")[0].options;
+    };
+    const cancelled = ask();
+    receive("select-a-file-reply", { options: cancelled });
+    receive("select-a-file-reply", { options: cancelled, fileName: "/a/late.png" });
+    assert.equal(media.getText().fileName, "/a/old.png");
+    assert.ok(findSelectedFileOptions(ask()), "the field can ask again");
 });
 
 test("the menu entries of a widget work on the widget that was clicked", t => {

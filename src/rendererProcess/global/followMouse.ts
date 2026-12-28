@@ -1,5 +1,5 @@
 /**
- * Follow the mouse after its button went down, also outside of the element and of the window, until the button goes up.
+ * Follow the mouse after its left button went down, also outside of the element and of the window, until the button goes up.
  *
  * @param start the press of the button
  * @param onMove the mouse has moved. The position of the release counts, too.
@@ -23,6 +23,10 @@ export function followMouse(start: { clientX: number, clientY: number }, onMove:
     };
     window.addEventListener("mousemove", (event: MouseEvent) => event.buttons === 0 ? end() : move(event), { signal });
     window.addEventListener("mouseup", (event: MouseEvent) => {
+        if ((event.buttons & 1) !== 0) {
+            // another button was released, the drag goes on
+            return;
+        }
         if (event.clientX !== clientX || event.clientY !== clientY) {
             move(event);
         }

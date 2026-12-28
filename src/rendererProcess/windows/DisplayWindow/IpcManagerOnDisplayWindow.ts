@@ -130,7 +130,7 @@ export class IpcManagerOnDisplayWindow {
                     this.getDisplayWindowClient().updateWindowTitle();
                 }
                 for (const widget of [...(g_widgets1?.getBaseWidgets().values() ?? [])]) {
-                    if (widget instanceof EmbeddedDisplay || widget instanceof Media || widget instanceof Symbol) {
+                    if (widget instanceof EmbeddedDisplay || widget instanceof Media || widget instanceof Symbol || widget instanceof TextEditor) {
                         widget.handleIpcReconnected();
                     }
                 }
@@ -269,7 +269,7 @@ export class IpcManagerOnDisplayWindow {
         }
     };
 
-    handleMessage = (message: IpcMessage) => {
+    handleMessage = (message: Pick<IpcMessage, "eventName" | "data">) => {
         const eventName = message["eventName"];
         if (!isIpcMainProcToDispWinEventName(eventName)) {
             Log.error(`Invalid display window IPC event: ${String(eventName)}`);
@@ -321,6 +321,7 @@ export class IpcManagerOnDisplayWindow {
         // the display and its window
         on("new-tdl", this.handleNewTdl);
         on("tdl-file-saved", this.handleTdlFileSaved);
+        on("tdl-file-not-saved", this.handleTdlFileNotSaved);
         on("ask-before-overwriting", this.handleAskBeforeOverwriting);
         on("selected-profile-contents", this.handleSelectedProfileContents);
         on("local-font-names", this.handleLocalFontNames);
@@ -439,6 +440,11 @@ export class IpcManagerOnDisplayWindow {
         history.finishSaving(saveId);
         this.getDisplayWindowClient().updateWindowTitle();
         this.getDisplayWindowClient().getDisplayWindowFile().handleSaved(saveId);
+    };
+
+    handleTdlFileNotSaved = ({ saveId }: IpcMainProcToDispWin["tdl-file-not-saved"]) => {
+        this.getDisplayWindowClient().getActionHistory().cancelSaving(saveId);
+        this.getDisplayWindowClient().getDisplayWindowFile().handleNotSaved(saveId);
     };
 
     /** The file was changed by somebody else, or it is another file that exists already. */
@@ -873,7 +879,7 @@ export class IpcManagerOnDisplayWindow {
 
         try {
             const options = findSelectedFileOptions(data.options);
-            if (options === undefined) {
+            if (options === undefined || fileName === undefined) {
                 return;
             }
             const widget = g_widgets1.getWidget2(widgetKey);

@@ -2176,14 +2176,21 @@ export class BobPropertyConverter {
         }[] = [];
 
         for (const pvData of propertyValue[0]?.["pv"] ?? []) {
+            const channelName = this.convertBobString(pvData["name"]);
+            const label = this.convertBobString(pvData["display_name"]) || channelName;
+            const waveformIndex = this.convertBobNum(pvData["waveform_index"]);
+            if (waveformIndex !== 0) {
+                // a DataViewer cannot select an element, and an archive may have only the first one
+                this.reportMissing(`trace "${label}" with element ${waveformIndex} of a waveform in a data browser`);
+                continue;
+            }
             let lineColor = this.bobDataBrowserColors.find((unused) => result.every((pv) => pv["lineColor"] !== unused)) ?? "rgba(0, 0, 0, 1)";
             if (pvData["color"] !== undefined) {
                 lineColor = this.convertBobDataBrowserColor(pvData["color"]);
             }
-            const channelName = this.convertBobString(pvData["name"]);
             result.push({
                 channelName,
-                label: this.convertBobString(pvData["display_name"]) || channelName,
+                label,
                 lineWidth: this.convertBobNum(pvData["linewidth"], 2),
                 lineColor,
                 show: this.convertBobBoolean(pvData["visible"], true),

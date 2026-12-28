@@ -281,6 +281,9 @@ test("names of local channels are not cut at the separators inside them", () => 
     // the commas and spaces of a filter do not separate names, other braces are a part of the name
     const filtered = ['A.{"ts": {}}', 'A.VAL{"dbnd":{"abs":1.5}, "ts":{}}', "XF:1{Mir:2}Pos.RBV", "S{a", "b"];
     assert.deepEqual(splitChannelNames(filtered.join(", ")), filtered);
+    // an escaped quote belongs to the text, one after an escaped backslash ends it
+    const escaped = [String.raw`loc://label = "A\"B"`, String.raw`glb://label = "A, \\\"B, C"`, String.raw`loc://path = "C:\\"`, "ca://bench"];
+    assert.deepEqual(splitChannelNames(escaped.join(",")), escaped);
     // a forgotten bracket does not take the next lines
     assert.deepEqual(splitChannelNames("loc://a = [1, 2\nb"), ["loc://a = [1, 2", "b"]);
     assert.deepEqual(splitChannelNames('a b, loc://x(0,1), c', /,/), ["a b", "loc://x(0,1)", "c"]);

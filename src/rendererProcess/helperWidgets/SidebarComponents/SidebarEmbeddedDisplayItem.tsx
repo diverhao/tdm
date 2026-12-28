@@ -118,7 +118,7 @@ export class SidebarEmbeddedDisplayItem {
     };
 
     isValidDisplayFile = (tdlFileName: string) => {
-        return tdlFileName.endsWith(".edl") || tdlFileName.endsWith(".tdl") || tdlFileName.endsWith(".bob");
+        return /\.(edl|tdl|bob)$/i.test(tdlFileName);
     }
 
     updateWidgetName = (event: React.SyntheticEvent | null | undefined, propertyValue: string | number | boolean | number[] | string[] | undefined) => {

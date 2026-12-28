@@ -229,6 +229,9 @@ export class TerminalCommands {
         takesArgument: true,
         execute: async (argument, job) => {
             const newDir = this._files.resolve(argument === "" ? await this._files.getHomeDir() : argument);
+            if (job.cancelled) {
+                return;
+            }
             const isDirectory = await this._files.isDirectory(newDir);
             if (isDirectory && !job.cancelled) {
                 this._files.setCurrentDir(newDir);
@@ -463,7 +466,7 @@ export class TerminalCommands {
                 return;
             }
 
-            const names = (await this._files.readDir(folder)).filter((name) => name.startsWith(beginning));
+            const names = (await this._files.readDir(folder) ?? []).filter((name) => name.startsWith(beginning));
             if (job.cancelled || names.length === 0) {
                 return;
             }

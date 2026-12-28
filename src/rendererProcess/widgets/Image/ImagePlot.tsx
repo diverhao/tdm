@@ -931,6 +931,10 @@ export class ImagePlot {
         if (problem !== "" || dimensions === undefined || dataRaw === undefined) {
             return;
         }
+        // an update without pixels, for example of the alarm, leaves the array of the last frame in the channel
+        if (dataRaw === this.shownFrame?.dataRaw && JSON.stringify(dimensions) === JSON.stringify(this.shownFrame.dimensions)) {
+            return;
+        }
         this.shownFrame = { dimensions, dataRaw };
         this.mapShownFrame();
     };

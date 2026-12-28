@@ -14,7 +14,7 @@ import {
 import { ChannelState } from "../global/GlobalVariables";
 import { mergePvaData } from "../../common/mergePvaData";
 import { Log } from "../../common/Log";
-import { EpicsDate } from "../../common/EpicsDate";
+import { calcTimeMs, EpicsDate } from "../../common/EpicsDate";
 import type { ChannelsManager } from "./ChannelsManager";
 import { parseEnumInput } from "./parseEnumInput";
 import { isWritablePvaType, parsePvaInput } from "./parsePvaInput";
@@ -563,7 +563,7 @@ export class PvaChannel {
         const secondsPastEpoch = this.getPvaFieldData("timeStamp.secondsPastEpoch");
         const nanoseconds = this.getPvaFieldData("timeStamp.nanoseconds");
         if (typeof secondsPastEpoch === "number" && typeof nanoseconds === "number") {
-            return EpicsDate.fromUnixTimeMs(1000 * secondsPastEpoch + nanoseconds * 1e-6);
+            return EpicsDate.fromUnixTimeMs(calcTimeMs(secondsPastEpoch, nanoseconds));
         } else {
             return EpicsDate.fromEpicsTimeMs(0);
         }

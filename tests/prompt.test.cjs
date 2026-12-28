@@ -3,6 +3,7 @@ const { test } = require("node:test");
 const { fire } = require("./support/renderer.cjs");
 const { mount } = require("./support/mount.cjs");
 const ReactDOM = require("react-dom/client");
+const { openWindow } = require("./support/browser-window.cjs");
 const { verifyIpcDispWinToMainProcEvent, verifyIpcMainWinToMainProcEvent } = require("../dist/common/types/IpcEventArgType");
 const { PromptOnMainWindow } = require("../dist/rendererProcess/helperWidgets/Prompt/PromptOnMainWindow");
 const { IpcManagerOnDisplayWindow } = require("../dist/rendererProcess/windows/DisplayWindow/IpcManagerOnDisplayWindow");
@@ -41,6 +42,49 @@ function openPrompt(t) {
         pressEsc: () => fire("keydown", { key: "Escape" }),
     };
 }
+
+// first, because the prompts that other tests leave open get the keys, too
+test("the Tab key moves the focus between the input box and the buttons, and only the focused button gets Enter and space", async t => {
+    const { page, client } = openWindow(t);
+    const prompt = client.getPrompt();
+    const ask = () => {
+        let answer;
+        page.act(() => { answer = prompt.showInputBox({ text: "File name", defaultContent: "a.tdl" }); });
+        page.type(page.all("input").at(-1), "b.tdl");
+        return answer;
+    };
+    const focused = () => document.activeElement?.textContent;
+    const first = ask();
+    page.press("Enter");
+    assert.ok(prompt.isOpen(), "Enter in the input box does not confirm");
+    const order = [];
+    for (const shiftKey of [false, false, false, true, true]) {
+        assert.equal(page.press("Tab", { shiftKey }), false, "the browser would go to the page behind");
+        order.push(focused());
+    }
+    assert.deepEqual(order, ["OK", "Cancel", "", "Cancel", "OK"]);
+    page.press("Enter");
+    assert.equal(await first, "b.tdl");
+    const second = ask();
+    page.press("Tab", { shiftKey: true });
+    page.press(" ");
+    assert.equal(await second, undefined);
+});
+
+test("keys that are pressed while a question about a write opens do not answer it", t => {
+    const { page, client } = openWindow(t);
+    const answers = [], prompt = client.getPrompt();
+    page.act(() => prompt.createElement("dialog-message-box", {
+        command: "write-pv-confirmation-without-password", messageType: "info", humanReadableMessages: ["Are you sure to continue?"], rawMessages: [],
+        buttons: ["Yes", "No"].map(text => ({ text, handleClick: () => answers.push(text) })),
+    }));
+    // a browser does this when the box that was typed in loses the focus
+    page.leave();
+    for (const key of ["Tab", "7", "Enter", "Tab", "Tab", " ", "Enter"]) page.press(key);
+    assert.deepEqual([answers, prompt.isOpen()], [[], true]);
+    page.click("No");
+    assert.deepEqual(answers, ["No"]);
+});
 
 test("a password that was typed and then dismissed does not confirm the next prompt", t => {
     const { prompt, type, press, pressEsc, shown } = openPrompt(t);

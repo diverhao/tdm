@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const {
     arrayBufferToBase64, deepMerge, insertToMapAfterKey, isValidRgbaColor, parseCSSAngle, replaceCSSAngle, rgbaArrayToRgbaStr, rgbaStrToRgbaArray,
 } = require("../dist/common/GlobalMethods");
-const { EpicsDate } = require("../dist/common/EpicsDate");
+const { calcTimeMs, EpicsDate } = require("../dist/common/EpicsDate");
 const { generateArchiveCategory_SNS, generateDefaultProfile } = require("../dist/common/ProfileCategoryGenerators");
 
 const black = [0, 0, 0, 100];
@@ -80,6 +80,15 @@ test("Unix and EPICS time are converted in both directions", () => {
     const local = new Date(2025, 3, 3, 0, 44, 53, 7);
     assert.equal(EpicsDate.fromUnixTimeMs(local.getTime()).toString(), "2025-04-03 00:44:53.007");
     assert.equal(EpicsDate.fromUnixTimeMs(local.getTime()).toStringAsFileName(), "2025-04-03_00-44-53_007");
+});
+
+test("the last nanoseconds of a millisecond belong to it", () => {
+    const seconds = Date.UTC(2024, 11, 31, 23, 59, 59) / 1000;
+    for (const [nanoseconds, ms] of [[0, 0], [1, 0], [123999999, 123], [124000000, 124], [999000000, 999], [999999000, 999], [999999999, 999]]) {
+        assert.equal(EpicsDate.fromUnixTimeMs(calcTimeMs(seconds, nanoseconds)).getUnixTimeMs(), seconds * 1000 + ms);
+        assert.equal(EpicsDate.fromEpicsTimeMs(calcTimeMs(seconds - 631152000, nanoseconds)).getUnixTimeMs(), seconds * 1000 + ms);
+    }
+    assert.ok(calcTimeMs(seconds, 5000) > calcTimeMs(seconds, 4000), "samples of one millisecond keep their order");
 });
 
 test("a generated profile has the names and texts that TDM reads", () => {

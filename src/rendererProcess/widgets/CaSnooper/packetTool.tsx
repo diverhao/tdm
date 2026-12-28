@@ -1,6 +1,7 @@
 import * as React from "react";
 import { defaultFontSize } from "../../../common/GlobalVariables";
-import { g_widgets1 } from "../../global/GlobalVariables";
+import { EpicsDate } from "../../../common/EpicsDate";
+import { g_widgets1, lastSecondCountChannelName } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor } from "../../helperWidgets/SharedElements/RectangleButton";
 import { DataViewer } from "../DataViewer/DataViewer";
@@ -75,6 +76,37 @@ export const drawViewButtons = <T extends string>(views: [T, string][], selected
             ))}
         </div>
     );
+};
+
+/**
+ * The title of the numbers of packets in the last seconds. On a busy network the table can be too short for all of them.
+ *
+ * @param completeSeconds for how many seconds back the table has all packets
+ */
+export const getCountTitle = (completeSeconds: number, seconds: number): string => {
+    return completeSeconds >= seconds ? "Count"
+        : `Count (only of the last ${completeSeconds.toFixed(1)} seconds, the number of entries is too small)`;
+};
+
+/**
+ * Show the present traffic in the plot of the window.
+ *
+ * The plot follows a local PV. If the profile forbids to write PVs, this one is not written, either, and the window gets the
+ * sample without it.
+ */
+export const plotTraffic = (countPerSecond: number): void => {
+    const channels = g_widgets1.getChannelsManager();
+    const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
+    if (displayWindowClient.allowPut()) {
+        void channels.put(lastSecondCountChannelName, countPerSecond);
+        return;
+    }
+    const ms = EpicsDate.fromNow().getEpicsTimeMs();
+    const sample = { value: countPerSecond, enumChoices: [], secondsSinceEpoch: Math.floor(ms / 1000), nanoSeconds: (ms % 1000) * 1e6 };
+    displayWindowClient.getIpcManager().handleMessage({
+        eventName: "new-channel-data",
+        data: { newDbrData: { [lastSecondCountChannelName]: [sample] } },
+    });
 };
 
 /** The plot is a DataViewer widget of the same window. It is moved in here by movePlotIntoTool(). */

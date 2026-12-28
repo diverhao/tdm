@@ -263,6 +263,14 @@ test("a record of a db file is not read from the IOC, and the file can be loaded
     assert.deepEqual([graph.edges(), graph.labels().length], [[], 2]);
 });
 
+test("blanks around the links of a db file do not count, those in a calculation are shown", async () => {
+    const graph = await open([""], {});
+    graph.graph.loadDbFile("/a.db", [{ NAME: "D", RTYP: "calc", CALC: " A + B ", INPA: " E.VAL CP ", INPB: " 5 ", INPC: "  " }]);
+    await graph.expand("D");
+    assert.deepEqual(graph.labels(), ["D\n(calc) (Passive) ( A + B )", "E", "5"]);
+    assert.deepEqual(graph.edges(), ["INPA: .VAL CP", "INPB: 5"]);
+});
+
 test("a record of a db file that only changes another record is looked for elsewhere", async () => {
     const graph = await open([""], {});
     graph.graph.loadDbFile("/changes.db", [{ NAME: "D", RTYP: "*", PREC: "3" }]);

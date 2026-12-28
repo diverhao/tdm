@@ -296,6 +296,16 @@ async function checkRunPage({ ask, until, move, click, sees, send, request, requ
     await until("the question", async () => (await ask("prompt")).includes("Input remote file path"));
     await window.webContents.insertText("http://127.0.0.1/a.tdl");
     assert.deepEqual((await request("open-tdl-file", () => click("OK"))).tdlFileNames, ["http://127.0.0.1/a.tdl"]);
+    // the same with the keyboard, the focused button has a visible frame
+    const key = keyCode => { for (const type of ["keyDown", "keyUp"]) window.webContents.sendInputEvent({ type, keyCode }); };
+    await click("Open file from remote");
+    await until("the question", async () => (await ask("prompt")).includes("Input remote file path"));
+    await window.webContents.insertText("http://127.0.0.1/b.tdl");
+    key("Tab");
+    const focused = () => window.webContents.executeJavaScript(`[document.activeElement.innerText, getComputedStyle(document.activeElement).outlineStyle]`);
+    await until("the focus on OK", async () => (await focused())[0] === "OK");
+    assert.notEqual((await focused())[1], "none");
+    assert.deepEqual((await request("open-tdl-file", () => key("Enter"))).tdlFileNames, ["http://127.0.0.1/b.tdl"]);
 
     // the number for "--attach" is shown under the pointer
     send("update-ws-opener-port", { newPort: 9527 });

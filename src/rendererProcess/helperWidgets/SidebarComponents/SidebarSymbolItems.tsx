@@ -90,9 +90,14 @@ export class SidebarSymbolItems extends SidebarComponent {
 		}
 		const mainWidget = this.getMainWidget() as Symbol;
 
-		const newIndex = mainWidget.getItemNames().length;
-		mainWidget.getItemNames().push(`item-${newIndex}`);
-		mainWidget.getItemValues().push(newIndex);
+		const names = mainWidget.getItemNames();
+		const values = mainWidget.getItemValues();
+		const newIndex = names.length;
+		// the next number can be in use after another item was removed
+		let newValue = newIndex;
+		while (values.includes(newValue) || names.includes(`item-${newValue}`)) newValue++;
+		names.push(`item-${newValue}`);
+		values.push(newValue);
 		this.getMembers().push(new SidebarSymbolItem(this, newIndex));
 
 		this._forceUpdate();

@@ -6,7 +6,7 @@ import { copyText } from "../../global/copyText";
 import { highlightCode } from "../../global/highlightCode";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor } from "../../helperWidgets/SharedElements/RectangleButton";
-import { defaultTdlViewerTdl, type_macro_tdl, type_TdlViewer_tdl } from "../../../common/types/type_widget_tdl";
+import { defaultTdlViewerTdl, type_macro_tdl, type_macros_tdl, type_TdlViewer_tdl } from "../../../common/types/type_widget_tdl";
 
 export class TdlViewer extends BaseWidget {
     constructor(widgetTdl: type_TdlViewer_tdl) {
@@ -124,7 +124,7 @@ export class TdlViewer extends BaseWidget {
                         handleClick={() => {
                             const tdlFileName = this.getText()["tdlFileName"];
                             const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-                            const externalMacros = this.getText()["externalMacros"];
+                            const externalMacros = this.getExternalMacros();
                             // a display without a file, for example a duplicate, opens with the contents shown here
                             const isInFile = tdlFileName !== "";
                             displayWindowClient.getIpcManager().sendFromRendererProcess("open-tdl-file", {
@@ -280,7 +280,7 @@ export class TdlViewer extends BaseWidget {
                                 Value
                             </th>
                         </tr>
-                        {this.getText()["externalMacros"].map((nameValue: type_macro_tdl, index: number) => {
+                        {this.getExternalMacros().map((nameValue: type_macro_tdl, index: number) => {
                             const name = nameValue[0];
                             const value = nameValue[1];
                             return (
@@ -322,6 +322,9 @@ export class TdlViewer extends BaseWidget {
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
     _ElementArea = React.memo(this._ElementAreaRaw, () => this._useMemoedElement());
     _ElementBody = React.memo(this._ElementBodyRaw, () => this._useMemoedElement());
+
+    /** They are missing in a viewer that is a part of a display file. */
+    private getExternalMacros = (): type_macros_tdl => this.getText()["externalMacros"] ?? [];
 
     // -------------------------- tdl -------------------------------
 

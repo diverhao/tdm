@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { openWindow } = require("./support/browser-window.cjs");
+const { widgetTdl } = require("./support/renderer.cjs");
 
 /** The window that shows the contents of a display file */
 function openViewer(t) {
@@ -45,4 +46,14 @@ test("the display opens with the macros that it was shown with, and the script i
     page.click("Open in Text Editor");
     const [{ utilityType, utilityOptions }] = take("create-utility-display-window");
     assert.deepEqual([utilityType, utilityOptions.fileName, utilityOptions.openNewWindow], ["TextEditor", "/displays/a.py", true]);
+});
+
+test("a viewer in a display file has no macros, it is shown and opens its display", t => {
+    const window = openWindow(t);
+    window.load([widgetTdl("TdlViewer", "TdlViewer_1", { text: { tdlFileName: "/displays/a.tdl" } })]);
+    window.page.click("Macros");
+    assert.ok(window.page.has("Value"));
+    window.page.click("TDL File");
+    window.page.click("Open");
+    assert.deepEqual(window.take("open-tdl-file").map(({ macros }) => macros), [[]]);
 });

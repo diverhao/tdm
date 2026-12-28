@@ -68,7 +68,8 @@ export class ContextMenuDesktop {
     /** The entries of the operating menu that make no sense for this window or widget. */
     private getHiddenLabels = (widgetType: string | undefined): string[] => {
         const result: string[] = [];
-        if (!this.getDisplayWindowAgent().isEditable()) {
+        // a utility window can be editable, this only means that its settings can be saved
+        if (!this.getDisplayWindowAgent().isEditable() || this.getDisplayWindowAgent().isUtilityWindow()) {
             result.push("Edit Display");
         }
         if (!this.getDisplayWindowAgent().isReloadable()) {
@@ -76,9 +77,6 @@ export class ContextMenuDesktop {
         }
         if (widgetType === undefined) {
             return result;
-        }
-        if (this.isSavableUtilityWidget(widgetType)) {
-            result.push("Edit Display");
         }
         if (includesAny(widgetType, statelessUtilityWidgets)) {
             result.push("Reload Display", "Save Display As", "Duplicate Display", "Copy PV Names", "Copy PV Values");
@@ -174,7 +172,8 @@ export class ContextMenuDesktop {
             this.commandItem("Execute Display", { command: "execute-display" }, "CmdOrCtrl+e"),
             this.commandItem("Save Display", { command: "save-display" }, "CmdOrCtrl+s"),
             this.commandItem("Save Display As", { command: "save-display-as" }, "CmdOrCtrl+Shift+s"),
-            this.commandItem("Duplicate Display", { command: "duplicate-display" }, "CmdOrCtrl+d"),
+            // in editing mode the shortcut of the operating menu duplicates the selected widgets
+            this.commandItem("Duplicate Display", { command: "duplicate-display" }),
             this.commandItem("Reload Display", { command: "reload-display" }, "CmdOrCtrl+r"),
             this.commandItem("Show Display Contents", { command: "show-tdl-file-contents" }),
             separator,

@@ -232,7 +232,8 @@ test("the names of local PVs get the initial value in the form of TDM", () => {
     for (const [bobName, name, value, choices = []] of [
         ["loc://a", "loc://a", 0], ["loc://a(3)", "loc://a = 3", 3], ["loc://a( -1.5e1 )", "loc://a = -15", -15], ["loc://a(0x10)", "loc://a = 16", 16],
         ['loc://a("DEF")', 'loc://a = "DEF"', "DEF"], ['loc://a("a, b")', 'loc://a = "a, b"', "a, b"], ['loc://a("say \\"x\\"")', 'loc://a = "say \\"x\\""', 'say "x"'],
-        ["loc://a<VLong>(7)", "loc://a = 7", 7], ["loc://a<VDouble>", "loc://a", 0], ["loc://a<VString>", 'loc://a = ""', ""], ["loc://a<String>(text)", 'loc://a = "text"', "text"],
+        ["loc://a<VLong>(7)", "loc://a = 7", 7], ["loc://a<VLong>(1.7)", "loc://a = 1", 1], ["loc://a<VInt>(-2.75)", "loc://a = -2", -2], ["loc://a<int>(-0.5)", "loc://a = 0", 0],
+        ["loc://a<VDouble>(-2.75)", "loc://a = -2.75", -2.75], ["loc://a(1.7)", "loc://a = 1.7", 1.7], ["loc://a<VDouble>", "loc://a", 0], ["loc://a<VString>", 'loc://a = ""', ""], ["loc://a<String>(text)", 'loc://a = "text"', "text"],
         ["loc://a<VBoolean>(true)", "loc://a = 1", 1], ["loc://a(1, 2,3)", "loc://a = [1, 2, 3]", [1, 2, 3]], ['loc://a("x","y")', 'loc://a = ["x", "y"]', ["x", "y"]],
         ["loc://a<VDoubleArray>(5)", "loc://a = [5]", [5]], ['loc://a<VEnum>(1, "Off", "On, really")', 'loc://a:["Off", "On, really"] = 1', 1, ["Off", "On, really"]],
         ['loc://a<VEnum>(9, "Off", "On")', 'loc://a:["Off", "On"] = 1', 1, ["Off", "On"]], ["loc://a<VTable>", "loc://a", 0], ["loc://a(NaN)", "loc://a = 0", 0],
@@ -242,7 +243,7 @@ test("the names of local PVs get the initial value in the form of TDM", () => {
         assert.deepEqual([tdmValue, enumChoices], [value, choices], bobName);
     }
     for (const [bobName, name] of [
-        ["loc://a$(N)(3)", "loc://a$(N) = 3"], ["loc://$(P)$(R)<VString>($(TYPE))", 'loc://$(P)$(R) = "$(TYPE)"'], ["loc://a($(N))", "loc://a = $(N)"],
+        ["loc://a$(N)(3)", "loc://a$(N) = 3"], ["loc://$(P)$(R)<VString>($(TYPE))", 'loc://$(P)$(R) = "$(TYPE)"'], ["loc://a($(N))", "loc://a = $(N)"], ["loc://a<VLong>($(N))", "loc://a = $(N)"],
         ['loc://a<VEnum>($(N), "Off", "On")', 'loc://a:["Off", "On"] = $(N)'], ["loc://a<VBoolean>($(N=true))", "loc://a = $(N=true)"],
         ["pva://X:Y", "pva://X:Y"], ["pva://X:Y/value/index", "pva://X:Y/value.index"], [" X:Y.VAL ", "X:Y.VAL"], ["ca://X", "ca://X"], ["sim://sine(0,1,1)", "sim://sine(0,1,1)"], ["", ""],
     ]) assert.equal(convertBobPvName(bobName), name, bobName);

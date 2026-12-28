@@ -27,8 +27,22 @@ test("database field values keep commas, brackets, quotes and comment signs", ()
             field(FLNK, "$(NEXT="C,D") CP")
         }`), [{
         RTYP: "ai", NAME: "A:B", INP: "@asyn(PORT,0,1)TEMP", DESC: `Temp, "in" # record(ao, \\x)`,
-        CALC: "A?1:2,B", EGU: "C", FLNK: "$(NEXT=C,D) CP",
+        CALC: "A?1:2,B", EGU: "  C ", FLNK: "$(NEXT=C,D) CP",
     }]);
+});
+
+test("the quoted value of a field has its blanks and escaped characters, names have none", () => {
+    const [record, ...others] = parseDb(String.raw`
+        record(calc, " C ") {
+            field(CALC, " A+\x42 ") field(DESC, "A\tB\\n\'x\' \q\x4") field(EGU, "\xzm\101")
+            field(INPA, {pva:{pv:"a\tb"}}) field(INPB, "$(P="x")\"") alias(" D ")
+        }
+        record(ai, "E") { field(DESC, "end\") }`);
+    assert.deepEqual(record, {
+        RTYP: "calc", NAME: "C", CALC: " A+B ", DESC: "A\tB\\n'x' q\x04", EGU: "zm101", INPA: String.raw`{pva:{pv:"a\tb"}}`, INPB: `$(P=x)"`,
+    });
+    // the quotation marks are not closed
+    assert.deepEqual(others, [{ RTYP: "ai", NAME: "E", DESC: `end") }` }]);
 });
 
 test("records with aliases, info, macros, JSON links or without a body are found", () => {

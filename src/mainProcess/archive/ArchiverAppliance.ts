@@ -1,3 +1,4 @@
+import { calcTimeMs } from "../../common/EpicsDate";
 import { Log } from "../../common/Log";
 import { arrangeSamples, type type_archivedSample } from "./arrangeSamples";
 
@@ -99,7 +100,7 @@ export class ArchiverAppliance {
         let unusable = 0;
         for (const element of data) {
             // null, which parseReply() also makes of NaN, would count as the time 0
-            const time = element["secs"] === null ? NaN : element["secs"] * 1000 + element['nanos'] / 1000000;
+            const time = element["secs"] === null ? NaN : calcTimeMs(element["secs"], element['nanos']);
             const value = element["val"];
             if (Number.isFinite(value)) {
                 samples.push([time, value as number]);

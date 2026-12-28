@@ -61,6 +61,12 @@ test("each command line option is parsed on its own, a wrong one does not discar
     }
 });
 
+test("the help tells when TDM chooses the profile by itself", t => {
+    const log = t.mock.method(console, "log", () => {});
+    ArgParser.printHelp();
+    assert.match(log.mock.calls[0].arguments[0], /--profile [^-]*Together with TDL files, and for the web server, TDM uses the first profile/);
+});
+
 test("an --attach port that is out of range quits TDM with an error", t => {
     t.mock.method(console, "log", () => {});
     const exit = t.mock.method(process, "exit", () => {});
@@ -84,6 +90,8 @@ test("macro values may be empty and may contain spaces, commas and equal signs",
         "LIST=1,2,3, B=4": [["LIST", "1,2,3"], ["B", "4"]],
         'DESC="At point, SUB=ring" SYS=x': [["DESC", "At point, SUB=ring"], ["SYS", "x"]],
         'DESC = "a=b", SYS="", X="y"': [["DESC", "a=b"], ["SYS", ""], ["X", "y"]],
+        'Q="x,", A="y,"': [["Q", "x,"], ["A", "y,"]],
+        'Q=",", N="1", ': [["Q", ","], ["N", "1"]],
         // quotes around everything, or around each macro
         '"SYS=ring, SUB_SYS=bpm"': [["SYS", "ring"], ["SUB_SYS", "bpm"]],
         '"SYS=", "SUB_SYS=bpm"': [["SYS", ""], ["SUB_SYS", "bpm"]],

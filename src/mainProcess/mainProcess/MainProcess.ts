@@ -120,8 +120,9 @@ export class MainProcess {
     // resolved when TDM has done what the command line asks for, or has failed
     private readonly _started: Promise<void>;
 
-    // the modified windows in the question before TDM quits, the keys are the IDs of the windows that ask the user
-    private readonly _windowsToDiscard: Map<string, { displayWindowAgent: DisplayWindowAgent, changesId: number }[]> = new Map();
+    // The modified windows in the question before TDM quits, the keys are the IDs of the windows that ask the user. Nobody
+    // tells when the user cancels, so there are only the IDs of the modified windows: a closed one can be forgotten.
+    private readonly _windowsToDiscard: Map<string, { displayWindowId: string, changesId: number }[]> = new Map();
 
     private _servicesStopped: boolean = false;
 
@@ -563,8 +564,9 @@ export class MainProcess {
             // only the changes that this user was asked about, any other window asks by itself
             const windowsToDiscard = this._windowsToDiscard.get(windowId) ?? [];
             this._windowsToDiscard.clear();
-            for (const { displayWindowAgent, changesId } of windowsToDiscard) {
-                if (displayWindowAgent.getChangesId() === changesId) {
+            for (const { displayWindowId, changesId } of windowsToDiscard) {
+                const displayWindowAgent = windowAgentsManager.getAgent(displayWindowId);
+                if (displayWindowAgent instanceof DisplayWindowAgent && displayWindowAgent.getChangesId() === changesId) {
                     displayWindowAgent.getDisplayWindowLifeCycleManager().destroyBrowserWindow();
                 }
             }
@@ -583,7 +585,7 @@ export class MainProcess {
             return;
         }
         this._windowsToDiscard.set(windowId, modifiedWindows.map((displayWindowAgent) => ({
-            displayWindowAgent, changesId: displayWindowAgent.getChangesId(),
+            displayWindowId: displayWindowAgent.getId(), changesId: displayWindowAgent.getChangesId(),
         })));
 
         const windowNames = modifiedWindows.map((displayWindowAgent) => {

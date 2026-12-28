@@ -64,6 +64,28 @@ runWithElectron("operating-mouse", async () => {
         assert.equal(await d.cursor(x, y), "not-allowed", type);
     }
 
+    // ---- an alarm stays visible below the mouse ----
+    const isAlarmColor = (red, green, blue) => red > 200 && green < 100 && (blue < 100 || blue > 200);
+    for (const type of ["ChoiceButton", "BooleanButton", "ComboBox"]) {
+        for (const appearance of ["traditional", "contemporary"]) {
+            await d.move(500, 500);
+            await d.load([widget(type, type + "_1", { place, pvs: ["TOP"], text: { appearance } })]);
+            // it also begins, changes and ends while the mouse is there
+            const count = async severity => {
+                d.ioc.set("ca://TOP", { severity });
+                await d.settle();
+                return (await d.picture()).find({ x: place[0] - 5, y: place[1] - 5, width: place[2] + 10, height: place[3] + 10 }, isAlarmColor).length;
+            };
+            const severities = [0, 1, 2, 3, 0];
+            const away = [], below = [];
+            for (const severity of severities) away.push(await count(severity));
+            await d.move(place[0] + 30, place[1] + 25);
+            for (const severity of severities) below.push(await count(severity));
+            assert.ok(away.slice(1, 4).every(number => number > 200), `${type}, ${appearance}: ${away}`);
+            below.forEach((number, index) => assert.ok(Math.abs(number - away[index]) <= 0.1 * away[index], `${type}, ${appearance}: ${away}, below the mouse ${below}`));
+        }
+    }
+
     // ---- a rule disables and enables the control under the mouse ----
     for (const [type, [fields, dx, dy]] of Object.entries(controls)) {
         const [x, y] = [place[0] + dx, place[1] + dy];

@@ -138,6 +138,16 @@ test("the selected choice follows a renamed choice and is replaced when it is de
     for (const text of ["12", "123"]) other.rename(0, text);
     assert.deepEqual(other.mode, { value: "12", choices: ["123", "12"], DESCRIPTION: "" });
 
+    // a value that is not one of the choices
+    const unlisted = edit("AB", ["A", "C"]);
+    for (const text of ["AB", "ABC"]) unlisted.rename(0, text);
+    assert.deepEqual(unlisted.mode, { value: "AB", choices: ["ABC", "C"], DESCRIPTION: "" });
+
+    const empty = edit("", []);
+    empty.add();
+    empty.rename(0, "ON");
+    assert.equal(empty.mode.value, "ON");
+
     const deleted = edit("B", ["A", "B"]);
     deleted.remove(1);
     assert.equal(deleted.mode.value, "A");
@@ -163,9 +173,9 @@ test("a profile cannot take the names that have another meaning", t => {
         mount(t, page._ElementTitleControls, { profileName: "Ops", localProfileName }).render()
             .find(({ props }) => props.children === "Save and return").props.handleClick();
     };
-    // the start page shows a name with more spaces like the one without them
-    for (const name of ["", "  ", "+", "Test", "For All Profiles", "Test ", "For  All Profiles"]) save(name);
-    assert.equal(messages.length, 7);
+    // the start page shows a name with more spaces like the one without them, and a number would come before all other names
+    for (const name of ["", "  ", "+", "Test", "For All Profiles", "Test ", "For  All Profiles", "23"]) save(name);
+    assert.equal(messages.length, 8);
     assert.deepEqual(requests, []);
     save("Operation");
     assert.deepEqual(requests[0].data.modifiedProfiles, { "For All Profiles": {}, Operation: { About: { edited: {} } }, Test: {} });

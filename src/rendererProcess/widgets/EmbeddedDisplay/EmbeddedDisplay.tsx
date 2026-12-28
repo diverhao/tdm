@@ -410,8 +410,8 @@ export class EmbeddedDisplay extends BaseWidget {
     loadDisplayFromTdl = (data: IpcMainProcToDispWin["read-embedded-display-tdl-reply"]) => {
         const { tdl, fullTdlFileName, macros, tdlFileName, requestNumber } = data;
 
-        // another tab was selected, or the editing mode began, after this file was asked for
-        if (requestNumber !== this._requestNumber || g_widgets1.isEditing()) {
+        // another tab was selected, or the editing mode began, after this file was asked for, or it is shown already
+        if (requestNumber !== this._requestNumber || !this._isWaitingForFile || g_widgets1.isEditing()) {
             return;
         }
         this._isWaitingForFile = false;

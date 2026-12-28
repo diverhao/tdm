@@ -205,6 +205,15 @@ test("a main window that lost its connection gets what it has missed", async t =
     await reconnect(true, other);
     await until("the profile", () => page.events("after-profile-selected").length === 1);
     assert.deepEqual(page.events("after-profile-selected"), [{ profileName: "Ops" }]);
+
+    // the gallery may still have the picture of a window that was closed while there was no connection
+    const display = await tdm.open("/a.tdl"), closed = await tdm.open("/b.tdl");
+    await lose();
+    closed.getBrowserWindow().destroy();
+    await reconnect(true, other);
+    const openWindowIds = () => page.events("new-thumbnail").find(data => data.openWindowIds !== undefined)?.openWindowIds;
+    await until("the open windows", () => openWindowIds() !== undefined);
+    assert.deepEqual([openWindowIds().includes(display.getId()), openWindowIds().includes(closed.getId())], [true, false]);
 });
 
 test("the main window gets the port that the server has found", async t => {

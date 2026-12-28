@@ -395,6 +395,21 @@ test("a rule can use a calculated PV", async t => {
     for (const [values, expected] of [[{ A: 1, B: 1 }, true], [{ A: 1, B: 2 }, false], [{ B: 2 }, true], [{ A: 1 }, true]]) assert.equal(isShown(several(values)[0]), expected, JSON.stringify(values));
 });
 
+test("a text can be joined to a choice between two texts", async t => {
+    const expressions = [
+        "(('RUN' if pv0 else 'IDLE') + '!') == 'RUN!'", "('!' + ('RUN' if pv0 else 'IDLE')) == '!RUN'",
+        "'<' + ('RUN' if pv0 else 'IDLE') + ' ' + pvStr1 + '>' == '<RUN ON>'",
+    ];
+    const label = expression => widget("label", "", [rule("x", [[expression, "777"]], ["A", "B"])]);
+    const look = await open(t, expressions.map(label).join(""));
+    const results = values => look(values).map(({ style }) => style.left === 777);
+    assert.deepEqual(results({ A: 1, B: "ON" }), [true, true, true]);
+    assert.deepEqual(results({ A: 0, B: "ON" }), [false, false, false]);
+    // Phoebus waits for all PVs of a rule
+    assert.deepEqual(results({ B: "ON" }), [false, false, false]);
+    assert.deepEqual(results({ A: 1 }), [false, false, false]);
+});
+
 test("a rule compares the text of any PV, a number is its own text", async t => {
     const label = expression => widget("label", "", [rule("x", [[expression, "777"]])]);
     const expressions = ['pvStr0=="ON"', 'pvStr0!="ON"', '!(pvStr0=="ON")', '!(pvStr0!="ON")', '"OUT" != pvStr0'];

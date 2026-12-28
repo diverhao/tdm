@@ -240,6 +240,21 @@ test("the filter finds properties by their name and description", t => {
     assert.equal(names(), "Name Mode Paths Aliases");
 });
 
+test("a property moves past the ones that the filter shows", t => {
+    const { page, menu, category } = edit(t);
+    const names = () => Object.keys(category()).slice(1).join(" ");
+    const filter = page.all("input").find(input => input.getAttribute("placeholder") === "Filter properties");
+    page.type(filter, "a"); // without Mode
+    menu("Move down", "Name");
+    assert.equal(names(), "Mode Paths Name Aliases");
+    page.type(filter, "name");
+    menu("Move down", "Name");
+    assert.equal(names(), "Mode Paths Name Aliases", "no other one is shown");
+    page.type(filter, "");
+    menu("Move up", "Name");
+    assert.equal(names(), "Mode Name Paths Aliases");
+});
+
 test("the archive category of the SNS is offered at that site only, and once", t => {
     const { page } = edit(t);
     assert.equal(page.menusWith("Add Archive Category for SNS").length, 0);

@@ -40,7 +40,8 @@ const readBody = async (startUrl: string, signal: AbortSignal): Promise<string> 
             url = new URL(response.headers.location, url);
             continue;
         }
-        if (status < 200 || status >= 300) {
+        // 206 is only a part of the file, although nobody has asked for a part
+        if (status < 200 || status >= 300 || status === 206) {
             response.destroy();
             throw new Error(`HTTP ${status} ${response.statusMessage}`);
         }

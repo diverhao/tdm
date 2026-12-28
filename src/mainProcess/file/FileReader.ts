@@ -29,8 +29,6 @@ export type type_conversionReport = {
 
 type type_reportConversion = (message: type_conversionReport) => void;
 
-const convertedFileTypes = [".edl", ".stp", ".bob", ".plt"];
-
 /**
  * Finds, reads and converts the files of displays and databases.
  *
@@ -115,6 +113,15 @@ export class FileReader {
     };
 
     /**
+     * Windows takes "/" for "\", and "c:" for "C:". With one spelling a display that is open already is found again, and
+     * "//server/share" stays a network share when the names in the display are added to it, see filePath.ts.
+     */
+    private static getNativeName = (fullFileName: string): string => {
+        return process.platform !== "win32" ? fullFileName
+            : path.win32.normalize(fullFileName).replace(/^[a-z]:/, (drive) => drive.toUpperCase());
+    };
+
+    /**
      * Obtain the complete name of a display or database file.
      *
      * A web address stays as it is. Any other name belongs to `currentTdlFolder` if this is a web address. Otherwise an
@@ -135,7 +142,7 @@ export class FileReader {
         // local location
         if (isAbsoluteFilePath(tdlFileName)) {
             if (await this.isExisting(tdlFileName)) {
-                return tdlFileName;
+                return this.getNativeName(tdlFileName);
             }
             Log.error("Cannot find tdl file", tdlFileName);
             return undefined;
@@ -145,7 +152,7 @@ export class FileReader {
         for (const searchFolder of searchFolders) {
             const fullPath = path.join(searchFolder, tdlFileName);
             if (await this.isExisting(fullPath)) {
-                return fullPath;
+                return this.getNativeName(fullPath);
             }
         }
         Log.error("Cannot find tdl file", tdlFileName, "from", searchFolders);
@@ -388,7 +395,7 @@ export class FileReader {
         }
 
         // The copies come first: an old "a.tdl", or on some disks "a.TDL", may have the name of a converted file and must not replace it.
-        const isCopied = (entry: fs.Dirent) => !entry.isDirectory() && !convertedFileTypes.includes(path.extname(entry.name));
+        const isCopied = (entry: fs.Dirent) => !entry.isDirectory() && !isForeignDisplayFile(entry.name);
         for (const entry of [...entries.filter(isCopied), ...entries.filter((entry) => !isCopied(entry))]) {
             const sourceName = path.join(sourceFolder, entry.name);
             const destinationName = path.join(destinationFolder, entry.name);

@@ -33,6 +33,11 @@ function open(widgets, mode = editing) {
             display.get(key).setSelectedItem(display.get(key).getItems()[index]);
             display.get(key).updateAppearance();
         },
+        /** The left mouse button goes down on the name of a tab. */
+        clickTab: (key, index) => {
+            const find = node => [node?.props?.children].flat(Infinity).filter(child => child?.props).flatMap(child => child.props.onMouseDown ? [child] : find(child));
+            find(display.get(key)._ElementGroup())[index].props.onMouseDown({ button: 0, stopPropagation() {} });
+        },
         /** The widgets on each tab */
         tabs: (key, tdl = display.get(key).getTdlCopy(false)) => membersOf(tdl),
         keys: () => keys().map(short),
@@ -242,6 +247,38 @@ test("a Group that is moved or resized alone takes what it covers, but its close
     display.history.registerAction();
     assert.deepEqual(display.tabs("Group_g"), ["a c", "b"]);
     assert.equal(display.history.getCurrentTdlIndex(), steps + 1);
+});
+
+test("a click on a tab or on the frame takes no widget out of a Group that was made smaller", () => {
+    const display = open([group("g", [200, 0, 280, 200], [["Label_a"], ["Label_b"]]), label("a", 220, 50), label("b", 375, 50)]);
+    display.change("Group_g", { width: 130 });
+    for (const index of [0, 1, 1, 0]) {
+        display.clickTab("Group_g", index);
+        display.click("Group_g");
+        assert.deepEqual([display.tabs("Group_g"), display.visible()], [["a", "b"], ["g", index === 0 ? "a" : "b"]]);
+    }
+});
+
+test("a Group that is put over a widget outside of a smaller frame takes it from the closed tabs of the other Group", () => {
+    const display = open([group("g", [0, 0, 280, 200], [["Label_a"], ["Label_b", "Label_c"]]), group("h", [400, 0, 100, 200], [[]]), label("a", 20, 50), label("b", 20, 80), label("c", 220, 50)]);
+    display.change("Group_g", { width: 130 });
+    const before = display.tabs("Group_g");
+    assert.deepEqual(before, ["a", "b c"]);
+    display.clickTab("Group_g", 1);
+    display.change("Group_h", { left: 200 });
+    assert.deepEqual([display.tabs("Group_g"), display.tabs("Group_h")], [["a", "b"], ["c"]]);
+    display.clickTab("Group_g", 0);
+    assert.deepEqual(display.visible(), ["g", "h", "a", "c"]);
+    // it is one step of the history
+    assert.deepEqual(display.tabs("Group_g", display.history.popTdl().Group_g), before);
+});
+
+test("a click on a tab leaves a widget that is on all tabs in the file as it is", () => {
+    const display = open([group("g", [0, 0, 100, 100], [["Label_a"], []]), label("a", 10, 10), label("everywhere", 50, 50)]);
+    for (const index of [1, 0]) {
+        display.clickTab("Group_g", index);
+        assert.deepEqual([display.tabs("Group_g"), display.visible()], [["a", ""], index === 0 ? ["g", "a", "everywhere"] : ["g", "everywhere"]]);
+    }
 });
 
 test("a widget that was on a closed tab is visible in the steps in which it is in no Group", () => {

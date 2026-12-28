@@ -181,8 +181,32 @@ test("the automatic range is that of the drawn points", () => {
     assert.deepEqual(range(), [1, 1e8]);
 });
 
+test("a solid line without x data has only the segments that can be seen", () => {
+    /** Index of the first and the last point of the line, and the number of its segments */
+    const drawn = (fields, xAxis, { x, length = 512 } = {}) => {
+        const { plot, update } = openPlot([[x ? "x" : "", "y", { valMin: 0, valMax: 1000, ...fields }]], { xAxis });
+        update({ y: Array.from({ length }, (_, index) => index), ...x && { x } });
+        const { valMin, valMax } = plot.xAxis;
+        const segments = plot.mapXYsToSegmentsWebGl(0);
+        const indices = [segments[0], segments.at(-3)].map(position => Math.round(valMin + (position + 1) / 2 * (valMax - valMin)));
+        return segments.length === 0 ? [] : [...indices, segments.length / 6];
+    };
+    // the plot has 500 pixels, so a line width of 10 needs 2 more points on both sides
+    assert.deepEqual(drawn({ lineWidth: 10 }, { valMin: 0, valMax: 100 }), [0, 102, 102]);
+    assert.deepEqual(drawn({ lineWidth: 10 }, { valMin: 200, valMax: 300 }), [198, 302, 104]);
+    assert.deepEqual(drawn({ lineWidth: 10 }, { valMin: 300, valMax: 200 }), [302 - 104, 302, 104]);
+    assert.deepEqual(drawn({ lineWidth: 10, displayScale: "Log10", valMin: 1 }, { valMin: 200, valMax: 300 }), [198, 302, 104]);
+    // between two points, and beside the waveform
+    assert.deepEqual(drawn({ lineWidth: 1 }, { valMin: 20.4, valMax: 20.6 }), [20, 21, 1]);
+    assert.deepEqual(drawn({}, { valMin: 1000, valMax: 1100 }), []);
+    assert.deepEqual(drawn({}, { valMin: 0, valMax: 511 }), [0, 511, 511]);
+    // the dashes would move, and x values can come back into the plot
+    assert.deepEqual(drawn({ lineStyle: "dashed" }, { valMin: 0, valMax: 100 }), [0, 511, 511]);
+    assert.deepEqual(drawn({}, { valMin: 0, valMax: 100 }, { x: [50, 500, 60], length: 3 }), [50, 60, 2]);
+});
+
 test("the automatic range handles constant, long and invalid waveforms", () => {
-    const { plot, update, points } = openPlot([["", "y", { autoScale: true, valMin: -7, valMax: 7 }]]);
+    const { plot, update, points } = openPlot([["", "y", { autoScale: true, valMin: -7, valMax: 7 }]], { xAxis: { valMin: 0, valMax: 200000 } });
     const range = () => [plot.yAxes[0].ticksInfo.yValMin, plot.yAxes[0].ticksInfo.yValMax];
     update({ y: [20, 20, 20] });
     assert.deepEqual(range(), [19, 21]);
@@ -524,8 +548,8 @@ test("a redraw releases the curves of the previous one and unmounting releases t
         const [{ material }] = plot._webgl.createCurves();
         return /gl_FragColor = vec4\((.*)\);/.exec(material.fragmentShader)[1].split(", ").map(value => Math.round(value * 255));
     };
-    assert.deepEqual(["rgba(200, 30, 60, 1)", "rgba(200,30,60,0.2)", "#c81e3c", "red"].map(pointColor),
-        [[200, 30, 60, 255], [200, 30, 60, 51], [200, 30, 60, 255], [255, 0, 0, 255]]);
+    assert.deepEqual(["rgba(200, 30, 60, 1)", "rgba(200,30,60,0.2)", "#c81e3c", "red", "rgba(199.6,30.4, 6e1,1)"].map(pointColor),
+        [[200, 30, 60, 255], [200, 30, 60, 51], [200, 30, 60, 255], [255, 0, 0, 255], [200, 30, 60, 255]]);
 });
 
 test("a plot that gets no WebGL is drawn again each second, until it gets one or for half a minute", t => {

@@ -9,7 +9,9 @@ type type_curve = Object3D & { geometry: BufferGeometry; material: Material };
 export const createCurveColor = (color: string) => {
     const [, rgb, alpha] = /^rgba\((.*),([^,]*)\)$/.exec(color.trim()) ?? [];
     const opacity = alpha === undefined || Number.isNaN(parseFloat(alpha)) ? 1 : parseFloat(alpha);
-    return { color: new (lazyThree().Color)(rgb === undefined ? color : `rgb(${rgb})`), opacity, transparent: opacity < 1 };
+    // three.js knows only whole numbers, with others the curve would be white
+    const wholeRgb = rgb?.replace(/[\d.]+(e[+-]?\d+)?/g, (part) => `${Math.round(Number(part))}`);
+    return { color: new (lazyThree().Color)(wholeRgb === undefined ? color : `rgb(${wholeRgb})`), opacity, transparent: opacity < 1 };
 };
 
 /** The canvas on which a Data Viewer or an XY Plot draws its curves with WebGL. */

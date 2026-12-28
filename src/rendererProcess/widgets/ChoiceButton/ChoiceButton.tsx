@@ -111,10 +111,10 @@ export class ChoiceButton extends BaseWidget {
         return (
             <div
                 ref={elementRef}
+                // No position here: the frame below the mouse would cover the alarm outline of the element behind it.
                 style={{
                     display: "inline-flex",
                     flexDirection: flexDirection,
-                    position: "relative",
                     width: "100%",
                     height: "100%",
                     backgroundColor: "rgba(0,0,0,0)",

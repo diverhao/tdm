@@ -214,11 +214,6 @@ export class GroupSelection2 {
             return;
         }
 
-        // not moved
-        if (this.getStyle()["left"] === 0 && this.getStyle()["top"] === 0) {
-            return;
-        }
-
         // do not snap
         const distance = g_widgets1.getCanvasWidget().getWidgetEdgeSnapSize();
         if (distance < 2 || distance > 50) {
@@ -250,12 +245,20 @@ export class GroupSelection2 {
             }
         }
 
-        // one line for each direction
-        if (this._snapLeft !== undefined) {
-            this._snapRight = undefined;
+        // one line for each direction, the nearer one
+        if (this._snapLeft !== undefined && this._snapRight !== undefined) {
+            if (Math.abs(right - this._snapRight) < Math.abs(left - this._snapLeft)) {
+                this._snapLeft = undefined;
+            } else {
+                this._snapRight = undefined;
+            }
         }
-        if (this._snapTop !== undefined) {
-            this._snapBottom = undefined;
+        if (this._snapTop !== undefined && this._snapBottom !== undefined) {
+            if (Math.abs(bottom - this._snapBottom) < Math.abs(top - this._snapTop)) {
+                this._snapTop = undefined;
+            } else {
+                this._snapBottom = undefined;
+            }
         }
     }
 

@@ -1108,7 +1108,7 @@ export class DataViewerPlot {
             unit = "month";
         }
 
-        if (this.traceIsMoving || xValMax <= 0) {
+        if (this.traceIsMoving) {
             return {
                 xTickValMin: -(absRange / divisor),
                 xTickValMax: 0,

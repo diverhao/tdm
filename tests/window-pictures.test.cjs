@@ -157,6 +157,65 @@ test("a picture that arrives late does not belong to the next display, or to a c
     assert.equal(gallery().at(-1), null);
 });
 
+test("a minimized window is not shown with the picture of its previous display", async t => {
+    const { tdm, display, utilities, window, tick } = await startWithDisplay(t);
+    const gallery = () => tdm.mainWindow().page.events("new-thumbnail").map(({ data }) => data[display.getId()]);
+    const { capturePage } = window.webContents;
+    // this picture takes longer than the next display needs
+    let finish;
+    window.webContents.capturePage = () => new Promise(resolve => { finish = () => resolve(capturePage()); });
+    const old = tick();
+    display.setTdlFileName("/b.tdl");
+    await display.getDisplayWindowLifeCycleManager().updateTdl();
+    finish();
+    await old;
+    window.isMinimized = () => true;
+    await tick();
+    await until("the name of the next display", () => gallery().at(-1)?.tdlFileName === "/b.tdl");
+    assert.equal(gallery().at(-1).image, "");
+    assert.equal((await utilities.getProcessInfo(true, 1, usage)).Thumbnail, "");
+
+    window.isMinimized = () => false;
+    window.webContents.capturePage = capturePage;
+    await tick();
+    await until("the picture", () => gallery().at(-1)?.image !== "");
+    assert.equal(gallery().at(-1).tdlFileName, "/b.tdl");
+});
+
+test("a minimized window without a picture of its present display is in the gallery of a new main window", async t => {
+    const { tdm, display, window, tick } = await startWithDisplay(t);
+    const gallery = () => tdm.mainWindow().page.events("new-thumbnail").map(({ data }) => data[display.getId()]);
+    window.isMinimized = () => true;
+    window.webContents.capturePage = failing;
+    display.setTdlFileName("/b.tdl");
+    await display.getDisplayWindowLifeCycleManager().updateTdl();
+    await tick();
+    tdm.mainWindow().close();
+    await until("the main window to close", () => tdm.mainWindow() === undefined);
+    await tdm.windows.bringUpMainWindow();
+    await tick();
+    await until("the gallery", () => gallery().length > 0);
+    assert.equal(gallery()[0].tdlFileName, "/b.tdl");
+});
+
+test("a picture that arrives after the time limit does not replace a newer one", async t => {
+    const { utilities, window, tick } = await startWithDisplay(t);
+    const { capturePage } = window.webContents;
+    let finish;
+    const oldImage = { getSize: () => ({ width: 10, height: 10 }), toPNG: () => Buffer.from("old") };
+    window.webContents.capturePage = () => new Promise(resolve => { finish = () => resolve(oldImage); });
+    const old = tick();
+    window.webContents.capturePage = capturePage;
+    const start = performance.now();
+    t.mock.method(performance, "now", () => start + 61000);
+    await tick();
+    const newer = utilities.getThumbnail();
+    assert.notEqual(newer, "");
+    finish();
+    await old;
+    assert.equal(utilities.getThumbnail(), newer);
+});
+
 test("the picture of the preview window has the right size without its sidebar", async t => {
     const tdm = await startTdm(t);
     await tdm.windows.createPreviewDisplayWindow();

@@ -425,21 +425,25 @@ test("an alarm is shown from the chosen severity on, in the chosen parts, a lost
     const plain = ["none", "rgba(1,1,1,1)", "rgba(2,2,2,1)"];
     const [minor, major, invalid] = ["MINOR", "MAJOR", "INVALID"].map(severity => [AlarmOutlineStyle, AlarmColor, AlarmColor].map(names => names[ChannelSeverity[severity]]));
     for (const [alarmLevel, expected] of [["MINOR", [plain, minor, major, invalid]], ["MAJOR", [plain, plain, major, invalid]], ["INVALID", [plain, plain, plain, invalid]]]) {
-        const parts = { alarmBorder: true, alarmText: true, alarmBackground: true };
+        const parts = { alarmBorder: true, alarmText: true, alarmBackground: false };
         const { ioc, settle, element } = await openLiveDisplay(t, { "ca://A": {} }, [
             text("TextUpdate_1", "ca://A", 0, { ...colors, text: { ...parts, alarmLevel } }),
             text("TextUpdate_2", "ca://A", 1, { ...colors, text: { alarmBorder: false, alarmText: false, alarmBackground: false, alarmLevel } }),
+            text("TextUpdate_3", "ca://A", 2, { ...colors, text: { ...parts, alarmBackground: true, alarmLevel } }),
         ]);
         const shown = key => ["outline", "color", "backgroundColor"].map(name => element(key).style[name]);
         for (const [severity, look] of expected.entries()) {
             ioc.set("ca://A", { severity });
             await settle();
-            assert.deepEqual(shown("TextUpdate_1"), look, `level ${alarmLevel}, severity ${severity}`);
+            const [outline, color] = look;
+            assert.deepEqual(shown("TextUpdate_1"), [outline, color, plain[2]], `level ${alarmLevel}, severity ${severity}`);
+            // a text in the color of its background could not be read
+            assert.deepEqual(shown("TextUpdate_3"), [outline, plain[1], look[2]], `level ${alarmLevel}, severity ${severity}`);
             assert.deepEqual(shown("TextUpdate_2"), plain, `level ${alarmLevel}, severity ${severity}`);
         }
         ioc.disconnect("ca://A");
         await settle();
-        for (const key of ["TextUpdate_1", "TextUpdate_2"]) assert.equal(shown(key)[0], lostFrame);
+        for (const key of ["TextUpdate_1", "TextUpdate_2", "TextUpdate_3"]) assert.equal(shown(key)[0], lostFrame);
     }
 });
 

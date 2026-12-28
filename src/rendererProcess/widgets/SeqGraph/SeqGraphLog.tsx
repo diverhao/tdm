@@ -1,10 +1,12 @@
 import * as React from "react";
 import { copyText } from "../../global/copyText";
+import { followMouse } from "../../global/followMouse";
 import type { SeqGraph } from "./SeqGraph";
 
 /** The log of the program, at the bottom of a Seq Graph. */
 export class SeqGraphLog {
     private readonly mainWidget: SeqGraph;
+    private stopResizing: () => void = () => { };
 
     /** Show or hide the lines. Defined while the log is on the screen, like update(). */
     setShowContent: (showContent: boolean) => void = () => { };
@@ -14,21 +16,21 @@ export class SeqGraphLog {
 
     constructor(mainWidget: SeqGraph) {
         this.mainWidget = mainWidget;
+        // the widget can be removed while the title is dragged
+        mainWidget.addCleanup(() => this.stopResizing());
     }
 
     /** Drag the title of the log to change its height. */
-    handleMouseDownOnTitle = (downEvent: { clientY: number }, height: number, setHeight: (height: number) => void) => {
-        const handleMouseMove = (event: MouseEvent) => {
+    handleMouseDownOnTitle = (downEvent: React.MouseEvent, height: number, setHeight: (height: number) => void) => {
+        if (downEvent.button !== 0) {
+            return;
+        }
+        this.stopResizing();
+        this.stopResizing = followMouse(downEvent, (event: MouseEvent) => {
             // not event.movementY: in a zoomed window it is in screen pixels, not in the pixels of the log
             const newHeight = height + downEvent.clientY - event.clientY;
             setHeight(Math.min(window.innerHeight * 0.6, Math.max(40, newHeight)));
-        };
-        const handleMouseUp = () => {
-            window.removeEventListener("mousemove", handleMouseMove);
-            window.removeEventListener("mouseup", handleMouseUp);
-        };
-        window.addEventListener("mousemove", handleMouseMove);
-        window.addEventListener("mouseup", handleMouseUp);
+        }, () => { });
     }
 
     _Element = () => {
@@ -69,7 +71,12 @@ export class SeqGraphLog {
                     cursor: showContent === true ? "ns-resize" : "default",
                     flexDirection: "row",
                 }}
-                    onMouseDown={(event) => this.handleMouseDownOnTitle(event, logHeight, setLogHeight)}
+                    onMouseDown={(event) => {
+                        // a hidden log has no height
+                        if (showContent) {
+                            this.handleMouseDownOnTitle(event, logHeight, setLogHeight);
+                        }
+                    }}
                 >
                     <div
                         ref={copyElementRef}

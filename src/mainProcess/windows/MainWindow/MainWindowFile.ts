@@ -2,6 +2,7 @@ import * as fs from "fs";
 import { IpcMainWinToMainProc } from "../../../common/types/IpcEventArgType";
 import { Log } from "../../../common/Log";
 import { fileDialogOptionsByType } from "../../../common/types/type_Files";
+import { FileReader } from "../../file/FileReader";
 import { canWriteFile, writeFileSafely } from "../../file/writeFileSafely";
 import { Profiles } from "../../profile/Profiles";
 import { WindowFileAccess } from "../WindowFileAccess";
@@ -98,7 +99,7 @@ export class MainWindowFile {
                 return;
             }
 
-            const profilesJson = JSON.parse(fileResult.fileContent);
+            const profilesJson = FileReader.parseJSON(fileResult.fileName, fileResult.fileContent);
             Profiles.validateProfiles(profilesJson);
             profiles.updateProfiles(fileResult.fileName, profilesJson, fileResult.fileContent);
             mainProcess.enableLogToFile();

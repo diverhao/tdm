@@ -84,7 +84,7 @@ test("the value of the metadata reply has no time and is not logged, the present
     assert.deepEqual(lines(), []);
     send("new-channel-data", { newDbrData: { "ca://a": [caSample(7, 1e9)] } });
     assert.deepEqual(contents(), ["7"]);
-    // as after a click on "Clear data", or for a PV that another widget monitors already
+    // as for a PV that another widget monitors already
     monitor.clearLog();
     monitor.logPresentValue();
     monitor.logPresentValue();
@@ -228,6 +228,24 @@ test("clearing the data also clears the selection", () => {
     assert.deepEqual(monitor.getTable().selectedLines, []);
     receive(4);
     assert.deepEqual(monitor.getSelectedLines(), []);
+});
+
+test("a cleared log stays empty until the next sample, a new PV starts with its present value", () => {
+    const { send, contents, monitor, root } = openLiveMonitor("a");
+    send("ca-get-meta-result", caMeta("ca://a", { value: 1, status: 0, severity: 0 }));
+    send("new-channel-data", { newDbrData: { "ca://a": [caSample(111, 1e9), caSample(222, 1e9 + 1)] } });
+    monitor.mouseRightButtonDownContextMenuActions["Clear data"]();
+    root.flushWidgets();
+    assert.deepEqual(contents(), []);
+    send("new-channel-data", { newDbrData: { "ca://a": [caSample(333, 1e9 + 2)] } });
+    assert.deepEqual(contents(), ["333"]);
+    monitor.mouseRightButtonDownContextMenuActions["Clear data"]();
+    monitor.setChannel("a");
+    send("ca-get-meta-result", caMeta("ca://a", { value: 1, status: 0, severity: 0 }));
+    send("new-channel-data", { newDbrData: { "ca://a": [caSample(444, 1e9 + 3)] } });
+    monitor.getLog().clear();
+    root.flushWidgets();
+    assert.deepEqual(contents(), ["444"]);
 });
 
 test("the severity of a .SEVR name is logged, not the value of the PV", () => {

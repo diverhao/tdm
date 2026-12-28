@@ -85,7 +85,7 @@
         "webpack-dev-server": "^5.2.2"
     },
     "dependencies": {
-        "epics-tca": "file:vendor/epics-tca-2.0.2.tgz",
+        "epics-tca": "file:vendor/epics-tca-2.0.3.tgz",
         "express": "^5.1.0",
         "express-session": "^1.18.2",
         "oracledb": "^6.9.0",

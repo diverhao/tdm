@@ -1032,7 +1032,10 @@ test("the height of the log follows the position of the mouse", async () => {
     const seq = await open("");
     const before = listenerCount("mousemove");
     const heights = [];
-    seq.seq._logPanel.handleMouseDownOnTitle({ clientY: 400 }, 200, height => heights.push(height));
+    const press = button => seq.seq._logPanel.handleMouseDownOnTitle({ button, clientX: 0, clientY: 400 }, 200, height => heights.push(height));
+    for (const button of [1, 2]) press(button);
+    assert.equal(listenerCount("mousemove"), before, "the other buttons are for the page");
+    press(0);
     // in a window with 200 % zoom movementY is twice as large
     fire("mousemove", { clientY: 380, movementY: -40 });
     fire("mousemove", { clientY: 370, movementY: -20 });
@@ -1040,7 +1043,16 @@ test("the height of the log follows the position of the mouse", async () => {
     fire("mousemove", { clientY: 590 });
     fire("mousemove", { clientY: 410 });
     assert.deepEqual(heights, [220, 230, 360, 40, 190]);
-    fire("mouseup");
+    fire("mouseup", { clientY: 410 });
+    assert.equal(listenerCount("mousemove"), before);
+
+    // the page has not seen the release
+    press(0);
+    fire("mousemove", { clientX: 0, clientY: 430, buttons: 0 });
+    assert.deepEqual([heights.length, listenerCount("mousemove")], [5, before]);
+    // another display comes while the title is dragged
+    press(0);
+    seq.root.dispose();
     assert.equal(listenerCount("mousemove"), before);
 });
 

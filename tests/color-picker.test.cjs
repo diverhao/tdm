@@ -96,6 +96,18 @@ test("the opacity handle is in the right place when the picker opens, and one dr
     }
 });
 
+test("each opacity bar shows its own color", t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    for (const color of [[0, 0, 255, 100], [255, 0, 0, 50]]) {
+        const { picker } = pick(t, "OpacityPicker", color);
+        const bar = drawPart(t, picker.render().find(({ props }) => props.handleColorUpdate !== undefined));
+        const rgb = color.slice(0, 3).join(", ");
+        assert.equal(bar.find("div", isArea).style.background, `linear-gradient(to right, rgba(${rgb}, 0), rgba(${rgb}, 1))`);
+        // a style sheet would color the bars of all open pickers
+        assert.ok(bar.render().every(({ type }) => type !== "style"));
+    }
+});
+
 test("only the left button moves a handle, and only as long as it is pressed", t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     for (const [name, index] of [["HSVPicker", 0], ["HSVPicker", 1], ["OpacityPicker", 0]]) {

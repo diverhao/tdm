@@ -168,9 +168,26 @@ export abstract class Prompt {
         if (isBehind) {
             event.stopPropagation();
         }
+        if (key === "Tab" && !isBehind) {
+            this.moveFocus(event.shiftKey);
+        }
         // The Tab key would move the focus to the page. Shortcuts of the browser, such as copy and reload, still work.
         if (key === "Tab" || (isBehind && !event.ctrlKey && !event.metaKey && !/^F\d+$/.test(key))) {
             event.preventDefault();
+        }
+    }
+
+    /**
+     * From the input box to the buttons and back again, so that the prompt can be answered without the mouse.
+     *
+     * A question without an input box has no focus and gets none: an operator who types one value after the other presses Tab
+     * and Enter before the question about the first write is read. This must not confirm it.
+     */
+    private moveFocus = (backwards: boolean) => {
+        const elements = [...document.getElementById(this._id)?.querySelectorAll<HTMLElement>("input, [tabindex]") ?? []];
+        const index = elements.findIndex(element => element === document.activeElement);
+        if (index !== -1) {
+            elements.at(backwards ? index - 1 : (index + 1) % elements.length)?.focus();
         }
     }
 
@@ -272,6 +289,7 @@ export abstract class Prompt {
                 {shownButtons.map(({ text, handleClick }) => {
                     return <ElementRectangleButton
                         key={text}
+                        tabIndex={0}
                         additionalStyle={{
                             marginLeft: 5,
                             marginRight: 5,

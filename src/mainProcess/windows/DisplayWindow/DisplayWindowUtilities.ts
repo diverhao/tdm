@@ -30,6 +30,8 @@ export class DisplayWindowUtilities {
     private _takeThumbnailInterval: NodeJS.Timeout | undefined = undefined;
     private _thumbnail = "";
     private _thumbnailTime = 0;
+    // the display in the picture, see DisplayWindowLifeCycleManager.getTdlUpdateId()
+    private _thumbnailUpdateId: number | undefined = undefined;
     // when the picture was requested that the graphics process has not delivered yet, on the clock of performance.now()
     private _thumbnailRequestTime: number | undefined = undefined;
 
@@ -281,8 +283,9 @@ export class DisplayWindowUtilities {
         const tdlFileName = displayWindowAgent.getTdlFileName();
         if (this.isOnScreen()) {
             await this.takeThumbnail(windowName, tdlFileName);
-        } else if (this._thumbnail !== "") {
-            this.updateThumbnail(this._thumbnail, windowName, tdlFileName);
+        } else if (this._thumbnailUpdateId !== undefined) {
+            // also without a picture of the present display: a new gallery must have this window
+            this.updateThumbnail(this.getThumbnail(), windowName, tdlFileName);
         }
     };
 
@@ -307,13 +310,16 @@ export class DisplayWindowUtilities {
         const lifeCycleManager = displayWindowAgent.getDisplayWindowLifeCycleManager();
         const updateId = lifeCycleManager.getTdlUpdateId();
         const image = await this.captureImage(THUMBNAIL_SIZE);
-        if (this._thumbnailRequestTime === requestTime) {
-            this._thumbnailRequestTime = undefined;
+        if (this._thumbnailRequestTime !== requestTime) {
+            // it took too long, there may be a newer picture
+            return;
         }
+        this._thumbnailRequestTime = undefined;
         // the window may be closed by now, or show another display
         const isOutdated = displayWindowAgent.getBrowserWindow() === undefined || updateId !== lifeCycleManager.getTdlUpdateId();
         if (image !== undefined && !isOutdated && lifeCycleManager.isReadyToClose() === false) {
             this._thumbnailTime = Date.now();
+            this._thumbnailUpdateId = updateId;
             this.updateThumbnail(image, windowName, tdlFileName);
         }
     };
@@ -352,7 +358,7 @@ export class DisplayWindowUtilities {
     /**
      * Store the picture, and show it in the gallery of the main window.
      *
-     * @param image data URI, `undefined` removes the picture
+     * @param image data URI, or "" if there is no picture of the present display. `undefined` removes the window from the gallery.
      */
     private updateThumbnail = (image: string | undefined, windowName?: string, tdlFileName?: string) => {
         const displayWindowAgent = this.getDisplayWindowAgent();
@@ -368,8 +374,10 @@ export class DisplayWindowUtilities {
         });
     };
 
+    /** @returns the last picture, or "" if it shows the previous display of this window */
     getThumbnail = () => {
-        return this._thumbnail;
+        const updateId = this.getDisplayWindowAgent().getDisplayWindowLifeCycleManager().getTdlUpdateId();
+        return this._thumbnailUpdateId === updateId ? this._thumbnail : "";
     };
 
     // ----------------------- process info -----------------------

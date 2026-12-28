@@ -108,10 +108,14 @@ export const addTerms = (a: type_term, operator: "+" | "-", b: type_term): type_
     return calculation(`${inParentheses(a, level.sum)} ${operator} ${inParentheses(b, level.product)}`, commonType(a, b), level.sum, [a, b]);
 };
 
+const isQuotedText = ({ text, level: ownLevel }: type_term) => ownLevel === level.atom && text.startsWith('"');
+
 const joinTexts = (a: type_term, b: type_term): type_term => {
     const plainText = a.plainText === undefined || b.plainText === undefined ? undefined : a.plainText + b.plainText;
     if (typeof a.constant === "string" && typeof b.constant === "string") return constantTerm(a.constant + b.constant);
-    return { text: a.text.slice(0, -1) + b.text.slice(1), type: "text", level: level.atom, fails: none, isFalse: none, plainText };
+    // a choice between two texts has more than one pair of quotes
+    const text = isQuotedText(a) && isQuotedText(b) ? a.text.slice(0, -1) + b.text.slice(1) : `concat(${a.text}, ${b.text})`;
+    return { text, type: "text", level: level.atom, fails: none, isFalse: none, plainText };
 };
 
 export const multiplyTerms = (a: type_term, b: type_term): type_term => {

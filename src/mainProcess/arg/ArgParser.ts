@@ -39,8 +39,8 @@ Options:
   --settings /home/ringop/custom.json     Profiles file
                                           If this option is absent, it will load $HOME/.tdm/profiles.json
   --profile "Control Room"                The profile that will be selected
-                                          If this options is absent, the user needs to select a profile manually in GUI,
-                                          and the web server uses the first profile
+                                          If this options is absent, the user needs to select a profile manually in GUI.
+                                          Together with TDL files, and for the web server, TDM uses the first profile
   --macros "SYS=ring, SUB_SYS=bpm"        Macros for all the TDL files in this TDM instance,
                                           also for files that are opened by hand
   --log-level level                       Log level in main process, could be fatal, error, warn, info, debug, or trace
@@ -191,9 +191,9 @@ Options:
      */
     static parseMacros = (macrosRawStr: string) => {
         const result: type_macros_tdl = [];
-        // "\0" stands for a "=" inside a quoted value, a command line cannot contain it
+        // inside a quoted value "\0" stands for a "=" and "\x01" for a ",", a command line does not contain them
         const macrosRawArray = macrosRawStr
-            .replace(/=\s*"[^"]*"(?=[,\s"]|$)/g, (quotedValue) => "=" + quotedValue.slice(1).replaceAll("=", "\0"))
+            .replace(/=\s*"[^"]*"(?=[,\s"]|$)/g, (quotedValue) => "=" + quotedValue.slice(1).replaceAll("=", "\0").replaceAll(",", "\x01"))
             .replaceAll(`"`, "")
             .split(/[,\s]+(?=[^,\s=]+\s*=)/);
         for (const macroRaw of macrosRawArray) {
@@ -206,7 +206,7 @@ Options:
                 Log.error("Ignored macro", macro, "in --macros, it is not in the form of NAME=value");
                 continue;
             }
-            result.push([macro.substring(0, equalIndex).trim(), macro.substring(equalIndex + 1).replaceAll("\0", "=").trim()]);
+            result.push([macro.substring(0, equalIndex).trim(), macro.substring(equalIndex + 1).replaceAll("\0", "=").replaceAll("\x01", ",").trim()]);
         }
         return result;
     };

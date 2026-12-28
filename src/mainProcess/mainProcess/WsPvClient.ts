@@ -51,6 +51,9 @@ export class WsPvClient {
         this.ws = new WebSocket(`ws://127.0.0.1:${workerData["port"]}`);
         this.ws.on("close", () => {
             this.log("info", "Closing WebSocket PV server socket");
+            for (const [channelName, requests] of Object.entries(this.getChannels)) {
+                for (const id of [...requests.keys()]) this.endWithoutValue(channelName, id);
+            }
         });
 
         this.ws.on("error", (err: Error) => {
@@ -97,6 +100,13 @@ export class WsPvClient {
         getChannel.delete(data["id"]);
         if (getChannel.size === 0) delete this.getChannels[channelName];
         return request;
+    };
+
+    /** Without a connection there is no answer any more: the script gets the same as after the timeout. */
+    private endWithoutValue = (channelName: string, id: string) => {
+        this.takeRequest({ channelName, id })?.callback?.({
+            command: "GET", id, displayWindowId: this.workerData.displayWindowId, channelName, value: undefined,
+        });
     };
 
     // PUT
@@ -156,6 +166,10 @@ export class WsPvClient {
             timeout: timeout,
         };
         this.sendData(data);
+        if (this.ws.readyState === WebSocket.CLOSED) {
+            // It does not keep the script running. Without the delay, a script that reads again and again would not do anything else.
+            setTimeout(() => this.endWithoutValue(channelName, id), timeout * 1000).unref();
+        }
     };
 
     // register MONITOR

@@ -5,6 +5,7 @@ import { Log } from "../../common/Log";
 import { MainWindowClient, mainWindowState } from "../windows/MainWindow/MainWindowClient";
 import { generateDefaultProfile, generateForAllProfilesProfile } from "../../common/ProfileCategoryGenerators";
 import { getBasePath, mainWindowBackgroundStyle } from "../global/GlobalVariables";
+import { getShownProfileName } from "./getShownProfileName";
 import { moveShownProperty } from "./moveShownProperty";
 
 // common settings in the profiles file, not a profile
@@ -54,7 +55,8 @@ export class MainWindowStartupPage {
             newName = "Untitled-1";
         }
 
-        while (Object.keys(profiles).includes(newName)) {
+        const usedNames = Object.keys(profiles).map(getShownProfileName);
+        while (usedNames.includes(getShownProfileName(newName))) {
             newName = `${newName}-1`;
         }
 

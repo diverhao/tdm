@@ -292,6 +292,29 @@ test("each profiles file only gets its own profiles while another file is opened
     assert.deepEqual([profiles.getFilePath(), profiles.getProfileNames()], [fast, ["For All Profiles", "Fast"]]);
 });
 
+test("the texts of the profiles files that were opened are not kept", async t => {
+    const { settings, folder, files, profiles } = await startWithProfiles(t);
+    const other = join(folder, "other.json");
+    writeFileSync(other, JSON.stringify(profilesJson("Other", "Night")));
+    for (const profilesFileName1 of [other, settings]) await files.openProfiles({ profilesFileName1 });
+    const known = [settings, other].map(name => profiles._fileContents.get(name));
+    assert.ok(known.every(text => text !== undefined && !text.includes("Ops") && !text.includes("Other")), "only a checksum");
+    writeFileSync(other, "changed");
+    assert.deepEqual([profiles.isFileChanged(settings), profiles.isFileChanged(other)], [false, true]);
+});
+
+test("the profiles file of an editor on Windows can be opened", async t => {
+    const { page, folder, files, profiles, errors } = await startWithProfiles(t);
+    const other = join(folder, "other.json");
+    writeFileSync(other, "\ufeff" + JSON.stringify(profilesJson("Other")));
+    await files.openProfiles({ profilesFileName1: other });
+    assert.deepEqual([errors(), profiles.getFilePath(), profiles.getFirstProfileName()], [[], other, "Other"]);
+    // the mark is not taken for a change of somebody else
+    page.send("save-profiles", { modifiedProfiles: profilesJson("Other", "Night"), filePath1: other });
+    await until("the file", () => page.events("log-file-name").length === 1);
+    assert.ok("Night" in read(other));
+});
+
 test("the previous profiles file can be saved again and again while another file is used", async t => {
     const { page, settings, folder, files, errors, saved } = await startWithProfiles(t);
     const other = join(folder, "other.json");

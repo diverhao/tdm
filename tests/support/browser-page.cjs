@@ -89,10 +89,14 @@ class PageElement extends HTMLElement {
     focus() { moveFocus(this); }
     blur() { if (document.activeElement === this) moveFocus(null); }
     select() { Object.assign(this, { selectionStart: 0, selectionEnd: this.value.length }); }
-    /** React looks for the other radio buttons of a group. */
+    click() { dispatch(this, "click"); }
+    /** React looks for the other radio buttons of a group, other code for the names of elements or [attributes]. */
     querySelectorAll(selector) {
         const name = /^input\[name="(.*)"\]\[type="radio"\]$/.exec(selector)?.[1];
-        return this.elements.filter(node => node.type === "radio" && node.name === name);
+        if (name !== undefined) return this.elements.filter(node => node.type === "radio" && node.name === name);
+        const parts = selector.split(/, */);
+        return [...descendants(this)].filter(node => node.nodeType === 1
+            && parts.some(part => part.startsWith("[") ? node.hasAttribute(part.slice(1, -1)) : part === node.localName));
     }
     /** There is nothing to draw on. */
     getContext() { return null; }

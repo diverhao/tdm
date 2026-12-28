@@ -26,6 +26,8 @@ export class Symbol extends BaseWidget {
     private readonly _serverPictures = new Map<string, { content: string, time: number }>();
     // web mode: the pictures that are on their way
     private readonly _requestedPictures = new Set<string>();
+    // the full file name of the picture that belongs to the present state
+    private _shownPicture: string = "";
 
     constructor(widgetTdl: type_Symbol_tdl) {
         super(widgetTdl);
@@ -130,6 +132,7 @@ export class Symbol extends BaseWidget {
         const [imageError, setImageError] = React.useState(false);
         React.useEffect(() => {
             setImageError(false);
+            this._shownPicture = fileName;
             this.fetchServerPicture(fileName);
         }, [fileName])
 
@@ -228,7 +231,7 @@ export class Symbol extends BaseWidget {
     private fetchServerPicture = (fileName: string) => {
         const picture = this._serverPictures.get(fileName);
         if (picture !== undefined) {
-            // the picture that is shown is the last one to be dropped
+            // the oldest one is the first
             this._serverPictures.delete(fileName);
             this._serverPictures.set(fileName, picture);
         }
@@ -247,18 +250,20 @@ export class Symbol extends BaseWidget {
 
     setServerPicture = (fileName: string, content: string) => {
         const pictures = this._serverPictures;
+        const now = Date.now();
         this._requestedPictures.delete(fileName);
-        // the oldest one is the first
         pictures.delete(fileName);
-        pictures.set(fileName, { content, time: Date.now() });
+        pictures.set(fileName, { content, time: now });
         let size = 0;
         pictures.forEach((picture) => { size += picture.content.length; });
         for (const [oldFileName, picture] of pictures) {
-            if (size <= maxServerPicturesSize || oldFileName === fileName) {
-                break;
+            // this one would be asked for again anyway
+            const isOldFailure = picture.content === "" && now - picture.time >= readAgainTime;
+            // the picture on the screen stays, also when it is older than those that were still on their way
+            if (oldFileName !== this._shownPicture && (size > maxServerPicturesSize || isOldFailure)) {
+                size -= picture.content.length;
+                pictures.delete(oldFileName);
             }
-            size -= picture.content.length;
-            pictures.delete(oldFileName);
         }
     }
 

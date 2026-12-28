@@ -721,6 +721,7 @@ const treeStr = `
 │   │   ├── MainWindowProfileRunPage.tsx
 │   │   ├── MainWindowStartupPage.tsx
 │   │   ├── MainWindowStyledComponents.tsx
+│   │   ├── getShownProfileName.ts
 │   │   └── moveShownProperty.ts
 │   ├── widgets
 │   │   ├── ActionButton
@@ -1429,6 +1430,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/mainWindow/MainWindowProfileRunPage.tsx": "main window page after the profile is run",
                 "/rendererProcess/mainWindow/MainWindowStartupPage.tsx": "main window page when TDM is started",
                 "/rendererProcess/mainWindow/MainWindowStyledComponents.tsx": "shared components for main window",
+                "/rendererProcess/mainWindow/getShownProfileName.ts": "name of a profile as it looks on the start page",
                 "/rendererProcess/mainWindow/moveShownProperty.ts": "move a profile or property up and down",
                 "/rendererProcess/widgets": "all widgets in TDM, each folder is a widget",
                 "/rendererProcess/widgets/ActionButton": "Action Button widget",

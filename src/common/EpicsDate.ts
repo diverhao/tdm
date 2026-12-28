@@ -7,6 +7,12 @@
 export const epicsUnixDt: number = (Date.UTC(90, 0, 1, 0, 0, 0, 0) - Date.UTC(70, 0, 1, 0, 0, 0, 0));
 
 /**
+ * The time in ms of a time stamp with seconds and nanoseconds. Only whole microseconds are used: a number cannot hold the
+ * nanoseconds since 1970, and the last ones of a day would become the next day.
+ */
+export const calcTimeMs = (seconds: number, nanoseconds: number): number => seconds * 1000 + Math.floor(nanoseconds / 1000) / 1000;
+
+/**
  * A point in time that can be created from, and read back in, either of the two epochs used in TDM:
  *
  * - **EPICS epoch**: 1990-01-01 00:00:00 UTC, used by Channel Access timestamps, loc:// and glb://.
@@ -20,7 +26,7 @@ export const epicsUnixDt: number = (Date.UTC(90, 0, 1, 0, 0, 0, 0) - Date.UTC(70
  *
  * @example
  * // from a CA timestamp (seconds + nanoseconds past the EPICS epoch)
- * const t = EpicsDate.fromEpicsTimeMs(secondsPastEpoch * 1000 + nanoSeconds / 1e6);
+ * const t = EpicsDate.fromEpicsTimeMs(calcTimeMs(secondsPastEpoch, nanoSeconds));
  * t.toString();           // "2025-04-03 00:44:53.704" (local time)
  * t.toStringAsFileName(); // "2025-04-03_00-44-53_704"
  * t.getUnixTimeMs();      // ms since 1970-01-01 UTC

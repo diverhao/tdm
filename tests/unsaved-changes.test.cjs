@@ -400,6 +400,20 @@ function openEditingWindow(t, options) {
     };
 }
 
+test("the page forgets a save request when the user cancels the file dialog, and keeps the newer ones", async t => {
+    const { client, edit, receive, isModified } = openEditingWindow(t);
+    const history = client.getActionHistory();
+    const saveIds = [];
+    for (const left of [30, 40]) {
+        edit(left);
+        saveIds.push(await client.getDisplayWindowFile().saveTdl(""));
+    }
+    receive("tdl-file-not-saved", { saveId: saveIds[0] });
+    assert.deepEqual([[...history._savesInProgress.keys()], isModified()], [[saveIds[1]], true]);
+    receive("tdl-file-saved", { newTdlFileName: "/displays/b.tdl", saveId: saveIds[1] });
+    assert.deepEqual([history._savesInProgress.size, isModified()], [0, false]);
+});
+
 for (const isDesktop of [true, false]) {
     test(`a file that somebody else has changed is overwritten only when the user says so, in ${isDesktop ? "desktop" : "web"} mode`, async t => {
         const { page, edit, save, requests, ask, isModified, receive, load } = openEditingWindow(t, { isDesktop });

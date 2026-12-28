@@ -133,6 +133,24 @@ test("after a reconnection the channels are requested again", t => {
     assert.deepEqual(order, ["websocket-ipc-connected-on-display-window", "destroy-ca-channel", "title", "embedded display"], "the window must be registered first");
 });
 
+test("a Text Editor that still waits for its file asks again after a reconnection", t => {
+    const { last, tick } = displayWindow(t, { updateWindowTitle() {} });
+    const editor = (key, fileName) => widgetTdl("TextEditor", key, { text: { fileName, fileContent: "" } });
+    const { root, get, requests } = openDisplay([editor("TextEditor_1", "/a.db"), editor("TextEditor_2", "")]);
+    Object.assign(root.getDisplayWindowClient(), { updateWindowTitle() {}, getMainProcessMode: () => "desktop" });
+    const reconnect = () => {
+        last().lose();
+        tick();
+        last().open();
+        return requests.splice(0).filter(({ event }) => event === "open-text-file").map(({ data }) => [data.widgetKey, data.fileName]);
+    };
+    last().open();
+    assert.deepEqual(reconnect(), [["TextEditor_1", "/a.db"]]);
+    get("TextEditor_1").handleOpenedFile({ fileName: "/a.db", fileContent: "text", readable: true, writable: true });
+    assert.equal(get("TextEditor_1").getFileContent(), "text");
+    assert.deepEqual(reconnect(), [], "a text that can be edited stays");
+});
+
 test("the message about the lost connection leaves other prompts alone", t => {
     const { last, tick, prompt } = displayWindow(t);
     last().open();

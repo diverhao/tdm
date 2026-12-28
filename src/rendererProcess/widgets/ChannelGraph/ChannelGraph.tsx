@@ -686,7 +686,7 @@ export class ChannelGraph extends BaseWidget {
                     calc: dbRecord["CALC"] ?? "",
                     source: "dbFile",
                     dbFileName,
-                    ...await this.readLinks(dbRecord["RTYP"], async fieldName => dbRecord[fieldName]),
+                    ...await this.readLinks(dbRecord["RTYP"], async fieldName => dbRecord[fieldName]?.trim()),
                 };
             }
         }

@@ -5,7 +5,7 @@ import { g_widgets1 } from "../../global/GlobalVariables";
 import { Log } from "../../../common/Log";
 import { DataViewerPlot } from "./DataViewerPlot";
 import { defaultDataViewerYAxis, type_DataViewer_yAxis } from "../../../common/types/type_widget_tdl";
-import { EpicsDate, epicsUnixDt } from "../../../common/EpicsDate";
+import { calcTimeMs, EpicsDate, epicsUnixDt } from "../../../common/EpicsDate";
 import { findArchivedSamples, mergeArchiveData } from "./traceData";
 
 /** The lines get a gap when nothing was added to them for this time [ms], for example while the computer was asleep. */
@@ -524,7 +524,7 @@ export class DataViewerPlotDataHelper {
         const { secondsPastEpoch, nanoseconds } = stamp;
         // sometimes the channel was never processed
         return typeof secondsPastEpoch === "number" && secondsPastEpoch !== 0 && typeof nanoseconds === "number"
-            ? secondsPastEpoch * 1000 + nanoseconds / 1e6 : Date.now();
+            ? calcTimeMs(secondsPastEpoch, nanoseconds) : Date.now();
     };
 
     /**
@@ -548,7 +548,7 @@ export class DataViewerPlotDataHelper {
         }
 
         // convert EPICS timestamp to UNIX timestamp, an EpicsDate has only whole milliseconds
-        return epicsUnixDt + secondsSinceEpoch * 1000 + nanoSeconds / 1e6;
+        return epicsUnixDt + calcTimeMs(secondsSinceEpoch, nanoSeconds);
     };
 
     /**

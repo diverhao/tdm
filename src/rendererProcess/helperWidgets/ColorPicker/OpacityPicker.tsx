@@ -74,7 +74,6 @@ const _OpacityPicker = ({ handleColorUpdate, rgb }: any) => {
 		event.preventDefault();
 		startDrag(event);
 	};
-	const opacityStyle2 = `.opacity-style-2 {background: linear-gradient(to right, rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0), rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 1))}`;
 
 	return (
 		<div
@@ -85,11 +84,10 @@ const _OpacityPicker = ({ handleColorUpdate, rgb }: any) => {
 				width: "100%",
 				borderRadius: 2,
 				display: "inline-block",
+				background: `linear-gradient(to right, rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0), rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 1))`,
 			}}
-			className={"opacity-style-2"}
 			onMouseDown={handleMouseDown}
 		>
-			<style>{opacityStyle2}</style>
 			<div
 				style={{
 					left: x - pickerSize / 2,

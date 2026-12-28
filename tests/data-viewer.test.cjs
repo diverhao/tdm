@@ -186,6 +186,20 @@ test("the line has a gap while its PV is not connected", t => {
     assert.deepEqual(points(), [[-1000, 8], [9000, 8]]);
 });
 
+test("a sample from the last nanoseconds of a day has the time of this day", t => {
+    const now = Date.UTC(2025, 0, 1), seconds = now / 1000 - 1;
+    const { channels, plot, receive, viewer } = open(t, ["A", "pva://B"], [], { now });
+    receive("ca://A", 1, now - 1000, { nanoSeconds: 999999999 });
+    const pva = channels.getChannel("pva://B");
+    pva.handlePvaGetMetaResult({ fields: { value: { typeIndex: "0x43" } } }, "");
+    const sample = { value: 1, timeStamp: { secondsPastEpoch: seconds, nanoseconds: 999999999 } };
+    pva.handlePvaGetResult(sample);
+    viewer.mapDbrDataWitNewData({ "pva://B": [sample] });
+    const data = plot.prepareExportData();
+    for (const name of ["A", "pva://B"]) assert.deepEqual(data[name].Time, [EpicsDate.fromUnixTimeMs(now - 1).toString()]);
+    for (const name of ["A", "pva://B"]) assert.equal(channels.findChannel(name).getTimeStamp().getUnixTimeMs(), now - 1);
+});
+
 test("the legend shows the newest sample as the PV has sent it", t => {
     const { plot, channels, receive, disconnect, viewer, now } = open(t, ["A", "pva://L", "pva://U"], []);
     const day = 24 * 60 * minute;
@@ -1026,6 +1040,18 @@ test("the plot starts at the present time and moves with the update period", t =
 
     root.dispose();
     assert.equal(updatesIn(5), 0);
+});
+
+test("the labels of a stopped plot count from the present time, also before 1970", t => {
+    const { plot, now } = open(t, ["A"], []);
+    const day = 24 * 60 * minute;
+    plot.traceIsMoving = false;
+    for (const valMax of [now - 100 * day, -5000 * day]) {
+        const { xTickValMin, xTickValMax, xTickUnit } = plot.calcXTickRange(valMax - 3000 * day, valMax);
+        assert.deepEqual([xTickValMin, xTickValMax, xTickUnit], [(valMax - 3000 * day - now) / (30 * day), (valMax - now) / (30 * day), "month"]);
+    }
+    plot.traceIsMoving = true;
+    assert.equal(plot.calcXTickRange(now - 3000 * day, now).xTickValMax, 0);
 });
 
 test("a setting of the running plot belongs to the display, zooming does not", t => {

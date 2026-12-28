@@ -807,7 +807,8 @@ export class IpcManagerOnMainProcess {
         if (displayWindowAgent instanceof DisplayWindowAgent) {
             const zoomFactor = displayWindowAgent.getZoomFactor();
             if (zoomDirection === "in") {
-                displayWindowAgent.setZoomFactor(Math.min(zoomFactor + 0.05, 2));
+                // the menu offers more than 200 %
+                displayWindowAgent.setZoomFactor(Math.max(zoomFactor, Math.min(zoomFactor + 0.05, 2)));
             } else if (zoomDirection === "out") {
                 displayWindowAgent.setZoomFactor(Math.max(zoomFactor - 0.05, 0.25));
             }

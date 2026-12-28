@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import fs from "fs";
 import path from "path";
 import { Profile } from "./Profile";
@@ -17,6 +18,8 @@ const readText = (filePath: string): string | undefined => {
     }
 };
 
+const checksum = (text: string): string => createHash("sha256").update(text).digest("base64");
+
 /**
  * Represents the profiles contained in the JSON-style file. If the file cannot be read, the profiles are only in memory.
  */
@@ -26,7 +29,7 @@ export class Profiles {
     private _selectedProfileName: string = "";
     // the EPICS context has the settings of this one, so it stays when the file is saved or another one is opened
     private _selectedProfile: Profile | undefined = undefined;
-    // what TDM has last read from or written to the files, the keys are their names
+    // the checksums of what TDM has last read from or written to the files, the keys are their names
     private _fileContents: Map<string, string | undefined> = new Map();
 
     constructor(filePath: string, profilesJson: Record<string, any>) {
@@ -48,7 +51,7 @@ export class Profiles {
 
     /** What TDM has just read from or written to a file, see isFileChanged(). */
     rememberContents = (filePath: string, contents: string | undefined) => {
-        this._fileContents.set(filePath, contents);
+        this._fileContents.set(filePath, contents === undefined ? undefined : checksum(contents));
     }
 
     /**
@@ -57,7 +60,7 @@ export class Profiles {
     isFileChanged = (filePath: string): boolean => {
         const knownContents = this._fileContents.get(filePath);
         const contents = readText(filePath);
-        return knownContents !== undefined && contents !== undefined && contents !== knownContents;
+        return knownContents !== undefined && contents !== undefined && checksum(contents) !== knownContents;
     }
 
     /**

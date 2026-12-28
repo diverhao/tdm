@@ -168,6 +168,16 @@ test("the answer of a window counts only for the displays that it has shown", as
     assertStopped(tdm);
 });
 
+test("a cancelled question does not keep the displays that are closed later", async t => {
+    const tdm = await startTdm(t);
+    const [modified, other] = await openDisplays(tdm, 1, 1);
+    other.send("quit-tdm-process", { confirmToQuit: false });
+    await until("the question", () => other.events("dialog-show-message-box").length === 1);
+    // the user cancels it, the main process is not told
+    const [question] = tdm.main._windowsToDiscard.values();
+    assert.deepEqual(question, [{ displayWindowId: modified.id, changesId: tdm.windows.getAgent(modified.id).getChangesId() }]);
+});
+
 /** The main window asks about one modified display, the user goes on in the display. */
 async function askAboutDisplay(t) {
     const tdm = await startTdm(t);

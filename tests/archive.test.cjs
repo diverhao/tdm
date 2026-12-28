@@ -25,6 +25,8 @@ test("a gap begins at an archiver sample that is not a number, single and binned
     // a time stamp that is no time does not spoil the other samples
     const [good, ...bad] = [sample(1, 5), { ...sample(2, 6), nanos: undefined }, ...["x", null].map(secs => ({ ...sample(3, 7), secs }))];
     assert.deepEqual(convertArchiveData({ data: [...bad, good] }), [[1500], [5]]);
+    // the last nanoseconds of a second belong to it
+    assert.equal(Math.floor(convertArchiveData({ data: [{ ...sample(1735689599, 5), nanos: 999999999 }] })[0][0]), 1735689599999);
     // but 0 is a time
     assert.deepEqual(convertArchiveData({ data: [sample(0, 5)] }), [[500], [5]]);
     // the samples come in the order of their times

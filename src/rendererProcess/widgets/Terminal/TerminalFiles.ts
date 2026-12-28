@@ -113,8 +113,8 @@ export class TerminalFiles {
         return this.request("fs.isDirectory", [fullName]);
     };
 
-    readDir = async (fullName: string): Promise<string[]> => {
-        return await this.request("fs.readdir", [fullName]) ?? [];
+    readDir = async (fullName: string): Promise<string[] | undefined> => {
+        return this.request("fs.readdir", [fullName]);
     };
 
     private getStats = async (fullName: string): Promise<type_fileStats | undefined> => {
@@ -207,7 +207,10 @@ export class TerminalFiles {
             return;
         }
 
-        const user = isLong ? await this.getUserInfo() : {};
+        const user = isLong && !job.cancelled ? await this.getUserInfo() : {};
+        if (job.cancelled) {
+            return;
+        }
         const describe = (name: string, fullFileName: string, fileStats: type_fileStats) => {
             const link = linkFile(name, fullFileName, fileStats);
             return isLong ? `${formatStats(fileStats, user)}  ${link}` : link;
@@ -219,6 +222,10 @@ export class TerminalFiles {
         }
 
         const names = await this.readDir(fullName);
+        if (names === undefined) {
+            job.print("File or folder read error.");
+            return;
+        }
         job.print(`${linkText(`[dir]${fullName}`, "[.]")}\r\n`);
         job.print(`${linkText(`[dir]${joinFilePath(fullName, "..")}`, "[..]")}\r\n`);
         await this.printLines(names, async (name) => {

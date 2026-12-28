@@ -38,7 +38,9 @@ const convertInitialValue = (type: string, items: string[]): string => {
     } else if (type.includes("array") || (type === "" && items.length > 1)) {
         return ` = [${items.map(convertNumber).join(", ")}]`;
     } else {
-        return items[0] === undefined ? "" : ` = ${convertNumber(items[0])}`;
+        const number = convertNumber(firstItem);
+        // Phoebus cuts off the fraction of an integer
+        return items[0] === undefined ? "" : ` = ${/int|long/.test(type) && !isMacro ? Math.trunc(Number(number)) : number}`;
     }
 };
 

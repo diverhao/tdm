@@ -8,7 +8,7 @@ import {
 } from "../../common/Epics";
 import { ChannelState } from "../global/GlobalVariables";
 import { Log } from "../../common/Log";
-import { EpicsDate } from "../../common/EpicsDate";
+import { calcTimeMs, EpicsDate } from "../../common/EpicsDate";
 import type { type_dbr_value, type_IaValue } from "../../common/Epics";
 import type { ChannelsManager } from "./ChannelsManager";
 import { parseCaInput } from "./parseCaInput";
@@ -389,8 +389,7 @@ export class CaChannel {
         if (secondsSinceEpoch === undefined || nanoseconds === undefined) {
             return EpicsDate.fromEpicsTimeMs(0);
         }
-        const msSince1990UTC = 1000 * secondsSinceEpoch + nanoseconds * 1e-6;
-        return EpicsDate.fromEpicsTimeMs(msSince1990UTC);
+        return EpicsDate.fromEpicsTimeMs(calcTimeMs(secondsSinceEpoch, nanoseconds));
     };
 
     /**

@@ -118,6 +118,26 @@ test("a read that was dropped from the full buffer is forgotten", async t => {
     assert.deepEqual(client.getChannels, {});
 });
 
+test("a read ends without a value when the connection is closed, also one that starts after that", async t => {
+    const { channels, createClient } = await open(t);
+    const client = createClient();
+    const asked = [], replies = [], values = [];
+    t.mock.method(channels.getScriptMonitors(), "get", () => new Promise(resolve => asked.push(resolve)));
+    client.get("glb://A", 60, reply => replies.push(reply));
+    client.get("loc://B", 60, reply => replies.push(reply));
+    client.monitor("glb://C", ({ value }) => values.push(value));
+    await until("the requests", () => asked.length === 3 && values.length === 1);
+    client.ws.terminate();
+    await until("the end of the reads", () => replies.length === 2);
+    client.get("glb://D", 0.01, reply => replies.push(reply));
+    assert.equal(replies.length, 2);
+    await until("the end of the late read", () => replies.length === 3);
+    assert.deepEqual(replies.map(({ channelName, value }) => [channelName, value]),
+        [["glb://A", undefined], ["loc://B", undefined], ["glb://D", undefined]]);
+    assert.deepEqual(values, [0], "the monitor has a newer value than its first read");
+    assert.deepEqual(client.getChannels, {});
+});
+
 test("a stopped script loses its connections, those of the other windows stay", async t => {
     const { agent, createClient, server, ...tdm } = await open(t);
     const other = createClient(), silent = createClient();

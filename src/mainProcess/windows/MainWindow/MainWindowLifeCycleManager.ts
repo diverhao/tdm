@@ -114,7 +114,8 @@ export class MainWindowLifeCycleManager {
     };
 
     /**
-     * The page has a new connection. Send again what it may have missed: its first contents, and that a profile was started.
+     * The page has a new connection. Send again what it may have missed: its first contents, that a profile was started, and
+     * that windows were closed.
      *
      * @param hasProfiles whether the page shows the profiles of the present file
      */
@@ -128,10 +129,12 @@ export class MainWindowLifeCycleManager {
             this.sendBasicMainWindowInfo();
         }
         const mainWindowAgent = this.getMainWindowAgent();
-        const mainProcess = mainWindowAgent.getWindowAgentsManager().getMainProcess();
+        const windowAgentsManager = mainWindowAgent.getWindowAgentsManager();
+        const mainProcess = windowAgentsManager.getMainProcess();
         if (await mainProcess.isProfileReady()) {
             // the page ignores it if it shows this profile already
             mainWindowAgent.sendFromMainProcess("after-profile-selected", { profileName: mainProcess.getProfiles().getSelectedProfileName() });
+            mainWindowAgent.sendFromMainProcess("new-thumbnail", { data: {}, openWindowIds: Object.keys(windowAgentsManager.getAgents()) });
         }
     };
 

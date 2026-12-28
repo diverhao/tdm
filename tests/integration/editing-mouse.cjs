@@ -85,6 +85,30 @@ runWithElectron("editing-mouse", async () => {
         if (["Label", "Polyline", "Group", "Repeater", "EmbeddedDisplay"].includes(definition.type)) await wasOneStep(start, "move " + definition.type);
     }
 
+    // ---- the middle button does not end what the left one does, and Esc ends a selection rectangle for good ----
+    await edit([widget("Label", "Label_1", { place: [70, 100, 60, 30] })]);
+    const left = { button: "left", buttons: 1 };
+    const pressMiddle = async (x, y) => {
+        await d.press(x, y, { button: "middle", buttons: 5 });
+        await d.release(x, y, { button: "middle", buttons: 1 });
+    };
+    await d.press(80, 110);
+    await d.move(95, 110, left);
+    await pressMiddle(95, 110);
+    await d.move(140, 110, left);
+    await d.release(140, 110);
+    assert.deepEqual([await places(), steps], [{ Label_1: [130, 100, 60, 30] }, 1]);
+    await d.press(20, 20);
+    await d.move(300, 100, left);
+    await pressMiddle(300, 100);
+    await d.move(300, 200, left);
+    await d.settle(1);
+    assert.equal((await outlines()).length, 1);
+    await d.key("Escape");
+    await d.release(300, 200);
+    await d.key("Delete");
+    assert.deepEqual(await places(), { Label_1: [130, 100, 60, 30] });
+
     // ---- it is drawn where it is saved, also if the mouse is released before the page has finished its last drawing ----
     await edit([], { xGridSize: 20, yGridSize: 20 });
     await d.command("create-widget", "rectangle");
@@ -211,6 +235,18 @@ runWithElectron("editing-mouse", async () => {
     await d.key("ArrowRight");
     const together = await places();
     assert.deepEqual(["Label_3", "Label_4"].map(key => together[key][0]), [451, 701]);
+    // a frame that was made smaller keeps the widget of a closed tab, whatever is clicked
+    await edit([tabs()[0], tabs()[1], widget("Label", "Label_1", { place: [300, 200, 80, 30] })]);
+    await d.click(200, 285);
+    await d.drag([[400, 200], [280, 200]]);
+    const members = async () => (await d.tdl()).Group_1.items.map(({ widgetKeys }) => widgetKeys);
+    const stepsBefore = steps;
+    for (const name of ["Two", "One"]) {
+        await d.click(...await point("div", name));
+        await d.click(200, 285);
+        assert.deepEqual(await members(), [["TextUpdate_1"], ["Label_1"]], name);
+    }
+    assert.equal(steps, stepsBefore);
     // a copy is dragged away without the widgets of the original
     await edit(tabs());
     await d.click(300, 285);

@@ -829,7 +829,7 @@ export class WidgetCreator {
         const widgetTdls = this.getSelectedWidgetTdls();
         if (this.canEdit() && await this.copySelectedWidgets(widgetTdls) && this.canEdit()) {
             // the clipboard is not read again, another program can have written to it
-            this.insertWidgets(widgetTdls as type_base_widget_tdl[], false, 10);
+            this.insertWidgets(widgetTdls as type_base_widget_tdl[], undefined, 10);
         }
     };
 
@@ -843,6 +843,8 @@ export class WidgetCreator {
      */
     pasteSelectedWidgets = async (byMouse: boolean) => {
         if (!this.canEdit()) return;
+        // another menu can be opened, or the page can be scrolled, while the clipboard is read
+        const position = byMouse ? this.getContextMenuPosition() : undefined;
         this.getWidgetsManager().deselectAllWidgets(false);
         let widgetTdls: type_base_widget_tdl[] = [];
         let imageTdls: type_base_widget_tdl[] = [];
@@ -859,18 +861,25 @@ export class WidgetCreator {
         if (!this.canEdit()) return;
         if (imageTdls.length > 0) {
             // there is no original beside which it is placed
-            this.insertWidgets(imageTdls, byMouse, 0);
+            this.insertWidgets(imageTdls, position, 0);
         } else {
-            this.insertWidgets(widgetTdls, byMouse, 10);
+            this.insertWidgets(widgetTdls, position, 10);
         }
+    };
+
+    /** Where on the page the context menu was opened. Its own position is relative to the window. */
+    private getContextMenuPosition = (): [number, number] => {
+        const [x, y] = this.getRoot().getDisplayWindowClient().getContextMenu().getContextMenuCursorPosition();
+        return [x + getScrollLeft(), y + getScrollTop()];
     };
 
     /**
      * Add copied widgets to the display and select them.
      *
-     * @param distance How far from the place in their definitions they are, if not at the position of the context menu.
+     * @param position Where they are placed on the page.
+     * @param distance How far from the place in their definitions they are, if there is no position.
      */
-    private insertWidgets = (widgetTdls: type_base_widget_tdl[], byMouse: boolean, distance: number) => {
+    private insertWidgets = (widgetTdls: type_base_widget_tdl[], position: [number, number] | undefined, distance: number) => {
         const widgetsManager = this.getWidgetsManager();
         const numWidgets = widgetsManager.getBaseWidgets().size;
         try {
@@ -878,7 +887,7 @@ export class WidgetCreator {
                 if (widgetTdls.length > 0) {
                     // other widgets can have been selected while the clipboard was read or written
                     widgetsManager.deselectAllWidgets(false);
-                    this.pasteWidgetTdls(widgetTdls, byMouse, distance);
+                    this.pasteWidgetTdls(widgetTdls, position, distance);
                 }
             } finally {
                 // also when only some of the widgets could be created
@@ -905,17 +914,15 @@ export class WidgetCreator {
         return [];
     };
 
-    private pasteWidgetTdls = (widgetTdls: type_base_widget_tdl[], byMouse: boolean, distance: number) => {
+    private pasteWidgetTdls = (widgetTdls: type_base_widget_tdl[], position: [number, number] | undefined, distance: number) => {
         renewWidgetKeys(widgetTdls);
         renewGroupNames(widgetTdls);
 
         let dx = distance;
         let dy = distance;
-        if (byMouse) {
-            // the menu position is relative to the window, the widgets are relative to the page
-            const [menuX, menuY] = this.getRoot().getDisplayWindowClient().getContextMenu().getContextMenuCursorPosition();
-            dx = menuX + getScrollLeft() - Math.min(...widgetTdls.map(widgetTdl => widgetTdl.style.left));
-            dy = menuY + getScrollTop() - Math.min(...widgetTdls.map(widgetTdl => widgetTdl.style.top));
+        if (position !== undefined) {
+            dx = position[0] - Math.min(...widgetTdls.map(widgetTdl => widgetTdl.style.left));
+            dy = position[1] - Math.min(...widgetTdls.map(widgetTdl => widgetTdl.style.top));
         }
 
         const widgetKeys: string[] = [];

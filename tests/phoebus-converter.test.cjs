@@ -5,6 +5,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { Log } = require("../dist/common/Log");
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
+const { BobPropertyConverter } = require("../dist/mainProcess/file/BobPropertyConverter");
 const { normalizeWidgetTdl } = require("../dist/rendererProcess/widgets/WidgetTdl");
 const { verifyWidgetTdl } = require("../dist/common/types/type_widget_tdl");
 
@@ -323,6 +324,15 @@ test("data browser files keep all PVs under their own name", async t => {
     assert.deepEqual(viewer.channelNames, ["SR:DCCT", "b", "c"]);
     assert.deepEqual(viewer.yAxes.map(axis => [axis.label, axis.show, axis.valMin, axis.valMax]), [["Beam current", true, -5, 5], ["Hidden", false, -5, 5], ["c", true, 0, 10]]);
     assert.equal(viewer.yAxes[0].lineColor, "rgba(1, 2, 3, 1)");
+});
+
+test("a trace of one element of a waveform is reported and left out, the first element is an ordinary trace", async t => {
+    const trace = (name, index) => `<pv><display_name>${name}</display_name><name>W</name><waveform_index>${index}</waveform_index></pv>`;
+    const dir = folder(t, { "p.plt": `<databrowser><pvlist>${trace("Sensor 0", 0)}${trace("Sensor 3", 3)}</pvlist></databrowser>` });
+    const missing = t.mock.method(BobPropertyConverter, "reportMissing", () => {}).mock;
+    const [, viewer] = Object.values((await FileReader.readTdlFile(join(dir, "p.plt"))).tdl);
+    assert.deepEqual([viewer.channelNames, viewer.yAxes.map(({ label }) => label)], [["W"], ["Sensor 0"]]);
+    assert.deepEqual(missing.calls.map(({ arguments: [part] }) => part), ['trace "Sensor 3" with element 3 of a waveform in a data browser']);
 });
 
 test("files are found next to the display, also from inside of groups and tabs", async t => {

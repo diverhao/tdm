@@ -9,7 +9,7 @@ import { FileReader } from "../../file/FileReader";
 import { getFileRefusal, requireFileAccess } from "../../file/fileAccess";
 import { canWriteFile, rememberFile, writeFileSafely } from "../../file/writeFileSafely";
 import { fileToDataUri } from "../../global/GlobalMethods";
-import { fileDialogOptionsByType, isForeignDisplayFile, isOfFileType, replaceForeignDisplayExtension, type_fileType } from "../../../common/types/type_Files";
+import { fileDialogOptionsByType, isOfFileType, replaceForeignDisplayExtension, type_fileType } from "../../../common/types/type_Files";
 import { Profile } from "../../profile/Profile";
 import { WindowFileAccess } from "../WindowFileAccess";
 
@@ -252,7 +252,8 @@ export class DisplayWindowFile {
         if (fileName.trim() === "") {
             return "Failed to save file: file name is empty.";
         }
-        if (dataType === "tdl" && isForeignDisplayFile(fileName)) {
+        // TDM cannot open a display with any other name
+        if (dataType === "tdl" && !["tdl", "json"].includes(FileReader.tdlFileType(fileName))) {
             return `Failed to save file ${fileName}: TDM can only save it as a .tdl file.`;
         }
         if (dataType === "tdl" && isRemotePath(fileName)) {
@@ -329,8 +330,11 @@ export class DisplayWindowFile {
             this.handleTdlSaved(fileName, tdl, saveId);
         } else if (question !== undefined) {
             displayWindowAgent.sendFromMainProcess("ask-before-overwriting", { tdlFileName: fileName, messages: question, saveId });
-        } else if (reason !== "") {
-            this.showError([reason]);
+        } else {
+            displayWindowAgent.sendFromMainProcess("tdl-file-not-saved", { saveId });
+            if (reason !== "") {
+                this.showError([reason]);
+            }
         }
     };
 
@@ -475,13 +479,10 @@ export class DisplayWindowFile {
             return;
         }
         const fileName = await this.getFileAccess().selectFileToOpen(fileType, options["properties"]);
-        if (fileName === undefined) {
-            // do not show error message on display window, the user may just canceled it
-        } else {
-            displayWindowAgent.sendFromMainProcess("select-a-file-reply", {
-                options, fileName
-            });
-        }
+        // without a file name when the user has cancelled, this is not an error
+        displayWindowAgent.sendFromMainProcess("select-a-file-reply", {
+            options, fileName
+        });
     };
 
     // ---------------------- file converter ----------------------

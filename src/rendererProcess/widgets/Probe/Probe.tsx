@@ -683,6 +683,7 @@ export class Probe extends BaseWidget {
                             value={value}
                             isDefault={this.isDefaultValue(field, value)}
                             accessRight={this.getFieldAccessRight(field)}
+                            choices={JSON.stringify(this.getMenuChoices(field))}
                         ></this._ElementTableLineFieldMemo>
                     )
                 })}
@@ -692,15 +693,18 @@ export class Probe extends BaseWidget {
 
     /**
      * One field of the record with its value. The value can be edited if the field is writable.
+     *
+     * @param choices of a menu field, as JSON: the field is drawn again when the text is another one
      */
-    _ElementTableLineField = ({ field, value, isDefault, accessRight }: {
+    _ElementTableLineField = ({ field, value, isDefault, accessRight, choices }: {
         field: type_recordField,
         value: string | number | string[] | number[],
         isDefault: boolean,
         accessRight: Channel_ACCESS_RIGHTS,
+        choices: string,
     }) => {
         const { name, channelName, index, isLink, isFullText } = field;
-        const menu = this.getMenuChoices(field);
+        const menu: string[] = JSON.parse(choices);
         const valueElementRef = React.useRef<HTMLInputElement>(null);
         const canWrite = accessRight === Channel_ACCESS_RIGHTS.READ_WRITE;
         const [draft, setDraft] = useDraft<{ text: string, isEdited: boolean }>(valueElementRef, canWrite);

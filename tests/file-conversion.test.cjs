@@ -64,6 +64,16 @@ test("a folder is converted with its folders, and the other files are copied", a
     assert.deepEqual(list(flat), ["a.tdl", "b.tdl", "picture.png"]);
 });
 
+test("the extension of a file in a folder can have capital letters", async t => {
+    const { root, convert } = await openConverter(t);
+    const src = write(join(root, "src"), {
+        "a.STP": stp, "b.sTp": stp, "c.PLT": "<databrowser><pvlist><pv><name>Y</name></pv></pvlist></databrowser>", "d.BOB": bob("D"), "e.TXT": "x",
+    });
+    const dest = write(join(root, "dest"), {});
+    assert.deepEqual((await convert(src, dest)).results.map(([, name, status]) => [name, status]).sort(), ["a", "b", "c", "d"].map(name => [`dest/${name}.tdl`, "success"]));
+    assert.deepEqual(list(dest), ["a.tdl", "b.tdl", "c.tdl", "d.tdl", "e.TXT"]);
+});
+
 test("a file with a problem does not stop the others, and the user learns about it", { skip: process.getuid?.() === 0 }, async t => {
     const { root, convert } = await openConverter(t);
     const src = write(join(root, "src"), { "a.bob": bob("A"), "broken.bob": "<display><widget>", "locked.bob": bob("L"), "secret.txt": "x", "z.bob": bob("Z"), locked: { "e.bob": bob("E") } });

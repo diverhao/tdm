@@ -288,6 +288,23 @@ test("the selection rectangle takes the closed tabs with their Group, but nothin
     fire("mouseup", mouse(50, 50));
 });
 
+test("the selection rectangle takes a group of the user with its member on a closed tab, as a click does", () => {
+    const [frame, a, b] = twoTabs();
+    const { manager, get, creator, keys, history } = edit([frame, { ...a, groupNames: ["group-1"] }, b, { ...label("c", 500, 130, 50, 20), groupNames: ["group-1"] }]);
+    get("Group_g").setSelectedItem(get("Group_g").getItems()[1]);
+    get("Group_g").updateAppearance();
+    history.registerAction();
+    manager.createMouseSelectionRegionWidget(manager.createMouseSelectionRegionWidgetDefaultTdl(480, 100), false);
+    manager.setRendererWindowStatus(rendererWindowState.selectingWidget);
+    fire("mousemove", mouse(600, 200));
+    assert.deepEqual(manager.getSelectedWidgetKeys().sort(), ["Label_a", "Label_c"]);
+    fire("mousemove", mouse(490, 200));
+    assert.deepEqual(manager.getSelectedWidgetKeys(), []);
+    fire("mouseup", mouse(600, 200));
+    creator.removeSelectedWidgets(false);
+    assert.deepEqual(keys(), ["Group_g", "Label_b"]);
+});
+
 test("the selection rectangle takes widgets at the edge of the display, but not those that are partly outside of it", () => {
     const turned = widgetTdl("Label", "Label_turned", { style: { left: 0, top: 100, width: 40, height: 40, transform: "rotate(90deg)" } });
     const grouped = (name, ...position) => ({ ...label(name, ...position), groupNames: ["group-1"] });
@@ -578,6 +595,18 @@ test("many widgets are deleted in one go", async () => {
     assert.equal(actions(), 2);
 });
 
+test("widgets are pasted where the menu of this command was, also if another menu is opened or the page is scrolled meanwhile", async () => {
+    const { root, creator, manager, get } = edit([label("a", 30, 40, 50, 20)]);
+    let position = [120, 250];
+    root.getDisplayWindowClient().getContextMenu = () => ({ hideElement() {}, getContextMenuCursorPosition: () => position });
+    clipboard = JSON.stringify([label("b", 0, 0, 50, 20)]);
+    const pasting = creator.pasteSelectedWidgets(true);
+    position = [490, 360];
+    document.documentElement.scrollTop = 400;
+    await pasting;
+    assert.deepEqual(manager.getSelectedWidgetKeys().map(key => boxOf(get(key))), [[120, 250, 50, 20]]);
+});
+
 test("widgets are pasted at the menu, also in a scrolled display", async () => {
     const { root, creator, select, manager, get } = edit([label("a", 30, 40, 50, 20), label("b", 100, 90, 50, 20)]);
     root.getDisplayWindowClient().getContextMenu = () => ({ hideElement() {}, getContextMenuCursorPosition: () => [50, 60] });
@@ -682,10 +711,13 @@ test("a dragged widget snaps to the nearest visible edge, also to an edge at 0",
         const { select, selection } = edit([label("a", 60, 500, 33, 20), ...others], { snap: 10 });
         select("Label_a");
         selection.reset(false);
-        // the first movement does not snap
-        selection.move(0, 1, false);
+        // the first movement snaps like all others
         selection.move(dx, 0, false);
-        return 60 + selection.getStyle().left;
+        const left = 60 + selection.getStyle().left;
+        selection.move(1, 0, false);
+        selection.move(-1, 0, false);
+        assert.equal(60 + selection.getStyle().left, left);
+        return left;
     };
     const near = label("near", 100, 0, 200, 20), far = label("far", 110, 50, 300, 20);
     assert.equal(drag([near, far], 44), 100);
@@ -693,6 +725,21 @@ test("a dragged widget snaps to the nearest visible edge, also to an edge at 0",
     assert.equal(drag([label("zero", 0, 0, 200, 20)], -56), 0);
     assert.equal(drag([{ ...near, style: { ...near.style, display: "none" } }], 44), 104);
     assert.equal(drag([near], -20), 40);
+});
+
+test("a dragged widget snaps to its nearer edge, to the left or top one if both are as near", () => {
+    const drag = (references, dx, dy) => {
+        const { select, selection } = edit([label("a", 20, 20, 40, 40), ...references], { snap: 6 });
+        select("Label_a");
+        selection.reset(false);
+        selection.move(dx, dy, false);
+        return [20 + selection.getStyle().left, 20 + selection.getStyle().top];
+    };
+    // the right or bottom edge is at 90 already, the left or top one is 4 pixels from 54
+    assert.deepEqual(drag([label("end", 10, 300, 80, 10), label("start", 54, 400, 90, 10)], 30, 0), [50, 20]);
+    assert.deepEqual(drag([label("end", 300, 10, 10, 80), label("start", 400, 54, 10, 90)], 0, 30), [20, 50]);
+    // 2 pixels to the left, or 2 to the right
+    assert.deepEqual(drag([label("end", 10, 300, 82, 10), label("start", 48, 400, 90, 10)], 30, 0), [48, 20]);
 });
 
 test("align, distribute and match size keep the layout inside a Group", () => {

@@ -133,7 +133,7 @@ function createTerminal(t, { mode = "desktop", tdlFileName = "/d/main.tdl", tree
     };
     const screen = async () => (await readScreen(xterm)).filter(line => line !== "");
     const requests = command => sent.filter(({ event, command: name }) => event === "terminal-command" && name === command);
-    return { commands, files, sent, editors, games, type, screen, requests, xterm };
+    return { commands, files, sent, editors, games, type, screen, requests, xterm, answers, ios };
 }
 
 const prompt = "TDM Terminal $";
@@ -285,6 +285,31 @@ test("ls and l show the folder with the time of each file and clickable names", 
     assert.ok(written.join("").includes("\x1b]8;;[tdl]/d/b.tdl\x07\x1b[1;31mb.tdl\x1b[0;37m\x1b]8;;\x07"));
     await type("l none", keys.enter);
     assert.deepEqual((await screen()).slice(-2), ["File or folder read error: cannot read file stats", prompt]);
+});
+
+test("a folder that cannot be read does not look like an empty one", async t => {
+    const { type, screen, answers } = createTerminal(t, { tree: { "/d": stats(folder), "/d/empty": stats(folder) } });
+    await type("ls empty", keys.enter);
+    assert.deepEqual((await screen()).slice(-3), ["[.]", "[..]", prompt]);
+    answers["fs.readdir"] = () => undefined;
+    await type("ls empty", keys.enter, "l", keys.enter);
+    assert.deepEqual((await screen()).slice(-5), [`${prompt} ls empty`, "File or folder read error.", `${prompt} l`, "File or folder read error.", prompt]);
+    await type("ls e", keys.tab);
+    assert.deepEqual((await screen()).at(-1), `${prompt} ls e`);
+});
+
+test("a command that is given up sends no more requests", async t => {
+    const { type, commands, sent, answers, ios } = createTerminal(t, { tree: { "/d": stats(folder), "/home/me": stats(folder) } });
+    const names = () => sent.splice(0).map(({ command }) => command);
+    for (const [input, last] of [[["l", keys.enter], "fs.stat"], [["l", keys.enter], "os.userInfo"], [["ls ", keys.tab], "fs.stat"], [["cd", keys.enter], "os.homedir"]]) {
+        const answer = answers[last];
+        // the terminal is removed while it waits for this answer
+        answers[last] = () => { commands.cancel(); ios.rejectAllIos(); return answer("/d"); };
+        names();
+        await type(keys.ctrlC, ...input);
+        assert.equal(names().at(-1), last, input[0]);
+        answers[last] = answer;
+    }
 });
 
 test("TAB completes names and shows the folder without losing the input", async t => {

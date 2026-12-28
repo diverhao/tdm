@@ -52,6 +52,13 @@ test("profiles are created, copied and moved, and every change is saved", t => {
     assert.ok(Object.keys(profiles["Untitled-1"]).length > 0, "a new profile has the default settings");
 });
 
+test("a copy gets a name that does not look like that of another profile", t => {
+    const { names, choose, saved } = open(t, { ...forAll(""), Ops: profile, "Ops-1 ": profile });
+    choose("Ops", "Clone");
+    assert.deepEqual(saved(), [["For All Profiles", "Ops", "Ops-1 ", "Ops-1-1"]]);
+    assert.equal(new Set(names()).size, 3);
+});
+
 test("the page tells if the log file and the profiles file can be used", t => {
     const { page, receive } = open(t, forAll("/log.txt"));
     const says = text => page.text().includes(text);
@@ -325,6 +332,11 @@ test("the pictures of the open windows are shown under the buttons, and they wor
     assert.deepEqual(take(), [{ event: "close-window", data: { displayWindowId: "1-2" } }]);
     receive("new-thumbnail", { data: { "1-2": null } });
     assert.deepEqual(pictures().map(({ attributes }) => attributes.src), ["data:new"]);
+
+    // the page had no connection while a window was closed
+    receive("new-thumbnail", { data: { "1-4": { image: "data:4" } } });
+    receive("new-thumbnail", { data: {}, openWindowIds: ["0", "1-4", "1-5"] });
+    assert.deepEqual(pictures().map(({ attributes }) => attributes.src), ["data:4"]);
 });
 
 test("the buttons of a profile open, create and quit", async t => {

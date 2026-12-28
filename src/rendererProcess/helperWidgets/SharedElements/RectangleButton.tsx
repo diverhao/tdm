@@ -25,6 +25,7 @@ export const ElementRectangleButton = (
         marginTop = 0,
         marginBottom = 0,
         borderRadius = 2,
+        tabIndex,
         additionalStyle = {}
     }: {
         children?: React.ReactNode;
@@ -44,6 +45,8 @@ export const ElementRectangleButton = (
         marginTop?: number;
         marginBottom?: number;
         borderRadius?: number;
+        /** With a number the button can get the focus, then the Enter and space keys press it. */
+        tabIndex?: number;
         additionalStyle?: React.CSSProperties;
     }) => {
 
@@ -51,6 +54,7 @@ export const ElementRectangleButton = (
     return (
         <div
             ref={elementRef}
+            tabIndex={tabIndex}
             style={{
                 display: "inline-flex",
                 alignItems: "center",
@@ -88,6 +92,12 @@ export const ElementRectangleButton = (
             onClick={(event) => {
                 event?.preventDefault();
                 handleClick(event);
+            }}
+            onKeyDown={(event) => {
+                if (tabIndex !== undefined && (event.key === "Enter" || event.key === " ")) {
+                    event.preventDefault();
+                    event.currentTarget.click();
+                }
             }}
             onMouseDown={(event) => {
                 event?.preventDefault();

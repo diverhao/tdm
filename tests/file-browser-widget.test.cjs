@@ -144,6 +144,23 @@ test("after a failed read the widget goes back to the listed folder, or keeps th
     assert.equal(first.browser.getFolderPath(), "/not/mounted");
 });
 
+test("after a failed read the path box shows the listed folder again as soon as one of its items is used", () => {
+    const { browser, fail } = openFolder("/a", [file("x.tdl")]);
+    const shown = [];
+    browser.setFolderPathInput = text => shown.push(text);
+    browser.goToFolder("/missing");
+    browser.selectItem(file("x.tdl"));
+    assert.deepEqual(shown, ["/missing"], "this folder is still being read");
+    fail("/missing");
+    assert.deepEqual(shown, ["/missing"], "the user can correct it");
+    browser.openItem(file("x.tdl"));
+    assert.equal(shown.at(-1), "/a");
+    browser.goToFolder("/missing");
+    fail("/missing");
+    browser.selectItem(file("x.tdl"));
+    assert.equal(shown.at(-1), "/a");
+});
+
 test("the parent of the bookmarks is not a folder", () => {
     const { browser, press, take } = openFileBrowser({ profile: { "File Browser Bookmarks": [["/a", "yes"]] } });
     browser.openStartFolder();
@@ -481,6 +498,36 @@ test("the bookmarks have no other columns and no buttons for a folder", t => {
     assert.deepEqual(take().map(({ fullFolderName }) => fullFolderName), [undefined, "/b/Untitled-Folder-1"]);
     page.click("Bookmarks");
     assert.deepEqual(rows(), ["/b", "/c/d.tdl"]);
+});
+
+test("Refresh takes a new picture of the selected display", t => {
+    const { page, take, browser, reply, filterBox } = showFolder(t, "/a", [file("a.tdl"), file("b.edl")]);
+    const picture = () => page.all("img").at(-1).attributes.src;
+    const pictureRequests = () => take().filter(({ event }) => event === "fetch-thumbnail").map(({ tdlFileName }) => tdlFileName);
+    const answer = image => page.act(() => browser.updateThumbnail({ widgetKey: "FileBrowser_1", tdlFileName: "/a/a.tdl", image }));
+    page.click("a.tdl");
+    answer("data:old");
+    take();
+    page.click("Refresh");
+    assert.match(picture(), /blank\.svg$/);
+    assert.deepEqual(pictureRequests(), [], "the file may not be there any more");
+    reply("/a", [{ ...file("a.tdl"), size: 2 }, file("b.edl")]);
+    assert.deepEqual(pictureRequests(), ["/a/a.tdl"]);
+    answer("data:new");
+    assert.equal(picture(), "data:new");
+    // only Refresh asks again
+    page.type(filterBox(), "a");
+    reply("/a", [file("a.tdl")]);
+    assert.deepEqual([pictureRequests(), picture()], [[], "data:new"]);
+    page.click("Refresh");
+    reply("/a", [file("b.edl")]);
+    assert.deepEqual(pictureRequests(), []);
+});
+
+test("a display has a picture, whatever letters its extension has", () => {
+    const { browser, take } = openFolder("/a", []);
+    for (const name of ["a.TDL", "b.TdL", "c.BOB", "d.EDL", "tdl"]) browser.selectItem(file(name));
+    assert.deepEqual(take().map(({ tdlFileName }) => tdlFileName), ["/a/a.TDL", "/a/b.TdL", "/a/c.BOB"]);
 });
 
 test("the picture of a display is asked for in desktop mode only", t => {

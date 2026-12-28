@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const { createMain } = require("./support/main.cjs");
 const { createDisplay } = require("./support/display.cjs");
 const { Channel_ACCESS_RIGHTS, ChannelSeverity } = require("../dist/common/Epics");
+const { EpicsMonitor } = require("../dist/mainProcess/channel/EpicsMonitor");
 const { createContext, tickUntil, tickSeconds, settle, until, connect, CA, CaServer, caMessage, caTimeDouble, PVA, PvaServer, pvaMessage, statusError, uint32 } = require("./support/epics-servers.cjs");
 
 const WRITE = 4;
@@ -375,6 +376,19 @@ test("pva: a closed window takes its subscription along that never got a value, 
     }
     await until("not cancelled", () => server.requested(PVA.DESTROY_REQUEST).length === 2);
     assert.equal(window.value(), 1.5);
+});
+
+test("a closed window does not wait for the first value of a subscription that others still need", async () => {
+    const monitor = new EpicsMonitor();
+    const { promise, resolve } = Promise.withResolvers();
+    const listener = () => ({ onData: () => {}, onDisconnect: () => {} });
+    const open = listener(), closed = listener(), late = listener();
+    const waits = [open, closed].map(window => monitor.subscribe(window, () => promise));
+    monitor.unsubscribe(closed);
+    assert.equal(await Promise.race([waits[1], settle().then(() => "it still waits")]), false);
+    waits.push(monitor.subscribe(late, () => assert.fail("a second subscription")));
+    resolve({ getState: () => undefined, destroyHard: () => {} });
+    assert.deepEqual([await waits[0], await waits[2]], [true, true]);
 });
 
 test("pva: a slow write is never done after it was reported as failed", async t => {

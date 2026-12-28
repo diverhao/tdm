@@ -487,6 +487,18 @@ test("a menu has the choices of the IOC, and tells when one is refused", async t
     assert.deepEqual(messages, ["Failed to change ca://abc.SCAN: the PV did not accept the value or did not answer."]);
 });
 
+test("a menu gets the new choices of a restarted IOC, also when the selected one has the same text", async t => {
+    const { menu, channels, redraw } = await showProbe(t);
+    const options = () => menu("SCAN").options.map(({ value }) => value);
+    for (const strings of [["Passive", "1 second", "0.5 second"], ["Passive", "2 seconds", "0.2 second"], ["Passive", "2 seconds"]]) {
+        const meta = { value: 0, strings: [...strings, ...Array(16 - strings.length).fill("")], number_of_string_used: strings.length };
+        channels.getChannel("ca://abc.SCAN").handleGetMetaResult(meta, "", Channel_DBR_TYPE.DBR_ENUM, 1, Channel_ACCESS_RIGHTS.READ_WRITE);
+        redraw();
+        assert.deepEqual(options(), strings);
+        assert.equal(menu("SCAN").value, "Passive");
+    }
+});
+
 test("the value of the PV is written after the Enter key, and the Escape key gives it up", async t => {
     const { page, probe, writes, input, channels } = await showProbe(t);
     page.type(input("Value"), "13");

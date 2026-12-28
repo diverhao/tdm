@@ -678,7 +678,7 @@ test("each part of the page that writes to a PV is known here", () => {
         "valueDraft", // the input boxes of TextEntry and Spinner
         "twoStateWrite", // BooleanButton, CheckBox, SlideButton, ChoiceButton, ComboBox and RadioButton
         "ImageRoi", // see image-widget.test.cjs
-        "CaSnooper", "Casw", "ProfilesViewer", // only a variable of their own window
+        "packetTool", // CaSnooper, Casw and ProfilesViewer, only a variable of their own window
     ].sort(), "test the new way to write here, then add it to this list");
 });
 

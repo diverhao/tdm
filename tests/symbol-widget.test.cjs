@@ -98,6 +98,56 @@ test("in web mode a Symbol asks once for a picture that is on its way, again aft
     assert.equal(widget.getPictureSource("/displays/b.svg"), large);
 });
 
+/** A Symbol in web mode with a picture for each state, and the names of the files that it asks for */
+function openWebSymbol(t, itemNames) {
+    const { widget, values, root } = openSymbol({ itemNames, itemValues: itemNames.map((_, index) => index) });
+    const asked = [];
+    Object.assign(root.getDisplayWindowClient(), {
+        getMainProcessMode: () => "web",
+        getIpcManager: () => ({ sendFromRendererProcess: (_event, data) => asked.push(data.fullFileName) }),
+    });
+    const symbol = mount(t, widget._ElementSymbol);
+    const show = value => {
+        values["ca://S"] = value;
+        const [element] = symbol.render();
+        return element?.type === "img" ? element.props.src : element?.type;
+    };
+    return { widget, show, asked: () => asked.splice(0) };
+}
+
+test("in web mode the picture on the screen stays when the large pictures of earlier states arrive after it", t => {
+    const { widget, show, asked } = openWebSymbol(t, [0, 1, 2, 3, 4, 5].map(state => `${state}.svg`));
+    show(0);
+    widget.setServerPicture("/displays/0.svg", "data:0");
+    [1, 2, 3, 4, 5, 0].forEach(show);
+    asked();
+    const large = "x".repeat(12 * 1024 * 1024);
+    for (const state of [1, 2, 3, 4, 5]) {
+        widget.setServerPicture(`/displays/${state}.svg`, large);
+        assert.equal(show(0), "data:0", `after picture ${state}`);
+    }
+    // the others still have a limit
+    assert.deepEqual([1, 2, 3, 4, 5].map(state => widget.getPictureSource(`/displays/${state}.svg`) === large), [false, true, true, true, true]);
+    assert.deepEqual(asked(), []);
+});
+
+test("in web mode a Symbol forgets the files that could not be read after a minute, except the one of its state", t => {
+    let now = 1e12;
+    t.mock.method(Date, "now", () => now);
+    const { widget, show, asked } = openWebSymbol(t, ["lost.svg", "on.svg"]);
+    show(0);
+    widget.setServerPicture("/displays/lost.svg", "");
+    for (let i = 0; i < 200; i++) widget.setServerPicture(`/displays/lost${i}.svg`, "");
+    now += 30_000;
+    widget.setServerPicture("/displays/recent.svg", "");
+    assert.equal(widget._serverPictures.size, 202, "they are not asked for again too soon");
+    now += 31_000;
+    widget.setServerPicture("/displays/on.svg", "data:on");
+    assert.deepEqual([...widget._serverPictures.keys()], ["/displays/lost.svg", "/displays/recent.svg", "/displays/on.svg"]);
+    assert.deepEqual([show(0), show(1), show(0)], ["svg", "data:on", "svg"]);
+    assert.deepEqual(asked(), ["/displays/lost.svg", "/displays/lost.svg"]);
+});
+
 test("the gallery forgets everything when it closes, and a late reply for another widget does not touch it", t => {
     const roots = [];
     t.mock.method(require("react-dom/client"), "createRoot", () => {

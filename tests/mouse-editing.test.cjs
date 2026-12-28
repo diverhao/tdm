@@ -169,6 +169,26 @@ test("the mouse lets go of a widget when the page has missed the release, or whe
     }
 });
 
+test("a drag goes on until the left button is up, whatever the other buttons do", () => {
+    const { manager, get, steps } = edit([label("a", [70, 100, 50, 20]), label("b", [300, 300, 20, 20])]);
+    const left = { buttons: 1 }, middle = { button: 1, buttons: 1 };
+    get("Label_a")._handleMouseDown(mouse(80, 110));
+    fire("mousemove", { ...mouse(95, 110), ...left });
+    fire("mouseup", { ...mouse(95, 110), ...middle });
+    fire("mousemove", { ...mouse(140, 110), ...left });
+    fire("mouseup", { ...mouse(140, 110), buttons: 0 });
+    assert.deepEqual([boxOf(get("Label_a")), steps()], [[130, 100, 50, 20], 1]);
+
+    manager.deselectAllWidgets(false);
+    manager.createMouseSelectionRegionWidget(manager.createMouseSelectionRegionWidgetDefaultTdl(290, 290), false);
+    manager.setRendererWindowStatus(rendererWindowState.selectingWidget);
+    fire("mousemove", { ...mouse(310, 310), ...left });
+    fire("mouseup", { ...mouse(310, 310), ...middle });
+    fire("mousemove", { ...mouse(330, 330), ...left });
+    fire("mouseup", { ...mouse(330, 330), buttons: 0 });
+    assert.deepEqual([manager.getSelectedWidgetKeys(), manager.getRendererWindowStatus()], [["Label_b"], editing]);
+});
+
 test("a key that selects more widgets while the mouse moves one does not move them, and Esc cancels the movement", () => {
     const { manager, get, steps } = edit([label("a", [100, 100, 50, 20]), label("b", [300, 300, 20, 20])]);
     get("Label_a")._handleMouseDown(mouse(110, 110));

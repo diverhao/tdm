@@ -1894,8 +1894,10 @@ export abstract class BaseWidget {
         return this.calcAlarmColor(this.getAllText().alarmBackground, this.getShownStyle()["backgroundColor"]);
     };
 
+    /** In front of the alarm color the text keeps its own color, in the same one nobody could read it. */
     _getElementAreaRawTextStyle = (): string => {
-        return this.calcAlarmColor(this.getText().alarmText, this.getShownStyle()["color"]);
+        const showAlarm = this.getText().alarmText === true && this.getAllText().alarmBackground !== true;
+        return this.calcAlarmColor(showAlarm, this.getShownStyle()["color"]);
     }
 
     _getElementAreaRawShapeStyle = (): string => {

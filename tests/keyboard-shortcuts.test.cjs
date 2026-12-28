@@ -6,6 +6,7 @@ const { g_setWidgets1 } = require("../dist/rendererProcess/global/GlobalVariable
 const { Keyboard } = require("../dist/rendererProcess/keyboard_mouse/Keyboard");
 const { SidebarLargeInput } = require("../dist/rendererProcess/widgets/BaseWidget/SidebarLargeInput");
 const { DisplayWindowFile } = require("../dist/rendererProcess/windows/DisplayWindow/DisplayWindowFile");
+const { rendererWindowState } = require("../dist/rendererProcess/windows/DisplayWindow/WindowState");
 
 let clipboard = "";
 let platform = "darwin";
@@ -127,6 +128,22 @@ test("the arrow keys move all selected widgets, or one edge of a single widget",
     assert.equal(steps(), 6, "two widgets are not resized");
     press("ArrowUp");
     assert.deepEqual([box("Label_1"), box("Label_2")], [[100, 101, 52, 18], [300, 299, 50, 20]]);
+});
+
+test("the Esc key ends a selection rectangle, the release of the mouse button does not select the widgets again", () => {
+    const { manager, keys } = open();
+    manager.deselectAllWidgets(false);
+    manager.createMouseSelectionRegionWidget(manager.createMouseSelectionRegionWidgetDefaultTdl(50, 50), false);
+    manager.setRendererWindowStatus(rendererWindowState.selectingWidget);
+    const at = { clientX: 400, clientY: 400 };
+    fire("mousemove", { ...at, buttons: 1 });
+    assert.deepEqual(manager.getSelectedWidgetKeys(), ["Label_1", "Label_2"]);
+    press("Escape");
+    assert.deepEqual([manager.getSelectedWidgetKeys(), manager.getRendererWindowStatus()], [[], editing]);
+    fire("mousemove", { ...at, buttons: 1 });
+    fire("mouseup", at);
+    press("Delete");
+    assert.deepEqual(keys(), ["Label_1", "Label_2"]);
 });
 
 test("a widget cannot be resized to nothing with the arrow keys", () => {

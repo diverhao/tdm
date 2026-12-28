@@ -1,15 +1,14 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { defaultFontSize, defaultFontFamily, defaultFontStyle, defaultFontWeight } from "../../../common/GlobalVariables";
 import * as React from "react";
-import { g_widgets1, lastSecondCountChannelName } from "../../global/GlobalVariables";
+import { g_widgets1 } from "../../global/GlobalVariables";
 import { copyText } from "../../global/copyText";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { PacketBuffer } from "../../helperWidgets/PacketBuffer/PacketBuffer";
 import { Table } from "../../helperWidgets/Table/Table";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
-import { Log } from "../../../common/Log";
-import { drawInputLine, drawPlotArea, drawViewButtons, movePlotIntoTool, resizePlot } from "./packetTool";
+import { drawInputLine, drawPlotArea, drawViewButtons, getCountTitle, movePlotIntoTool, plotTraffic, resizePlot } from "./packetTool";
 import { defaultCaSnooperTdl, type_CaSnooper_tdl } from "../../../common/types/type_widget_tdl";
 import { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 import { EpicsDate } from "../../../common/EpicsDate";
@@ -45,8 +44,6 @@ export class CaSnooper extends BaseWidget {
     statsNsec: number = 10; // counts in last N seconds
 
     bottomView: type_CaSnooper_view = "raw-data";
-
-    lastSecondCount = 0;
 
     _ElementTableCell: ({ children, columnIndex, additionalStyle }: any) => React.JSX.Element;
     _ElementTableLine: ({ children, additionalStyle, lineIndex }: any) => React.JSX.Element;
@@ -324,7 +321,7 @@ export class CaSnooper extends BaseWidget {
                             {this.bottomView === "counts-channel-name" ? "Channel Name" : this.bottomView === "counts-src-ip" ? "Source IP" : "Source UDP IP and port"}
                         </th>
                         <th style={{ textAlign: "left" }}>
-                            Count
+                            {getCountTitle(this.getPackets().getCompleteSeconds(), this.statsNsec)}
                         </th>
                     </tr>
                     {[...this.getCounts()].map(([name, count], index) => {
@@ -512,8 +509,7 @@ export class CaSnooper extends BaseWidget {
         if (newData.length === 0) {
             return;
         }
-        this.lastSecondCount = this.lastSecondCount + newData.length;
-        this.getPackets().compareClocks(newData[newData.length - 1]);
+        this.getPackets().noteArrival(newData);
         this._newPackets.push(...newData);
         if (this._newPacketsTimer === undefined) {
             this._newPacketsTimer = setTimeout(this.showNewPackets, 100);
@@ -527,23 +523,23 @@ export class CaSnooper extends BaseWidget {
         this._newPackets = [];
         if (droppedCount > 0) {
             this.getTable().dropOldestLines(droppedCount);
+            this.updateDataOffset();
         }
         if (this.bottomView === "raw-data") {
             this.getTable().forceUpdateTable?.();
         }
     }
 
+    /** A click on a line that was drawn before the oldest lines were dropped still selects the packet of that line. */
+    private updateDataOffset = () => {
+        this.getTable().dataOffset = this.getPackets().getRunningNumber(0);
+    }
+
     /**
      * Once per second: send the number of packets to the plot and update the counts
      */
     handleSecondPassed = () => {
-        const lastSecondCount = this.lastSecondCount;
-        this.lastSecondCount = 0;
-        try {
-            void g_widgets1.getChannelsManager().put(lastSecondCountChannelName, lastSecondCount);
-        } catch (e) {
-            Log.error(e);
-        }
+        plotTraffic(this.getPackets().takeRate());
         if (this.isCountsView()) {
             this.redraw();
         }
@@ -559,7 +555,7 @@ export class CaSnooper extends BaseWidget {
      */
     getCounts = (): Map<string, number> => {
         const counts = new Map<string, number>();
-        for (const packet of this.getPackets().getShownPacketsAfter(this.getPackets().getStartTime(this.statsNsec))) {
+        for (const packet of this.getPackets().getShownPacketsOfLast(this.statsNsec)) {
             const name = this.bottomView === "counts-channel-name" ? packet["channelName"]
                 : this.bottomView === "counts-src-ip" ? packet["ip"]
                     : `${packet["ip"]}:${packet["port"]}`;
@@ -643,6 +639,7 @@ export class CaSnooper extends BaseWidget {
         this._newPackets = [];
         this.getPackets().clear();
         this.getTable().clearSelectedLines();
+        this.updateDataOffset();
     }
 
     mouseEventInsideTable = (_pointerX: number, _pointerY: number) => {

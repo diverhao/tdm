@@ -11,6 +11,7 @@ import { Log } from "../../common/Log";
 import * as GlobalMethods from "../../common/GlobalMethods";
 import { generateArchiveCategory_SNS, isCategoryDescription } from "../../common/ProfileCategoryGenerators";
 import { mainWindowBackgroundStyle } from "../global/GlobalVariables";
+import { getShownProfileName } from "./getShownProfileName";
 
 /**
  * Represents the profile editor. This editor edits one profile.  <br>
@@ -45,6 +46,9 @@ export class MainWindowProfileEditPage {
     // the profile object that is being edited, it is a copy of the clicked profile
     // every time we return to the startup page, it should be reset to the below value
     private _localProfile: Record<string, any> = { undefined: "I am not defined yet" };
+
+    // the text in the filter of the shown category, in lower case
+    private _filter: string = "";
 
     // redraws the page, set when the page is shown
     forceUpdatePage: () => void = () => {};
@@ -437,7 +441,7 @@ export class MainWindowProfileEditPage {
 
         // the "About" category has no filter input
         const skipFilter = selectedCategoryName === "About";
-        const filter = skipFilter ? "" : filterText.trim().toLowerCase();
+        this._filter = skipFilter ? "" : filterText.trim().toLowerCase();
 
         return (
             <div
@@ -462,14 +466,6 @@ export class MainWindowProfileEditPage {
                     const property = category[propertyName];
                     const propertyValue = property["value"];
                     const propertyType = property["type"];
-
-                    if (
-                        filter !== "" &&
-                        !propertyName.toLowerCase().includes(filter) &&
-                        !property["DESCRIPTION"].toLowerCase().includes(filter)
-                    ) {
-                        return null;
-                    }
 
                     // the names can have any characters, and an element with the key of another property would keep its texts
                     const key = JSON.stringify([selectedCategoryName, propertyName, index]);
@@ -861,7 +857,8 @@ export class MainWindowProfileEditPage {
     // ------------------------- profile that is being edited -------------------------
 
     /**
-     * The description of the category is shown in its title. Entries that are not properties are not shown.
+     * The description of the category is shown in its title. Entries that are not properties are not shown, and neither are
+     * those that the filter does not find.
      */
     isPropertyShown = (category: Record<string, any>, propertyName: string): boolean => {
         if (isCategoryDescription(propertyName)) {
@@ -869,7 +866,8 @@ export class MainWindowProfileEditPage {
         }
         const property = category[propertyName];
         return typeof property?.["DESCRIPTION"] === "string"
-            && (typeof property["value"] === "string" || Array.isArray(property["value"]));
+            && (typeof property["value"] === "string" || Array.isArray(property["value"]))
+            && (propertyName.toLowerCase().includes(this._filter) || property["DESCRIPTION"].toLowerCase().includes(this._filter));
     };
 
     /**
@@ -910,10 +908,13 @@ export class MainWindowProfileEditPage {
                 this.showErrorMessage('A profile cannot have an empty name or the name "+".');
                 return false;
             }
-            // two names that only differ in their spaces look the same on the start page
-            const getShownName = (name: string) => name.trim().replace(/\s+/g, " ");
+            // JavaScript lists such a name before all others, so the profile would lose its place on the start page
+            if (/^\d+$/.test(localProfileName)) {
+                this.showErrorMessage("A profile name cannot be only a number.");
+                return false;
+            }
             const otherNames = Object.keys(profiles).filter(name => name !== origProfileName);
-            if (otherNames.some(name => getShownName(name) === getShownName(localProfileName))) {
+            if (otherNames.some(name => getShownProfileName(name) === getShownProfileName(localProfileName))) {
                 this.showErrorMessage(`New profile name ${localProfileName} conflicts with an existing profile name.`);
                 return false;
             }

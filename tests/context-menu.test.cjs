@@ -16,12 +16,20 @@ function createMenu({ isEditable = true, isReloadable = true, isUtilityWindow = 
         },
     });
     const labels = (widgetKey, options = {}, mode = "operating") => menu.getTemplate(mode, [widgetKey], options).map(({ label }) => label);
+    const shortcut = (label, widgetKey, mode) => menu.getTemplate(mode, [widgetKey], {}).find(item => item.label === label).accelerator;
     const click = (label, widgetKeys, mode) => {
         menu.getTemplate(mode, widgetKeys, {}).find(item => item.label === label).click();
         return sent.pop();
     };
-    return { labels, click };
+    return { labels, click, shortcut };
 }
+
+test("the menus show the shortcut for duplicating where the keys do the same", () => {
+    const { shortcut } = createMenu();
+    assert.equal(shortcut("Duplicate Display", "Canvas", "operating"), "CmdOrCtrl+d");
+    assert.equal(shortcut("Duplicate Widgets", "Label_1", "editing"), "CmdOrCtrl+d");
+    assert.equal(shortcut("Duplicate Display", "Canvas", "editing"), undefined);
+});
 
 test("the menu of one widget does not change the menu of the others", () => {
     const { labels } = createMenu();
@@ -46,6 +54,8 @@ test("the menu follows the permission and the kind of the window", () => {
     assert.equal(probe.labels("Probe_1")[0], "Save Display");
     assert.ok(!probe.labels("Probe_1").includes("Edit Display"));
     assert.ok(!createMenu({ isUtilityWindow: true, isEditable: false }).labels("Probe_1").includes("Save Display"));
+    // beside the widget of a tool, or on a dialog in front of it
+    assert.ok(!probe.labels("Canvas").includes("Edit Display"));
     assert.ok(createMenu().labels("Canvas").includes("Zoom (125%)"));
 });
 

@@ -46,7 +46,7 @@ export class MouseSelectionRegion {
 		event.preventDefault();
 		if (event.buttons === 0) {
 			// the page has not seen the release
-			this._finish();
+			this.finish();
 		} else {
 			this._resize(event);
 		}
@@ -73,14 +73,18 @@ export class MouseSelectionRegion {
 	// the release can be at another position than the last movement
 	private _handleMouseUp = (event: MouseEvent) => {
 		event.preventDefault();
+		if ((event.buttons & 1) !== 0) {
+			// another button was released, the selection goes on
+			return;
+		}
 		this._resize(event);
-		this._finish();
+		this.finish();
 	};
 
-	// when mouse button up:
+	// when mouse button up, or when the Esc key gives up the selection:
 	// (1) change window status to "editing"
 	// (2) remove the "mouse selection region" object in Widgets with its listeners, and flush (so that the "mouse selection region" disappears)
-	private _finish = () => {
+	finish = () => {
 		// (1)
 		// the display may have started to run while the mouse button was down
 		if (g_widgets1.getRendererWindowStatus() === rendererWindowState.selectingWidget) {
@@ -164,6 +168,7 @@ export class MouseSelectionRegion {
 	private _updateSelection = () => {
 		let selectionChanged = false;
 		const groupedWidgets = new Map<string, BaseWidget[]>();
+		const selectedGroupNames = new Set<string>();
 
 		for (const widget of g_widgets1.getWidgets2().values()) {
 			if (!(widget instanceof BaseWidget)) {
@@ -195,13 +200,16 @@ export class MouseSelectionRegion {
 			}
 		}
 
-		for (const members of groupedWidgets.values()) {
+		for (const [topGroupName, members] of groupedWidgets) {
 			// the members that can be seen decide, the others follow them
 			const visibleMembers = members.filter(member => !member.isHidden());
 			if (visibleMembers.length === 0) {
 				continue;
 			}
 			const isInside = visibleMembers.every(this._contains);
+			if (isInside) {
+				selectedGroupNames.add(topGroupName);
+			}
 			if (isInside !== visibleMembers[0].isSelected()) {
 				members.forEach(member => isInside ? member.simpleSelect(false) : member.simpleDeselect(false));
 				selectionChanged = true;
@@ -209,15 +217,19 @@ export class MouseSelectionRegion {
 		}
 
 		if (selectionChanged) {
-			this._updateHiddenGroupMembers();
+			this._updateHiddenGroupMembers(selectedGroupNames);
 			// do not flush yet, wait to the end
 			g_widgets1.updateSidebar(false);
 		}
 		g_flushWidgets();
 	};
 
-	/** The widgets on the closed tabs of a selected Group are selected too, otherwise they stay behind when it is moved. */
-	private _updateHiddenGroupMembers = () => {
+	/**
+	 * The widgets on the closed tabs of a selected Group are selected too, otherwise they stay behind when it is moved.
+	 *
+	 * @param selectedGroupNames the groups that the user made and that are selected, with their widgets on closed tabs
+	 */
+	private _updateHiddenGroupMembers = (selectedGroupNames: ReadonlySet<string>) => {
 		const memberKeys = new Set<string>();
 		const selectedMemberKeys = new Set<string>();
 		for (const group of g_widgets1.getWidgets2().values()) {
@@ -237,7 +249,8 @@ export class MouseSelectionRegion {
 			if (!member?.isHidden()) {
 				continue;
 			}
-			if (selectedMemberKeys.has(widgetKey)) {
+			const topGroupName = member.getTopGroupName();
+			if (selectedMemberKeys.has(widgetKey) || (topGroupName !== undefined && selectedGroupNames.has(topGroupName))) {
 				member.simpleSelect(false);
 			} else {
 				member.simpleDeselect(false);

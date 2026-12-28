@@ -253,11 +253,11 @@ export class IpcManagerOnMainWindow {
     };
 
     _handleNewThumbnail = (event: undefined, info: IpcMainProcToMainWin["new-thumbnail"]) => {
-        const { data } = info;
+        const { data, openWindowIds } = info;
         
         const profileRunPage = this.getMainWindowClient().getProfileRunPage();
         if (profileRunPage !== undefined) {
-            profileRunPage.updateThumbnailGallery(data);
+            profileRunPage.updateThumbnailGallery(data, openWindowIds);
         }
     };
 

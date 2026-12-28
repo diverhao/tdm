@@ -299,7 +299,7 @@ const IpcDispWinToMainProcSchema = {
         windowId: ipcString(),
         tdl: ipcTdlSchema,
         tdlFileName1: ipcString(),
-        // comes back in "tdl-file-saved" or "ask-before-overwriting"
+        // comes back in "tdl-file-saved", "tdl-file-not-saved" or "ask-before-overwriting"
         saveId: ipcNumber(),
         // the user has answered that question
         overwrite: ipcOptional(ipcBoolean()),
@@ -736,6 +736,10 @@ const IpcMainProcToDispWinSchema = {
         newTdlFileName: ipcString(),
         saveId: ipcNumber(),
     }),
+    // Nothing was written: the user has cancelled the file dialog, or the file cannot be written.
+    "tdl-file-not-saved": ipcObject({
+        saveId: ipcNumber(),
+    }),
     // Nothing was written: the file has contents that this window has not read or saved, they would be lost.
     "ask-before-overwriting": ipcObject({
         tdlFileName: ipcString(),
@@ -747,7 +751,8 @@ const IpcMainProcToDispWinSchema = {
     }),
     "select-a-file-reply": ipcObject({
         options: ipcAnyRecord(),
-        fileName: ipcString(),
+        // undefined if the user has cancelled the dialog
+        fileName: ipcOptional(ipcString()),
     }),
     "widget-specific-action": ipcObject({
         widgetKey: ipcString(),
@@ -924,6 +929,8 @@ const IpcMainProcToMainWinSchema = {
             })),
             ipcLiteral(null),
         )),
+        // all windows that are still open, any other one is removed from the gallery
+        openWindowIds: ipcOptional(ipcArray(ipcString())),
     }),
     "update-ws-opener-port": ipcObject({
         newPort: ipcNumber(),

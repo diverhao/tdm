@@ -623,9 +623,19 @@ export class XYPlotPlot {
 
     /** The line segments between the points of a trace. */
     mapXYsToSegmentsWebGl = (index: number): Float32Array => {
-        const { yData, ticksInfo } = this.yAxes[index];
-        const { scale, xValMin, xValMax, yValMin, yValMax } = ticksInfo;
-        return mapXYsToSegmentsWebGl(this.getXData(index), yData, xValMin, xValMax, yValMin, yValMax, undefined, undefined, scale);
+        const { yData, ticksInfo, lineStyle, lineWidth } = this.yAxes[index];
+        const { scale, xValMin, xValMax, yValMin, yValMax, xLength } = ticksInfo;
+        const xData = this.getXData(index);
+        let start = 0;
+        let end = Math.min(xData.length, yData.length);
+        // The points outside of the plot are not drawn if they are easy to find. The dashes begin at the first point.
+        if (xData === this._indices && lineStyle === "solid") {
+            // the ends of a thick line are round
+            const margin = Math.abs(xValMax - xValMin) / xLength * lineWidth;
+            start = Math.max(start, Math.floor(Math.min(xValMin, xValMax) - margin));
+            end = Math.min(end, Math.ceil(Math.max(xValMin, xValMax) + margin) + 1);
+        }
+        return mapXYsToSegmentsWebGl(xData, yData, xValMin, xValMax, yValMin, yValMax, start, end, scale);
     };
 
     /**

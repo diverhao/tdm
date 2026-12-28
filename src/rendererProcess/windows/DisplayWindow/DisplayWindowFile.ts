@@ -404,8 +404,8 @@ export class DisplayWindowFile {
             overwrite: () => saveAgain(tdlFileName, true),
             saveAs: () => saveAgain("", false),
             cancel: () => {
-                if (this._afterSaving?.saveId === saveId) {
-                    this._afterSaving = undefined;
+                if (saveId !== undefined) {
+                    this.handleNotSaved(saveId);
                 }
             },
         });
@@ -423,6 +423,13 @@ export class DisplayWindowFile {
                 { text: "Cancel", handleClick: answers.cancel },
             ],
         });
+    };
+
+    /** The file of this request is not written, so what was waiting for it is given up. */
+    handleNotSaved = (saveId: number) => {
+        if (this._afterSaving?.saveId === saveId) {
+            this._afterSaving = undefined;
+        }
     };
 
     /** The main process has written the file of this request. */

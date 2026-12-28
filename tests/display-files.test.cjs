@@ -9,6 +9,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { serve } = require("./support/http.cjs");
 const { startTdm, until, built } = require("./support/tdm.cjs");
+const { getParentFolder, joinFilePath } = built("common/filePath");
 const { FileReader } = built("mainProcess/file/FileReader");
 const { readRemoteText } = built("mainProcess/file/readRemoteText");
 
@@ -68,6 +69,21 @@ test("an absolute path means only this file, a relative one is searched", async 
     assert.equal(await find("ops/pump.tdl"), join(root, "training/ops/pump.tdl"));
     assert.equal(await find("ops/pump.tdl", links), join(links, "ops/pump.tdl"), "first beside the display with the link");
     assert.equal(await find("ops/fan.tdl", links), join(root, "training/ops/fan.tdl"), "then in the search folders");
+});
+
+test("a file on Windows has the same name however its path is written", async t => {
+    const platform = Object.getOwnPropertyDescriptor(process, "platform");
+    t.after(() => Object.defineProperty(process, "platform", platform));
+    t.mock.method(fs.promises, "access", async () => {});
+    const names = ["C:\\maps\\Panel.tdl", "C:/maps/Panel.tdl", "c:\\maps\\Panel.tdl", "\\\\server\\share\\maps\\a.tdl", "//server/share/maps/a.tdl"];
+    const find = () => Promise.all(names.map(name => FileReader.resolveTdlFileName(name)));
+    assert.deepEqual(await find(), names, "no change on another system");
+    Object.defineProperty(process, "platform", { value: "win32" });
+    const [panel, shared] = [names[0], names[3]];
+    assert.deepEqual(await find(), [panel, panel, panel, shared, shared]);
+    // the windows add the names in a display to its folder
+    assert.equal(joinFilePath(getParentFolder(shared), "panel #1.png"), "\\\\server\\share\\maps\\panel #1.png");
+    assert.equal(await FileReader.resolveTdlFileName("http://host/maps//a.tdl"), "http://host/maps//a.tdl");
 });
 
 test("files that are not a display are refused", async t => {
@@ -152,7 +168,7 @@ test("a display that was saved with the extension .json can be opened again", as
     await until("the message", () => messages().length === 1);
     assert.deepEqual(messages()[0].info.humanReadableMessages, [`Failed to open file ${tdm.settings}`]);
 
-    // TDM saves a display with any name, but it only opens the known ones
+    // TDM only opens the known ones
     writeFileSync(join(tdm.folder, "b.TDL"), JSON.stringify(FileReader.getBlankWhiteTdl()));
     writeFileSync(join(tdm.folder, "b.txt"), JSON.stringify(FileReader.getBlankWhiteTdl()));
     await tdm.windows.createDisplayWindows(["b.TDL", "b.txt", ""].map(name => name && join(tdm.folder, name)), "operating", true, [], undefined, "0");
@@ -201,11 +217,12 @@ test("an answer that is not used is not read to its end", { timeout: 5000 }, asy
         }
         response.on("close", () => numClosed++);
         // the rest never comes
-        response.writeHead(request.url === "/moved" ? 302 : 404, { location: "/file" }).write("<html>");
+        response.writeHead({ "/moved": 302, "/part": 206 }[request.url] ?? 404, { location: "/file" }).write("<html>");
     });
     assert.equal(await readRemoteText(url + "/moved"), "x");
     await assert.rejects(readRemoteText(url + "/missing"), /HTTP 404/);
-    await until("the end of the connections", () => numClosed === 2);
+    await assert.rejects(readRemoteText(url + "/part"), /HTTP 206/, "a part is not the file");
+    await until("the end of the connections", () => numClosed === 3);
 });
 
 test("a kept connection that the server has closed is replaced, an incomplete file is an error", async t => {

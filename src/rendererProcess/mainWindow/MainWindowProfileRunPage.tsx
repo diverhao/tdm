@@ -390,8 +390,14 @@ export class MainWindowProfileRunPage {
                 tdlFileName?: string;
             }
             | undefined | null
-        >
+        >,
+        openWindowIds?: string[],
     ) => {
+        for (const displayWindowId of Object.keys(this.thumbnailGallery)) {
+            if (openWindowIds?.includes(displayWindowId) === false) {
+                delete this.thumbnailGallery[displayWindowId];
+            }
+        }
         for (let displayWindowId of Object.keys(data)) {
             const value = data[displayWindowId];
             if (value === null || value === undefined) {

@@ -165,7 +165,22 @@ export class FileConverter extends BaseWidget {
                         handleClick={(event) => {
                             event.preventDefault();
                             if (status === "standby") {
-                                // clicked Start
+                                // clicked Start, tell main process to start the thread
+                                const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
+                                const isSent = ipcManager.sendFromRendererProcess("file-converter-command",
+                                    {
+                                        command: "start",
+                                        src: this.getSrc(),
+                                        dest: this.getDest(),
+                                        depth: this.getDepth(),
+                                        displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
+                                        widgetKey: this.getWidgetKey(),
+                                    }
+                                )
+                                if (isSent === false) {
+                                    ipcManager.showError(["Failed to start the conversion."], ["This window has no connection with TDM main service."]);
+                                    return;
+                                }
                                 setStatus("converting");
                                 // clear data, always start from scratch, no resume
                                 this.data = [];
@@ -181,17 +196,6 @@ export class FileConverter extends BaseWidget {
                                     });
                                 }, 1000);
                                 this.addSchedule(this.timer);
-                                // tell main process to start the thread
-                                g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("file-converter-command",
-                                    {
-                                        command: "start",
-                                        src: this.getSrc(),
-                                        dest: this.getDest(),
-                                        depth: this.getDepth(),
-                                        displayWindowId: g_widgets1.getRoot().getDisplayWindowClient().getWindowId(),
-                                        widgetKey: this.getWidgetKey(),
-                                    }
-                                )
                             } else {
                                 // clicked Stop, the main process answers that the conversion has finished
                                 g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().sendFromRendererProcess("file-converter-command",

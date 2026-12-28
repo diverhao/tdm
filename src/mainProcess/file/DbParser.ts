@@ -1,3 +1,6 @@
+/** What a backslash and one of these characters mean in the value of a field */
+const escapedCharacters: Record<string, string> = { a: "\x07", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t", v: "\v", 0: "\0" };
+
 /**
  * Reads the records of an EPICS database (.db, .template) text.
  *
@@ -118,7 +121,7 @@ export class DbParser {
                 this._index++;
                 continue;
             }
-            const args = this.readArguments(true);
+            const args = this.readArguments(true, keyword === "field");
             if ((keyword === "record" || keyword === "grecord") && args !== undefined) {
                 // the closing bracket is missing, this is the next record
                 this._index = start;
@@ -177,10 +180,11 @@ export class DbParser {
      * Read "(a)" or "(a, b)". Only the first comma separates, all others belong to b.
      *
      * @param hasLists whether b can be a list such as [1, 2]. In the name of a record "[" is an ordinary character.
+     * @param isField whether b is the value of a field
      *
      * @returns undefined if there is no bracket
      */
-    private readArguments = (hasLists: boolean): string[] | undefined => {
+    private readArguments = (hasLists: boolean, isField: boolean = false): string[] | undefined => {
         this.skipBlanks();
         if (this.current() !== "(") {
             return undefined;
@@ -189,7 +193,7 @@ export class DbParser {
         const result = [this.readArgument(true, hasLists)];
         if (this.current() === ",") {
             this._index++;
-            result.push(this.readArgument(false, hasLists));
+            result.push(this.readArgument(false, hasLists, isField));
         }
         if (this.current() === ")") {
             this._index++;
@@ -199,14 +203,14 @@ export class DbParser {
 
     /**
      * Read a quoted text, or a bare one: a macro such as $(P)A, or a JSON link such as {pva:{pv:"x"}},
-     * which may extend over several lines and is returned as one line.
+     * which may extend over several lines and is returned as one line. The quoted value of a field keeps its blanks.
      */
-    private readArgument = (stopAtComma: boolean, hasLists: boolean): string => {
+    private readArgument = (stopAtComma: boolean, hasLists: boolean, isFieldValue: boolean = false): string => {
         this.skipBlanks();
         if (this.isQuote()) {
-            const quoted = this.readQuoted();
+            const quoted = this.readQuoted(isFieldValue);
             this.skipBlanks();
-            return quoted.trim();
+            return isFieldValue ? quoted : quoted.trim();
         }
         let result = "";
         let depth = 0;
@@ -244,7 +248,7 @@ export class DbParser {
     /**
      * Read "..." or '...' without the quotes. It ends at the end of the line at the latest.
      */
-    private readQuoted = (): string => {
+    private readQuoted = (isFieldValue: boolean = false): string => {
         let result = "";
         const quote = this.current();
         this._index++;
@@ -257,6 +261,8 @@ export class DbParser {
             }
             if (char === "$" && (next === "(" || next === "{")) {
                 result += this.readMacro();
+            } else if (isFieldValue && char === "\\") {
+                result += this.readEscape();
             } else if (char === "\\" && (next === quote || next === `"` || next === "\\")) {
                 result += next;
                 this._index += 2;
@@ -266,6 +272,20 @@ export class DbParser {
             }
         }
         return result;
+    };
+
+    /**
+     * Read a backslash and what belongs to it in the value of a field, in the same way as dbTranslateEscape() of EPICS base.
+     */
+    private readEscape = (): string => {
+        const pattern = /\\(?:x([\da-fA-F]{0,2})|(.?))/y;
+        pattern.lastIndex = this._index;
+        const [text = "", hexDigits, character = ""] = pattern.exec(this._text) ?? [];
+        this._index += text.length;
+        if (hexDigits !== undefined) {
+            return hexDigits === "" ? "" : String.fromCharCode(parseInt(hexDigits, 16));
+        }
+        return escapedCharacters[character] ?? character;
     };
 
     /**

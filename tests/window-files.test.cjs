@@ -98,12 +98,29 @@ test("a display is saved with one property on each line, other names than .tdl a
     const folder = temporaryFolder(t);
     const { files, errors } = createFiles();
     const tdl = FileReader.getBlankWhiteTdl();
-    for (const name of ["a.tdl", "a.json", "a"]) {
+    for (const name of ["a.tdl", "a.json", "b.TDL"]) {
         await files.saveTdlFile({ windowId: "1-1", tdl, tdlFileName1: join(folder, name) });
         assert.equal(readFileSync(join(folder, name), "utf-8"), JSON.stringify(tdl, null, 4));
     }
     await files.saveTdlFile({ windowId: "1-1", tdl, tdlFileName1: join(folder, "no/such/folder/a.tdl") });
     assert.equal(errors.length, 1);
+});
+
+test("a display is not saved under a name that TDM could not open", async t => {
+    const folder = temporaryFolder(t);
+    const tdl = FileReader.getBlankWhiteTdl();
+    for (const mode of ["desktop", "web"]) {
+        const { files, errors, events } = createFiles({ mode });
+        // on Linux the dialog does not add the extension
+        answerDialogs(t, { save: join(folder, "pump") });
+        for (const name of ["pump", "pump.txt"]) await files.saveTdlFile({ windowId: "1-1", tdl, tdlFileName1: join(folder, name) });
+        assert.deepEqual([fs.readdirSync(folder), events("tdl-file-saved"), errors.length], [[], [], 2]);
+        assert.match(errors[0], /pump: TDM can only save it as a \.tdl file/);
+        // the name of any other file is free
+        assert.equal((await files.saveFile(join(folder, "log"), "x", "text")).status, true);
+        rmSync(join(folder, "log"));
+        t.mock.restoreAll();
+    }
 });
 
 test("a display file with contents that this window does not know is not overwritten without a question", async t => {
@@ -214,7 +231,10 @@ test("a cancelled dialog is not an error", async t => {
         await files.saveDataToFile({ displayWindowId: "1-1", fileName: "", data: {} });
         assert.equal(await textEditor.handleSaveTextFile({ displayWindowId: "1-1", widgetKey: "TextEditor_1", fileName: "", fileContents: "x" }), false);
         await files.selectAFile({ options: { filterType: "media" } });
-        assert.deepEqual([errors, events("select-a-file-reply")], [[], []]);
+        await files.saveTdlFile({ windowId: "1-1", tdl: {}, tdlFileName1: "", saveId: 7 });
+        // the page learns that nothing comes any more
+        assert.deepEqual([errors, events("select-a-file-reply")], [[], [{ options: { filterType: "media" }, fileName: undefined }]]);
+        assert.deepEqual([events("tdl-file-saved"), events("tdl-file-not-saved")], [[], [{ saveId: 7 }]]);
         t.mock.restoreAll();
     }
 });

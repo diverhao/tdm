@@ -13,9 +13,18 @@ export class PacketBuffer<Packet extends { msSinceEpoch: number }> {
     // running numbers of the packets that pass the filter, ascending
     private _shownNumbers: number[] = [];
     private _filter: (packet: Packet) => boolean = () => true;
-    // how far the clock of this computer is ahead of the one that gives the packets their time, a browser may run on
-    // another computer
-    private _clockOffset: number = 0;
+    // When the packets have arrived here, by getTime(). Their own time comes from the clock of the main process, which may
+    // run on another computer, and which can be set.
+    private readonly _arrivals = new WeakMap<Packet, number>();
+    // arrival of the newest packet that was dropped because there were too many
+    private _droppedTime: number = -Infinity;
+    // for getTime()
+    private _time: number = 0;
+    private _lastDate: number = Date.now();
+    private _lastNow: number = Math.round(performance.now());
+    // for takeRate()
+    private _newCount: number = 0;
+    private _rateTime: number = performance.now();
 
     getPackets = (): Packet[] => {
         return this._packets;
@@ -49,18 +58,50 @@ export class PacketBuffer<Packet extends { msSinceEpoch: number }> {
             this._packets.push(packet);
         }
         const dropCount = Math.max(0, this._packets.length - maxCount);
+        if (dropCount > 0) {
+            this._droppedTime = this.getArrival(dropCount - 1);
+        }
         this.dropOldest(dropCount);
         return dropCount;
     }
 
     clear = () => {
         this.dropOldest(this._packets.length);
+        this._droppedTime = -Infinity;
     }
 
-    /** Learn the difference of the clocks from the newest packet of a message that has just arrived. */
-    compareClocks = (packet: Packet) => {
-        this._clockOffset = Date.now() - packet.msSinceEpoch;
+    /** These packets have just arrived. They are added a little later, together with others. */
+    noteArrival = (packets: Packet[]) => {
+        const time = this.getTime();
+        packets.forEach(packet => this._arrivals.set(packet, time));
+        this._newCount += packets.length;
     }
+
+    /**
+     * Packets per second since the last call. The timer that asks for it once per second is late in a hidden window.
+     */
+    takeRate = (): number => {
+        const now = performance.now();
+        const seconds = Math.max(1, Math.round((now - this._rateTime) / 1000));
+        const rate = this._newCount / seconds;
+        this._newCount = 0;
+        this._rateTime = now;
+        return rate;
+    }
+
+    /**
+     * Time in ms that never goes back when the clock of the computer is set, and that also counts while the computer sleeps
+     */
+    private getTime = (): number => {
+        const date = Date.now(), now = Math.round(performance.now());
+        this._time += Math.max(date - this._lastDate, now - this._lastNow);
+        this._lastDate = date;
+        this._lastNow = now;
+        return this._time;
+    }
+
+    /** A packet that nobody has noted is an old one. */
+    private getArrival = (index: number): number => this._arrivals.get(this._packets[index]) ?? 0;
 
     private dropOldest = (count: number) => {
         this._packets.splice(0, count);
@@ -87,20 +128,21 @@ export class PacketBuffer<Packet extends { msSinceEpoch: number }> {
     }
 
     /**
-     * The time, by the clock of the packets, at which the last seconds have begun
+     * The shown packets that arrived in the last seconds, oldest first
      */
-    getStartTime = (seconds: number): number => {
-        return Date.now() - this._clockOffset - seconds * 1000;
-    }
-
-    /**
-     * The shown packets that arrived after this time, oldest first
-     */
-    getShownPacketsAfter = (msSinceEpoch: number): Packet[] => {
+    getShownPacketsOfLast = (seconds: number): Packet[] => {
+        const startTime = this.getTime() - seconds * 1000;
         let line = this._shownNumbers.length;
-        while (line > 0 && this._packets[this.getShownIndex(line - 1)].msSinceEpoch > msSinceEpoch) {
+        while (line > 0 && this.getArrival(this.getShownIndex(line - 1)) > startTime) {
             line--;
         }
         return this._shownNumbers.slice(line).map(number => this._packets[number - this._firstNumber]);
+    }
+
+    /**
+     * For how many seconds back the buffer still has all packets. Infinity if none was dropped.
+     */
+    getCompleteSeconds = (): number => {
+        return (this.getTime() - this._droppedTime) / 1000;
     }
 }

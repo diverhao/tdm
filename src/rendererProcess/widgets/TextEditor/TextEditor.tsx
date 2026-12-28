@@ -365,6 +365,13 @@ export class TextEditor extends BaseWidget {
         });
     }
 
+    /** The request for the file or its reply was lost together with the connection to the main process. */
+    handleIpcReconnected = () => {
+        if (this._isWaitingForFile) {
+            this.initFileContent();
+        }
+    }
+
     /**
      * The main process has read the file, or it could not. The reply can come late: the editor may show another file by
      * now, or belong to another display. If the user has typed a text in the meantime, the file gets its own window.

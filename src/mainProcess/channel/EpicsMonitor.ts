@@ -17,7 +17,12 @@ type Start = (onCreated: (monitor: ChannelMonitor) => void) => Promise<ChannelMo
 /** Fan out one CA or PVA subscription to the windows and scripts that requested it. */
 export class EpicsMonitor {
     private readonly listeners = new Set<ChannelListener>();
-    private pending?: Promise<ChannelMonitor | undefined>;
+    /**
+     * The listeners that wait for the first value: true when there is one, false if the subscription is refused, and undefined
+     * for a listener that has left. The value may never come, and must not keep the closed windows until then.
+     */
+    private readonly waiting = new Map<ChannelListener, PromiseWithResolvers<boolean | undefined>>();
+    private isStarting = false;
     /** It waits for its first value. */
     private starting?: ChannelMonitor;
     private active?: ChannelMonitor;
@@ -28,6 +33,20 @@ export class EpicsMonitor {
     private present?: ChannelSample;
     private revision = 0;
     private closed = false;
+
+    private waitForStart(listener: ChannelListener, start: Start) {
+        const request = this.waiting.get(listener) ?? Promise.withResolvers<boolean | undefined>();
+        this.waiting.set(listener, request);
+        if (!this.isStarting) {
+            this.isStarting = true;
+            void this.open(start).then(monitor => {
+                this.isStarting = false;
+                for (const { resolve } of this.waiting.values()) resolve(monitor !== undefined);
+                this.waiting.clear();
+            });
+        }
+        return request.promise;
+    }
 
     private async open(start: Start) {
         try {
@@ -66,16 +85,15 @@ export class EpicsMonitor {
         }
         const revision = this.revision;
         if (!this.active) {
-            const pending = this.pending ??= this.open(start);
+            const started = this.waitForStart(listener, start);
             // The metadata of a CA PV has a value, too. It must not look like a live one if the server sends nothing.
             const timer = read && setTimeout(() => {
                 if (this.listeners.has(listener)) listener.onDisconnect();
             }, ANSWER_TIMEOUT * 1000);
-            const monitor = await pending;
+            const isStarted = await started;
             clearTimeout(timer);
-            if (this.pending === pending) this.pending = undefined;
-            if (!monitor) {
-                if (!this.listeners.has(listener)) return false;
+            if (isStarted === undefined || !this.listeners.has(listener)) return false;
+            if (!isStarted) {
                 if (read) listener.onDisconnect();
                 this.retryLater(start, read);
                 return true;
@@ -136,6 +154,8 @@ export class EpicsMonitor {
 
     unsubscribe(listener: ChannelListener) {
         this.listeners.delete(listener);
+        this.waiting.get(listener)?.resolve(undefined);
+        this.waiting.delete(listener);
     }
 
     close() {

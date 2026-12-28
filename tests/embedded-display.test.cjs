@@ -62,6 +62,15 @@ test("only the reply for the tab that is selected now is shown", async () => {
     assert.deepEqual(display.keys(), ["EmbeddedDisplay_e"], "nothing is added to the editor");
 });
 
+test("a second reply to the same request does not replace the widgets that are shown", async () => {
+    const display = await openWith([embedded("e", [tab("one.tdl")])]);
+    const [request] = display.takeRequests();
+    display.reply(request, file([label("one")]));
+    const [shown] = display.children(display.get("EmbeddedDisplay_e"));
+    display.reply(request, file([label("one")]));
+    assert.deepEqual(display.children(display.get("EmbeddedDisplay_e")), [shown]);
+});
+
 test("a file that was asked for when the connection was lost is asked for again", async () => {
     const display = await openWith([embedded("e", [tab("one.tdl"), tab("two.tdl")])]);
     const widget = display.get("EmbeddedDisplay_e");

@@ -215,9 +215,9 @@ test("the number of items that a widget needs does not depend on its key", () =>
 });
 
 test("a new item has a name and a value of its own", () => {
-    for (const type of ["ChoiceButton", "ComboBox", "RadioButton"]) {
+    for (const type of ["ChoiceButton", "ComboBox", "RadioButton", "Symbol"]) {
         const { sidebar, widget } = edit(type, { itemNames: ["item-0", "item-1", "item-2"], itemValues: [0, 1, 2], itemColors: states.itemColors });
-        const items = new (built("SidebarDiscreteStateItems"))(sidebar);
+        const items = new (built(type === "Symbol" ? "SidebarSymbolItems" : "SidebarDiscreteStateItems"))(sidebar);
         items._forceUpdate = () => { };
         items.getMembers()[1].updateWidgetRemoveItem(undefined);
         items.updateWidgetAppendItem(undefined);

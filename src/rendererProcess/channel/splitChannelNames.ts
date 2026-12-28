@@ -3,7 +3,8 @@
  *
  * A separator inside brackets, parentheses or quotes belongs to the name, and so do the spaces around the
  * "=" and after the ":" of a local or global channel, as in `loc://state: ["OFF", "ON"] = 1`. The braces of a
- * filter after a field name count as brackets, too: `A.VAL{"dbnd": {"abs": 1}}`. A line break always ends a name.
+ * filter after a field name count as brackets, too: `A.VAL{"dbnd": {"abs": 1}}`. A quote after a backslash belongs to the
+ * quoted text. A line break always ends a name.
  *
  * @param separator Matches one separating character.
  * @returns the trimmed names, without empty ones
@@ -20,6 +21,7 @@ function splitLine(line: string, separator: RegExp): string[] {
     let depth = 0;
     let filterDepth = 0;
     let insideQuotes = false;
+    let isEscaped = false;
     for (const character of line) {
         if (depth === 0 && filterDepth === 0 && !insideQuotes && separator.test(character)) {
             parts.push("");
@@ -30,7 +32,11 @@ function splitLine(line: string, separator: RegExp): string[] {
             filterDepth++;
         }
         parts[parts.length - 1] += character;
-        if (character === `"`) {
+        if (isEscaped) {
+            isEscaped = false;
+        } else if (insideQuotes && character === "\\") {
+            isEscaped = true;
+        } else if (character === `"`) {
             insideQuotes = !insideQuotes;
         } else if (!insideQuotes && "[(".includes(character)) {
             depth++;

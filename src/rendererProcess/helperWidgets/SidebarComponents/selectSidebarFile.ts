@@ -7,7 +7,7 @@ type type_fileField = {
     getItems?: () => { getMembers: () => unknown[] },
 };
 
-/** The fields that wait for a file, by the number of their request. A cancelled dialog sends no answer. */
+/** The fields that wait for a file, by the number of their request. */
 const waitingFields = new Map<number, WeakRef<type_fileField>>();
 let lastRequestNumber = 0;
 

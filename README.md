@@ -196,7 +196,7 @@ TDM is written in TypeScript with [Electron](https://www.electronjs.org/) and Re
 | `scripts` | Helpers for the build |
 | `vendor` | The package file of the EPICS client |
 
-The Channel Access and PV Access client is [epics-tca](https://github.com/diverhao/epics-tca). It has its own repository and its own tests. TDM does not get it from npm, but from the file `vendor/epics-tca-2.0.2.tgz` in this project. After a change in the library, make a new file and install it:
+The Channel Access and PV Access client is [epics-tca](https://github.com/diverhao/epics-tca). It has its own repository and its own tests. TDM does not get it from npm, but from the file `vendor/epics-tca-2.0.3.tgz` in this project. After a change in the library, make a new file and install it:
 
 ```sh
 cd ../epics-tca
