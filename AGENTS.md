@@ -10,3 +10,8 @@
   helpers in `src/common`, which must remain independent of both processes.
 - Generally keep one class per file and name the file after that class.
   Related types, constants, and other definitions can live alongside it.
+- Do not try to change, test, assess, or optimize any code in the EDM converter.
+  This module should be considered as is. It consists of
+  `src/mainProcess/file/EdlConverter.ts`, the `EdlFileConverter*.ts` files, and
+  the functions for `.edl` files in `src/mainProcess/file/widgetConverters`. The
+  functions for Phoebus files in that folder do not belong to it.
