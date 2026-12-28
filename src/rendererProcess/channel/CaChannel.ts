@@ -14,6 +14,7 @@ import type { ChannelsManager } from "./ChannelsManager";
 import { parseCaInput } from "./parseCaInput";
 import { WRITE_ANSWER_TIMEOUT } from "./ReadWriteIos";
 import type { type_inputOptions } from "./type_inputOptions";
+import { WaitingSamples } from "./WaitingSamples";
 
 type LimitField = `${"upper" | "lower"}_${"display" | "ctrl" | "alarm"}_limit`;
 
@@ -30,8 +31,13 @@ export class CaChannel {
     private _accessRight: Channel_ACCESS_RIGHTS = Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
     // not read yet, or the server was away: it may come back with other limits, units and labels
     private _needsMetadata: boolean = true;
+    // it is still the one from before the server was away
+    private _hasOldMetadata: boolean = false;
     // a monitor sample arrived since the channel was connected
     private _hasMonitorData: boolean = false;
+
+    /** The first samples after a reconnection, until the metadata is read. */
+    readonly waitingSamples = new WaitingSamples();
 
     private _widgetKeys: Set<string> = new Set();
     // the ChannelsManager that created this channel and keeps it in its channels
@@ -106,17 +112,23 @@ export class CaChannel {
         this._valueType = dataType;
         this.setAccessRight(accessRight);
         this._needsMetadata = false;
+        this._hasOldMetadata = false;
         this.setState(ChannelState.CONNECTED);
     };
 
     /** The metadata stays until it is read again, so that nothing flickers. */
     handleDisconnected = () => {
+        this._hasOldMetadata ||= !this._needsMetadata;
         this._needsMetadata = true;
+        this.waitingSamples.clear();
         this._hasMonitorData = false;
         this.setState(ChannelState.NOT_CONNECTED);
     };
 
     needsMetadata = () => this._needsMetadata;
+
+    /** The server was away, and its metadata has not been read again. New samples have to wait for it. */
+    hasOldMetadata = () => this._hasOldMetadata;
 
     /** Until then the value comes from the metadata reply, which has no time stamp. */
     hasMonitorData = () => this._hasMonitorData;
@@ -131,7 +143,7 @@ export class CaChannel {
             const value = this.parseInput(input, options);
             return await this._channelsManager.request<boolean>(this, WRITE_ANSWER_TIMEOUT, (ipc, ioId) => {
                 ipc.sendFromRendererProcess("ca-put", {
-                    channelName: this.getChannelName(), ioId, dbrData: { value },
+                    channelName: this.getChannelName(), ioId, dbrData: { value }, stateName: typeof value === "number" ? this.getEnumChoices()[value] : undefined, ...options.bitChange,
                 });
             }) ?? false;
         } catch (error) {
@@ -146,9 +158,9 @@ export class CaChannel {
         if (!this.isConnected()) {
             throw new Error("the PV is not connected");
         }
-        // The first new value comes before the metadata, and the server may have restarted with another record.
+        // a single read can be answered before the first metadata
         if (this._needsMetadata) {
-            throw new Error("the type of the PV is being read again");
+            throw new Error("the type of the PV is not known yet");
         }
         return parseCaInput(input, { type: this.getValueType(), count: this.getValueCount(), labels: this.getUsedLabels(), unit: this.getUnit(), ...options });
     };
@@ -296,65 +308,65 @@ export class CaChannel {
         return Channel_ACCESS_RIGHTS[right];
     }
 
-    private getLimit = (field: LimitField): number => {
+    private getLimit = (field: LimitField): number | undefined => {
         if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const limit = this.getDbrData()[field];
-        return limit !== undefined && Number.isFinite(limit) ? limit : 0;
+        return Number.isFinite(limit) ? limit : undefined;
     };
 
     /**
      * Return the cached upper display limit.
      *
-     * @returns Cached limit, or `0` while editing or when unavailable.
+     * @returns Cached limit, `0` while editing, or `undefined` when unavailable.
      */
-    getUpperDisplayLimit = (): number => {
+    getUpperDisplayLimit = (): number | undefined => {
         return this.getLimit("upper_display_limit");
     };
 
     /**
      * Return the cached lower display limit.
      *
-     * @returns Cached limit, or `0` while editing or when unavailable.
+     * @returns Cached limit, `0` while editing, or `undefined` when unavailable.
      */
-    getLowerDisplayLimit = (): number => {
+    getLowerDisplayLimit = (): number | undefined => {
         return this.getLimit("lower_display_limit");
     };
 
     /**
      * Return the cached upper control limit.
      *
-     * @returns Cached limit, or `0` while editing or when unavailable.
+     * @returns Cached limit, `0` while editing, or `undefined` when unavailable.
      */
-    getUpperCtrlLimit = (): number => {
+    getUpperCtrlLimit = (): number | undefined => {
         return this.getLimit("upper_ctrl_limit");
     };
 
     /**
      * Return the cached lower control limit.
      *
-     * @returns Cached limit, or `0` while editing or when unavailable.
+     * @returns Cached limit, `0` while editing, or `undefined` when unavailable.
      */
-    getLowerCtrlLimit = (): number => {
+    getLowerCtrlLimit = (): number | undefined => {
         return this.getLimit("lower_ctrl_limit");
     };
 
     /**
      * Return the cached upper alarm limit.
      *
-     * @returns Cached limit, `NaN` if the record does not define it, or `0` while editing or when unavailable.
+     * @returns Cached limit, `NaN` if the record does not define it, `0` while editing, or `undefined` when unavailable.
      */
-    getUpperAlarmLimit = (): number => {
+    getUpperAlarmLimit = (): number | undefined => {
         return Number.isNaN(this.getDbrData().upper_alarm_limit) ? NaN : this.getLimit("upper_alarm_limit");
     };
 
     /**
      * Return the cached lower alarm limit.
      *
-     * @returns Cached limit, `NaN` if the record does not define it, or `0` while editing or when unavailable.
+     * @returns Cached limit, `NaN` if the record does not define it, `0` while editing, or `undefined` when unavailable.
      */
-    getLowerAlarmLimit = (): number => {
+    getLowerAlarmLimit = (): number | undefined => {
         return Number.isNaN(this.getDbrData().lower_alarm_limit) ? NaN : this.getLimit("lower_alarm_limit");
     };
 

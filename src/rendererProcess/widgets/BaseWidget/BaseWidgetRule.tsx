@@ -8,7 +8,7 @@ import { BaseWidget } from "./BaseWidget";
 import { SidebarBlockBody } from "../../helperWidgets/SharedElements/SidebarBlocks";
 import { Log } from "../../../common/Log";
 import { isNumericText } from "../../../common/Epics";
-import { evaluatePvExpression, findQuotedPvs, parsePvExpression, toBoolean, type type_pv_expression } from "./PvExpression";
+import { asksForMissingValue, evaluatePvExpression, findQuotedPvs, parsePvExpression, toBoolean, type type_pv_expression } from "./PvExpression";
 import { ruleComponentCreators } from "./ruleComponentCreators";
 
 export type type_rule_tdl = {
@@ -139,7 +139,7 @@ export abstract class BaseWidgetRule {
         this._boolExpression = parsePvExpression(boolExpression);
         this._expandedChannelNamesInBoolExpression = this.expandChannelNames(this._boolExpression.pvNames);
         this._statePvsInBoolExpression = this.isFromPhoebus() ? findQuotedPvs(this._boolExpression.parts) : new Set();
-        this._asksForMissingPv = this._boolExpression.parts.some((part) => typeof part === "string" && /\bundefined\b/.test(part));
+        this._asksForMissingPv = asksForMissingValue(this._boolExpression.parts);
     };
 
     /**
@@ -155,7 +155,9 @@ export abstract class BaseWidgetRule {
         this._propertyValue = parsePvExpression(`${propertyValue}`);
         this._expandedChannelNamesInPropertyValue = this.expandChannelNames(this._propertyValue.pvNames);
         const isFromPhoebus = this.isFromPhoebus();
-        this._statePvsInPropertyValue = new Set(isFromPhoebus && textProperties.includes(this.getPropertyName()) ? this._propertyValue.pvNames.keys() : []);
+        const isText = textProperties.includes(this.getPropertyName());
+        // the index of a tab, or a number, can depend on a comparison of texts
+        this._statePvsInPropertyValue = !isFromPhoebus ? new Set() : isText ? new Set(this._propertyValue.pvNames.keys()) : findQuotedPvs(this._propertyValue.parts);
         this._canMissValues = isFromPhoebus && this.getPropertyName() === "Select Tab Index";
     };
 
@@ -198,7 +200,8 @@ export abstract class BaseWidgetRule {
         return pvNames.map((pvName, index) => {
             if (isNumericText(pvName)) return pvName;
             // an empty structure is no value
-            return channelsManager.isWithoutSample(pvName) ? undefined : channelsManager.getWidgetValue(pvName, !statePvs.has(index));
+            if (channelsManager.isWithoutSample(pvName)) return undefined;
+            return statePvs.has(index) ? channelsManager.getStateText(pvName) : channelsManager.getWidgetValue(pvName, true);
         });
     };
 

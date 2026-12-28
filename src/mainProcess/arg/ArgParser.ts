@@ -41,7 +41,8 @@ Options:
   --profile "Control Room"                The profile that will be selected
                                           If this options is absent, the user needs to select a profile manually in GUI,
                                           and the web server uses the first profile
-  --macros "SYS=ring, SUB_SYS=bpm"        Macros for all the TDL files in this TDM instance
+  --macros "SYS=ring, SUB_SYS=bpm"        Macros for all the TDL files in this TDM instance,
+                                          also for files that are opened by hand
   --log-level level                       Log level in main process, could be fatal, error, warn, info, debug, or trace
   --log-stack-trace                       If the log prints stack trace
   --also-open-defaults                    Open default TDL files for the selected profile

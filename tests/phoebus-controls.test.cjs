@@ -83,11 +83,31 @@ test("a rule can calculate whether a control is enabled, other numbers than 1 an
     assert.deepEqual(await convertRule(true, "0"), [undefined, "[A] == 1: true"]);
     assert.deepEqual(await convertRule(false, "5"), [true]);
     assert.equal(warn.mock.callCount(), 0);
-    // these are neither true nor false
+    // these are neither true nor false, so the control stays as it is in the file
     for (const expression of ["pv0", "pvStr0"]) {
-        assert.deepEqual(await convertRule(false, expression), [undefined], expression);
+        assert.deepEqual(await convertRule(false, expression), [true], expression);
         assert.match(warn.mock.calls.at(-1)?.arguments.join(" ") ?? "", /neither true nor false/, expression);
     }
+});
+
+test("a control that is disabled in the file stays disabled if TDM cannot have the rule that enables it", async t => {
+    const warn = warnings(t);
+    const enable = condition => `<rule name="r" prop_id="enabled" out_exp="false"><exp bool_exp="${condition}"><value>true</value></exp><pv_name>A</pv_name></rule>`;
+    const known = enable("pv0==1"), unknown = enable("pvStr0.startswith('RUN')");
+    /** What the operator can write */
+    const written = async (enabled, rules, A) => {
+        const tdl = await convert(t, "textentry", { x: 10, y: 20, width: 100, height: 30, pv_name: "SET", enabled }, `<rules>${rules}</rules>`);
+        const display = await openLiveDisplay(t, { "ca://SET": { type: "LONG" }, "ca://A": { type: "LONG", value: A } }, [tdl], { canvas: { phoebus: true } });
+        await display.settle();
+        display.operator.enter(display.find(tdl.widgetKey, "input"), "47");
+        return (await display.writes()).map(([, value]) => Number(value));
+    };
+    assert.deepEqual(await written(false, unknown, 1), []);
+    assert.match(warn.mock.calls.map(({ arguments: texts }) => texts.join(" ")).join(), /Skip converting rule "r"/);
+    // the other rule still enables it
+    assert.deepEqual(await written(false, known + unknown, 0), []);
+    assert.deepEqual(await written(false, known + unknown, 1), [47]);
+    assert.deepEqual(await written(true, unknown, 1), [47]);
 });
 
 test("the log names the rules that are missing beside the one for enabled", async t => {
@@ -163,6 +183,29 @@ test("the macros of the display are filled in where TDM keeps a number or a swit
     // as in Phoebus, a macro that does not exist gives the default
     assert.deepEqual(await bitOf({}, "$(BIT)", []), ["SR:$(R)", 0]);
     assert.deepEqual((await convertWith({}, "checkbox", { enabled: "$(PERMIT)" }, [["PERMIT", "false"]])).channelNames, ["[SR:$(R)]"]);
+});
+
+test("the settings of a trace, an axis or a region can be macros, too", async t => {
+    const values = { ON: "true", OFF: "false", LOW: "7", HIGH: "15" };
+    const axis = "<autoscale>$(OFF)</autoscale><log_scale>$(ON)</log_scale><minimum>$(LOW)</minimum><maximum>$(HIGH)</maximum><show_grid>$(ON)</show_grid>";
+    const trace = (name, visible) => `<trace><name>${name}</name><y_pv>$(P):${name}</y_pv><axis>0</axis><line_width>$(LOW)</line_width><point_size>$(HIGH)</point_size><visible>${visible}</visible></trace>`;
+    const plot = `<widget type="xyplot" version="3.0.0"><x_axis>${axis}</x_axis><y_axes><y_axis>${axis}</y_axis></y_axes><traces>${trace("a", "$(ON)")}${trace("b", "$(OFF)")}</traces></widget>`;
+    const region = visible => `<roi>${xml({ interactive: visible, x_pv: "$(P):X", y_pv: "Y", width_pv: "W", height_pv: "H" })}</roi>`;
+    const image = `<widget type="image" version="2.0.0"><limits_from_pv>true</limits_from_pv><rois>${region("$(OFF)")}${region("$(ON)")}</rois></widget>`;
+    for (const [widget, look] of [
+        [plot, ({ xAxis, yAxes, channelNames }) => [xAxis, yAxes, channelNames]],
+        [image, ({ regionsOfInterest }) => regionsOfInterest],
+    ]) {
+        const literal = look(await convertWidget(t, Object.entries(values).reduce((text, [name, value]) => text.replaceAll(`$(${name})`, value), widget), []));
+        assert.deepEqual(look(await convertWidget(t, `<macros>${xml(values)}</macros>${widget}`, [])), literal);
+        assert.deepEqual(look(await convertWidget(t, widget, Object.entries(values))), literal);
+        // the PV names keep them
+        assert.match(JSON.stringify(literal), /\$\(P\):/);
+    }
+    assert.equal((await convertWidget(t, image, Object.entries(values))).regionsOfInterest.length, 1);
+    // a macro for another display can have the name of a setting
+    const opener = '<widget type="action_button" version="3.0.0"><actions><action type="open_display"><file>a.bob</file><macros><visible>$(P)</visible></macros></action></actions></widget>';
+    assert.deepEqual((await convertWidget(t, opener, [])).actions[0].externalMacros, [["visible", "$(P)"]]);
 });
 
 test("the text of a button is wrapped if there is space for two lines", async t => {

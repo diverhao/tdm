@@ -1,17 +1,20 @@
 // Buttons that change one bit of a word whose new value takes some time to come back from the device.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const { createServer } = require("./support/display.cjs");
+const { createIoc } = require("./support/ioc.cjs");
 const { openLiveDisplay, widgetTdl } = require("./support/live-display.cjs");
+const { Log } = require("../dist/common/Log");
 
 const names = ["ca://WORD", "pva://WORD"];
+const checkBox = (bit, channelName) => widgetTdl("CheckBox", `CheckBox_${bit}`, { channelNames: [channelName], text: { bit }, style: { left: 100 * bit + 10, top: 10 } });
 
 /** Check boxes for the bits 0 to 3 of a word. The PV takes the writes, but it changes only when the test says so. */
-async function openWord(t, channelName, value = 0) {
+async function openWord(t, channelName, value = 0, fields = {}) {
     let now = 1000;
     performance.now.mock?.restore();
     t.mock.method(performance, "now", () => now);
-    const widgets = [0, 1, 2, 3].map(bit => widgetTdl("CheckBox", `CheckBox_${bit}`, { channelNames: [channelName], text: { bit }, style: { left: 100 * bit + 10, top: 10 } }));
-    const display = await openLiveDisplay(t, { [channelName]: { type: "LONG", value } }, widgets);
+    const display = await openLiveDisplay(t, { [channelName]: { type: "LONG", value, ...fields } }, [0, 1, 2, 3].map(bit => checkBox(bit, channelName)));
     display.ioc.acceptsWrites = false;
     return {
         ...display,
@@ -23,6 +26,17 @@ async function openWord(t, channelName, value = 0) {
         writes: async () => (await display.writes()).map(write => write.at(-1)),
         wait: ms => { now += ms; },
     };
+}
+
+/** The part of a second window in the main process. put() is a message from its page. */
+async function openOtherWindow(t, ioc, name) {
+    const { server, dispatch } = createServer(ioc, "1-2", () => {});
+    t.after(() => server.handleWindowClosed());
+    await server.getMeta(name, 1);
+    const [protocol, channelName] = name.split("://");
+    const put = (value, fields) => dispatch(`${protocol}-put`, protocol === "ca"
+        ? { channelName, dbrData: { value }, ...fields } : { channelName, value, valuePvRequest: "value", ...fields });
+    return { server, put };
 }
 
 test("the second of two quick clicks keeps the bit of the first one", async t => {
@@ -41,6 +55,107 @@ test("the second of two quick clicks keeps the bit of the first one", async t =>
         click(0);
         assert.deepEqual(await writes(), [6], channelName);
     }
+});
+
+test("a bit that another window or a script has just set stays set", async t => {
+    for (const channelName of names) {
+        const { click, answer, writes, ioc } = await openWord(t, channelName);
+        const other = await openOtherWindow(t, ioc, channelName);
+        await other.put(1);
+        click(1);
+        await other.server.putFromScript(channelName, 3 + 16);
+        click(2);
+        assert.deepEqual(await writes(), [1, 3, 19, 23], channelName);
+        // the answer to an earlier one of these writes
+        await answer(19);
+        click(3);
+        assert.deepEqual(await writes(), [31], channelName);
+        // The main process has the new value a tenth of a second before the page. Bit 0 is still on there, so the click means off.
+        ioc.set(channelName, { value: 65 });
+        click(0);
+        assert.deepEqual(await writes(), [64], channelName);
+    }
+});
+
+test("a write of another window that was refused does not count", async t => {
+    t.mock.method(Log, "warn", () => {});
+    for (const channelName of names) {
+        const { click, writes, ioc } = await openWord(t, channelName);
+        const other = await openOtherWindow(t, ioc, channelName);
+        ioc.refusesWrites = true;
+        await other.put(8);
+        ioc.refusesWrites = false;
+        click(1);
+        assert.deepEqual(await writes(), [2], channelName);
+    }
+});
+
+test("two names of the same PVA field are one word", async t => {
+    const sameNames = ["pva://WORD", "pva://WORD/value"];
+    for (const [first, second] of [sameNames, sameNames.toReversed()]) {
+        const { ioc, operator, find, writes } = await openLiveDisplay(t, { "pva://WORD": { type: "LONG", value: 0 } }, [checkBox(0, first), checkBox(1, first), checkBox(2, second)]);
+        ioc.acceptsWrites = false;
+        for (const bit of [0, 1, 2]) operator.click(find(`CheckBox_${bit}`, "input"));
+        // also in this order, or the PV would keep an older word
+        assert.deepEqual((await writes()).map(write => write.at(-1)), [1, 3, 7], `${first}, then ${second}`);
+    }
+});
+
+test("what was written before a PV was lost does not count when it is back", async t => {
+    for (const channelName of names) {
+        const { click, writes, settle, ioc } = await openWord(t, channelName);
+        click(0);
+        click(1);
+        assert.deepEqual(await writes(), [1, 3], channelName);
+        ioc.disconnect(channelName);
+        await settle();
+        ioc.reconnect(channelName, { value: 1 });
+        await settle();
+        click(2);
+        assert.deepEqual(await writes(), [5], channelName);
+    }
+});
+
+test("the main process writes no bit while it does not know the number of the PV", async t => {
+    t.mock.method(Log, "warn", () => {});
+    for (const channelName of names) {
+        const ioc = createIoc({ [channelName]: { type: "LONG", value: 4 } });
+        const { server, put } = await openOtherWindow(t, ioc, channelName);
+        await put(1, { bit: 0 });
+        assert.deepEqual(ioc.writes, [], channelName);
+        await server.monitor(channelName);
+        await put(1, { bit: 0 });
+        assert.deepEqual(ioc.writes.map(write => write.at(-1)), [5], channelName);
+    }
+});
+
+test("a bit of an enum PV does not bring it to another state than the one that the page has chosen", async t => {
+    t.mock.method(Log, "warn", () => {});
+    for (const channelName of names) {
+        const { click, writes, answer, dialogs, ioc } = await openWord(t, channelName, 0, { type: "ENUM", labels: ["Off", "Heat", "Cool", "Both"] });
+        const other = await openOtherWindow(t, ioc, channelName);
+        await other.server.put(channelName, 1, "value.index");
+        // on this page the state is still Off, so this is Cool
+        click(1);
+        assert.deepEqual(await writes(), [1], channelName);
+        assert.match(dialogs[0].humanReadableMessages[0], /the PV did not accept the value/);
+        await answer(1);
+        click(1);
+        assert.deepEqual(await writes(), [3], channelName);
+    }
+});
+
+test("a bit is not changed before the first sample of a CA PV", async t => {
+    const { click, writes, channels, dialogs } = await openWord(t, "ca://WORD", 2);
+    const channel = channels.findChannel("ca://WORD"), { hasMonitorData } = channel;
+    // only the metadata has arrived
+    channel.hasMonitorData = () => false;
+    click(0);
+    assert.deepEqual(await writes(), []);
+    assert.match(dialogs[0].humanReadableMessages[0], /it has not sent its value yet/);
+    channel.hasMonitorData = hasMonitorData;
+    click(0);
+    assert.deepEqual(await writes(), [3]);
 });
 
 test("after its answer the PV alone tells the other bits", async t => {
@@ -139,6 +254,34 @@ test("a second click takes the first one back, although the PV has not answered"
     }
 });
 
+test("an earlier number that the PV sends twice, for example with a new alarm, is no answer to the last write", async t => {
+    for (const channelName of names) {
+        for (const isOneBatch of [false, true]) {
+            const { click, answer, writes, ioc } = await openWord(t, channelName);
+            click(0);
+            click(1);
+            if (!isOneBatch) await answer(1);
+            ioc.set(channelName, { value: 1 });
+            ioc.set(channelName, { value: 1, severity: 2 });
+            await answer();
+            click(2);
+            assert.deepEqual(await writes(), [1, 3, 7], `${channelName}, one batch: ${isOneBatch}`);
+        }
+    }
+});
+
+test("the answer of a 64-bit PV counts as the number that was written", async t => {
+    const { click, answer, writes } = await openWord(t, "pva://WORD", 0n, { type: "INT64" });
+    click(0);
+    click(1);
+    await answer(1n);
+    click(2);
+    assert.deepEqual(await writes(), [1, 3, 7]);
+    await answer(7n, 2n);
+    click(3);
+    assert.deepEqual(await writes(), [10]);
+});
+
 test("an update without the value is no answer", async t => {
     const { click, writes, settle, server } = await openWord(t, "pva://WORD");
     click(0);
@@ -162,19 +305,16 @@ test("two quick clicks change two bits of a local PV", async t => {
     assert.equal(channels.getWidgetValue("loc://WORD", true), 3);
 });
 
-test("the list of the words of a PV that never answers has a limit", () => {
-    const { WrittenWords } = require("../dist/rendererProcess/channel/WrittenWords");
-    let value;
-    const writtenWords = new WrittenWords(), channel = { getValueForDisplay: () => value };
-    for (let i = 0; i < 1000; i++) writtenWords.add(channel, i);
-    value = 980;
-    writtenWords.handleNewValue(channel);
-    assert.equal(writtenWords.get(channel), 999);
-    value = 5;
-    writtenWords.handleNewValue(channel);
-    assert.equal(writtenWords.get(channel), undefined);
+test("many quick writes are remembered, but not all writes to a PV that never answers", () => {
+    const { WrittenWords } = require("../dist/common/WrittenWords");
+    const writtenWords = new WrittenWords();
+    for (let i = 0; i < 5000; i++) writtenWords.add(i);
+    writtenWords.handleNewValue(4800);
+    assert.equal(writtenWords.get(), 4999);
+    writtenWords.handleNewValue(5);
+    assert.equal(writtenWords.get(), undefined);
     // an array or a text
-    writtenWords.add(channel, 1);
-    writtenWords.add(channel, undefined);
-    assert.equal(writtenWords.get(channel), undefined);
+    writtenWords.add(1);
+    writtenWords.add(undefined);
+    assert.equal(writtenWords.get(), undefined);
 });

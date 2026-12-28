@@ -1,5 +1,6 @@
 import { Channel_ACCESS_RIGHTS, Channel_STATES, type Channel } from "epics-tca";
 import { Log } from "../../common/Log";
+import { WrittenWords } from "../../common/WrittenWords";
 import type { ChannelAgentsManager, ChannelListener } from "./ChannelAgentsManager";
 import type { CaChannelAgent } from "./CaChannelAgent";
 import type { PvaChannelAgent } from "./PvaChannelAgent";
@@ -27,6 +28,16 @@ interface ConnectionRequest {
 export class EpicsConnection {
     private readonly agents = new Set<NetworkAgent>();
     private readonly requests = new Set<ConnectionRequest>();
+    /**
+     * What all windows and scripts have written, by the path of the PVA field, or "" for a CA PV. The agents of PV and
+     * PV/value write the same field.
+     */
+    private readonly writtenWords = new Map<string, WrittenWords>();
+    /**
+     * The writes to a PVA PV that still wait for the PV or its type, for all agents of the PV. Each one is done when the type
+     * is known, or could not be read.
+     */
+    readonly unpreparedWrites = new Set<Promise<void>>();
     private isConnecting = false;
     private channel?: Channel;
     /** goes up each time the PV is lost */
@@ -37,6 +48,15 @@ export class EpicsConnection {
         readonly protocol: "ca" | "pva",
         readonly name: string,
     ) {}
+
+    /** Undefined if nobody has written this field, most PVs are only read. */
+    findWrittenWords = (path = "") => this.writtenWords.get(path);
+
+    getWrittenWords(path = "") {
+        const writtenWords = this.findWrittenWords(path) ?? new WrittenWords();
+        this.writtenWords.set(path, writtenWords);
+        return writtenWords;
+    }
 
     retain(agent: NetworkAgent) {
         this.agents.add(agent);
@@ -104,6 +124,11 @@ export class EpicsConnection {
         }
     }
 
+    /** Undefined if the type is not known */
+    getPvaType = () => this.channel?.getPvaType();
+
+    isConnected = () => this.isReady(false);
+
     private isReady(toRead: boolean) {
         return this.channel?.getState() === Channel_STATES.CREATED
             && (!toRead || (this.channel.getAccessRight() & Channel_ACCESS_RIGHTS.READ_ONLY) !== 0);
@@ -164,6 +189,8 @@ export class EpicsConnection {
 
     private notifyDisconnected() {
         this.losses++;
+        // the PV can come back with any value
+        this.writtenWords.clear();
         for (const agent of this.agents) agent.disconnected();
     }
 

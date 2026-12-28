@@ -23,7 +23,7 @@ test("a click on a profile selects it, and the page of the profile follows when 
     const { page, take, names, receive } = open(t, { ...forAll(""), Ops: profile, Test: profile });
     assert.deepEqual(names(), ["Ops", "Test"]);
     page.click("Test");
-    assert.deepEqual(take(), [{ event: "profile-selected", data: { selectedProfileName: "Test" } }]);
+    assert.deepEqual(take(), [{ event: "profile-selected", data: { selectedProfileName: "Test", profilesFileName: "/profiles.json" } }]);
     assert.deepEqual(names(), ["Ops", "Test"]);
     receive("after-profile-selected", { profileName: "Test" });
     assert.ok(page.has("Exit") && page.has("Test"));
@@ -124,6 +124,28 @@ test("closing the window asks about changes that could not be saved", t => {
     assert.equal(close(), "don't save");
 });
 
+test("a change that could not be saved is asked for, although an older one was saved in the meantime", t => {
+    const { page, take, receive } = open(t, { ...forAll(""), Ops: profile });
+    const isAsking = () => {
+        receive("window-will-be-closed", {});
+        const isAsking = take(closeQuestion).length === 0;
+        if (isAsking) page.click("Cancel");
+        return isAsking;
+    };
+    const saved = saveId => receive("log-file-name", { logFileName: "", profilesFileName: "/profiles.json", saveId });
+    page.click("+");
+    page.click("+");
+    const [first, second] = take("save-profiles").map(({ saveId }) => saveId);
+    saved(first);
+    assert.equal(isAsking(), true);
+    saved(second);
+    assert.equal(isAsking(), false);
+    // "Save profiles as" saves everything
+    page.click("+");
+    saved(undefined);
+    assert.equal(isAsking(), false);
+});
+
 test("after a profile was saved the closing window asks again only for newer changes", t => {
     const { page, take, receive, choose, client } = open(t, { ...forAll(""), Ops: profile });
     choose("Ops", "Edit");
@@ -171,9 +193,15 @@ test("a profiles file that is read slowly does not take away the profile that is
     client.getProfileEditPage().getLocalProfile().About.Site.value = "new";
     receive(...opened({ Other: profile }, "/c.json"));
     assert.ok(page.has("Discard changes"));
-    page.click("Save and return");
-    const [{ filePath1, modifiedProfiles }] = take("save-profiles");
-    assert.deepEqual([filePath1, modifiedProfiles.Night.About.Site.value], ["/b.json", "new"]);
+    // the first attempt fails, and the profile is still there
+    let request;
+    for (let i = 0; i < 2; i++) {
+        page.click("Save and return");
+        [request] = take("save-profiles");
+        assert.deepEqual([request.filePath1, request.modifiedProfiles.Night.About.Site.value], ["/b.json", "new"]);
+        assert.ok(page.has("Discard changes"));
+    }
+    receive("log-file-name", { logFileName: "", profilesFileName: "/c.json", saveId: request.saveId });
     assert.deepEqual([names(), client.getProfilesFileName()], [["Other"], "/c.json"]);
 
     // the window closes while the other file waits
@@ -186,6 +214,55 @@ test("a profiles file that is read slowly does not take away the profile that is
     receive("log-file-name", { logFileName: "", profilesFileName: "/d.json" });
     receive("window-will-be-closed", {});
     assert.deepEqual(take(closeQuestion), [{ select: "don't save" }]);
+});
+
+test("changes that are made while a profile is saved stay in the editor although another profiles file is waiting", t => {
+    const { page, take, names, receive, choose, client } = open(t, { ...forAll(""), Ops: profile });
+    choose("Ops", "Edit");
+    const site = () => client.getProfileEditPage().getLocalProfile().About.Site;
+    site().value = "first";
+    receive(...opened({ Other: profile }, "/b.json"));
+    const save = () => {
+        page.click("Save and return");
+        const [{ saveId, modifiedProfiles }] = take("save-profiles");
+        return { value: modifiedProfiles.Ops.About.Site.value, finish: () => receive("log-file-name", { logFileName: "", profilesFileName: "/b.json", saveId }) };
+    };
+    const first = save();
+    site().value = "second";
+    first.finish();
+    assert.ok(page.has("Discard changes"));
+    const second = save();
+    second.finish();
+    assert.deepEqual([first.value, second.value, names()], ["first", "second", ["Other"]]);
+});
+
+test("a profile that is edited goes into the present contents of its file when that was opened again", t => {
+    const { page, take, receive, choose, client } = open(t, { ...forAll(""), Ops: profile, Night: profile });
+    const site = value => ({ About: { Site: { value, DESCRIPTION: "" } } });
+    const saved = () => {
+        const { "For All Profiles": _, ...profiles } = take("save-profiles")[0].modifiedProfiles;
+        return Object.entries(profiles).map(([name, { About }]) => [name, About.Site?.value]);
+    };
+    const edit = value => {
+        choose("Ops", "Edit");
+        client.getProfileEditPage().getLocalProfile().About.Site.value = value;
+    };
+    edit("new");
+    // somebody else has changed the other profile
+    receive(...opened({ Ops: profile, Night: site("other") }, "/profiles.json"));
+    page.click("Save and return");
+    assert.deepEqual(saved(), [["Ops", "new"], ["Night", "other"]]);
+    // the page has the same profiles as the file
+    page.click("+");
+    assert.deepEqual(saved().slice(0, 2), [["Ops", "new"], ["Night", "other"]]);
+
+    edit("newer");
+    const [event, data] = opened({ Ops: site("theirs") }, "/profiles.json");
+    receive(event, { ...data, logFileName: "/theirs.txt" });
+    page.click("Discard changes");
+    assert.equal(client.getLogFileName(), "/theirs.txt");
+    page.click("+");
+    assert.deepEqual(saved()[0], ["Ops", "theirs"]);
 });
 
 for (const button of ["Save and return", "Discard changes"]) {

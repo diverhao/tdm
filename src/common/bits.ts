@@ -15,7 +15,8 @@ export function getBit(value: number, bit: number): number | undefined {
 /**
  * The integer with bit number `bit` set to `bitValue` (0 or 1), all other bits as they are.
  *
- * @param signedSize Size in bits if the number has a signed type. The top bit makes such a number negative.
+ * @param signedSize Size in bits if the number has a signed type. The top bit makes such a number negative. A floating-point
+ * number can also hold a signed 32-bit word: it is one if it is negative, but not if it needs more bits.
  */
 export function setBit(value: number, bit: number, bitValue: number, signedSize?: number): number {
     const integer = Math.trunc(value);
@@ -23,9 +24,13 @@ export function setBit(value: number, bit: number, bitValue: number, signedSize?
         return integer;
     }
     const result = bitValue === 1 ? integer + 2 ** bit : integer - 2 ** bit;
-    if (signedSize === undefined) {
+    const size = signedSize ?? (integer < 0 ? 32 : undefined);
+    if (size === undefined || bit >= size || integer < -(2 ** (size - 1)) || integer >= 2 ** (size - 1)) {
         return result;
     }
-    const range = 2 ** signedSize;
+    const range = 2 ** size;
     return result - range * Math.floor(result / range + 0.5);
 }
+
+/** The bit that a control changes, see setBit() */
+export type type_bitChange = { bit: number, signedSize?: number };

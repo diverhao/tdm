@@ -1,5 +1,6 @@
 // Run with Electron: a Terminal in a display is drawn at another place in the page while it is selected. It must keep
-// its text there and back in operating mode, and still take commands.
+// its text there and back in operating mode, and take commands only in this mode.
+const assert = require("node:assert/strict");
 const { HiddenDisplay, widget, runWithElectron } = require("../support/hidden-display.cjs");
 
 runWithElectron("Terminal", async () => {
@@ -17,6 +18,18 @@ runWithElectron("Terminal", async () => {
         for (const key of "tcaget PV") await display.key(key);
         await display.key("Enter");
         await shows("the value of the PV", "PV     42");
+
+        // it still has the keyboard focus in editing mode, but takes no keys
+        for (const key of "tcaput PV 7") await display.key(key);
+        await display.edit();
+        for (const key of ["5", "Enter"]) await display.key(key);
+        await display.settle();
+        assert.deepEqual(display.ioc.writes, []);
+        await display.operate();
+        await display.click(100, 100);
+        await display.key("Enter");
+        await display.until("the write", () => display.ioc.writes.length > 0);
+        assert.deepEqual(display.ioc.writes, [["ca://PV", 7]]);
     } finally {
         display.close();
     }

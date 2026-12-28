@@ -4,7 +4,7 @@ const http = require("node:http");
 const https = require("node:https");
 const { execFileSync, spawn } = require("node:child_process");
 const fs = require("node:fs");
-const { mkdtempSync, rmSync, writeFileSync } = fs;
+const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = fs;
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { serve } = require("./support/http.cjs");
@@ -45,6 +45,29 @@ test("a display is the same from the disk and from a web server", async t => {
     const remote = await FileReader.readTdlFile(url + "/a.stp");
     assert.ok(Object.keys(remote.tdl).some(key => key.startsWith("DataViewer_")));
     assert.deepEqual(withoutKeys(remote.tdl), withoutKeys(local.tdl));
+});
+
+test("an absolute path means only this file, a relative one is searched", async t => {
+    const root = folder(t);
+    const write = (name, ...folders) => folders.forEach(folder => {
+        mkdirSync(join(root, folder), { recursive: true });
+        writeFileSync(join(root, folder, name), JSON.stringify(display));
+    });
+    write("pump.tdl", "ops", "training/ops", "links/ops");
+    write("fan.tdl", "training/ops");
+    // the path of the missing file, below a search folder and below the folder of the display with the link
+    write("pump.tdl", join("training", root, "gone"), join("links", root, "gone"));
+    const profile = { getSearchPaths: () => [join(root, "training")], getEntry: () => [] };
+    const links = join(root, "links");
+    const find = async (name, from) => (await FileReader.readTdlFile(name, profile, from))?.fullTdlFileName;
+    for (const from of [undefined, links]) {
+        assert.equal(await find(join(root, "ops/pump.tdl"), from), join(root, "ops/pump.tdl"));
+        assert.equal(await find(join(root, "gone/pump.tdl"), from), undefined);
+        assert.equal(await FileReader.findFile(join(root, "gone/pump.tdl"), profile, from), undefined);
+    }
+    assert.equal(await find("ops/pump.tdl"), join(root, "training/ops/pump.tdl"));
+    assert.equal(await find("ops/pump.tdl", links), join(links, "ops/pump.tdl"), "first beside the display with the link");
+    assert.equal(await find("ops/fan.tdl", links), join(root, "training/ops/fan.tdl"), "then in the search folders");
 });
 
 test("files that are not a display are refused", async t => {

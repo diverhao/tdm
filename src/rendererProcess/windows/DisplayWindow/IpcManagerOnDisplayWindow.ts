@@ -10,6 +10,7 @@ import { EmbeddedDisplay } from "../../../rendererProcess/widgets/EmbeddedDispla
 import { Canvas } from "../../../rendererProcess/helperWidgets/Canvas/Canvas";
 import { XYPlot } from "../../../rendererProcess/widgets/XYPlot/XYPlot";
 import { Terminal } from "../../../rendererProcess/widgets/Terminal/Terminal";
+import type { type_tdl } from "../../../common/GlobalVariables";
 import { Log } from "../../../common/Log";
 import { Media } from "../../../rendererProcess/widgets/Media/Media";
 import { Symbol } from "../../../rendererProcess/widgets/Symbol/Symbol";
@@ -436,12 +437,6 @@ export class IpcManagerOnDisplayWindow {
         this.getDisplayWindowClient().setTdlFileName(newTdlFileName);
         const history = this.getDisplayWindowClient().getActionHistory();
         history.finishSaving(saveId);
-        // The file of a running display also has what was changed while it runs, for example the saved values of a PV Table.
-        // Without an entry of its own this would look like an unsaved change when the display is edited again.
-        if (!g_widgets1.isEditing() && !history.getModified()) {
-            history.registerAction();
-            history.markAsSaved();
-        }
         this.getDisplayWindowClient().updateWindowTitle();
         this.getDisplayWindowClient().getDisplayWindowFile().handleSaved(saveId);
     };
@@ -511,7 +506,8 @@ export class IpcManagerOnDisplayWindow {
     };
 
     /**
-     * @param givenUp what the user has already decided not to save: the keys of Text Editors, or "Canvas" for the display
+     * @param givenUp what the user has already decided not to save: the keys of Text Editors, "Canvas" for the display, or
+     *                "video" for the end of a recording. Nobody waits for the end of a video again.
      */
     private askBeforeClosing = (givenUp: string[]) => {
         const displayWindowClient = this.getDisplayWindowClient();
@@ -536,12 +532,14 @@ export class IpcManagerOnDisplayWindow {
         let fileContent = "";
         let dataType: IpcDispWinToMainProc["window-will-be-closed-user-select"]["dataType"] = "tdl";
         let humanReadableMessage = "This window has unsaved changes.";
+        const details: string[] = [];
         const rawMessages: string[] = [];
         let shouldPrompt = false;
         let canSave = true;
         let saveId = 0;
         let textEditor: TextEditor | undefined = undefined as TextEditor | undefined;
         let dataViewer: DataViewer | undefined = undefined as DataViewer | undefined;
+        // whether there is something to ask about after this file is saved or given up
         let hasOtherChanges = false;
         const updateId = this._newTdlUpdateId;
 
@@ -584,11 +582,23 @@ export class IpcManagerOnDisplayWindow {
                     ? textSave?.saveId ?? saveId : undefined,
                 encoding: textSave?.encoding,
             });
-            if (select === "cancel" || !displayWindowClient.getVideoRecorder().isBusy()) {
+            if (select === "cancel" || givenUp.includes("video") || !displayWindowClient.getVideoRecorder().isBusy()) {
                 sendAnswer();
-            } else {
-                this.finishVideo().then((isFinished) => isFinished ? sendAnswer() : sendUserSelect("cancel"));
+                return;
             }
+            this.finishVideo().then((isFinished) => {
+                if (!isFinished) {
+                    sendUserSelect("cancel");
+                } else if (!shouldPrompt) {
+                    // the user can have edited the display while the video was being saved
+                    this.askBeforeClosing([...givenUp, "video"]);
+                } else {
+                    // The same for a display that is being saved. But if the user has given up the video, the next look at
+                    // this window would ask about it again.
+                    hasOtherChanges ||= !displayWindowClient.getVideoRecorder().isBusy();
+                    sendAnswer();
+                }
+            });
         };
 
         if (g_widgets1 === undefined) {
@@ -612,13 +622,15 @@ export class IpcManagerOnDisplayWindow {
                         break;
                     }
                 }
-            } else if (!isTextEditorWindow && history.getModified() && !givenUp.includes("Canvas")) {
+            } else if (!isTextEditorWindow && displayWindowClient.getDisplayWindowFile().hasDisplayChanges() && !givenUp.includes("Canvas")) {
                 fileName = tdlFileName;
-                fileContent = JSON.stringify(displayWindowClient.getDisplayWindowFile().generateTdl(), null, 4);
+                const tdl = displayWindowClient.getDisplayWindowFile().generateTdl();
+                fileContent = JSON.stringify(tdl, null, 4);
                 dataType = "tdl";
-                saveId = history.startSaving();
+                saveId = history.startSaving(tdl as type_tdl);
                 hasOtherChanges = textEditors.length > 0;
                 humanReadableMessage = "Save changes to this display before closing?";
+                details.push(...displayWindowClient.getDisplayWindowFile().explainDisplayChanges());
                 shouldPrompt = true;
             } else if (textEditors.length > 0) {
                 textEditor = textEditors[0];
@@ -649,7 +661,7 @@ export class IpcManagerOnDisplayWindow {
         prompt.createElement("dialog-message-box", {
             command: "window-will-be-closed-confirm",
             messageType: "warning",
-            humanReadableMessages: [humanReadableMessage],
+            humanReadableMessages: [humanReadableMessage, ...details],
             rawMessages: rawMessages,
             onDismiss: () => sendUserSelect("cancel"),
             buttons: [

@@ -3,10 +3,14 @@ import type { ChannelMonitor, type_pva_value as LibraryPvaValue } from "epics-tc
 import { Log } from "../../common/Log";
 import { mergePvaData } from "../../common/mergePvaData";
 import { canPutPvaField, pvaFieldType, pvaValueRequest } from "../../common/Epics";
-import type { type_pva_value, type_pva_value_pv_request } from "../../common/Epics";
+import type { PvaFieldType, type_pva_value, type_pva_value_pv_request } from "../../common/Epics";
 import type { ChannelAgentsManager, ChannelListener } from "./ChannelAgentsManager";
 import { ANSWER_TIMEOUT, type EpicsConnection } from "./EpicsConnection";
 import { EpicsMonitor } from "./EpicsMonitor";
+
+/** The part of a sample with this path, undefined if the sample does not have it. All samples start at the PV. */
+const findField = (sample: unknown, path: string): unknown =>
+    path === "" ? sample : path.split(".").reduce((value: any, field) => value?.[field], sample);
 
 export class PvaChannelAgent {
     private readonly windows = new Set<ChannelListener>();
@@ -49,6 +53,29 @@ export class PvaChannelAgent {
 
     getPresentSample = () => this.monitor.getPresentSample();
 
+    /** Path of the field with the value. A script does not tell this field. */
+    private getValuePath(valueField?: type_pva_value_pv_request, type: PvaFieldType | undefined = this.connection.getPvaType()) {
+        return [this.pvRequest, valueField ?? pvaValueRequest(pvaFieldType(type, this.pvRequest))].filter(Boolean).join(".");
+    }
+
+    getWrittenWords = (valueField?: type_pva_value_pv_request) => this.connection.getWrittenWords(this.getValuePath(valueField));
+
+    /** What was just written, as long as the PV has not answered, else its present value. Undefined if this is not known. */
+    getNewestValue = (valueField?: type_pva_value_pv_request) => {
+        const path = this.getValuePath(valueField);
+        return this.connection.findWrittenWords(path)?.get() ?? findField(this.getPresentSample(), path);
+    };
+
+    isConnected = () => this.connection.isConnected();
+
+    /** The names of the states, undefined if they are not known at the moment. */
+    getStateNames = (valueField?: type_pva_value_pv_request): string[] | undefined => {
+        const present = this.getPresentSample();
+        // an enum has the fields index and choices
+        const choices = findField(present, this.getValuePath(valueField).replace(/index$/, "choices"));
+        return present === undefined ? undefined : Array.isArray(choices) ? choices : [];
+    };
+
     /** @param listener the request ends when this listener is detached */
     async getMeta(timeout: number, listener: ChannelListener) {
         const channel = await this.connection.connect(this, timeout, false, listener);
@@ -69,15 +96,25 @@ export class PvaChannelAgent {
     async put(value: type_pva_value, timeout: number, valueField?: type_pva_value_pv_request, log: Pick<typeof Log, "warn"> = Log) {
         const endTime = performance.now() + timeout * 1000;
         const remainingTime = () => Math.max(endTime - performance.now(), 0) / 1000;
+        const { unpreparedWrites } = this.connection;
+        const earlierWrites = [...unpreparedWrites];
+        const { promise: prepared, resolve } = Promise.withResolvers<void>();
+        unpreparedWrites.add(prepared);
         const channel = await this.connection.connect(this, timeout);
-        if (!channel) return false;
         // Script clients may issue a PUT without first requesting metadata.
         // epics-tca caches the full introspection type on the connection.
-        const type = await channel.fetchPvaType("", remainingTime());
-        const field = pvaFieldType(type, this.pvRequest);
-        const relative = valueField ?? pvaValueRequest(field);
-        const target = pvaFieldType(field, relative);
-        const request = [this.pvRequest, relative].filter(Boolean).join(".");
+        const type = await channel?.fetchPvaType("", remainingTime());
+        // Without the type each write asks for it. A later one may know it first, or find the PV connected before those that
+        // wait for it are told, but the PV would then keep an older value.
+        // Any other wait would let a write to another PV, which was requested after this one, go first.
+        for (const write of earlierWrites) {
+            if (unpreparedWrites.has(write)) await write;
+        }
+        unpreparedWrites.delete(prepared);
+        resolve();
+        if (!channel) return false;
+        const request = this.getValuePath(valueField, type);
+        const target = pvaFieldType(type, request);
         if (!target?.typeIndex || !canPutPvaField(type, request)) return false;
         // Values arrive through JSON, where a number above 2^53 is already rounded.
         // Reject lossy 64-bit integer writes, including scripts and arrays.
@@ -96,8 +133,14 @@ export class PvaChannelAgent {
     private hasLostValues(monitor: ChannelMonitor): boolean {
         const overrunType = monitor.getOverrunType();
         if (overrunType === undefined) return false;
-        const field = pvaFieldType(monitor.getPvaType(), this.pvRequest);
-        return pvaFieldType(overrunType, [this.pvRequest, pvaValueRequest(field)].filter(Boolean).join(".")) !== undefined;
+        return pvaFieldType(overrunType, this.getValuePath(undefined, monitor.getPvaType())) !== undefined;
+    }
+
+    /** An update without the value, for example with a new alarm, is no answer to a write. */
+    private handleNewValue(monitor: ChannelMonitor, data: unknown) {
+        const path = this.getValuePath(undefined, monitor.getPvaType());
+        const value = findField(data, path);
+        if (value !== undefined) this.connection.findWrittenWords(path)?.handleNewValue(value);
     }
 
     async createMonitor(listener: ChannelListener) {
@@ -112,6 +155,7 @@ export class PvaChannelAgent {
                     this.disconnected();
                     return;
                 }
+                this.handleNewValue(monitor, data);
                 // After the first update the server sends only the changed fields.
                 const present = mergePvaData(monitor.getPvaType(), this.monitor.getPresentSample(), data);
                 this.monitor.publish(data, present as type_pva_value, this.hasLostValues(monitor));

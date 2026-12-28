@@ -61,15 +61,17 @@ export class TextUpdate extends BaseWidget {
         // A value that does not fit loses its end, never the first digits of a number or the first lines. The name of a
         // PV without a value is cut off where the alignment says: most names of a display have the same beginning.
         const overflow = this._hasFirstChannelValue() ? "safe " : "";
-        // a single line that is higher than the widget stays in the middle
+        // A line that is higher than the widget stays in the middle. Of several lines this must be the first one, so the text
+        // gets a box then that is not higher than the widget or one line.
         const hasRoomForALine = height >= 1.5 * fontSize;
+        const needsBox = !hasRoomForALine && overflow !== "" && verticalAlign !== "flex-start";
         const outline = this._getElementAreaRawOutlineStyle();
         const backgroundColor = this._getElementAreaRawBackgroundStyle();
         const color = this._getElementAreaRawTextStyle();
 
         const additionalStyle = g_widgets1.isEditing() ? {} : this.getElementBodyRawStyle();
 
-        const showUnit = allText["showUnit"];
+        const shownText = this.getFormattedChannelValue(allText["showUnit"]);
 
         return (
             <div
@@ -95,7 +97,7 @@ export class TextUpdate extends BaseWidget {
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
             >
-                {this.getFormattedChannelValue(showUnit)}
+                {needsBox ? <div style={{ maxHeight: height, minHeight: "1lh" }}>{shownText}</div> : shownText}
             </div>
         );
     };

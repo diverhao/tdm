@@ -168,6 +168,58 @@ test("the answer of a window counts only for the displays that it has shown", as
     assertStopped(tdm);
 });
 
+/** The main window asks about one modified display, the user goes on in the display. */
+async function askAboutDisplay(t) {
+    const tdm = await startTdm(t);
+    const [page] = await openDisplays(tdm, 1);
+    const mainPage = tdm.mainWindow().page;
+    mainPage.send("quit-tdm-process", { confirmToQuit: false });
+    await until("the question", () => mainPage.events("dialog-show-message-box").length === 1);
+    const agent = tdm.windows.getAgent(page.id);
+    return {
+        tdm, page, agent,
+        async edit() {
+            page.edit();
+            await until("the modified mark", () => agent.isModified());
+        },
+        async save() {
+            page.hasChanges = false;
+            page.send("set-window-title", { windowId: page.id, newTitle: "x", modified: "" });
+            await until("the title without the mark", () => !agent.isModified());
+        },
+        confirm: () => mainPage.send("quit-tdm-process", { confirmToQuit: true }),
+    };
+}
+
+for (const change of ["saved and edited again", "replaced by another one that is edited"]) {
+    test(`a display that was ${change} during the question asks by itself`, async t => {
+        const { tdm, page, agent, edit, save, confirm } = await askAboutDisplay(t);
+        if (change.startsWith("saved")) {
+            await save();
+        } else {
+            const file = join(tdm.folder, "later.tdl");
+            writeFileSync(file, JSON.stringify(FileReader.getBlankWhiteTdl()));
+            page.send("open-tdl-file", { tdlFileNames: [file], mode: "operating", editable: true, macros: [], windowId: page.id, inSameWindow: true });
+            await until("the other display", () => agent.getTdlFileName() === file);
+        }
+        await edit();
+        confirm();
+        await until("the question of the display", () => page.isAsking && openWindows().length === 1);
+        assert.equal(tdm.isStopped(), false);
+        page.answer("don't save");
+        await until("the end", () => tdm.isStopped());
+        assertStopped(tdm);
+    });
+}
+
+test("a display that is edited further during the question is not asked about again", async t => {
+    const { tdm, page, edit, confirm } = await askAboutDisplay(t);
+    await edit();
+    confirm();
+    await until("the end", () => tdm.isStopped());
+    assert.equal(page.events("window-will-be-closed").length, 0);
+});
+
 test("nothing is opened after the last window was closed", async t => {
     const tdm = await startTdm(t);
     let finishReading;

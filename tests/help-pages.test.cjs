@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { readdirSync, readFileSync } = require("node:fs");
-const { join } = require("node:path");
+const { join, relative } = require("node:path");
 const { test } = require("node:test");
 require("./support/renderer.cjs");
 const { mount } = require("./support/mount.cjs");
@@ -79,6 +79,14 @@ test("a source tree gives the same result each time", () => {
     const tree = { common: { "Epics.ts": "", types: { "Tdl.ts": "" } }, empty: "", test: { "a.ts": "" } };
     assert.deepEqual(parseTree(text), tree);
     assert.deepEqual(parseTree(text), tree);
+});
+
+test("the source tree in the Technical Overview has all files", () => {
+    const listPaths = (tree, folder = "") => Object.entries(tree).flatMap(([name, content]) => content === "" ? [folder + name] : listPaths(content, `${folder}${name}/`));
+    const [, text] = readArticle("TechnicalOverview").split("`");
+    const files = readdirSync(src, { recursive: true, withFileTypes: true }).filter(file => file.isFile() && !file.name.startsWith("."))
+        .map(file => relative(src, join(file.parentPath, file.name)).replaceAll("\\", "/"));
+    assert.deepEqual(listPaths(parseTree(text)).sort(), files.sort());
 });
 
 test("the copy button says so only when the text is copied", async t => {

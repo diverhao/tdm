@@ -7,6 +7,7 @@ import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { BaseWidget, textWithoutValue } from "../BaseWidget/BaseWidget";
 import { isPvLink } from "../ChannelGraph/channelLinks";
 import { ProbeSidebar } from "./ProbeSidebar";
+import { canEditDraft, editDraft, findShownValue, startDraft, submitDraft, type type_valueDraft, useDraft } from "../valueDraft";
 import { useChannelNameHint } from "../../helperWidgets/ChannelNameHint/useChannelNameHint";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor, ElementRectangleButtonDefaultTextColor } from "../../helperWidgets/SharedElements/RectangleButton";
@@ -24,7 +25,7 @@ import type { RendererChannel } from "../../channel/ChannelsManager";
 /** How long to wait for the record type of a connected PV, in seconds. A PV that is not a record has none. */
 const RECORD_TYPE_TIMEOUT = 10;
 
-/** Seconds until a PV that did not connect is asked again. */
+/** Seconds until a PV that did not connect, or a record that did not tell its type, is asked again. */
 const CONNECTION_RETRY_DELAY = 5;
 
 /** A field of the probed record that can be read. */
@@ -373,19 +374,18 @@ export class Probe extends BaseWidget {
     }
 
     _ElementValueInputForm = ({ currentText }: { currentText: string }) => {
-
-        // the text in the input while the user works on it
-        const [typedText, setTypedText] = React.useState<string | undefined>(undefined);
         const keyRef = React.useRef<HTMLInputElement>(null);
-
         // a typed value does not depend on the present one, so the PV need not be readable
-        const canWrite = this._getChannelAccessRight() >= Channel_ACCESS_RIGHTS.WRITE_ONLY;
+        const canWrite = canEditDraft(this);
+        const [draft, setDraft] = useDraft<type_valueDraft>(keyRef, canWrite);
+        const text = draft?.text ?? currentText;
+        const shownValue = findShownValue(this);
 
         const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
             event.preventDefault();
             keyRef.current?.blur();
-            if (canWrite) {
-                this.putChannelValue(this.getChannelNames()[0], typedText ?? currentText);
+            if (draft !== undefined) {
+                submitDraft(this, draft);
             }
         };
 
@@ -404,7 +404,6 @@ export class Probe extends BaseWidget {
 
         const cursor = canWrite ? "text" : "not-allowed";
         const fontSize = this.getAllStyle()["fontSize"];
-        const backgroundColor = this.getAllText()["highlightBackgroundColor"];
 
         return (
             <form
@@ -420,7 +419,7 @@ export class Probe extends BaseWidget {
                         border: "none",
                         padding: 0,
                         margin: 0,
-                        backgroundColor: "rgba(0,0,0,0)",
+                        backgroundColor: draft === undefined ? "rgba(0,0,0,0)" : this.getAllText()["highlightBackgroundColor"],
                         fontSize: fontSize,
                         width: "90%",
                         textOverflow: "ellipsis",
@@ -430,25 +429,19 @@ export class Probe extends BaseWidget {
                     }}
                     type="text"
                     name="value"
-                    value={typedText ?? currentText}
-                    readOnly={!canWrite}
+                    value={text}
+                    readOnly={draft === undefined && !canWrite}
                     onFocus={() => {
                         if (canWrite) {
-                            setTypedText(currentText);
+                            setDraft(startDraft(this, currentText, shownValue));
                         }
                         keyRef.current?.select();
-                        if (keyRef.current !== null) {
-                            keyRef.current.style["backgroundColor"] = backgroundColor;
-                        }
                     }}
                     onChange={(event) => {
-                        setTypedText(event.target.value);
+                        setDraft(editDraft(this, draft ?? startDraft(this, currentText, shownValue), event.target.value));
                     }}
                     onBlur={() => {
-                        setTypedText(undefined);
-                        if (keyRef.current !== null) {
-                            keyRef.current.style["backgroundColor"] = "rgba(0,0,0,0)";
-                        }
+                        setDraft(undefined);
                     }}
                 />
             </form>
@@ -709,12 +702,12 @@ export class Probe extends BaseWidget {
         const { name, channelName, index, isLink, isFullText } = field;
         const menu = this.getMenuChoices(field);
         const valueElementRef = React.useRef<HTMLInputElement>(null);
-        // the text in the input while the user works on it
-        const [typedText, setTypedText] = React.useState<string | undefined>(undefined);
+        const canWrite = accessRight === Channel_ACCESS_RIGHTS.READ_WRITE;
+        const [draft, setDraft] = useDraft<{ text: string, isEdited: boolean }>(valueElementRef, canWrite);
         const valueText = `${value}`;
+        const text = draft?.text ?? valueText;
 
         const isMenu = menu.length > 0;
-        const canWrite = accessRight === Channel_ACCESS_RIGHTS.READ_WRITE;
         const fieldNameColor = isMenu ? "rgba(46, 180, 64, 1.0)" : isLink ? "rgba(0,0,255,1)" : "rgba(0,0,0,1)";
         const valueColor = isDefault ? accessRight > Channel_ACCESS_RIGHTS.READ_ONLY ? "rgba(0,0,0,1)" : "rgba(150, 150, 150, 1)" : "rgba(255,0,0,1)";
 
@@ -740,13 +733,13 @@ export class Probe extends BaseWidget {
                         <form
                             onSubmit={(event) => {
                                 event.preventDefault();
-                                if (canWrite && isFullText) {
-                                    void this.putText(channelName, typedText ?? valueText);
-                                } else if (canWrite) {
-                                    this.putInput(channelName, typedText ?? valueText);
+                                if (draft !== undefined && isFullText) {
+                                    void this.putText(channelName, text);
+                                } else if (draft !== undefined) {
+                                    this.putInput(channelName, text);
                                 }
                                 // show the value of the record again, it changes when the IOC has accepted the text
-                                setTypedText(undefined);
+                                setDraft(undefined);
                             }}
                         >
                             <input
@@ -775,18 +768,18 @@ export class Probe extends BaseWidget {
                                 type="text"
                                 onFocus={() => {
                                     if (canWrite) {
-                                        setTypedText(valueText);
+                                        setDraft({ text: valueText, isEdited: false });
                                     }
                                 }}
                                 onChange={(event) => {
-                                    setTypedText(event.target.value);
+                                    setDraft({ text: event.target.value, isEdited: true });
                                 }}
                                 onBlur={() => {
                                     // text that was not sent is dropped
-                                    setTypedText(undefined);
+                                    setDraft(undefined);
                                 }}
-                                readOnly={!canWrite}
-                                value={typedText ?? valueText}
+                                readOnly={draft === undefined && !canWrite}
+                                value={text}
                             ></input>
                         </form>
                     ) : (
@@ -968,8 +961,22 @@ export class Probe extends BaseWidget {
         }
         this.waitsForPv = false;
         const caRecordName = `${channelPrefixes[ChannelProtocol.CA]}${recordName}`;
-        const type = await channels.readChannel(`${caRecordName}.RTYP`, widgetKey, RECORD_TYPE_TIMEOUT);
-        if (isOutdated() || typeof type !== "string" || type === "" || type === this.getRtyp()) return;
+        const readType = async () => {
+            const answer = await channels.readChannel(`${caRecordName}.RTYP`, widgetKey, RECORD_TYPE_TIMEOUT);
+            return typeof answer === "string" && answer !== "" ? answer : undefined;
+        };
+        const wasRecord = this.getBasicInfoData()["Type"] !== undefined;
+        let type = await readType();
+        while (wasRecord && type === undefined && !isOutdated()) {
+            // it can be another type of record now, so the old one must not stay beside the new values
+            this.getBasicInfoData()["Type"] = "";
+            this.processChannelNames();
+            this.redraw();
+            await new Promise(resolve => setTimeout(resolve, CONNECTION_RETRY_DELAY * 1000));
+            if (isOutdated()) return;
+            type = await readType();
+        }
+        if (isOutdated() || type === undefined || type === this.getRtyp()) return;
         const hasFullTextFields = await channels.hasFullTextFields(caRecordName, widgetKey);
         if (isOutdated()) return;
         this._hasFullTextFields = hasFullTextFields;
@@ -1069,12 +1076,12 @@ export class Probe extends BaseWidget {
             this.getBasicInfoData()["Unit"] = ofValue(channel.getUnit());
             this.getBasicInfoData()["DBR type"] = ofValue(type === undefined ? "" : Channel_DBR_TYPE[type]);
             this.getBasicInfoData()["Precision"] = ofValue(channel.getPrecision() ?? 0);
-            this.getBasicInfoData()["Alarm upper limit"] = ofValue(channel.getUpperAlarmLimit());
-            this.getBasicInfoData()["Alarm lower limit"] = ofValue(channel.getLowerAlarmLimit());
-            this.getBasicInfoData()["Display lower limit"] = ofValue(channel.getLowerDisplayLimit());
-            this.getBasicInfoData()["Display upper limit"] = ofValue(channel.getUpperDisplayLimit());
-            this.getBasicInfoData()["Control upper limit"] = ofValue(channel.getUpperCtrlLimit());
-            this.getBasicInfoData()["Control lower limit"] = ofValue(channel.getLowerCtrlLimit());
+            this.getBasicInfoData()["Alarm upper limit"] = ofValue(channel.getUpperAlarmLimit() ?? 0);
+            this.getBasicInfoData()["Alarm lower limit"] = ofValue(channel.getLowerAlarmLimit() ?? 0);
+            this.getBasicInfoData()["Display lower limit"] = ofValue(channel.getLowerDisplayLimit() ?? 0);
+            this.getBasicInfoData()["Display upper limit"] = ofValue(channel.getUpperDisplayLimit() ?? 0);
+            this.getBasicInfoData()["Control upper limit"] = ofValue(channel.getUpperCtrlLimit() ?? 0);
+            this.getBasicInfoData()["Control lower limit"] = ofValue(channel.getLowerCtrlLimit() ?? 0);
             this.getBasicInfoData()["Time"] = `${channel.getTimeStamp()}`;
             this.getBasicInfoData()["Server address"] = `${channel.getServerAddr()}`;
         } catch (e) {
@@ -1095,9 +1102,16 @@ export class Probe extends BaseWidget {
             return;
         }
         const channels = g_widgets1.getChannelsManager();
+        const protocol = channels.getProtocol(name);
         const prefix = /^\w+:\/\//.exec(name)?.[0] ?? "";
-        let recordName = name.slice(prefix.length).split(".")[0];
-        if (channels.getProtocol(name) === ChannelProtocol.PVA) {
+        let recordName = name.slice(prefix.length);
+        if (protocol === ChannelProtocol.LOC || protocol === ChannelProtocol.GLB) {
+            // an internal PV has no fields, a dot belongs to its name
+            recordName = recordName.replace(/\.PROC$/, "");
+        } else {
+            recordName = recordName.split(".")[0];
+        }
+        if (protocol === ChannelProtocol.PVA) {
             // the way to a part of the PVA structure, as in pva://abc/display/units
             recordName = recordName.split("/")[0];
         }
@@ -1122,7 +1136,7 @@ export class Probe extends BaseWidget {
 
     /** The record type, undefined if it is not known or the PV is not a record. */
     getRtyp = (): string | undefined => {
-        return this.getBasicInfoData()["Type"];
+        return this.getBasicInfoData()["Type"] || undefined;
     }
 
     /**

@@ -117,8 +117,11 @@ export class MainProcess {
     // true when the EPICS context of the profile is ready, false when it could not be started
     private _profileReady: Promise<boolean> = Promise.resolve(false);
 
+    // resolved when TDM has done what the command line asks for, or has failed
+    private readonly _started: Promise<void>;
+
     // the modified windows in the question before TDM quits, the keys are the IDs of the windows that ask the user
-    private readonly _windowsToDiscard: Map<string, DisplayWindowAgent[]> = new Map();
+    private readonly _windowsToDiscard: Map<string, { displayWindowAgent: DisplayWindowAgent, changesId: number }[]> = new Map();
 
     private _servicesStopped: boolean = false;
 
@@ -208,7 +211,7 @@ export class MainProcess {
 
         // main process mode specific initializations
         const started = this._mainProcessMode === "desktop" ? this.startDesktopMode() : this.startWebMode();
-        started.catch((e) => {
+        this._started = started.catch((e) => {
             Log.error("Failed to start TDM", e);
         });
     }
@@ -364,6 +367,16 @@ export class MainProcess {
     }
 
     /**
+     * Wait for the profile of the command line. It is started after the main window is loaded, but files from the file
+     * manager or from another TDM can come before that. They must not start another profile.
+     */
+    waitForCommandLineProfile = async (): Promise<void> => {
+        if (this.getProfiles().canBeSelected(this.getRawArgs()["profile"])) {
+            await this._started;
+        }
+    }
+
+    /**
      * Wait for the profile that is being started.
      *
      * @returns false if no profile is selected, or if it could not be started
@@ -387,6 +400,20 @@ export class MainProcess {
             new Macros(commandLineMacros),
             new Macros(this.getProfiles().getSelectedProfile()?.getMacros() ?? []),
         ).getArr();
+    }
+
+    /**
+     * The macros for a file that the user opens by hand, or that another TDM asks for while a profile is running. Without
+     * the macros of the command line the same file would show another device than at the start. The macros of the profile
+     * are only for its default displays, see getProfileMacros().
+     *
+     * @param macros the requested macros, they come first
+     */
+    addCommandLineMacros = (macros: type_macros_tdl): type_macros_tdl => {
+        const commandLineMacros = this.getRawArgs()["macros"];
+        // a longer list with the same values would open the display a second time, see DisplayWindowUtilities.calcHash()
+        const isComplete = commandLineMacros.every(([name]) => macros.some(([otherName]) => otherName === name));
+        return isComplete ? macros : Macros.fromMacros(new Macros(macros), new Macros(commandLineMacros)).getArr();
     }
 
     /**
@@ -533,11 +560,13 @@ export class MainProcess {
 
         // we have confirmed in the message box to quit
         if (confirmToQuit === true) {
-            // only the ones that this user has seen, any other window asks by itself
+            // only the changes that this user was asked about, any other window asks by itself
             const windowsToDiscard = this._windowsToDiscard.get(windowId) ?? [];
             this._windowsToDiscard.clear();
-            for (const displayWindowAgent of windowsToDiscard) {
-                displayWindowAgent.getDisplayWindowLifeCycleManager().destroyBrowserWindow();
+            for (const { displayWindowAgent, changesId } of windowsToDiscard) {
+                if (displayWindowAgent.getChangesId() === changesId) {
+                    displayWindowAgent.getDisplayWindowLifeCycleManager().destroyBrowserWindow();
+                }
             }
             this.quit();
             return;
@@ -553,7 +582,9 @@ export class MainProcess {
             this.quit();
             return;
         }
-        this._windowsToDiscard.set(windowId, modifiedWindows);
+        this._windowsToDiscard.set(windowId, modifiedWindows.map((displayWindowAgent) => ({
+            displayWindowAgent, changesId: displayWindowAgent.getChangesId(),
+        })));
 
         const windowNames = modifiedWindows.map((displayWindowAgent) => {
             return displayWindowAgent.getTdlFileName() === "" ? displayWindowAgent.getId() : displayWindowAgent.getTdlFileName();

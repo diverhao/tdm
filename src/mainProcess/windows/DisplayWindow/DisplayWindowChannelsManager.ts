@@ -1,4 +1,5 @@
 import * as os from "os";
+import { setBit, type type_bitChange } from "../../../common/bits";
 import { ChannelSample, isIaValue, type_IaValue, type_pva_value, type_pva_value_pv_request } from "../../../common/Epics";
 import { Log } from "../../../common/Log";
 import type { ChannelListener, DisplayChannelAgent } from "../../channel/ChannelAgentsManager";
@@ -165,11 +166,35 @@ export class DisplayWindowChannelsManager {
     get(key: string, timeout: number): Promise<ChannelSample | undefined> {
         return this.use<ChannelSample>(key, async ({ agent, listener }) => {
             if (!(agent instanceof CaChannelAgent || agent instanceof PvaChannelAgent)) return agent.get();
+            const before = agent.getPresentSample();
             const sample = await agent.get(timeout, listener);
+            const present = agent.getPresentSample();
+            const [presentTime, time] = [calcTime(present), calcTime(sample)];
+            // A sample that came meanwhile, for example in the same packet right after the answer, may have the same time stamp or none.
+            const isNewest = present === before ? !(presentTime > time) : time > presentTime;
             // The older samples that still wait go first. After this one they would replace it in the window.
-            if (!(calcTime(agent.getPresentSample()) > calcTime(sample))) this.queue.flushBefore(key);
+            if (isNewest) this.queue.flushBefore(key);
             return sample;
         });
+    }
+
+    /**
+     * The server of the PV is away, or was away after the page has read this state name. It can come back with another record.
+     */
+    isLost(key: string, stateName?: string) {
+        const agent = this.getChannelAgent(key);
+        if (!(agent instanceof CaChannelAgent || agent instanceof PvaChannelAgent)) return false;
+        // a CA agent forgets the names when the PV is lost, and gets them again together with the page
+        const hasForgottenNames = agent instanceof CaChannelAgent && stateName !== undefined && agent.getStateNames() === undefined;
+        return hasForgottenNames || !agent.isConnected();
+    }
+
+    /** The states of the PV are not the ones any more from which the page has chosen this value. */
+    isOutdated(key: string, value: type_pva_value, valueField?: type_pva_value_pv_request, stateName?: string) {
+        const agent = this.getChannelAgent(key);
+        if (!(agent instanceof CaChannelAgent || agent instanceof PvaChannelAgent)) return false;
+        const names = agent.getStateNames(valueField);
+        return stateName !== undefined && names !== undefined && names[value as number] !== stateName;
     }
 
     /** A script may write many times per second for weeks, a line for each write would fill the disk with the log file. */
@@ -198,6 +223,14 @@ export class DisplayWindowChannelsManager {
     }
 
     private async write(key: string, agent: DisplayChannelAgent, value: type_pva_value, valueField: type_pva_value_pv_request | undefined, process: boolean, log: WriteLog) {
+        const writtenWords = agent instanceof CaChannelAgent || agent instanceof PvaChannelAgent ? agent.getWrittenWords(valueField) : undefined;
+        const word = writtenWords?.add(typeof value === "number" ? value : undefined);
+        const isWritten = await this.send(key, agent, value, valueField, process, log);
+        if (!isWritten) writtenWords?.removeWord(word);
+        return isWritten;
+    }
+
+    private async send(key: string, agent: DisplayChannelAgent, value: type_pva_value, valueField: type_pva_value_pv_request | undefined, process: boolean, log: WriteLog) {
         if (agent instanceof PvaChannelAgent) {
             return agent.put(value, 1, valueField, log);
         }
@@ -207,6 +240,23 @@ export class DisplayWindowChannelsManager {
             return agent.put({ value }, 1);
         }
         return agent.put(value, process);
+    }
+
+    /**
+     * The number of a PV with one bit changed. A page can only calculate it from its last sample and its own writes. Here
+     * the writes of all windows and scripts are known, also those that the PV has not answered.
+     *
+     * @returns undefined if there is nothing correct to write: the number is not known, or other bits would be lost
+     */
+    calcWord(key: string, valueField: type_pva_value_pv_request | undefined, bitValue: number, { bit, signedSize }: type_bitChange): number | undefined {
+        const agent = this.getChannelAgent(key);
+        const value = agent instanceof CaChannelAgent || agent instanceof PvaChannelAgent ? agent.getNewestValue(valueField) : agent?.getPresentSample()?.value;
+        if (typeof value !== "number" && typeof value !== "bigint") return undefined;
+        const number = Math.trunc(Number(value));
+        // NaN and Infinity have no other bits to keep
+        const word = Number.isFinite(number) ? number : 0;
+        const result = setBit(word, bit, bitValue, signedSize);
+        return Number.isSafeInteger(word) && Number.isSafeInteger(result) ? result : undefined;
     }
 
     monitor(key: string) {

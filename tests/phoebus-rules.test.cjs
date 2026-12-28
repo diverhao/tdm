@@ -4,6 +4,7 @@ const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { openDisplay, widgetTdl, editing, operating, Log } = require("./support/renderer.cjs");
+const { openLiveDisplay } = require("./support/live-display.cjs");
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { bobRuleNames } = require("../dist/mainProcess/file/bobRuleNames");
 // what Jython calculates for these expressions, after the changes that Phoebus makes in them
@@ -68,7 +69,7 @@ test("rules that Phoebus cannot run, or TDM cannot calculate, are reported and d
     const cases = [
         ["pv0&gt;2", /";" is not allowed/], ["a>1", /"a" is not known/], ["pv0==", /"the end" is not expected/], ["(pv0==1", /"the end"/], ["", /"the end"/],
         ["pv1==1", /"pv1" is not known/], ["pv0 & 1", /pvInt0 instead of pv0/], ["pv0==1 2", /"2" is not expected/], ["pv0<==2", /"=" is not allowed/],
-        ["pvInt0 & 0x100000000", /32 bits/], ["pv0/0", /division by 0/], ['pvStr0.startswith("a")', /not allowed/], ["foo(pv0)", /"foo\(number\)" is not known/],
+        ["pvInt0 & 0x10000000000000000", /64 bits/], ["pv0/0", /division by 0/], ['pvStr0.startswith("a")', /not allowed/], ["foo(pv0)", /"foo\(number\)" is not known/],
         ['pvStr0=="$(M)"', /macro/],
     ];
     for (const [expression, reason] of cases) {
@@ -207,6 +208,45 @@ test("a severity in the first version of the files has the old number", async t 
     };
     assert.deepEqual(await texts("1.0.0"), ["file", "minor", "major", "invalid"]);
     assert.deepEqual(await texts("2.0.0"), ["file", "major", "minor", "file"]);
+    // PVA also has 4 for "undefined", which is no better than invalid. A structure can be without an alarm.
+    const pva = widget("label", "<text>file</text>", [rule("text", [["pvSev0==0", "fine"], ["pvSev0==-1", "invalid"]], ["pva://A"])]);
+    const look = await open(t, pva, { version: "1.0.0" });
+    const textOf = severity => look({ "pva://A": 7, "pva://A/alarm.severity": severity })[0].text.text;
+    assert.deepEqual([0, 1, 3, 4, undefined].map(textOf), ["fine", "file", "invalid", "invalid", "fine"]);
+});
+
+test("a rule can show the alarm severity as a number, or the text of the field .SEVR", async t => {
+    const show = (property, expression, pvName) => widget("label", "<text>file</text><x>9</x>", [rule(property, [["True", expression]], [pvName], { isCalculated: true })]);
+    const [canvas, ...labels] = await convert(t, show("text", "pvSev0", "A") + show("text", "pvSev0", "pva://B") + show("x", "pvSev0", "A") + show("text", "pvStr0", "A.SEVR"));
+    const display = await openLiveDisplay(t, { "ca://A": { value: 7 }, "pva://B": { value: 7 } }, labels, { canvas });
+    const look = async severity => {
+        for (const name of ["ca://A", "pva://B"]) display.ioc.set(name, { severity });
+        await display.settle();
+        const [number, pvaNumber, place, text] = labels.map(({ widgetKey }) => display.get(widgetKey));
+        return [number.getAllText().text, pvaNumber.getAllText().text, place.getAllStyle().left, text.getAllText().text];
+    };
+    assert.deepEqual(await look(0), ["0", "0", 0, "NO_ALARM"]);
+    assert.deepEqual(await look(2), ["2", "2", 2, "MAJOR"]);
+    display.ioc.disconnect("ca://A");
+    assert.deepEqual(await look(1), ["file", "1", 9, "file"]);
+});
+
+test("a rule finds each bit, also with a mask that is calculated", async t => {
+    const bits = [0, 6, 30, 31, 32, 40];
+    const isSet = (value, bit) => ((BigInt(value) >> BigInt(bit)) & 1n) === 1n;
+    const cases = [
+        ...bits.flatMap(bit => [`(pvInt0 & (1 << ${bit})) > 0`, `(pvInt0 & ${2 ** bit}) != 0`, `((pvInt0 >> ${bit}) & 1) == 1`].map(expression => [expression, value => isSet(value, bit)])),
+        ["(pvInt0 & (1 << pvInt1)) > 0", value => isSet(value, 31)], ["(pvInt0 & ~1) == pvInt0", value => !isSet(value, 0)],
+        ["(pvInt0 | 1) > 0", value => value >= 0], ["(pvInt0 ^ 1) > 0", value => value >= 0 && value !== 1],
+    ];
+    const look = await open(t, cases.map(([expression]) => widget("label", "", [rule("x", [[expression, "777"]], ["A", "B"])])).join(""));
+    const results = values => look(values).map(({ style }) => style.left === 777);
+    const expressions = cases.map(([expression]) => expression);
+    for (const A of [0, 1, 2 ** 31 - 1, 2 ** 31, 2 ** 32 - 1, 2 ** 32, 2 ** 40 + 5, -1, -2, -(2 ** 31)]) {
+        const expected = cases.map(([, calculate]) => calculate(A));
+        assert.deepEqual(expressions.filter((_, index) => results({ A, B: 31 })[index] !== expected[index]), [], `${A}`);
+    }
+    for (const values of [{ A: 1 }, { B: 31 }]) assert.ok(!results(values).includes(true), JSON.stringify(values));
 });
 
 test("an embedded display selects its file and disappears with rules", async t => {
@@ -231,6 +271,24 @@ test("an embedded display selects its file and disappears with rules", async t =
     assert.deepEqual(rules(await embedded(file, rule("visible", [["pv0==1", "false"]]))), [["X", "-100000", "[A] == 1"]]);
     assert.deepEqual(rules(await embedded(`${file}<visible>false</visible>`)), [["X", "-100000", "true"]]);
     assert.deepEqual(rules(await embedded(`${file}<visible>false</visible>`, rule("visible", [["pv0==1", "true"]]))), [["X", "-100000", "true"], ["X", "30", "[A] == 1"]]);
+});
+
+test("the name of a state or of a severity selects the file of an embedded display and calculates a number", async t => {
+    const embedded = (expression, pvName) => widget("embedded", "<file>a.bob</file>", [rule("file", [[expression, "b.bob"]], [pvName])]);
+    const [canvas, ...widgets] = await convert(t, embedded("pvStr0 == 'On'", "A") + embedded("pvStr0 != 'On'", "A") + embedded("pvStr0 != 'MAJOR'", "A.SEVR") + embedded("pvStr0 != 'true'", "pva://B")
+        + widget("label", "", [rule("x", [["True", "100 if pvStr0 == 'On' else 200"]], ["A"], { isCalculated: true })]));
+    const display = await openLiveDisplay(t, { "ca://A": { type: "ENUM", labels: ["Off", "On"], value: 0 }, "pva://B": { type: "BOOLEAN", value: false } }, widgets, { canvas });
+    const look = async () => {
+        await display.settle();
+        return widgets.map(({ widgetKey, displays }) => displays?.[display.get(widgetKey).getRulesText().selectedTab].tdlFileName ?? display.get(widgetKey).getAllStyle().left);
+    };
+    assert.deepEqual(await look(), ["a.bob", "b.bob", "b.bob", "b.bob", 200]);
+    display.ioc.set("ca://A", { value: 1, severity: 2 });
+    display.ioc.set("pva://B", { value: true });
+    assert.deepEqual(await look(), ["b.bob", "a.bob", "a.bob", "a.bob", 100]);
+    // the file in the .bob file while the PV is away
+    display.ioc.disconnect("ca://A");
+    assert.deepEqual((await look()).slice(0, 3), ["a.bob", "a.bob", "a.bob"]);
 });
 
 test("a rule for the background of a display gets a rectangle behind the widgets", async t => {
@@ -313,6 +371,21 @@ test("the title bar of a group has the same colors with and without a rule, also
     }
 });
 
+test("a rule compares the text of a local Boolean PV", async t => {
+    const expressions = ["pvStr0 == 'true'", "pvStr0 != 'true'", "pvStr0 == 'false'", "pvStr0 != 'false' and pv0 == 1"];
+    for (const name of ["loc://b<VBoolean>(true)", "loc://$(P)b<VBoolean>(true)"]) {
+        const [canvas, ...labels] = await convert(t, "<macros><P>x</P></macros>" + expressions.map(expression => widget("label", "", [rule("x", [[expression, "777"]], [name])])).join(""));
+        const display = await openLiveDisplay(t, {}, labels, { canvas });
+        const look = async value => {
+            await display.channels.put(name.replace("$(P)", "x").replace(/<.*/, ""), value);
+            await display.settle();
+            return labels.map(({ widgetKey }) => display.get(widgetKey).getAllStyle().left === 777);
+        };
+        assert.deepEqual(await look(1), [true, false, false, true], name);
+        assert.deepEqual(await look(0), [false, true, true, false], name);
+    }
+});
+
 test("a rule can use a calculated PV", async t => {
     const look = await open(t, widget("label", "", [rule("visible", [["pv0==0", "false"]], ["=`A`+`B`==0?0:1"])]));
     for (const [values, expected] of [[{ A: 0, B: 0 }, false], [{ A: 0, B: 3 }, true], [{ A: 0 }, true], [{}, true]]) {
@@ -322,18 +395,65 @@ test("a rule can use a calculated PV", async t => {
     for (const [values, expected] of [[{ A: 1, B: 1 }, true], [{ A: 1, B: 2 }, false], [{ B: 2 }, true], [{ A: 1 }, true]]) assert.equal(isShown(several(values)[0]), expected, JSON.stringify(values));
 });
 
-test("the text of an enum PV is not known, a rule that needs it does not apply", async t => {
-    // TDM inserts the number of the state
+test("a rule compares the text of any PV, a number is its own text", async t => {
     const label = expression => widget("label", "", [rule("x", [[expression, "777"]])]);
     const expressions = ['pvStr0=="ON"', 'pvStr0!="ON"', '!(pvStr0=="ON")', '!(pvStr0!="ON")', '"OUT" != pvStr0'];
     const look = await open(t, expressions.map(label).join(""));
     const isApplied = values => look(values).map(({ style }) => style.left === 777);
-    assert.deepEqual(isApplied({ A: 1 }), [false, false, false, false, false]);
+    for (const A of [1, "1"]) assert.deepEqual(isApplied({ A }), [false, true, true, false, true]);
+    assert.deepEqual(isApplied({}), [false, false, false, false, false]);
     assert.deepEqual(isApplied({ A: "ON" }), [true, false, false, true, true]);
     assert.deepEqual(isApplied({ A: "OUT" }), [false, true, true, false, false]);
     // also not the expressions after the one with the text
     const several = await open(t, widget("label", "<text>file</text>", [rule("text", [['pvStr0=="ON"', "on"], ["true", "other"]])]));
-    for (const [A, text] of [["ON", "on"], ["OUT", "other"], [1, "file"], [0, "file"], [undefined, "file"]]) assert.equal(several({ A })[0].text.text, text, `${A}`);
+    for (const [A, text] of [["ON", "on"], ["OUT", "other"], [1, "other"], [0, "other"], [undefined, "file"]]) assert.equal(several({ A })[0].text.text, text, `${A}`);
+});
+
+test("a rule that compares a text waits for the name of a state, but takes a number that is a text", async t => {
+    const openLive = async (expression, pv, pvName = "A") => {
+        const [canvas, tdl] = await convert(t, widget("label", "<text>file</text>", [rule("text", [[expression, "yes"]], [pvName])]));
+        const display = await openLiveDisplay(t, { "ca://A": pv }, [tdl], { canvas });
+        await display.settle();
+        const isTrue = () => display.get(tdl.widgetKey).getAllText().text === "yes";
+        return { isTrue, settle: display.settle, set: async fields => { display.ioc.set("ca://A", fields); await display.settle(); return isTrue(); } };
+    };
+    const text = await openLive("pvStr0 != 'OK'", { type: "STRING", value: "1" });
+    assert.deepEqual([text.isTrue(), await text.set({ value: "OK" }), await text.set({ value: "10" })], [true, false, true]);
+    const number = await openLive("pvStr0 != 'OK'", { type: "LONG", value: 7 });
+    assert.equal(number.isTrue(), true);
+    // the names of the states can be numbers, and a state can be without a name
+    const state = await openLive("pvStr0 != 'All'", { type: "ENUM", labels: ["1", "2", "All"], value: 0 });
+    assert.deepEqual([state.isTrue(), await state.set({ value: 2 }), await state.set({ value: 1 }), await state.set({ value: 3 })], [true, false, true, false]);
+    // the alarm severity has the names of the field .SEVR
+    const severity = await openLive("pvStr0 != 'MAJOR'", { type: "DOUBLE", value: 7, severity: 2 }, "A.SEVR");
+    assert.deepEqual([severity.isTrue(), await severity.set({ severity: 1 })], [false, true]);
+
+    for (const [expression, expected] of [["pvStr0 != 'OK'", true], ["pvStr0 != 'OK' and pvInt0 == 0", true], ["pvStr0 == '0'", false]]) {
+        // the first sample comes before the names
+        const names = Promise.withResolvers();
+        const display = await openLive(expression, { type: "ENUM", value: 0, metadata: () => names.promise });
+        assert.equal(display.isTrue(), false, expression);
+        names.resolve({ value: 0, severity: 0, status: 0, strings: ["OPEN", "OK"], number_of_string_used: 2 });
+        await display.settle();
+        assert.equal(display.isTrue(), expected, expression);
+    }
+});
+
+test("the text of a Boolean PV is true or false, as in Phoebus", async t => {
+    // the PV "true" locks this control
+    const enable = rule("enabled", [["pvStr0 != 'true'", "true"]], ["pva://LOCK"]);
+    const [canvas, entry, ...labels] = await convert(t, widget("textentry", "<pv_name>A</pv_name><enabled>false</enabled>", [enable])
+        + ["pvStr0 == 'true'", "pvStr0 == 'false'", "pv0 == 1"].map(expression => widget("label", "<text>no</text>", [rule("text", [[expression, "yes"]], ["pva://LOCK"])])).join(""));
+    const display = await openLiveDisplay(t, { "ca://A": {}, "pva://LOCK": { type: "BOOLEAN", value: true } }, [entry, ...labels], { canvas });
+    const look = async () => {
+        await display.settle();
+        return [display.get(entry.widgetKey).getAllText().disabled, ...labels.map(({ widgetKey }) => display.get(widgetKey).getAllText().text)];
+    };
+    assert.deepEqual(await look(), [true, "yes", "no", "yes"]);
+    display.ioc.set("pva://LOCK", { value: false });
+    assert.deepEqual(await look(), [false, "no", "yes", "no"]);
+    display.ioc.disconnect("pva://LOCK");
+    assert.deepEqual(await look(), [true, "no", "no", "no"]);
 });
 
 test("a rule takes the name of the state from an enum PV, and its number for a calculation", async t => {

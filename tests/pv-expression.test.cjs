@@ -76,11 +76,12 @@ test("expressions that differ only in their PV names are parsed once", t => {
     assert.equal(texts.length, 1);
 });
 
+const calculate = (text, ...values) => {
+    const { parts, pvNames } = parsePvExpression(text);
+    return resultOf(() => evaluatePvExpression(parts, pvNames, (_, index) => values[index]));
+};
+
 test("the value of a PV is an operand and never a part of the calculation", () => {
-    const calculate = (text, ...values) => {
-        const { parts, pvNames } = parsePvExpression(text);
-        return resultOf(() => evaluatePvExpression(parts, pvNames, (_, index) => values[index]));
-    };
     for (const a of [-7, 0, 7, 0.5]) {
         for (const [text, expected] of [["2[a]", 2 * a], ["[a]2", 2 * a], ["[a][b]", 3 * a], ["[a]^2", a * a], ["[a] - 1", a - 1]]) {
             assert.equal(calculate(text, a, 3), expected, `${text} with ${a}`);
@@ -99,6 +100,46 @@ test("the value of a PV is an operand and never a part of the calculation", () =
     }
     assert.equal(calculate("max([a], 7)", [1, 99]), 99);
     assert.equal(calculate("[a]^2", [-3]), 9);
+});
+
+test("the only element of a waveform counts like the value of a scalar PV", () => {
+    for (const element of ["OFF", "pi", "true", "23", "-3", "", "it's", 7, -3, 0]) {
+        for (const text of ["[a]", "[a] * 1", "[a]^2", 'equalText([a], "OFF")', 'equalText("[a]", "pi")', "max([a], 5)", "[a] > 2", "[a] == undefined"]) {
+            assert.deepEqual(calculate(text, [element]), calculate(text, element), `${text} with ${JSON.stringify(element)}`);
+        }
+    }
+    assert.equal(calculate("[a]", ["pi"]), "pi");
+    assert.equal(calculate('equalText([a], "OFF")', ["OFF"]), true);
+});
+
+test("an empty waveform is no number", () => {
+    for (const text of ["[a] - 8", "[a] + 8", "-[a]", "[a] * 2", "2 [a]", "3 [a] - 8", "[a] > -1", "max([a])", "max([a], 7)", "max(7, [a])", "abs([a])", "[a] != 5", "not ([a] == 5)", "[a] ? 1 : 2", "true or [a] == 5"]) {
+        assert.equal(calculate(text, []), "error", text);
+    }
+    assert.equal(calculate("[a] == undefined", []), true);
+    assert.equal(calculate("[a] == undefined or [a] == 5", []), true);
+    assert.equal(calculate('equalText("[a]", "")', []), true);
+    assert.equal(calculate("[a] - 8", [0]), -8);
+});
+
+test("integers of 64 bits are compared and calculated with all their digits", () => {
+    // the window gets an integer that a number cannot hold as text
+    const [even, odd, next] = ["9007199254740992", "9007199254740993", "9007199254740994"];
+    const highBit = `${2n ** 63n + 1n}`;
+    for (const [text, values, expected] of [
+        ["[a] - [b]", [odd, even], 1], ["[a] - [b] > 0", [odd, even], true], ["abs([b] - [a]) < 1", [odd, even], false],
+        ["[a] == [b]", [odd, even], false], ["[a] != [b]", [odd, even], true], ["[a] == [b]", [odd, odd], true], ["[a] == 9007199254740992", [odd], false],
+        ["[a] % 2 == 1", [odd], true], ["[a] % 2 == 1", [[odd]], true], ["[a] % 2 == 1", [next], false], ["mod([a], 2)", [odd], 1], ["-[a] % 2 == 1", [odd], true],
+        ["[a] % 2 == 1 and [b] > 0.5", [odd, 0.75], true], ["[a] != undefined and [a] % 2 == 1", [odd, odd], true],
+        ["bitAnd([a], 1) == 1", [highBit], true], ["([a] & 1) == 1", [highBit], true], ["([a] & 2) == 2", [highBit], false],
+    ]) assert.deepEqual(calculate(text, ...values), expected, `${text} with ${values}`);
+    // everything else is calculated with floating point numbers as before
+    const large = Number(odd);
+    for (const [text, values, expected] of [
+        ["[a]", [odd], large], ["[a] / 1000", [odd], large / 1000], ["divide([a], 1000)", [odd], large / 1000], ["[a] / 1e9", ["1700000000123456789"], 1700000000.1234567],
+        ["[a] * 0.5", [odd], large * 0.5], ["[a] - [b]", [odd, 0.5], large - 0.5], ["[a]^2", [odd], large ** 2], ["sqrt([a])", [odd], Math.sqrt(large)], ["[a] ? 1 : 2", [odd], 1],
+        ["[a] > [b]", [odd, [1, 99]], "error"], [`equalText("[a]", "${odd}")`, [odd], true],
+    ]) assert.deepEqual(calculate(text, ...values), expected, `${text} with ${values}`);
 });
 
 test("the brackets inside of a PV name belong to the name", () => {

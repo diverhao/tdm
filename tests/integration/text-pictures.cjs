@@ -149,6 +149,24 @@ async function testLongTexts() {
     about(inMiddle.y2, 14, 1, "and end below it");
 }
 
+const statusTexts = { READY: "READY", WRAPPED: "DEVICE NOT READY", BROKEN: "NOT\nREADY", FIRST_WRAPPED: "DEVICE NOT", FIRST_BROKEN: "NOT" };
+
+/** A widget with the height of one line shows the first line of its text for every alignment: the last one alone can mean the opposite. */
+async function testLowWidgets() {
+    const names = Object.keys(statusTexts);
+    const rows = [left, center, right].flatMap(verticalAlign => [12, 16, 18, 22].map(height => ({ verticalAlign, height })));
+    const place = (column, row) => [20 + 150 * column, 20 + 40 * row, 125, rows[row].height];
+    await draw(rows.flatMap(({ verticalAlign }, row) => names.map((name, column) => ["TextUpdate", {
+        place: place(column, row), pvs: [name], style: { fontSize: 16 }, text: { verticalAlign, wrapWord: name === "WRAPPED" },
+    }])));
+    rows.forEach(({ verticalAlign, height }, row) => {
+        // without the upper end of a second line
+        const [ready, wrapped, broken, firstWrapped, firstBroken] = names.map((_, column) => inkIn([...place(column, row).slice(0, 3), Math.min(height, 16)]).x2);
+        assert.ok(firstBroken < ready && ready < firstWrapped);
+        assert.deepEqual([wrapped, broken], [firstWrapped, firstBroken], `${verticalAlign}, ${height} px`);
+    });
+}
+
 async function testFonts() {
     // narrow letters, unless all of them have the same width
     const text = "Filling";
@@ -395,9 +413,10 @@ runWithElectron("Texts and pictures", async () => {
         "ca://LONG": { value: -123456789.25 }, "ca://STATE": { type: "ENUM", labels: ["Closed", "Open", "Fault", "Moving"], value: 0, severity: 1 },
         "ca://CAPITALS": { type: "ENUM", labels: ["HHH"], value: 0 }, "ca://CURRENT": { value: 20.5, units: "mA", severity: 1 },
         "ca://N": { type: "LONG", value: 3 }, "pva://TABLE": table, "pva://WIDE": wideTable, "pva://LARGE": largeTable,
+        ...Object.fromEntries(Object.entries(statusTexts).map(([name, value]) => [`ca://${name}`, { type: "STRING", value }])),
     }, { width: 800, height: 600 });
     try {
-        for (const test of [testAlignment, testSeveralLines, testLongNumbers, testLongNames, testLongTexts, testFonts, testEnumTexts, testLowComboBoxes, testShownPv, testTables, testPictures, testFiles]) await test();
+        for (const test of [testAlignment, testSeveralLines, testLongNumbers, testLongNames, testLongTexts, testLowWidgets, testFonts, testEnumTexts, testLowComboBoxes, testShownPv, testTables, testPictures, testFiles]) await test();
         assert.deepEqual(display.problems, []);
     } finally {
         display.close();

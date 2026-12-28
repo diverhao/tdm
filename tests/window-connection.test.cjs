@@ -209,7 +209,7 @@ function mainWindow(t, overrides = {}) {
     const environment = setup(t);
     const client = {
         getWindowId: () => "0", getProcessId: () => "0", getMainProcessMode: () => "desktop", getPrompt: () => environment.prompt,
-        getSelectedProfileName: () => "Ops", getProfileEntry: () => undefined, ...overrides,
+        getSelectedProfileName: () => "Ops", getProfileEntry: () => undefined, getProfilesFileName: () => "/profiles.json", ...overrides,
     };
     const ipc = new IpcManagerOnMainWindow(client, 4000);
     ipc.startToListen();
@@ -230,6 +230,9 @@ test("the main window has one connection and ignores the end of an older one", t
     tick();
     assert.equal(Socket.all.length, 2);
     last().open();
+    // another profiles file may have been opened in the meantime
+    const [{ event, data }] = last().sent;
+    assert.deepEqual([event, data.reconnect, data.profilesFileName], ["websocket-ipc-connected-on-main-window", true, "/profiles.json"]);
     assert.equal(prompt.box, null);
     first.lose();
     assert.equal(prompt.box, null);

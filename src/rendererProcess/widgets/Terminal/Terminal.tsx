@@ -70,7 +70,12 @@ export class Terminal extends BaseWidget {
         this._files = new TerminalFiles(this);
         this._commands = new TerminalCommands(this, this._files);
         this._mineSweeper = new TerminalMineSweeper(this);
-        this._terminal.onKey(({ key }) => this._commands.handleKey(key));
+        this._terminal.onKey(({ key }) => {
+            // the terminal keeps the keyboard focus when editing begins, but no command may write to a PV then
+            if (!g_widgets1.isEditing()) {
+                this._commands.handleKey(key);
+            }
+        });
 
         // the size of the widget can be a percentage of the window, and the window gets its new width
         // only after the display has been switched between editing and operating mode
@@ -287,6 +292,10 @@ export class Terminal extends BaseWidget {
     }
 
     jobsAsEditingModeBegins() {
+        // nor may a command that is still waiting
+        if (this._commands.cancel()) {
+            this._commands.showPrompt();
+        }
         void this._files.initCurrentDir();
         this._fitAddon.fit();
         this.getChannelNamesLevel0().length = 0;

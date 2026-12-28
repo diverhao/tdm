@@ -246,6 +246,17 @@ test("the value of an item and a bit number are stored only if the whole text is
     }
 });
 
+test("the value of a picture of a Symbol is stored only if the whole text is a number", t => {
+    const { sidebar, saved, newSteps } = edit("Symbol", { itemNames: ["/a.svg", "/b.svg"], itemValues: [7, 0] });
+    const [item] = new (built("SidebarSymbolItems"))(sidebar).getMembers();
+    const field = mount(t, item._Element), matches = props => props.name === "item-value";
+    for (const [text, expected, steps] of [["135x4", 7, 0], ["1e", 7, 0], ["", 7, 0], ["0x10", 16, 1], ["-2.5", -2.5, 1]]) {
+        field.type(text, matches);
+        field.enter(matches);
+        assert.deepEqual([saved().itemValues, field.shown(matches), newSteps()], [[expected, 0], `${expected}`, steps], text);
+    }
+});
+
 test("a new action that writes to a PV has no PV and no value yet", () => {
     const { sidebar, widget } = edit("ActionButton", { actions: [] });
     const items = new (built("SidebarActionItems"))(sidebar);

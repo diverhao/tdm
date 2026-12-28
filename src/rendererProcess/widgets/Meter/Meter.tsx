@@ -8,6 +8,7 @@ import { MeterRule } from "./MeterRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { defaultMeterTdl, type_Meter_tdl } from "../../../common/types/type_widget_tdl";
 import { calcScaleFraction } from "../../global/PlotHelpers";
+import { calcGaugeNumber, calcGaugeSeverity } from "../calcGaugeNumber";
 import { MeterDialArc, MeterDialNumbers, MeterDialTicks } from "./MeterDial";
 
 export class Meter extends BaseWidget {
@@ -74,7 +75,7 @@ export class Meter extends BaseWidget {
                     fontSize: this.getAllStyle().fontSize,
                     fontStyle: this.getAllStyle().fontStyle,
                     fontWeight: this.getAllStyle().fontWeight,
-                    outline: this._getElementAreaRawOutlineStyle(),
+                    outline: this._getElementAreaRawOutlineStyle(calcGaugeSeverity(this)),
                     color: this._getElementAreaRawTextStyle(),
                     backgroundColor: this.getAllText()["invisibleInOperation"] ? "rgba(0,0,0,0)" : this._getElementAreaRawBackgroundStyle(),
                 }}
@@ -285,8 +286,8 @@ export class Meter extends BaseWidget {
         if (g_widgets1.isEditing()) {
             return (90 * this.pi) / 180;
         } else {
-            const value = this._getChannelValue(true);
-            if (typeof value === "number") {
+            const value = calcGaugeNumber(this._getChannelValue(true), this.getChannelNames()[0]);
+            if (value !== undefined) {
                 const [minPvValue, maxPvValue] = this.calcPvLimits();
                 const maxValueAngle = (180 - this.calcAngleRange()) / 2;
                 const minValueAngle = 180 - maxValueAngle;

@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { openDisplay, widgetTdl, definitions, editing, operating } = require("./support/renderer.cjs");
 const { openPage } = require("./support/browser-page.cjs");
+const { openLiveDisplay } = require("./support/live-display.cjs");
 const { normalizeWidgetTdl } = require("../dist/rendererProcess/widgets/WidgetTdl");
 const { registerChannelUpdates } = require("../dist/rendererProcess/channel/ChannelUpdates");
 const { EpicsDate } = require("../dist/common/EpicsDate");
@@ -108,6 +109,80 @@ test("the log of a formula has its results, a new one for each sample of any of 
     assert.deepEqual([...channels.getChannels().keys()].sort(), ["ca://a", "ca://c"]);
     send("new-channel-data", { newDbrData: { "ca://a": [caSample(1, 1e9 + 9)] } });
     assert.deepEqual(contents(), [], "there is no result without c");
+});
+
+const startTime = 1.7e12;
+
+/** A PV Monitor for a formula. All PVs have their value from the start time, and another widget uses them, too. */
+async function openFormula(t, values, channelName) {
+    const pvs = Object.fromEntries(Object.entries(values).map(([name, value]) => [name, { value, time: startTime }]));
+    const display = await openLiveDisplay(t, pvs, [
+        widgetTdl("PvMonitor", "PvMonitor_1", { channelNames: [channelName] }), widgetTdl("PvTable", "PvTable_1", { channelNames: Object.keys(values), style: { left: 600, top: 5 } }),
+    ]);
+    const log = display.get("PvMonitor_1").getLog();
+    log.clear();
+    return {
+        ...display, log,
+        change: (name, value, ms) => display.ioc.set(name, { value, time: startTime + ms }),
+        results: () => log.getLines().map(({ contents }) => contents),
+    };
+}
+
+test("the log of a formula has the results for the values at the time of each sample, also if several PVs change at once", async t => {
+    for (const [a, b] of [["ca://A", "ca://B"], ["pva://A", "pva://B"]]) {
+        for (const [changes, results] of [
+            [[[a, 2, 10], [b, 20, 20]], [12, 22]],
+            [[[b, 20, 10], [a, 2, 20]], [21, 22]],
+            [[[a, 2, 10], [b, 20, 20], [b, 30, 30], [a, 3, 40]], [12, 22, 32, 33]],
+            [[[a, 2, 10], [a, 3, 20]], [12, 13]],
+            // the clock of an IOC was set back between its samples
+            [[[a, 2, 30], [a, 3, 10], [b, 20, 20]], [21, 22, 23]],
+        ]) {
+            const { change, settle, log, results: logged } = await openFormula(t, { [a]: 1, [b]: 10 }, `[${a}]+[${b}]`);
+            for (const args of changes) change(...args);
+            await settle();
+            assert.deepEqual(logged(), results.map(String), JSON.stringify(changes));
+            const times = changes.map(([, , ms]) => `${EpicsDate.fromUnixTimeMs(startTime + ms)}`);
+            assert.deepEqual(log.getLines().map(({ time }) => time).sort(), times.sort());
+        }
+    }
+});
+
+test("the log of a formula does not use what a PV had before it was lost, or before the display was edited", async t => {
+    const { ioc, change, settle, setMode, log, results } = await openFormula(t, { "ca://A": 1, "ca://B": 10 }, "[A]+[B]");
+    change("ca://A", 2, 10);
+    await settle();
+    for (const name of ["ca://A", "ca://B"]) ioc.disconnect(name);
+    await settle();
+    log.clear();
+    ioc.reconnect("ca://A", { value: 5, time: startTime + 1000 });
+    ioc.reconnect("ca://B", { value: 50, time: startTime + 1010 });
+    await settle();
+    assert.deepEqual(results(), ["55"]);
+    await setMode(editing);
+    change("ca://A", 6, 2000);
+    change("ca://B", 60, 2010);
+    await setMode(operating);
+    assert.deepEqual(results(), ["66"]);
+});
+
+test("a PV can have several names in a formula", async t => {
+    const { ioc, settle, results } = await openFormula(t, { "ca://A": 1 }, "[A]*100 + [ca://A]*10 + [A.SEVR]");
+    ioc.set("ca://A", { value: 2, severity: 1 });
+    ioc.set("ca://A", { value: 3, severity: 2 });
+    await settle();
+    assert.deepEqual(results(), ["221", "332"]);
+});
+
+test("a formula that is entered for PVs of the display starts with their present values", async t => {
+    const { change, settle, get, page, log, results } = await openFormula(t, { "ca://A": 1, "ca://B": 10 }, "[A]+[B]");
+    page.act(() => get("PvMonitor_1").setChannel("[A]*2+[B]"));
+    await settle();
+    log.clear();
+    change("ca://A", 2, 10);
+    change("ca://B", 20, 20);
+    await settle();
+    assert.deepEqual(results(), ["14", "24"]);
 });
 
 test("a PVA structure is not logged before its first sample", () => {

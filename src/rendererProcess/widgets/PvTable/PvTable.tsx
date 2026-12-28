@@ -11,6 +11,7 @@ import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { Channel_ACCESS_RIGHTS, channelPrefixes, ChannelSeverity, stringifyChannelData } from "../../../common/Epics";
 import { PvTableRows, type type_PvTableNames, type type_PvTableRow } from "./PvTableRows";
 import { PvTableSettings } from "./PvTableSettings";
+import { describeTarget, editDraft, otherPvProblem, startDraft, type type_valueDraft, useDraft } from "../valueDraft";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { useChannelNameHint } from "../../helperWidgets/ChannelNameHint/useChannelNameHint";
 import { Table } from "../../helperWidgets/Table/Table";
@@ -679,9 +680,14 @@ export class PvTable extends BaseWidget {
 
     _ElementChannelValueInputDiv = ({ channelNameLevel4 }: { channelNameLevel4: string }) => {
         const currentText = this.getChannelValueText(channelNameLevel4, "value");
-        // the text in the input while the user works on it
-        const [typedText, setTypedText] = React.useState<string | undefined>(undefined);
+        const channels = g_widgets1.getChannelsManager();
+        const shownValue = channels.getWidgetValue(channelNameLevel4, true);
+        const accessRight = channels.getAccessRight(channelNameLevel4) ?? Channel_ACCESS_RIGHTS.NOT_AVAILABLE;
+        // a PV that is away has no text to keep, an empty one would clear it when it comes back
+        const hasTextToKeep = accessRight >= Channel_ACCESS_RIGHTS.WRITE_ONLY && shownValue !== undefined;
         const elementRef = React.useRef<HTMLInputElement>(null);
+        const [draft, setDraft] = useDraft<type_valueDraft>(elementRef, hasTextToKeep);
+        const createDraft = () => startDraft(this, currentText, shownValue, channelNameLevel4);
         if (channelNameLevel4 === "") {
             return null;
         }
@@ -721,25 +727,27 @@ export class PvTable extends BaseWidget {
                     }}
                     ref={elementRef}
                     type="text"
-                    value={typedText ?? currentText}
+                    value={draft?.text ?? currentText}
                     onChange={(event) => {
-                        setTypedText(event.target.value);
+                        setDraft(editDraft(this, draft ?? createDraft(), event.target.value, channelNameLevel4));
                     }}
                     onKeyDown={(event) => {
                         if (isEnterKey(event)) {
-                            this.putInput(channelNameLevel4, typedText ?? currentText);
+                            if (draft !== undefined) {
+                                this.putDraft(channelNameLevel4, draft);
+                            }
                             elementRef.current?.blur();
                         }
                     }}
                     onFocus={() => {
-                        // a PV that is away has no text to keep, an empty one would clear it when it comes back
-                        const hasValue = this.getChannelValue(channelNameLevel4, "value") !== undefined;
-                        setTypedText(hasValue ? this.getChannelValueText(channelNameLevel4, "value") : undefined);
+                        if (hasTextToKeep) {
+                            setDraft(createDraft());
+                        }
                         setBorderColor("rgba(0,0,0,1)");
                     }}
                     onBlur={() => {
                         // text that was not sent is dropped
-                        setTypedText(undefined);
+                        setDraft(undefined);
                         setBorderColor("rgba(0,0,0,0)");
                     }}
                     // the click alone does not give it the focus
@@ -939,6 +947,16 @@ export class PvTable extends BaseWidget {
                 return channels.getWidgetValue(baseChannelName + "." + fieldName);
         }
     };
+
+    /** Write what the operator has entered. The text at the beginning stands for the value of the PV, see submitDraft(). */
+    private putDraft = (channelName: string, { text, shown, target }: type_valueDraft) => {
+        // a text for a PV that was not there yet cannot be meant for another one
+        if (target !== "" && target !== describeTarget(channelName)) {
+            this.showWriteProblem(channelName, otherPvProblem);
+            return;
+        }
+        this.putInput(channelName, (text === shown.text ? shown.value : undefined) ?? text);
+    }
 
     /** The elements of an array are separated by commas. */
     private getChannelValueText = (baseChannelName: string, fieldName: string): string => {

@@ -153,6 +153,19 @@ test("a prefix is not a part of the name if it stands for the default protocol",
     assert.deepEqual(graph.nodes.get().filter(node => node.isPv).map(node => node.name), ["A", "ca://A"]);
 });
 
+test("the links of a record that is read over CA lead to CA PVs, also if PVA is the default protocol", async () => {
+    const graph = await open([""], { "S.RTYP": "ai", "S.INP": " T.VAL CP", "S.FLNK": "pva://U" });
+    const names = () => graph.nodes.get().map(node => node.name);
+    await graph.expand("ca://S");
+    assert.deepEqual(names(), ["S", "T", "pva://U"]);
+    graph.graph.clearGraph();
+    graph.root.getDisplayWindowClient().getProfileEntry = () => "PVA";
+    await graph.expand("ca://S");
+    assert.deepEqual(names(), ["ca://S", "ca://T", "U"]);
+    await graph.expand("S");
+    assert.deepEqual(names().slice(3), ["S", "T"]);
+});
+
 test("a link with the prefix of the default protocol leads to the node of the record", async () => {
     const graph = await open([""], {});
     graph.graph.loadDbFile("/a.db", [{ NAME: "F", RTYP: "ai", INP: "ca://A.VAL CP" }, { NAME: "A", RTYP: "ai", INP: "pva://P CP" }]);
@@ -175,11 +188,11 @@ test("a value that arrived before the node is shown, also for a record that is n
 
 test("a PV that disconnects loses its value and gets another border", async () => {
     const graph = await open(["A"], ioc);
-    graph.graph.showLostConnections();
+    graph.graph.showPresentValues();
     assert.equal(graph.border("A"), undefined);
     graph.change({ A: 5 });
     delete graph.values.A;
-    graph.graph.showLostConnections();
+    graph.graph.showPresentValues();
     assert.equal(graph.labels()[0], "A\n(ai) (7 seconds)");
     assert.equal(graph.border("A"), "rgba(200,0,200,1)");
     graph.change({ A: 6 });
@@ -278,6 +291,19 @@ test("the name box shows the first PV, and the Enter key adds another record to 
     page.enter(nameBox(), "B.VAL");
     await settle();
     assert.deepEqual(nodes.get().filter(node => node.isPv).map(node => node.name), ["A", "B", "13IDA:m1"]);
+});
+
+test("other state labels are shown when the widget is drawn again, and only what changes is sent to the network", async t => {
+    const { nodes, labels, change, values, root, act } = await show(t, ["A"], ioc);
+    const redraw = () => act(() => root.flushWidgets(["ChannelGraph_1"]));
+    change({ A: "SHUT" });
+    let numUpdates = 0;
+    nodes.on("update", () => numUpdates++);
+    values.A = "OPEN";
+    await redraw();
+    assert.equal(labels()[0], "A\n(ai) (7 seconds)\nOPEN");
+    await redraw();
+    assert.equal(numUpdates, 1);
 });
 
 test("the db files of the graph are listed, loaded again, opened and removed", async t => {

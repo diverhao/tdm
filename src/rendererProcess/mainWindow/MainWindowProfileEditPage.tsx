@@ -167,6 +167,15 @@ export class MainWindowProfileEditPage {
         };
 
         const saveAndReturn = () => {
+            if (this.getMainWindowClient().getIpcManager().isAnotherFileWaiting()) {
+                // The other file takes the place of these profiles. If they cannot be saved, the user must still have
+                // them, so the page stays until then, see returnWhenSaved().
+                const editedProfiles = this.getEditedProfiles();
+                if (editedProfiles !== undefined) {
+                    this.getMainWindowClient().saveEditedProfiles(editedProfiles, localProfileName);
+                }
+                return;
+            }
             // update profiles at MainWindowClient
             if (this.putLocalProfile(this.getMainWindowClient().getProfiles(), localProfileName)) {
                 // send this._profiles back to main process which saves it to hard drive
@@ -939,6 +948,13 @@ export class MainWindowProfileEditPage {
         this.getMainWindowClient().forceUpdate({});
         this.resetLocalProfile();
         this.getMainWindowClient().getIpcManager().showWaitingProfiles();
+    };
+
+    /** Leave the editor, unless the user went on editing while the profiles were saved. */
+    returnWhenSaved = () => {
+        if (this.getMainWindowClient().getState() === mainWindowState.edit && !this.isModified()) {
+            this.returnToStartupPage();
+        }
     };
 
     resetLocalProfile = () => {

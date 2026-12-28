@@ -31,12 +31,7 @@ export class SidebarRepeaterRowsConfig extends SidebarComponent {
                                     if (macrosStr === widgetsMacrosStr) {
                                         return;
                                     }
-                                    // A line that was not edited keeps its macros. The text does not tell everything
-                                    // about them: a value can have "A,B=3" or spaces at its end.
-                                    const oldRows = new Map(mainWidget.getWidgetsMacros().map((macros) => [macros.getStr(), macros]));
-                                    // "SYS=RNG, SUBSYS=BPM\n SYS=BST, SUBSYS=BLM" --> [Macros1, Macros2]
-                                    const widgetsMacros = macrosStr.split("\n").map((line) => oldRows.get(line) ?? Macros.fromStr(line));
-                                    mainWidget.setWidgetsMacros(widgetsMacros);
+                                    mainWidget.setWidgetsMacros(this.readRows(macrosStr, mainWidget.getWidgetsMacros()));
                                     this.updateWidget(undefined);
                                 }
                             )
@@ -47,6 +42,44 @@ export class SidebarRepeaterRowsConfig extends SidebarComponent {
                 </ElementRectangleButton>
             </div>
         );
+    };
+
+    /**
+     * "SYS=RNG, SUBSYS=BPM\nSYS=BST, SUBSYS=BLM" --> [Macros1, Macros2]
+     *
+     * A row that was not edited keeps its macros. The text does not tell everything about them: a value can have "A,B=3",
+     * spaces at its end or a line break, and two different rows can look the same. So the old rows are taken in their
+     * order, first the ones behind all edited lines.
+     */
+    private readRows = (text: string, oldRows: Macros[]): Macros[] => {
+        const oldTexts = oldRows.map((macros) => macros.getStr());
+        // what is not read yet, with a line break before and behind each row
+        let rest = `\n${text}\n`;
+        let end = oldRows.length;
+        while (end > 0 && rest.endsWith(`\n${oldTexts[end - 1]}\n`)) {
+            end--;
+            rest = rest.slice(0, -oldTexts[end].length - 1);
+        }
+
+        const isSameLength = text.split("\n").length === oldTexts.join("\n").split("\n").length;
+        const rows: Macros[] = [];
+        let next = 0;
+        while (rest !== "\n") {
+            const isHere = (oldText: string) => rest.startsWith(`\n${oldText}\n`);
+            const nextPlace = oldTexts.findIndex((oldText, place) => place >= next && isHere(oldText));
+            // a line can also be a copy of one before it, or have been moved
+            const place = nextPlace === -1 ? oldTexts.findIndex(isHere) : nextPlace;
+            const rowText = oldTexts[place] ?? rest.slice(1, rest.indexOf("\n", 1));
+            rows.push(oldRows[place] ?? Macros.fromStr(rowText));
+            rest = rest.slice(rowText.length + 1);
+            if (place !== -1) {
+                next = place + 1;
+            } else if (isSameLength) {
+                // an edited line, not a new one
+                next++;
+            }
+        }
+        return [...rows, ...oldRows.slice(end)];
     };
 
     updateWidget = (event: React.SyntheticEvent | null | undefined) => {

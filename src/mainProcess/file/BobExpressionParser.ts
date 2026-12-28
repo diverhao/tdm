@@ -246,10 +246,10 @@ export class BobExpressionParser {
         return severityPvName === undefined ? constantTerm(0) : numberPvTerm(severityPvName, pv, "integer");
     };
 
-    /** The old numbers: 1 is major, 2 is minor and -1 is invalid. */
+    /** The old numbers: 1 is major, 2 is minor and -1 is invalid. The latter is also "undefined", the number 4 of PVA. */
     private legacySeverityOf = (severity: type_term): type_term => {
         const isEqualTo = (value: number) => compareTerms(severity, "==", constantTerm(value));
-        return [[1, 2], [2, 1], [3, -1]].reduceRight(
+        return [[1, 2], [2, 1], [3, -1], [4, -1]].reduceRight(
             (otherwise, [value, legacyValue]) => chooseTerm(isEqualTo(value), constantTerm(legacyValue), otherwise),
             constantTerm(0),
         );

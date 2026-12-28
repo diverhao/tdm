@@ -72,7 +72,7 @@ PV Access has integers with 64 bits, which JavaScript cannot hold exactly when t
 | `.stp` | StripTool plots |
 | `.db`, `.template` | EPICS databases, their PVs are shown in a PV Table |
 
-Files of other programs are converted when they are opened, and the original file is not changed. The **File Converter** in the main window converts whole folders into `.tdl` files.
+Files of other programs are converted when they are opened, and the original file is not changed. The **File Converter** in the main window converts whole folders into `.tdl` files, and copies the other files in them. Files that are already in the destination folder are replaced.
 
 ## Tools
 
@@ -129,9 +129,9 @@ TDM [options] [display files]
 | --- | --- |
 | `--profile "Control Room"` | Run this profile without asking |
 | `--settings <file>` | Use another file with profiles. The normal one is `~/.tdm/profiles.json` |
-| `--macros "SYS=ring, SUB_SYS=bpm"` | Macros for all displays |
+| `--macros "SYS=ring, SUB_SYS=bpm"` | Macros for all displays, also for files that you open by hand. A link in a display passes them on with *Use Parent Macros* |
 | `--also-open-defaults` | Open the default displays of the profile, too |
-| `--attach` | Open the files in a TDM that is already running |
+| `--attach` | Open the files in a TDM that is already running. Without it, `--profile` and `--settings` always start a new TDM |
 | `--attach <port>` | The same for a certain TDM. Its number is in its main window |
 | `--log-level <level>` | `fatal`, `error`, `warn`, `info`, `debug` or `trace` |
 | `--main-process-mode web` | Run as a web server |
@@ -196,7 +196,7 @@ TDM is written in TypeScript with [Electron](https://www.electronjs.org/) and Re
 | `scripts` | Helpers for the build |
 | `vendor` | The package file of the EPICS client |
 
-The Channel Access and PV Access client is [epics-tca](https://github.com/diverhao/epics-tca). It has its own repository and its own tests. TDM does not get it from npm, but from the file `vendor/epics-tca-2.0.0.tgz` in this project. After a change in the library, make a new file and install it:
+The Channel Access and PV Access client is [epics-tca](https://github.com/diverhao/epics-tca). It has its own repository and its own tests. TDM does not get it from npm, but from the file `vendor/epics-tca-2.0.2.tgz` in this project. After a change in the library, make a new file and install it:
 
 ```sh
 cd ../epics-tca

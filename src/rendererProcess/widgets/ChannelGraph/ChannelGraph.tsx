@@ -134,7 +134,7 @@ export class ChannelGraph extends BaseWidget {
         this.widgetBeingRendered = true;
         React.useEffect(() => {
             this.widgetBeingRendered = false;
-            this.showLostConnections();
+            this.showPresentValues();
         });
         g_widgets1.removeFromForceUpdateWidgets(this.getWidgetKey());
 
@@ -627,6 +627,8 @@ export class ChannelGraph extends BaseWidget {
         }
         this.networkData.expandNode(name, `(${record.rtyp}) (${record.scan})${calcText}`, record.source);
 
+        // the links of a record that is read over CA lead to CA PVs, whatever the default protocol is
+        const linkProtocol = name.startsWith("ca://") ? "ca://" : "";
         const center = this.network?.getViewPosition() ?? { x: 0, y: 0 }; // Current center in canvas coordinates
         for (const linkType of ["inLinks", "outLinks", "fwdLinks"] as const) {
             for (const [fieldName, linkValue] of Object.entries(record[linkType])) { // "INPA", "pv1.VAL3 NPP MS"
@@ -634,7 +636,9 @@ export class ChannelGraph extends BaseWidget {
                     const isPv = isPvLink(linkValue) && this.isEpicsChannel(getBaseName(linkValue));
                     const link = describeLink(fieldName, linkValue, isPv);
                     // the same name as when this node is expanded
-                    const nodeName = isPv ? this.normalizeName(linkValue) : link.nodeName;
+                    const nodeName = isPv
+                        ? this.normalizeName(link.nodeName.includes("://") ? link.nodeName : linkProtocol + link.nodeName)
+                        : link.nodeName;
                     this.networkData.addLink(name, linkType, { ...link, nodeName }, center);
                 }
             }
@@ -772,11 +776,10 @@ export class ChannelGraph extends BaseWidget {
         this.networkData.showValues(values);
     }
 
-    /** A PV that disconnects sends no data, but the widget is drawn again. */
-    private showLostConnections = () => {
+    /** A PV that disconnects or gets other state labels sends no data, but the widget is drawn again. */
+    private showPresentValues = () => {
         if (!g_widgets1.isEditing()) {
-            const channelsManager = g_widgets1.getChannelsManager();
-            this.showValues([...this._monitoredNodes.keys()].filter(key => !channelsManager.getChannel(key)?.isConnected()));
+            this.showValues(this._monitoredNodes.keys());
         }
     }
 

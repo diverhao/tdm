@@ -1,7 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { copyFileSync, existsSync, promises, readFileSync, writeFileSync } = require("node:fs");
-const { join, resolve } = require("node:path");
+const fs = require("node:fs");
+const { copyFileSync, existsSync, mkdirSync, promises, readFileSync, rmSync, writeFileSync } = fs;
+const { dirname, join, resolve } = require("node:path");
 const { startTdm, until, electron, built } = require("./support/tdm.cjs");
 const { FileReader } = built("mainProcess/file/FileReader");
 const { DisplayWindowFile } = built("mainProcess/windows/DisplayWindow/DisplayWindowFile");
@@ -26,7 +27,7 @@ function answerDialogs(t, { save, open }) {
 /** The files of a display window without the window. */
 function createFiles({ mode = "desktop", profile = {} } = {}) {
     const sent = [], errors = [];
-    const main = { getMainProcessMode: () => mode, getProfiles: () => ({ getSelectedProfile: () => profile }) };
+    const main = { getMainProcessMode: () => mode, getProfiles: () => ({ getSelectedProfile: () => profile }), addCommandLineMacros: macros => macros };
     const opened = [];
     const agent = {
         getId: () => "1-1",
@@ -177,6 +178,32 @@ test("a display file with contents that this window does not know is not overwri
     assert.equal(contents(other), "edited");
     assert.deepEqual(events("ask-before-overwriting"), []);
     assert.deepEqual(shown[0].properties, ["showOverwriteConfirmation"], "on Linux it only asks if it is told to");
+});
+
+test("a display that another TDM saves at the same moment is not replaced, the next save asks", async t => {
+    const file = join(temporaryFolder(t), "a.tdl");
+    const write = windowName => {
+        const tdl = FileReader.getBlankWhiteTdl();
+        tdl.Canvas.windowName = windowName;
+        writeFileSync(file, JSON.stringify(tdl));
+        return tdl;
+    };
+    const { files, agent, errors, events } = createFiles();
+    Object.assign(agent, { tdlFileName: file, tdl: JSON.parse(JSON.stringify(write("opened"))) });
+    // the new contents are in a temporary file, which does not have the name yet
+    const { fsyncSync } = fs;
+    const sync = t.mock.method(fs, "fsyncSync", descriptor => {
+        fsyncSync(descriptor);
+        write("of the other TDM");
+    });
+    const save = () => files.saveTdlFile({ windowId: "1-1", tdl: { ...agent.tdl }, tdlFileName1: file, saveId: 1 });
+    await save();
+    sync.mock.restore();
+    assert.match(readFileSync(file, "utf-8"), /of the other TDM/);
+    assert.match(errors.join(), /^Failed to save file .*a\.tdl/);
+    assert.deepEqual([events("tdl-file-saved"), fs.readdirSync(dirname(file))], [[], ["a.tdl"]]);
+    await save();
+    assert.match(events("ask-before-overwriting")[0].messages[0], /was changed after it was opened/);
 });
 
 test("a cancelled dialog is not an error", async t => {
@@ -330,6 +357,35 @@ test("a text file that somebody else has changed is not overwritten without a qu
     assert.equal(await save(file, "six"), true);
 });
 
+for (const order of [[0, 1], [1, 0]]) {
+    test(`a Text Editor that is made anew gets the present text of its file, the ${order[0] === 0 ? "older" : "newer"} read ends first`, async t => {
+        const file = join(temporaryFolder(t), "a.db");
+        const { textEditor, events } = createFiles();
+        const ids = { displayWindowId: "1-1", widgetKey: "TextEditor_1" };
+        const { readFile } = promises;
+        const finishReading = [];
+        t.mock.method(promises, "readFile", async name => {
+            const contents = await readFile(name);
+            await new Promise(resolve => finishReading.push(resolve));
+            return contents;
+        });
+        const reads = [];
+        for (const contents of ["old", "of another program"]) {
+            writeFileSync(file, contents);
+            reads.push(textEditor.handleOpenTextFile({ ...ids, openNewWindow: false, fileName: file, fileContent: "", manualOpen: false }));
+            await until("the read", () => finishReading.length === reads.length);
+        }
+        for (const index of order) {
+            finishReading[index]();
+            await reads[index];
+        }
+        // the editor takes the first answer, and only a text that is older than the file needs a question
+        const [{ fileContent }] = events("text-file-contents");
+        assert.equal(fileContent, "of another program");
+        assert.equal(await textEditor.handleSaveTextFile({ ...ids, fileName: file, fileContents: `${fileContent}, edited`, encoding: "utf-8", saveId: 1 }), true);
+    });
+}
+
 test("a text file that cannot be read is reported to the editor, a new one can be written", async t => {
     const folder = temporaryFolder(t);
     const large = join(folder, "large.db"), missing = join(folder, "new.db");
@@ -422,6 +478,32 @@ test("a failed reload is shown and leaves the display as it is", async t => {
     writeFileSync(file, JSON.stringify(tdl));
     reload();
     await until("the display", () => page.events("new-tdl").length === updates + 1);
+});
+
+test("a display whose file is gone is not reloaded from a folder tree with the same path below a search path", async t => {
+    const tdm = await startTdm(t);
+    const original = join(tdm.folder, "ops", "pump.tdl"), copies = join(tdm.folder, "training");
+    for (const [fileName, windowName] of [[original, "Pump"], [join(copies, original), "Training"]]) {
+        const tdl = FileReader.getBlankWhiteTdl();
+        tdl.Canvas.windowName = windowName;
+        mkdirSync(dirname(fileName), { recursive: true });
+        writeFileSync(fileName, JSON.stringify(tdl));
+    }
+    t.mock.method(tdm.main.getProfiles().getSelectedProfile(), "getSearchPaths", () => [copies]);
+    const display = await tdm.open(original);
+    const { page } = display.getBrowserWindow();
+    const reload = () => page.send("reload-tdl-file", {
+        displayWindowId: display.getId(), tdlFileName: original, mode: "operating", editable: true, externalMacros: [],
+    });
+    const state = () => [display.getTdlFileName(), display.getTdl().Canvas.windowName, page.events("new-tdl").length];
+    reload();
+    await until("the display", () => page.events("new-tdl").length === 2);
+    assert.deepEqual(state(), [original, "Pump", 2]);
+    rmSync(original);
+    reload();
+    await until("the message", () => page.events("dialog-show-message-box").length === 1);
+    assert.deepEqual(page.events("dialog-show-message-box")[0].info.humanReadableMessages, [`Failed to reload ${original}`]);
+    assert.deepEqual(state(), [original, "Pump", 2]);
 });
 
 test("the main window learns the name of the saved profiles file", async t => {

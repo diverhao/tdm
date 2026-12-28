@@ -5,6 +5,7 @@ const treeStr = `
 
 ├── common
 │   ├── bits.ts
+│   ├── calcSize.ts
 │   ├── Dbd.ts
 │   ├── Epics.ts
 │   ├── EpicsDate.ts
@@ -284,16 +285,17 @@ const treeStr = `
 │   │       ├── vertical-zoom-out.svg
 │   │       ├── view-file-symbol.svg
 │   │       └── web-symbol.svg
-│   └── types
-│       ├── IpcEventArgType.ts
-│       ├── ipcSchema.ts
-│       ├── static-assets.d.ts
-│       ├── type_checker.ts
-│       ├── type_dbd.ts
-│       ├── type_Files.ts
-│       ├── type_schema.ts
-│       ├── type_utilityWindow.ts
-│       └── type_widget_tdl.ts
+│   ├── types
+│   │   ├── IpcEventArgType.ts
+│   │   ├── ipcSchema.ts
+│   │   ├── static-assets.d.ts
+│   │   ├── type_checker.ts
+│   │   ├── type_dbd.ts
+│   │   ├── type_Files.ts
+│   │   ├── type_schema.ts
+│   │   ├── type_utilityWindow.ts
+│   │   └── type_widget_tdl.ts
+│   └── WrittenWords.ts
 ├── mainProcess
 │   ├── archive
 │   │   ├── ArchiverAppliance.ts
@@ -537,6 +539,8 @@ const treeStr = `
 │   │   ├── characterText.ts
 │   │   ├── findFirstChannelName.ts
 │   │   ├── GlbChannel.ts
+│   │   ├── hasLongIntegers.ts
+│   │   ├── isPartOfArray.ts
 │   │   ├── LocChannel.ts
 │   │   ├── parseCaInput.ts
 │   │   ├── parseEnumInput.ts
@@ -549,7 +553,7 @@ const treeStr = `
 │   │   ├── signedIntegerSize.ts
 │   │   ├── splitChannelNames.ts
 │   │   ├── type_inputOptions.ts
-│   │   └── WrittenWords.ts
+│   │   └── WaitingSamples.ts
 │   ├── global
 │   │   ├── copyText.ts
 │   │   ├── followMouse.ts
@@ -566,7 +570,8 @@ const treeStr = `
 │   ├── helperWidgets
 │   │   ├── Canvas
 │   │   │   ├── Canvas.tsx
-│   │   │   └── CanvasSidebar.tsx
+│   │   │   ├── CanvasSidebar.tsx
+│   │   │   └── measureWindowFrame.ts
 │   │   ├── ChannelNameHint
 │   │   │   ├── ChannelNameHint.tsx
 │   │   │   ├── ChannelNameLookup.ts
@@ -702,6 +707,7 @@ const treeStr = `
 │   │   ├── dom-to-image-more.d.ts
 │   │   ├── domToImage.ts
 │   │   ├── hls.ts
+│   │   ├── integerMath.ts
 │   │   ├── katex.ts
 │   │   ├── lazyLibraries.ts
 │   │   ├── mathjs.ts
@@ -756,6 +762,7 @@ const treeStr = `
 │   │   │   ├── ByteMonitorRule.tsx
 │   │   │   └── ByteMonitorSidebar.tsx
 │   │   ├── calcButtonOutline.ts
+│   │   ├── calcGaugeNumber.ts
 │   │   ├── calcSelectionOutlineColor.ts
 │   │   ├── calcTextAlign.ts
 │   │   ├── Calculator
@@ -1181,6 +1188,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
             sideNote={{
                 "/common": "code shared by the main and renderer processes",
                 "/common/bits.ts": "read and set one bit of an integer",
+                "/common/calcSize.ts": "size of a sample in a message",
                 "/common/Dbd.ts": "parsed EPICS record and menu definitions",
                 "/common/Epics.ts": "channel data types and protocol helpers",
                 "/common/EpicsDate.ts": "EPICS and Unix time conversion",
@@ -1215,6 +1223,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/common/types/type_schema.ts": "describe a type so that it can be checked at runtime",
                 "/common/types/type_utilityWindow.ts": "names of the utility windows",
                 "/common/types/type_widget_tdl.ts": "TDL definition and default properties of each widget",
+                "/common/WrittenWords.ts": "numbers that were written and did not come back from the PV yet",
                 "/mainProcess": "main process for the backend logic",
                 "/mainProcess/archive": "communication with EPICS Archive",
                 "/mainProcess/archive/ArchiverAppliance.ts": "read data from one archiver appliance",
@@ -1342,6 +1351,8 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/channel/characterText.ts": "text in arrays of characters",
                 "/rendererProcess/channel/findFirstChannelName.ts": "the PV that is shown for a widget with several channel names",
                 "/rendererProcess/channel/GlbChannel.ts": "global channels",
+                "/rendererProcess/channel/hasLongIntegers.ts": "whether a PV has 64-bit integers",
+                "/rendererProcess/channel/isPartOfArray.ts": "whether a name stands for some elements of an array",
                 "/rendererProcess/channel/LocChannel.ts": "local channels",
                 "/rendererProcess/channel/parseCaInput.ts": "turn an input into a value for a CA channel",
                 "/rendererProcess/channel/parseEnumInput.ts": "find an enum state by its number or label",
@@ -1354,7 +1365,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/channel/signedIntegerSize.ts": "number of bits of a signed integer PV",
                 "/rendererProcess/channel/splitChannelNames.ts": "split a list of channel names",
                 "/rendererProcess/channel/type_inputOptions.ts": "how the text for a PV is read",
-                "/rendererProcess/channel/WrittenWords.ts": "numbers that were written and did not come back from the PV yet",
+                "/rendererProcess/channel/WaitingSamples.ts": "first samples after a reconnection, they wait for the metadata",
                 "/rendererProcess/global": "shared data/methods for each renderer process",
                 "/rendererProcess/global/copyText.ts": "copy text to the clipboard",
                 "/rendererProcess/global/followMouse.ts": "follow the mouse until its button goes up",
@@ -1370,6 +1381,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/helperWidgets/Canvas": "Canvas of the display window",
                 "/rendererProcess/helperWidgets/Canvas/Canvas.tsx": "Canvas of the display window",
                 "/rendererProcess/helperWidgets/Canvas/CanvasSidebar.tsx": "Canvas sidebar",
+                "/rendererProcess/helperWidgets/Canvas/measureWindowFrame.ts": "size of the title bar and the borders of a window",
                 "/rendererProcess/helperWidgets/ChannelNameHint": "suggest channel names while the user types",
                 "/rendererProcess/helperWidgets/ColorPicker": "color picker component",
                 "/rendererProcess/helperWidgets/ErrorBoundary": "error boundary component wrapping the widget",
@@ -1409,6 +1421,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/keyboard_mouse/Keyboard.ts": "shortcut keys for the display window",
                 "/rendererProcess/keyboard_mouse/Mouse.ts": "mouse behavior shared by the windows",
                 "/rendererProcess/lazy": "large libraries that are loaded when they are used the first time",
+                "/rendererProcess/lazy/integerMath.ts": "calculations with all digits of large integers",
                 "/rendererProcess/lazy/lazyLibraries.ts": "load a library when it is used the first time",
                 "/rendererProcess/mainWindow": "main window components in renderer process",
                 "/rendererProcess/mainWindow/MainWindowProfileEditPage.tsx": "profile editor page in main window",
@@ -1445,6 +1458,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/widgets/BooleanButton": "switches a PV between two states",
                 "/rendererProcess/widgets/ByteMonitor": "shows the bits of an integer",
                 "/rendererProcess/widgets/calcButtonOutline.ts": "thin line around a button",
+                "/rendererProcess/widgets/calcGaugeNumber.ts": "number that a pointer or a level shows, and whether it is one",
                 "/rendererProcess/widgets/calcSelectionOutlineColor.ts": "outline color of a selected LED",
                 "/rendererProcess/widgets/calcTextAlign.ts": "alignment of the lines in a text",
                 "/rendererProcess/widgets/Calculator": "calculator",
@@ -1549,7 +1563,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/widgets/Thermometer/ThermometerScale.tsx": "ticks and labels beside the tube",
                 "/rendererProcess/widgets/ThumbWheel": "changes each digit of a PV",
                 "/rendererProcess/widgets/UtilityWindows.ts": "open utility windows from a display",
-                "/rendererProcess/widgets/valueDraft.ts": "the text that is typed in a Text Entry or Spinner",
+                "/rendererProcess/widgets/valueDraft.ts": "the text that is typed in the box for the value of a PV",
                 "/rendererProcess/widgets/WidgetCreator.ts": "widget creation and removal",
                 "/rendererProcess/widgets/WidgetEditor.ts": "selection and editing operations",
                 "/rendererProcess/widgets/WidgetMouseCreator.ts": "create a widget by drawing it with the mouse",

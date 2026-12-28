@@ -48,8 +48,11 @@ test("a file on the server opens by its name", async t => {
     await file.openServerTdlFileInWebMode();
     await file.openServerTdlFileInWebMode("b.tdl", { macros: [["P", "1"]], currentTdlFolder: "/ops", editable: false });
     assert.equal(questions.length, 2);
-    const fields = ({ tdlFileNames, mode, editable, macros, currentTdlFolder }) => [tdlFileNames, mode, editable, macros, currentTdlFolder];
-    assert.deepEqual(sent("open-tdl-file").map(fields), [[["/ops/a.tdl"], "operating", true, [], undefined], [["b.tdl"], "operating", false, [["P", "1"]], "/ops"]]);
+    // only the first one gets the macros of the command line, the other one is a link
+    const fields = ({ tdlFileNames, mode, editable, macros, currentTdlFolder, openedByHand }) => [tdlFileNames, mode, editable, macros, currentTdlFolder, openedByHand];
+    assert.deepEqual(sent("open-tdl-file").map(fields), [
+        [["/ops/a.tdl"], "operating", true, [], undefined, true], [["b.tdl"], "operating", false, [["P", "1"]], "/ops", false],
+    ]);
 
     const desktop = open(t, { processMode: "desktop", answers: ["/ops/a.tdl"] });
     await desktop.file.openServerTdlFileInWebMode();
@@ -71,7 +74,7 @@ test("a browser with file dialogs uses them, and closing a dialog is no error", 
     await file.openLocalTdlFileInWebMode();
     const [request] = sent("open-tdl-file");
     // the name is empty, because it would be a file on the server
-    assert.deepEqual([request.tdl, request.tdlFileNames, request.mode], [tdl, [""], "editing"]);
+    assert.deepEqual([request.tdl, request.tdlFileNames, request.mode, request.openedByHand], [tdl, [""], "editing", true]);
     globalThis.showOpenFilePicker = () => Promise.reject(new Error("not allowed"));
     await file.openLocalTdlFileInWebMode();
     assert.equal(errors.splice(0).length, 1);

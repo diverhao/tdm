@@ -8,6 +8,7 @@ import { DataViewer } from "../../widgets/DataViewer/DataViewer";
 import { DisplayWindowClient } from "./DisplayWindowClient";
 import { appendUtilityWidgetTdl } from "./appendUtilityWidgetTdl";
 import { Mouse } from "../../keyboard_mouse/Mouse";
+import { PvTable } from "../../widgets/PvTable/PvTable";
 import { SeqGraph } from "../../widgets/SeqGraph/SeqGraph";
 import { lazyDomToImage } from "../../lazy/lazyLibraries";
 import { isDataUri, isRemotePath } from "../../../common/GlobalMethods";
@@ -32,6 +33,8 @@ export class DisplayWindowFile {
     private _isPageClosing = false;
     // in web mode, the file that the user has chosen last for each Text Editor
     private readonly _latestTextFiles = new WeakMap<TextEditor, Blob>();
+    // the last editor with each key in this display, also if it was deleted: undo brings it back with its text
+    private readonly _textEditors = new Map<string, TextEditor>();
 
     constructor(displayWindowClient: DisplayWindowClient) {
         this._displayWindowClient = displayWindowClient;
@@ -71,6 +74,7 @@ export class DisplayWindowFile {
         const displayWindowClient = this.getDisplayWindowClient();
         this._numDisplays++;
         this._afterSaving = undefined;
+        this._textEditors.clear();
         displayWindowClient.setTdlFileName(tdlFileName);
         // (1)
         let initialMode: rendererWindowState.editing | rendererWindowState.operating =
@@ -129,6 +133,30 @@ export class DisplayWindowFile {
         return [...g_widgets1.getWidgets2().values()].filter((widget): widget is TextEditor => widget instanceof TextEditor && widget.getModified());
     };
 
+    /**
+     * Whether the operator has changed a PV Table while the display runs: its rows, its columns or its value snapshot. They
+     * are saved with the display, but have no undo step until it is edited again. Check marks alone do not count, they only
+     * choose what is restored.
+     */
+    private hasChangedTables = (): boolean => {
+        const displayWindowClient = this.getDisplayWindowClient();
+        if (displayWindowClient.getIsUtilityWindow() || !g_widgets1.getRoot().getEditable()) {
+            return false;
+        }
+        return [...g_widgets1.getWidgetsForSave()].some(([widgetKey, widget]) => widget instanceof PvTable
+            && displayWindowClient.getActionHistory().isWidgetChanged(widgetKey, widget.getTdlCopy(false), "channelSelects"));
+    };
+
+    /** Whether the user has changed something in the display that is not in its file. */
+    hasDisplayChanges = (): boolean => {
+        return this.getDisplayWindowClient().getActionHistory().getModified() || this.hasChangedTables();
+    };
+
+    /** The title of a running display does not say that a table was changed, so the question about the changes does. */
+    explainDisplayChanges = (): string[] => {
+        return this.getDisplayWindowClient().getActionHistory().getModified() ? [] : ["A PV Table was changed while the display was running."];
+    };
+
     /** Whether something is lost when the page goes away: a change of the display, or of the text in a Text Editor. */
     hasUnsavedChanges = (): boolean => {
         if (g_widgets1 === undefined || this._isPageClosing) {
@@ -137,7 +165,6 @@ export class DisplayWindowFile {
         if (this.getModifiedTextEditors().length > 0) {
             return true;
         }
-        const displayWindowClient = this.getDisplayWindowClient();
         if (!this.canHaveChanges()) {
             return false;
         }
@@ -148,7 +175,7 @@ export class DisplayWindowFile {
             Log.error(e);
             return true;
         }
-        return displayWindowClient.getActionHistory().getModified();
+        return this.hasDisplayChanges();
     };
 
     /**
@@ -186,11 +213,20 @@ export class DisplayWindowFile {
         const displayWindowClient = this.getDisplayWindowClient();
         const root = g_widgets1.getRoot();
         const previousWidgets = g_widgets1.getWidgets2();
+        for (const widget of previousWidgets.values()) {
+            if (widget instanceof TextEditor) {
+                this.keepTextEditor(widget);
+            }
+        }
         const rootElement = new Root(tdl, displayWindowClient, rendererWindowState.editing, root.getEditable(), root.getExternalMacros());
         for (const [widgetKey, widget] of g_widgets1.getWidgets2()) {
-            const previousWidget = previousWidgets.get(widgetKey);
-            if (widget instanceof TextEditor && previousWidget instanceof TextEditor) {
-                widget.takeOverText(previousWidget);
+            const previousEditor = this._textEditors.get(widgetKey);
+            if (widget instanceof TextEditor && previousEditor !== undefined) {
+                widget.takeOverText(previousEditor);
+            }
+            const previousTable = previousWidgets.get(widgetKey);
+            if (widget instanceof PvTable && previousTable instanceof PvTable) {
+                widget.getRows().takeOverValueNames(previousTable.getRows());
             }
         }
         displayWindowClient.getRoot().render(rootElement.getElement());
@@ -198,6 +234,11 @@ export class DisplayWindowFile {
         rootElement.getWindowModeController().setMode(rendererWindowState.editing, true, false);
         // the window name and the modified mark may have changed
         displayWindowClient.updateWindowTitle();
+    };
+
+    /** The history does not have the text of an editor, so undo and redo take it from the last editor with the same key. */
+    keepTextEditor = (textEditor: TextEditor) => {
+        this._textEditors.set(textEditor.getWidgetKey(), textEditor);
     };
 
     // ------------------- generate and save the tdl -------------------
@@ -296,7 +337,7 @@ export class DisplayWindowFile {
                 this.getDisplayWindowClient().getActionHistory().registerAction();
             }
             const tdl = this.generateTdl() as type_tdl;
-            const saveId = this.getDisplayWindowClient().getActionHistory().startSaving();
+            const saveId = this.getDisplayWindowClient().getActionHistory().startSaving(tdl);
             const isSent = ipcManager.sendFromRendererProcess("save-tdl-file",
                 {
                     windowId: this.getDisplayWindowClient().getWindowId(),
@@ -426,7 +467,7 @@ export class DisplayWindowFile {
         const displayWindowClient = this.getDisplayWindowClient();
         this._afterSaving = undefined;
         this.registerPendingEdits();
-        if (!this.canHaveChanges() || !displayWindowClient.getActionHistory().getModified()) {
+        if (!this.canHaveChanges() || !this.hasDisplayChanges()) {
             proceed();
             return;
         }
@@ -440,7 +481,7 @@ export class DisplayWindowFile {
         };
         displayWindowClient.getPrompt().createElement("dialog-message-box", {
             messageType: "warning",
-            humanReadableMessages: [question],
+            humanReadableMessages: [question, ...this.explainDisplayChanges()],
             rawMessages: [],
             buttons: [
                 { text: "Save", handleClick: saveAndProceed },
@@ -500,6 +541,7 @@ export class DisplayWindowFile {
         }
 
         // user needs to input a name
+        const openedByHand = fileName === undefined;
         if (fileName === undefined) {
             const prompt = this.getDisplayWindowClient().getPrompt();
             const result = await prompt.showInputBox({
@@ -522,6 +564,7 @@ export class DisplayWindowFile {
             macros: options.macros ?? [],
             currentTdlFolder: options.currentTdlFolder,
             windowId: this.getDisplayWindowClient().getWindowId(),
+            openedByHand: openedByHand,
         })
     }
 
@@ -559,6 +602,7 @@ export class DisplayWindowFile {
                 macros: [],
                 currentTdlFolder: undefined,
                 windowId: this.getDisplayWindowClient().getWindowId(),
+                openedByHand: true,
             });
         } catch (e) {
             Log.error("Failed to open local file", e);

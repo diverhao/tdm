@@ -9,6 +9,7 @@ import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { Scale } from "../../helperWidgets/SharedElements/Scale";
 import { defaultTankTdl, type_Tank_tdl } from "../../../common/types/type_widget_tdl";
 import { calcScaleFraction } from "../../global/PlotHelpers";
+import { calcGaugeNumber, calcGaugeSeverity } from "../calcGaugeNumber";
 
 export class Tank extends BaseWidget {
     _rules: BaseWidgetRules;
@@ -60,7 +61,7 @@ export class Tank extends BaseWidget {
                     height: "100%",
                     userSelect: "none",
                     whiteSpace: allText.wrapWord ? "normal" : "pre",
-                    outline: this._getElementAreaRawOutlineStyle(),
+                    outline: this._getElementAreaRawOutlineStyle(calcGaugeSeverity(this)),
                     color: this._getElementAreaRawTextStyle(),
                     backgroundColor: this._getElementAreaRawBackgroundStyle(),
                     position: "relative",
@@ -137,8 +138,8 @@ export class Tank extends BaseWidget {
             return height * 0.33;
         }
 
-        const channelValue = this._getChannelValue(true);
-        if (typeof channelValue !== "number") {
+        const channelValue = calcGaugeNumber(this._getChannelValue(true), this.getChannelNames()[0]);
+        if (channelValue === undefined) {
             return 0;
         }
         const [minPvValue, maxPvValue] = this.calcPvLimits();

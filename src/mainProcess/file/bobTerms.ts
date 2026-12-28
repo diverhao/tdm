@@ -174,14 +174,15 @@ export const combineBits = (a: type_term, operator: "&" | "|" | "^", b: type_ter
         return operator === "&" ? andTerms(a, b) : operator === "|" ? orTerms(a, b) : compareTerms(a, "!=", b);
     }
     requireIntegers(operator, a, b);
-    const name = { "&": "bitAnd", "|": "bitOr", "^": "bitXor" }[operator];
     const constants = [a, b].flatMap(({ constant }) => (constant === undefined ? [] : [Number(constant)]));
-    if (constants.some((mask) => mask < -(2 ** 31) || mask >= 2 ** (operator === "&" ? 32 : 31))) throw new Error("more than 32 bits");
-    // mathjs does not always look at the second value, and does not fail if the first one is missing
-    const combined = { ...functionTerm(name, "integer", toInteger(a), toInteger(b)), fails: a.fails, isFalse: a.fails };
-    if (constants.every((mask) => mask < 2 ** 31)) return combined;
-    // mathjs takes the highest of 32 bits as the sign
-    return { ...combined, text: `mod(${combined.text}, ${2 ** 32})` };
+    if (constants.some((mask) => Math.abs(mask) >= 2 ** 63)) throw new Error("more than 64 bits");
+    if (operator === "&" && constants.some((mask) => mask >= 0 && mask < 2 ** 31)) {
+        // mathjs does not always look at the second value, and does not fail if the first one is missing
+        return { ...functionTerm("bitAnd", "integer", toInteger(a), toInteger(b)), fails: a.fails, isFalse: a.fails };
+    }
+    // mathjs only knows 32 bits, and the highest one is the sign. That is enough for the masks above.
+    const name = ({ "&": "bitAND", "|": "bitOR", "^": "bitXOR" } satisfies Record<string, type_phoebusFunction>)[operator];
+    return functionTerm(name, "integer", toInteger(a), toInteger(b));
 };
 
 // ------------------------- comparisons -------------------------
@@ -329,13 +330,10 @@ export const chooseIfFinite = (condition: type_term, choice: type_term): type_te
     return { text, type: choice.type, level: level.choice, fails: condition.fails, isFalse: condition.isFalse };
 };
 
-/**
- * How a PV is used. The value of a text PV must be in quotes. This works for all PVs, but not in a comparison with a
- * number. A label is compared with the text of an enum PV, of which a rule in TDM only gets the number.
- */
-export type type_pvUse = "number" | "text" | "label";
+/** How a PV is used. The value of a text PV must be in quotes. This works for all PVs, but not in a comparison with a number. */
+export type type_pvUse = "number" | "text";
 
-/** A PV has a value that can be compared. Nothing is known about the text of an enum PV. */
+/** A PV has a value that can be compared. In quotes this is the name of its state, so a state without a name has none. */
 export const isKnownTerm = (name: string, pv: number, use: type_pvUse): type_term => name.includes("[") ? ({
     text: [...name.matchAll(/\[([^\]]*)\]/g)].map(([pvInside]) => `${pvInside} != undefined`).join(" and "),
     type: "boolean",
@@ -346,7 +344,6 @@ export const isKnownTerm = (name: string, pv: number, use: type_pvUse): type_ter
     text: {
         number: `[${name}] != undefined`,
         text: `not equalText("[${name}]", "undefined")`,
-        label: `not (hasNumericValue("[${name}]") or equalText("[${name}]", "undefined"))`,
     }[use],
     type: "boolean",
     level: use === "number" ? level.comparison : level.sign,

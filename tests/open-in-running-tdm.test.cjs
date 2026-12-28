@@ -8,7 +8,9 @@ const { deserialize, serialize } = require("node:v8");
 const WebSocket = require("ws");
 const { startTdm, until, electron, built } = require("./support/tdm.cjs");
 const { FileReader } = built("mainProcess/file/FileReader");
-const { WsOpenerServer } = built("mainProcess/mainProcess/WsOpenerServer");
+const openerServerModule = built("mainProcess/mainProcess/WsOpenerServer");
+const { WsOpenerServer } = openerServerModule;
+const { Macros } = built("common/Macros");
 const {
     openTdlInFirstExistingInstance, openTdlInNewInstance, openTdlInSpecificExistingInstance, openTdlFilesAsRequestedByAnotherInstance,
 } = built("mainProcess/global/tdmInstances");
@@ -40,6 +42,28 @@ test("tdm --attach <port> opens a relative file name from the folder of the call
     await until("the display", () => openedFiles(tdm).includes(join(folder, "pump.tdl")));
     const display = Object.values(tdm.windows.getAgents()).find(agent => agent.getTdlFileName() === join(folder, "pump.tdl"));
     assert.deepEqual(display.getMacros().find(([name]) => name === "SYS"), ["SYS", "ring"]);
+});
+
+test("files from outside get the macros of the running TDM behind their own ones, also without a main window", async t => {
+    const tdm = await startTdm(t, { args: { macros: [["AREA", "north"]] } });
+    const file = join(displayFolder(tdm, "caller"), "pump.tdl"), other = join(displayFolder(tdm, "other"), "pump.tdl");
+    const areas = file => Object.values(tdm.windows.getAgents()).filter(agent => agent.getTdlFileName() === file)
+        .map(agent => new Macros(agent.getMacros()).apply("$(AREA)"));
+    const attach = async macros => {
+        await openTdlFilesAsRequestedByAnotherInstance([], tdm.main, commandLine({ fileNames: [file], macros }));
+        await new Promise(resolve => setTimeout(resolve, 30));
+        return areas(file);
+    };
+    assert.deepEqual(await attach([]), ["north"]);
+    // the same macros mean the same display
+    assert.deepEqual(await attach([["AREA", "north"]]), ["north"]);
+    assert.deepEqual(await attach([["AREA", "east"]]), ["north", "east"]);
+
+    tdm.mainWindow().close();
+    await until("the main window to close", () => tdm.windows.getMainWindowAgent() === undefined);
+    await openTdlFilesAsRequestedByAnotherInstance([other], tdm.main);
+    await until("the display", () => areas(other).length === 1);
+    assert.deepEqual(areas(other), ["north"]);
 });
 
 /** Let this TDM be the first instance. A second one asks for the lock and hands over its files. */
@@ -171,6 +195,74 @@ test("a file waits for the profile that is being started", async t => {
     await working;
     await until("the display", () => openedFiles(tdm).length === 1);
     assert.equal(tdm.main.getProfiles().getSelectedProfileName(), "Visitors");
+});
+
+/** Start TDM with the profiles Linac and Ring. The page of its main window is not loaded before `finishLoading` is called. */
+async function startSlowly(t, args) {
+    const { folder } = await startTdm(t, { profile: null });
+    const [own, other] = ["own", "other"].map(name => join(displayFolder({ folder }, name), "pump.tdl"));
+    const environment = system => ({ "EPICS Custom Environment": { Macros: { value: [["SYS", system]] } } });
+    let main, finishLoading;
+    // the first part of the main process that is created
+    openerServerModule.WsOpenerServer = class extends WsOpenerServer {
+        constructor(mainProcess, ...others) {
+            super(mainProcess, ...others);
+            main = mainProcess;
+        }
+    };
+    const started = startTdm(t, { profiles: { "For All Profiles": {}, Linac: environment("linac"), Ring: environment("ring") }, args: { fileNames: [own], ...args }, profile: null });
+    openerServerModule.WsOpenerServer = WsOpenerServer;
+    const { load } = electron.BrowserWindow;
+    const loading = new Promise(resolve => { finishLoading = resolve; });
+    electron.BrowserWindow.load = async (window, url) => {
+        if (new URL(url).searchParams.has("mainWindowId")) await loading;
+        await load(window, url);
+    };
+    const systems = () => Object.fromEntries(Object.values(main.getWindowAgentsManager().getAgents()).filter(agent => agent.getTdlFileName().endsWith(".tdl"))
+        .map(agent => [agent.getTdlFileName() === own ? "own" : "other", new Macros(agent.getMacros()).apply("$(SYS)")]));
+    return { main, other, started, finishLoading, systems, port: await openerPort({ main }) };
+}
+
+for (const from of ["another TDM", "the file manager"]) {
+    test(`a file from ${from} that comes while TDM starts waits for the profile of the command line`, async t => {
+        const { main, other, port, started, finishLoading, systems } = await startSlowly(t, { profile: "Ring" });
+        if (from === "another TDM") {
+            // it does not have to wait
+            assert.equal(await openTdlInSpecificExistingInstance(commandLine({ attach: port, profile: "Linac", fileNames: [other] })), true);
+        } else {
+            void openTdlFilesAsRequestedByAnotherInstance([other], main);
+        }
+        await new Promise(resolve => setTimeout(resolve, 30));
+        finishLoading();
+        await started;
+        await until("both displays", () => Object.keys(systems()).length === 2);
+        assert.equal(main.getProfiles().getSelectedProfileName(), "Ring");
+        // the macros of the profile are for the files of the command line
+        assert.deepEqual(systems(), { own: "ring", other: "$(SYS)" });
+    });
+}
+
+test("a file that comes while TDM starts is opened at once if the command line has no profile", async t => {
+    const { main, other, port, started, finishLoading, systems } = await startSlowly(t, { fileNames: [] });
+    assert.equal(await openTdlInSpecificExistingInstance(commandLine({ attach: port, profile: "Linac", fileNames: [other] })), true);
+    await until("the display", () => systems().other === "linac");
+    assert.equal(main.getProfiles().getSelectedProfileName(), "Linac");
+    finishLoading();
+    await started;
+});
+
+test("a file that comes while TDM starts is opened although the profile of the command line fails", async t => {
+    const { main, other, port, started, finishLoading, systems } = await startSlowly(t, { profile: "Ring" });
+    const channels = main.getChannelAgentsManager(), { createAndInitContext } = channels;
+    channels.createAndInitContext = async () => {
+        channels.createAndInitContext = createAndInitContext;
+        throw new Error("no network");
+    };
+    assert.equal(await openTdlInSpecificExistingInstance(commandLine({ attach: port, profile: "Linac", fileNames: [other] })), true);
+    finishLoading();
+    await started;
+    await until("the display", () => systems().other !== undefined);
+    assert.equal(main.getProfiles().getSelectedProfileName(), "Linac");
 });
 
 test("a web server never hands over its files to a desktop TDM", async t => {

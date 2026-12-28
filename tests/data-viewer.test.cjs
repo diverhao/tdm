@@ -1,10 +1,13 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+const React = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
 const { openDisplay, widgetTdl, definitions, editing, operating, fire } = require("./support/renderer.cjs");
 const { mount } = require("./support/mount.cjs");
 const { mergeArchiveData, findVisiblePoints } = require("../dist/rendererProcess/widgets/DataViewer/traceData");
 const { registerChannelUpdates } = require("../dist/rendererProcess/channel/ChannelUpdates");
 const { Channel_ACCESS_RIGHTS } = require("../dist/common/Epics");
+const { EpicsDate } = require("../dist/common/EpicsDate");
 
 globalThis.MouseEvent ??= class {};
 const EPICS_EPOCH = 631152000;
@@ -36,6 +39,13 @@ function open(t, channelNames, yAxes, { now = Date.UTC(2025, 5, 1), text, ...opt
             [key]: samples.map(([value, time]) => ({ value, severity: 0, secondsSinceEpoch: Math.floor(time / 1000) - EPICS_EPOCH, nanoSeconds: time % 1000 * 1e6 })),
         }, incomplete }),
         disconnect: key => events.get("channel-disconnected")({ channelName: key }),
+        /** Ask the archive for a time range. The result sends a reply, now or later. */
+        request: (from, to) => {
+            Object.assign(plot.xAxis, { valMin: now + from, valMax: now + to });
+            plot.fetchArchiveData();
+            const { data } = display.requests.findLast(({ event }) => event === "request-archive-data");
+            return (times, values) => viewer.mapDbrDataWitNewArchiveData({ ...data, archiveData: [times.map(time => now + time), values] });
+        },
         points: (index = 0) => plot.yAxes[index].xData.map((time, ii) => [time - now, plot.yAxes[index].yData[ii]]),
     };
 }
@@ -176,6 +186,36 @@ test("the line has a gap while its PV is not connected", t => {
     assert.deepEqual(points(), [[-1000, 8], [9000, 8]]);
 });
 
+test("the legend shows the newest sample as the PV has sent it", t => {
+    const { plot, channels, receive, disconnect, viewer, now } = open(t, ["A", "pva://L", "pva://U"], []);
+    const day = 24 * 60 * minute;
+    const legend = index => {
+        const texts = [...renderToStaticMarkup(React.createElement(plot._ElementLegend)).matchAll(/<div>([^<]*)<\/div>/g)].map(([, text]) => text);
+        return texts.slice(3 * index + 1, 3 * index + 3);
+    };
+    const shown = (value, time) => [EpicsDate.fromUnixTimeMs(now + time).toString(), value];
+    receive("ca://A", 42, now - day);
+    disconnect("ca://A");
+    t.mock.timers.setTime(now + minute);
+    // the server sends the present value again, it is a day old
+    receive("ca://A", 42, now - day);
+    assert.deepEqual(legend(0), shown("42", -day));
+    assert.equal(plot.yAxes[0].xData.at(-2), now + minute, "the line starts after the gap");
+    receive("ca://A", 43, now + 1000);
+    assert.deepEqual(legend(0), shown("43", 1000));
+    // the trace of another PV has no sample yet
+    plot.renameTrace(0, "B");
+    assert.deepEqual(legend(0), ["0000-00-00 00:00:00.000", "\u00a0"]);
+
+    // a 64-bit integer has all its digits, the line needs numbers
+    for (const [index, key, typeIndex, value] of [[1, "pva://L", "0x23", "-9007199254740993"], [2, "pva://U", "0x27", "9007199254740995"]]) {
+        channels.getChannel(key).handlePvaGetMetaResult({ fields: { value: { typeIndex } } }, "");
+        viewer.mapDbrDataWitNewData({ [key]: [{ value, timeStamp: { secondsPastEpoch: now / 1000, nanoseconds: 0 } }] });
+        assert.deepEqual(legend(index), shown(value, 0));
+        assert.equal(plot.yAxes[index].yData.at(-1), Number(value));
+    }
+});
+
 test("the line has a gap where samples got lost, and new samples alone do not draw the window", t => {
     const { receive, points, plot, now, numFrames } = open(t, ["ca://A", "ca://B"], [axis("ca://A"), axis("ca://B")]);
     receive("ca://A", 1, now);
@@ -203,6 +243,18 @@ test("the gaps are at their places between the samples of one message", t => {
     assert.deepEqual(points(0), [
         [1000, 1], [2000, 1], [2000, 2], [2000, 2], [2000, NaN], [7000, NaN],
         [7000, 7], [7500, 7], [7500, 8], [7500, 8], [7500, NaN], [9000, NaN], [9000, 9], [9000, 9],
+    ]);
+});
+
+test("samples keep their times after a gap of missing samples, also if two of them have the same time", t => {
+    // the clock of this server is 2 s behind and counts whole seconds
+    const { receiveAll, points, now } = open(t, ["ca://A"], [axis("ca://A")]);
+    t.mock.timers.tick(3000);
+    receiveAll("ca://A", [[1, now], [2, now + 1000], [4, now + 1000]], { "ca://A": [2] });
+    t.mock.timers.tick(1000);
+    receiveAll("ca://A", [[5, now + 2000], [6, now + 2000]]);
+    assert.deepEqual(points(), [
+        [0, 1], [1000, 1], [1000, 2], [1000, 2], [1000, NaN], [1000, NaN], [1000, 4], [2000, 4], [2000, 5], [2000, 5], [2000, 6], [4000, 6],
     ]);
 });
 
@@ -275,6 +327,52 @@ test("the first live sample replaces the archived ones from its time on, whichev
             assert.deepEqual(plot.prepareExportData().A.Data.slice(-2), [90, 91], name);
             t.mock.timers.reset();
         }
+    }
+});
+
+test("the time from the end of the archived data to the first live sample is a gap, whichever arrives first", async t => {
+    const expected = [[1000, 11], [5000, 11], [5000, 15], [10000, 15], [10000, NaN], [90000, NaN], [90000, 42], [90000, 42]];
+    for (const archiveFirst of [true, false]) {
+        const { plot, channels, now, request, receive, points } = open(t, ["A"], []);
+        t.mock.timers.setTime(now + minute);
+        // it has no value yet
+        channels.getChannel("ca://A").handleGetMetaResult({ value: 1 }, "server", 6, 1, Channel_ACCESS_RIGHTS.READ_WRITE);
+        const reply = request(0, 10000);
+        const arrivals = [
+            () => reply([1000, 5000], [11, 15]),
+            () => { t.mock.timers.setTime(now + 90000); receive("ca://A", 42, now + 90000); },
+        ];
+        (archiveFirst ? arrivals : arrivals.reverse()).forEach(arrive => { arrive(); plot.updatePlot(); });
+        assert.deepEqual(points(), expected, `archive first: ${archiveFirst}`);
+        assert.deepEqual(plot.prepareExportData().A.Data, [11, 15, null, 42]);
+        t.mock.timers.reset();
+    }
+
+    // the present value of a PV that is already in use is read, that can take longer than the archive needs
+    const { plot, channels, now, request, points } = open(t, ["A"], []);
+    const sample = { value: 42, severity: 0, secondsSinceEpoch: now / 1000 + 90 - EPICS_EPOCH, nanoSeconds: 0 };
+    channels.getChannel("ca://A").handleGetResult(sample);
+    channels.getChannel("ca://A").get = async () => sample;
+    t.mock.timers.setTime(now + 90000);
+    const reply = request(0, 10000), read = plot.getPlotDataHelper().addPresentSample(plot.yAxes[0]);
+    reply([1000, 5000], [11, 15]);
+    await read;
+    assert.deepEqual(points(), expected);
+});
+
+test("the export has no gap between the archived data and the first live sample if there is none, or if there is one already", t => {
+    for (const [endTime, times, values, expected] of [
+        // the archive has the live sample, too, with a time in whole milliseconds
+        [0, [-9000, -5000], [1, 2], [1, 2]],
+        [-6000, [-9000, -7000], [1, NaN], [1, null, 2]],
+    ]) {
+        const { plot, channels, request, receive, now } = open(t, ["A"], []);
+        // it has no value yet
+        channels.getChannel("ca://A").handleGetMetaResult({ value: 1 }, "server", 6, 1, Channel_ACCESS_RIGHTS.READ_WRITE);
+        request(-10000, endTime)(times, values);
+        receive("ca://A", 2, now - 5000, { nanoSeconds: 220000 });
+        assert.deepEqual(plot.prepareExportData().A.Data, expected);
+        t.mock.timers.reset();
     }
 });
 
@@ -413,13 +511,7 @@ test("the time between two time ranges of the archive is a gap until the archive
 });
 
 test("a late reply of the archive does not remove or replace the data of a newer request", t => {
-    const { viewer, plot, asked, now, points } = open(t, ["A"], [axis("A", { bufferSize: 3 })]);
-    const request = (from, to) => {
-        Object.assign(plot.xAxis, { valMin: now + from, valMax: now + to });
-        plot.fetchArchiveData();
-        const sent = asked("request-archive-data").at(-1);
-        return (times, values) => viewer.mapDbrDataWitNewArchiveData({ ...sent, archiveData: [times.map(time => now + time), values] });
-    };
+    const { plot, request, points } = open(t, ["A"], [axis("A", { bufferSize: 3 })]);
     const samples = () => plot.prepareExportData().A.Data.filter(value => value !== null);
     const answerOld = request(-90000, -50000), answerNew = request(-20000, -5000);
     answerNew([-19000, -15000], [1, 2]);
@@ -442,6 +534,74 @@ test("a late reply of the archive does not remove or replace the data of a newer
     assert.deepEqual(plot.prepareExportData().A.Data, [2, null, 3, null]);
     answerAll([-80000, -55000, -20000], [1, 2, 3]);
     assert.deepEqual(points().slice(0, 5), [[-80000, 1], [-55000, 1], [-55000, 2], [-20000, 2], [-20000, 3]]);
+});
+
+test("the archived data is the same when the reply to an older request arrives last", t => {
+    const details = {
+        "it begins with a gap": [[2000, 5000, 6000], [NaN, 50, 60], [10, null, 50, 60, 70, 90, null]],
+        "it ends with a sample": [[2000, 5000, 7500], [20, 50, 75], [10, 20, 50, 75, 90, null]],
+        "it ends with a sample at the end of the time range": [[2000, 5000, 8000], [20, 50, 80], [10, 20, 50, 80, 90, null]],
+        // an appliance also sends the last sample before the time range
+        "it begins before the time range": [[1500, 5000], [15, 50], [10, 15, 50, 70, 90, null]],
+        "a gap begins before the time range": [[1500, 5000], [NaN, 50], [10, null, 50, 70, 90, null]],
+    };
+    for (const [name, [times, values, expected]] of Object.entries(details)) {
+        for (const isLate of [false, true]) {
+            const { plot, now, request } = open(t, ["A"], []);
+            t.mock.timers.setTime(now + 20000);
+            const answerWide = request(0, 12000), answerDetail = request(2000, 8000);
+            const replies = [() => answerWide([1000, 3000, 7000, 9000], [10, 30, 70, 90]), () => answerDetail(times, values)];
+            (isLate ? replies.reverse() : replies).forEach(reply => reply());
+            assert.deepEqual(plot.prepareExportData().A.Data, expected, `${name}, late: ${isLate}`);
+            t.mock.timers.reset();
+        }
+    }
+});
+
+test("the archive is not asked for the future, and its last value ends at the time of the request, also after a late reply", t => {
+    const { plot, request, asked, now, points } = open(t, ["A"], []);
+    const answerOld = request(-90000, 0), answerNew = request(-20000, 60000);
+    assert.equal(asked("request-archive-data").at(-1).endTime, now);
+    t.mock.timers.tick(500);
+    answerNew([-10000], [2]);
+    plot.updatePlot();
+    t.mock.timers.tick(9000);
+    // the PV is not connected
+    answerOld([-80000, -10000], [1, 2]);
+    plot.updatePlot();
+    assert.deepEqual(points(), [[-80000, 1], [-10000, 1], [-10000, 2], [0, 2], [0, NaN], [9500, NaN]]);
+    // only the future is visible
+    const count = asked("request-archive-data").length;
+    Object.assign(plot.xAxis, { valMin: now + 20000, valMax: now + 60000 });
+    plot.fetchArchiveData();
+    assert.equal(asked("request-archive-data").length, count);
+});
+
+test("a gap that one archive has reported stays when another one has no sample after it", t => {
+    const first = [[100, 200], [12, NaN]], second = [[0, 100], [11, 13]];
+    // the second one is sent again when the first one is slower
+    for (const replies of [[first, second], [second, first, second]]) {
+        const { plot, request, receive, now, points } = open(t, ["A"], []);
+        t.mock.timers.setTime(now + 400);
+        receive("ca://A", 55, now + 400);
+        const reply = request(0, 400);
+        replies.forEach(data => reply(...data));
+        assert.deepEqual(points(), [[0, 11], [100, 11], [100, 13], [200, 13], [200, NaN], [400, NaN], [400, 55], [400, 55]]);
+        assert.deepEqual(plot.prepareExportData().A.Data, [11, 13, null, 55]);
+        t.mock.timers.reset();
+    }
+});
+
+test("archived data that had to give way leaves no gap behind", t => {
+    const { plot, request, points } = open(t, ["A"], [axis("A", { bufferSize: 5 })]);
+    request(-90, -10)([-90, -70, -50, -30, -10], [1, 2, 3, 4, 5]);
+    request(-80, -40)([-80, -60], [6, 7]);
+    plot.updatePlot();
+    assert.deepEqual(points(), [[-80, 6], [-60, 6], [-60, 7], [-40, 7], [-40, NaN], [0, NaN]]);
+    // the archive has no other sample until -20
+    request(-80, -20)([-50], [8]);
+    plot.updatePlot();
+    assert.deepEqual(points().slice(-4), [[-50, 8], [-20, 8], [-20, NaN], [0, NaN]]);
 });
 
 test("the time while the computer was asleep is a gap", async t => {
@@ -492,6 +652,22 @@ test("the time while the computer was asleep is a gap", async t => {
     plot.updatePlot();
     receive("ca://A", 2, now + 9 * hour);
     assert.deepEqual(points(0), [[9 * hour, 2], [9 * hour, 2]]);
+});
+
+test("a value from before a pause starts after the gap, also when the clock of the server is ahead", t => {
+    const hour = 60 * minute;
+    for (const ahead of [-1, 0, 1, minute]) {
+        const { plot, receive, now, points } = open(t, ["A"], []);
+        receive("ca://A", 55, now + ahead);
+        plot.updatePlot();
+        // the computer was asleep, then the value is read again
+        t.mock.timers.setTime(now + hour);
+        plot.updatePlot();
+        t.mock.timers.setTime(now + hour + 3000);
+        receive("ca://A", 55, now + ahead);
+        assert.deepEqual(points().slice(-4), [[0, NaN], [hour + 3000, NaN], [hour + 3000, 55], [hour + 3000, 55]], `${ahead} ms ahead`);
+        t.mock.timers.reset();
+    }
 });
 
 test("a Log10 axis shows, zooms and moves the logarithm of the values", t => {
@@ -573,6 +749,7 @@ test("severity, boolean, enum, 64-bit and NaN samples are plotted as numbers", t
     const receivePva = (key, value) => viewer.mapDbrDataWitNewData({ [key]: [{ value, timeStamp }] });
     receivePva("pva://B", true);
     assert.equal(values(1), 1);
+    channels.getChannel("pva://B").handlePvaGetMetaResult({ fields: { value: { fields: { index: { typeIndex: "0x22" }, choices: { typeIndex: "0x68" } } } } }, "");
     receivePva("pva://B", { index: 3 });
     assert.equal(values(1), 3);
     channels.getChannel("pva://L").handlePvaGetMetaResult({ fields: { value: { typeIndex: "0x23" } } }, Channel_ACCESS_RIGHTS.READ_WRITE, "");
@@ -588,6 +765,29 @@ test("severity, boolean, enum, 64-bit and NaN samples are plotted as numbers", t
     // two points per segment: the line ends where the value becomes NaN
     assert.equal(plot.mapXYsToSegmentsWebGl(4).length, 6);
     assert.deepEqual(plot.findVisibleYValueRange(4), [1, 1]);
+});
+
+test("only an enum is plotted by its index, not a union or another structure", t => {
+    const int = { typeIndex: "0x22" }, double = { typeIndex: "0x43" };
+    const union = { typeIndex: "0x81", fields: { raw: int, calibrated: double } };
+    const structure = { typeIndex: "0x80", fields: { index: int, power: double } };
+    const state = { typeIndex: "0x80", fields: { index: int, choices: { typeIndex: "0x68" } } };
+    // the index of a union is the place of the selected member; after the first update an enum comes without its choices
+    const cases = [
+        [union, ["pva://X", "pva://X/value"], [{ index: 1, value: 50.5 }, { index: 0, value: 90 }], []],
+        [structure, ["pva://X", "pva://X/value"], [{ index: 1, power: 9.8 }, { index: 2, power: 10.9 }], []],
+        [structure, ["pva://X/value/index"], [{ index: 1, power: 9.8 }, { index: 2, power: 10.9 }], [1, 2]],
+        [state, ["pva://X", "pva://X/value"], [{ index: 1, choices: ["Off", "On"] }, { index: 0 }], [1, 0]],
+    ];
+    for (const [type, names, values, expected] of cases) {
+        for (const name of names) {
+            const { viewer, plot, channels } = open(t, [name], []);
+            channels.getChannel(name).handlePvaGetMetaResult({ fields: { value: type } }, "");
+            values.forEach(value => viewer.mapDbrDataWitNewData({ [name]: [{ value }] }));
+            assert.deepEqual(plot.prepareExportData()[name].Data, expected, `${name} ${JSON.stringify(values[0])}`);
+            t.mock.timers.reset();
+        }
+    }
 });
 
 test("a trace of one field of a PVA PV shows this field, not the value of the PV", t => {

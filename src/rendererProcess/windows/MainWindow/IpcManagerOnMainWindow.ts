@@ -61,6 +61,7 @@ export class IpcManagerOnMainWindow {
                     windowId: this.getMainWindowClient().getWindowId(),
                     reconnect: reconnect,
                     hasProfiles: this._root !== undefined,
+                    profilesFileName: this.getMainWindowClient().getProfilesFileName(),
                 }
             )
         };
@@ -172,13 +173,25 @@ export class IpcManagerOnMainWindow {
         if (mainWindowClient.getState() === mainWindowState.edit) {
             if (mainWindowClient.getProfileEditPage()?.isModified() === true) {
                 // the user has edited a profile while the file was read from a slow disk
-                this._waitingProfiles = data;
+                if (data["profilesFileName"] === mainWindowClient.getProfilesFileName()) {
+                    // The same file was opened again. The editor has its own copy of the profile, which is put into the
+                    // present contents of the file when it is saved.
+                    mainWindowClient.setProfiles(data["profiles"]);
+                    mainWindowClient.setLogFileName(data["logFileName"]);
+                } else {
+                    this._waitingProfiles = data;
+                }
                 return;
             }
             // the file may not have the profile that is shown in the editor
             mainWindowClient.setState(mainWindowState.start);
         }
         this.showProfiles(data);
+    };
+
+    /** Whether another profiles file will be shown when the user leaves the editor. */
+    isAnotherFileWaiting = (): boolean => {
+        return this._waitingProfiles !== undefined;
     };
 
     /**
@@ -268,9 +281,10 @@ export class IpcManagerOnMainWindow {
      */
     handleLogFileName = (event: undefined, data: IpcMainProcToMainWin["log-file-name"]) => {
         const { logFileName, profilesFileName } = data;
-        this.getMainWindowClient().handleProfilesSaved();
-        if (this._waitingProfiles !== undefined) {
-            // the names belong to the other file
+        this.getMainWindowClient().handleProfilesSaved(data["saveId"]);
+        if (this.isAnotherFileWaiting()) {
+            // the names belong to the other file, which can be shown when the editor has nothing left to save
+            this.getMainWindowClient().getProfileEditPage()?.returnWhenSaved();
             return;
         }
         this.getMainWindowClient().setLogFileName(logFileName);
@@ -337,12 +351,12 @@ export class IpcManagerOnMainWindow {
                 sendUserSelect("cancel");
                 return;
             }
-            mainWindowClient.setClosingProfiles(
+            mainWindowClient.setEditedProfiles(
                 modifiedProfiles,
                 isProfileModified ? profileEditPage.getLocalProfileName() : mainWindowClient.getEditingProfileName()
             );
             this.sendFromRendererProcess("main-window-will-be-closed-user-select", {
-                select: "save", modifiedProfiles, filePath1: mainWindowClient.getProfilesFileName(),
+                select: "save", modifiedProfiles, filePath1: mainWindowClient.getProfilesFileName(), saveId: mainWindowClient.getNextSaveId(),
             });
         };
         mainWindowClient.getPrompt().createElement("dialog-message-box", {

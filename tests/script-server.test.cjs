@@ -1,6 +1,7 @@
-// The WebSocket server for the scripts that are attached to displays, and the client for JavaScript.
+// The WebSocket server for the scripts that are attached to displays, and the clients for JavaScript and Python.
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
 const { once } = require("node:events");
 const { chmodSync, existsSync, readFileSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:net");
@@ -227,4 +228,38 @@ test("the JavaScript client sends its buffer once and does not send back what it
     await until("the values", () => values.length === 2);
     assert.deepEqual(client.dataTmp, []);
     assert.deepEqual(received.map(({ command }) => command), ["PUT", "GET", "MONITOR", "LOG"]);
+});
+
+test("a write that waits for the connection keeps the array as it was at the call", async t => {
+    const { createClient, server } = await open(t);
+    const received = [];
+    server.on("connection", socket => socket.on("message", text => received.push(JSON.parse(text))));
+    const client = createClient();
+    const waveform = [7, 10];
+    client.put("glb://A", waveform);
+    waveform[0] = 19;
+    client.put("glb://B", waveform);
+    await until("the writes", () => received.length === 2);
+    assert.deepEqual(received.map(({ value }) => value), [[7, 10], [19, 10]]);
+});
+
+test("a write that waits for the connection of the Python client keeps the list, too", { skip: spawnSync("python3", ["--version"]).status !== 0 }, () => {
+    // without a connection, and without the two libraries for it
+    const { stdout, stderr } = spawnSync("python3", ["-B", "-c", `
+import json, sys, types
+sys.argv = ["a.py", "9527", "1-1"]
+sent = []
+app = types.SimpleNamespace(send=sent.append)
+sys.modules["rel"] = types.ModuleType("rel")
+sys.modules["websocket"] = types.SimpleNamespace(WebSocketApp=lambda *args, **handlers: app, WebSocketException=Exception, enableTrace=lambda on: None)
+from WsPvClient import WsPvClient
+client = WsPvClient()
+waveform = [7, 10]
+client.put("A", waveform)
+waveform[0] = 19
+client.put("B", waveform)
+client.on_open(app)
+print(json.dumps([message["value"] for message in map(json.loads, sent) if message["command"] == "PUT"]))
+`], { encoding: "utf8", cwd: join(__dirname, "../src/mainProcess/mainProcess") });
+    assert.equal(stdout, "[[7, 10], [19, 10]]\n", stderr);
 });

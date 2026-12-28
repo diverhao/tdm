@@ -366,10 +366,12 @@ export class Repeater extends BaseWidget {
             // as in EmbeddedDisplay.resolveDisplayFile()
             const macros = Macros.fromMacros(outerMacros.isFromPhoebus() ? expandedRowMacros : rowMacros, outerMacros);
 
+            const rowTop = this.getStyle()["top"] + margin + dH * ii;
             const widgetTdls = structuredClone(templateWidgetTdls);
             renewWidgetKeys(widgetTdls);
             for (const [index, widgetTdl] of widgetTdls.entries()) {
-                widgetTdl["style"]["top"] = this.getStyle()["top"] + dH * ii + margin;
+                // the template can have several lines, for example a label and a field for each of two PVs
+                widgetTdl["style"]["top"] = rowTop + (widgetTdl["style"]["top"] - overallTop);
                 widgetTdl["groupNames"] = [];
                 if (!innerTemplateKeys.has(templateWidgetTdls[index]["widgetKey"])) {
                     this.expandWidgetTdl(widgetTdl, expandedRowMacros, macros);

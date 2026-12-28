@@ -4,6 +4,7 @@ import { Symbol } from "../../widgets/Symbol/Symbol";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
 import { commitSidebarEdit } from "./commitSidebarEdit";
 import { SidebarBlockBody } from "../SharedElements/SidebarBlocks";
+import { parseNumberField } from "../SharedElements/parseNumberField";
 import { moveEntry } from "./moveEntry";
 import { selectSidebarFile } from "./selectSidebarFile";
 import { SidebarItemButtons } from "./SidebarItemButtons";
@@ -222,7 +223,7 @@ export class SidebarSymbolItem {
 
         const mainWidget = this.getMainWidget();
         const oldVal = mainWidget.getItemValues()[this.getIndex()];
-        const newVal = parseFloat(`${propertyValue}`);
+        const newVal = parseNumberField(`${propertyValue}`);
         if (!Number.isFinite(newVal) || newVal === oldVal) {
             return;
         }

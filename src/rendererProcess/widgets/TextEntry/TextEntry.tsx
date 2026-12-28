@@ -8,7 +8,7 @@ import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { TextEntryRule } from "./TextEntryRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { calcTextAlign } from "../calcTextAlign";
-import { canEditDraft, editDraft, findShownValue, startDraft, submitDraft, type type_valueDraft } from "../valueDraft";
+import { canEditDraft, editDraft, findShownValue, startDraft, submitDraft, type type_valueDraft, useDraft } from "../valueDraft";
 import { type_TextEntry_tdl, defaultTextEntryTdl } from "../../../common/types/type_widget_tdl";
 
 export class TextEntry extends BaseWidget {
@@ -103,16 +103,16 @@ export class TextEntry extends BaseWidget {
         const color = this._getElementAreaRawTextStyle();
         const textAlign = calcTextAlign(allText.horizontalAlign);
 
-        // undefined when the widget follows the channel value
-        const [draft, setDraft] = React.useState<type_valueDraft | undefined>(undefined);
-        const isFocused = draft !== undefined;
+        const inputRef = React.useRef<HTMLInputElement>(null);
+        const canEdit = canEditDraft(this);
+        const [draft, setDraft] = useDraft<type_valueDraft>(inputRef, canEdit);
+        const hasDraft = draft !== undefined;
         const text = draft?.text ?? this.calcValueText();
         const shownValue = findShownValue(this);
 
         // A disabled box does not keep the focus. The text in it would be out of date when the box is enabled again, and the
         // enter key would write it.
-        const inputRef = React.useRef<HTMLInputElement>(null);
-        const mustLeave = isFocused && this.isDisabled();
+        const mustLeave = hasDraft && this.isDisabled();
         React.useEffect(() => {
             if (mustLeave) {
                 inputRef.current?.blur();
@@ -135,13 +135,14 @@ export class TextEntry extends BaseWidget {
          */
         const handleFocus = (event: React.FocusEvent<HTMLInputElement>) => {
             event.currentTarget.select();
-            setDraft(startDraft(this, text, shownValue));
+            if (canEdit) {
+                setDraft(startDraft(this, text, shownValue));
+            }
         }
 
         const handleChange = (event: React.ChangeEvent<HTMLInputElement>) => {
             event.preventDefault();
-            if (!canEditDraft(this)) {
-                // no write access, do not update
+            if (draft === undefined && !canEdit) {
                 return;
             }
             // the first key can come before the box is drawn with the focus
@@ -195,7 +196,7 @@ export class TextEntry extends BaseWidget {
                     ref={inputRef}
                     style={{
                         // transparent, the background and alarm colors are on the element behind it
-                        backgroundColor: isFocused ? allText["highlightBackgroundColor"] : "rgba(0,0,0,0)",
+                        backgroundColor: hasDraft ? allText["highlightBackgroundColor"] : "rgba(0,0,0,0)",
                         padding: 0,
                         margin: 0,
                         width: width,

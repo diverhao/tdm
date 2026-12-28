@@ -88,7 +88,7 @@ class PageElement extends HTMLElement {
     getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 }; }
     focus() { moveFocus(this); }
     blur() { if (document.activeElement === this) moveFocus(null); }
-    select() {}
+    select() { Object.assign(this, { selectionStart: 0, selectionEnd: this.value.length }); }
     /** React looks for the other radio buttons of a group. */
     querySelectorAll(selector) {
         const name = /^input\[name="(.*)"\]\[type="radio"\]$/.exec(selector)?.[1];
@@ -217,7 +217,7 @@ function createPage(t, isDesktop = true) {
         addEventListener(type, listener, options);
     };
     Object.assign(document, {
-        nodeType: 9, nodeName: "#document", compatMode: "CSS1Compat", defaultView: globalThis, activeElement: null, createElement,
+        nodeType: 9, nodeName: "#document", compatMode: "CSS1Compat", defaultView: globalThis, activeElement: null, hasFocus: () => true, createElement,
         createElementNS: (namespaceURI, name) => Object.assign(createElement(name), { namespaceURI }),
         createTextNode: text => new PageText(text),
         getElementById: id => [...descendants(document.body)].find(node => id !== "" && node.id === id) ?? null,

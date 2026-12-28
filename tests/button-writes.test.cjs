@@ -4,6 +4,7 @@ const { test } = require("node:test");
 const { openDisplay, widgetTdl, editing, fire, listenerCount } = require("./support/renderer.cjs");
 const { network } = require("./support/network.cjs");
 const { createDisplay } = require("./support/display.cjs");
+const { createIoc } = require("./support/ioc.cjs");
 const { openLiveDisplay } = require("./support/live-display.cjs");
 const { setBit } = require("../dist/common/bits");
 const { ChannelProtocol, Channel_ACCESS_RIGHTS, Channel_DBR_TYPE } = require("../dist/common/Epics");
@@ -49,6 +50,8 @@ test("one bit is changed and the word keeps its other bits, also when the word i
         assert.equal(setBit(word >>> 0, bit, 1), (word | (1 << bit)) >>> 0);
     }
     assert.equal(setBit(5, 40, 1), 2 ** 40 + 5);
+    // a floating-point PV holds a signed word only if the number is negative and has no more than 32 bits
+    assert.deepEqual([setBit(-5, 31, 0), setBit(2 ** 40, 0, 1, 32), setBit(-(2 ** 40), 0, 1)], [2 ** 31 - 5, 2 ** 40 + 1, 1 - 2 ** 40]);
 });
 
 test("a two-state widget with a bit number writes only this bit", () => {
@@ -163,7 +166,7 @@ test("a push button is released before the window tells that it can be closed", 
     client.getPrompt = () => ({ removeConfirmation() {} });
     client.getVideoRecorder = () => ({ isBusy: () => false });
     client.getActionHistory = () => ({ getModified: () => false, cancelSaving() {} });
-    client.getDisplayWindowFile = () => ({ registerPendingEdits() {}, getModifiedTextEditors: () => [] });
+    client.getDisplayWindowFile = () => ({ registerPendingEdits() {}, getModifiedTextEditors: () => [], hasDisplayChanges: () => false });
     const ipcManager = new IpcManagerOnDisplayWindow(client, 4000);
     ipcManager.sendFromRendererProcess = (event, { select }) => writes.push(select);
     widget.handleMouseDownOnButton(mouse);
@@ -257,11 +260,16 @@ test("a bit that the PV does not have, or that cannot be changed alone, is refus
             assert.deepEqual(display.requests.filter(({ event }) => event.startsWith("push-button")), []);
         }
     }
-    // there are no other bits to keep, so the value of the item is written
-    for (const [mode, expected] of [["Toggle", [0]], ["Push", [1, 0]], ["Push (inverted)", [0, 1]]]) {
-        for (const value of [NaN, Infinity]) {
-            const { click, dialogs } = openControl("BooleanButton", { text: { mode, bit: 0 } }, { value, type: DBR_DOUBLE });
-            assert.deepEqual([click(), dialogs], [expected, []], `${mode} of ${value}`);
+});
+
+test("a PV that is NaN or infinite has no other bits to keep, so only the bit of the control is on or off", () => {
+    for (const bit of [0, 3]) {
+        const on = 2 ** bit;
+        for (const [mode, expected] of [["Toggle", [0]], ["Push", [on, 0]], ["Push (inverted)", [0, on]]]) {
+            for (const value of [NaN, Infinity]) {
+                const { click, dialogs } = openControl("BooleanButton", { text: { mode, bit } }, { value, type: Channel_DBR_TYPE.DBR_DOUBLE });
+                assert.deepEqual([click(), dialogs], [expected, []], `${mode}, bit ${bit} of ${value}`);
+            }
         }
     }
 });
@@ -362,7 +370,7 @@ test("an action writes to the PV of its own display, inside an embedded display 
     ]);
     widget.setMacros(new Macros([["P", "PS2"]]));
     widget.executeAction(0);
-    assert.deepEqual(writes.splice(0), [["PS2:reset", "5", "ActionButton_1"]]);
+    assert.deepEqual(writes.splice(0).map(([name, value, widgetKey]) => [name, value, widgetKey]), [["PS2:reset", "5", "ActionButton_1"]]);
 
     widget.executeAction(1);
     assert.deepEqual([writes.length, dialogs[0].humanReadableMessages[0]], [0, "You are about to change RESET to 1"]);
@@ -412,6 +420,43 @@ test("a PV without a widget is connected for one write and released, a shared ch
     assert.equal(net.writes.length, 2);
     net.context.createChannel = async () => undefined;
     assert.equal(await renderer.writeOnce("GONE", "1", "ActionButton_1", 0.01), "the PV is not connected");
+});
+
+test("a PV without a widget gets quick writes in their order, whatever comes first about its type", async t => {
+    const turns = async () => { for (let i = 0; i < 6; i++) await new Promise(setImmediate); };
+    for (const [name, pv] of [["ca://A", { type: "LONG" }], ["pva://A", { type: "LONG" }], ["pva://A", { type: "ENUM", labels: ["Stop", "Run", "Reset"] }]]) {
+        for (const isReversed of [false, true]) {
+            const ioc = createIoc({ [name]: pv }), { renderer } = createDisplay(t, ioc);
+            const requests = [], send = renderer.getIpc().sendFromRendererProcess;
+            renderer.getIpc = () => ({ sendFromRendererProcess: (event, data) => event.endsWith("get-meta") ? requests.push(() => send(event, data)) : send(event, data) });
+            const write = value => renderer.writeOnce(name, value, "ActionButton_1");
+            const writes = [write(1), write(2)];
+            if (isReversed) requests.reverse();
+            requests.shift()();
+            await turns();
+            // the type is known now
+            writes.push(write(0));
+            await turns();
+            for (const request of requests) request();
+            assert.deepEqual(await Promise.all(writes), [undefined, undefined, undefined], name);
+            assert.deepEqual(ioc.writes.map(write => write.at(-1)), [1, 2, 0], name);
+        }
+    }
+});
+
+test("a write to a PV without a widget has its own time limit, also after one that has failed", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const ioc = createIoc({ "ca://A": { type: "LONG" } }), { renderer } = createDisplay(t, ioc);
+    const requests = [], send = renderer.getIpc().sendFromRendererProcess;
+    renderer.getIpc = () => ({ sendFromRendererProcess: (event, data) => event.endsWith("get-meta") ? requests.push(() => send(event, data)) : send(event, data) });
+    const first = renderer.writeOnce("ca://A", 1, "ActionButton_1");
+    t.mock.timers.tick(2900);
+    const second = renderer.writeOnce("ca://A", 2, "ActionButton_1");
+    t.mock.timers.tick(200);
+    assert.equal(await first, "the PV is not connected");
+    requests[1]();
+    assert.equal(await second, undefined);
+    assert.deepEqual(ioc.writes, [["ca://A", 2]]);
 });
 
 test("a write that is requested just before the channel is released reaches the PV", async t => {

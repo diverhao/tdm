@@ -48,7 +48,7 @@ async function watchTdm() {
         assert.ok(times.has(ENDING), "the end of TDM");
         const duration = ended - times.get(LAST_ANSWER);
         assert.ok(duration < 4000, `TDM ends ${Math.round(duration)} ms after the last answer`);
-        console.log("Application passed: profile, default display, linked displays, shared values, saving, missing and Phoebus files, quit.");
+        console.log("Application passed: profile, default display, linked displays, shared values, saving, a table that is changed in operation, missing and Phoebus files, quit.");
     } catch (error) {
         console.error(lines.slice(-60).join("\n"));
         throw error;
@@ -85,7 +85,12 @@ function createFiles(home, epicsPorts) {
         widget("TextEntry", 70, { channelNames: ["glb://level"] }),
         widget("TextUpdate", 120, { channelNames: [`loc://own = ${name}`] }),
     ];
+    const table = widget("PvTable", 20, { channelNames: ["glb://level"], channelValues: [], channelSelects: [true] });
+    Object.assign(table.style, { width: 750, height: 200 });
+    const wideDisplay = JSON.parse(display("Table", table));
+    wideDisplay.Canvas.style.width = 800;
     const files = {
+        "table.tdl": JSON.stringify(wideDisplay),
         "first.tdl": display("First", ...values(111), link(170, "Open second", "second.tdl")),
         "second.tdl": display("Second", ...values("22$(N)")),
         "third.tdl": display("Third", ...values(333)),
@@ -262,6 +267,24 @@ async function useTdm(user, { folder, openInRunningTdm }) {
     assert.ok(await openInRunningTdm(["missing.tdl"]));
     await user.answer(main, "Failed to open file missing.tdl", "OK");
 
+    // a snapshot is saved with the running display, but only if the user wants it
+    const snapshots = () => JSON.parse(readFileSync(join(folder, "table.tdl"), "utf8")).PvTable_20.channelValues;
+    assert.ok(await openInRunningTdm(["table.tdl"]));
+    const table = await user.window("Table");
+    const level = await until("the value in the table", async () => Number(await table.webContents.executeJavaScript("[...document.querySelectorAll('#root input')].at(-1)?.value")));
+    // the snapshot stands beside the present value
+    const showsLevel = times => until(`${times} times the value in the table`, async () => (await table.webContents.executeJavaScript("document.body.innerText")).split(`${level}`).length === times + 1);
+    await user.click(table, "Take value snapshot");
+    await showsLevel(2);
+    await user.choose(table, "Reload Display");
+    await user.answer(table, "Save changes to this display before reloading it?", "Don't Save");
+    await showsLevel(1);
+    await user.click(table, "Take value snapshot");
+    await showsLevel(2);
+    await user.close(table, "Cancel");
+    assert.deepEqual(snapshots(), []);
+    assert.equal(table.getTitle(), "Table");
+
     // each way to quit asks before changes get lost
     await user.edit(first, "loc://own = 111");
     await user.edit(third, "loc://own = 333");
@@ -270,6 +293,9 @@ async function useTdm(user, { folder, openInRunningTdm }) {
     await user.answer(main, "These display windows are modified", "Cancel");
     app.quit();
     await user.isClosed(main, phoebus);
+    await user.answer(table, "A PV Table was changed while the display was running.", "Save");
+    await user.isClosed(table);
+    assert.deepEqual(snapshots(), [level]);
     await user.answer(third, question, "Don't Save");
     await user.answer(first, question, "Cancel");
     await user.isClosed(third);

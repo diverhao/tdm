@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { existsSync, readFileSync } = require("node:fs");
+const { existsSync, readFileSync, renameSync } = require("node:fs");
 const { join } = require("node:path");
 const { startTdm, until } = require("./support/tdm.cjs");
 
@@ -82,7 +82,7 @@ test("a long video arrives in parts and is written in order, a failure is report
     assert.equal(existsSync(wrongName), false);
 });
 
-test("a part of a video that comes twice is written once, and a video with a hole is not reported as saved", async t => {
+test("a part of a video that comes twice is written once, and a video with a hole or without its file is not reported as saved", async t => {
     const tdm = await startTdm(t);
     const { page } = (await tdm.open("/a.tdl")).getBrowserWindow();
     const send = (name, text, position, isLastPart = false) => page.send("save-video-file", {
@@ -109,4 +109,14 @@ test("a part of a video that comes twice is written once, and a video with a hol
     assert.deepEqual((await answers(10)).slice(6), [[0, true], [7, false], [12, false], [4, false]]);
     assert.deepEqual(messages(), ["info", "error"]);
     assert.equal(existsSync(join(tdm.folder, "c.webm")), false);
+
+    // the user moves the file while the window is still being recorded
+    send("d.webm", "one ", 0);
+    await answers(11);
+    renameSync(join(tdm.folder, "d.webm"), join(tdm.folder, "moved.webm"));
+    send("d.webm", "two", 4);
+    send("d.webm", "", 7, true);
+    assert.deepEqual((await answers(13)).slice(11), [[4, false], [7, false]]);
+    assert.deepEqual(messages(), ["info", "error", "error"]);
+    assert.deepEqual([existsSync(join(tdm.folder, "d.webm")), readFileSync(join(tdm.folder, "moved.webm"), "utf8")], [false, "one "]);
 });

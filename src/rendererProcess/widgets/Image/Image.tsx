@@ -2,7 +2,8 @@ import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { ImageSidebar } from "./ImageSidebar";
 import * as GlobalMethods from "../../../common/GlobalMethods";
-import { BaseWidget } from "../BaseWidget/BaseWidget";
+import { AlarmOutlineStyle, BaseWidget } from "../BaseWidget/BaseWidget";
+import { ChannelSeverity } from "../../../common/Epics";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary"
 import { type_Image_tdl, defaultImageTdl, type_Image_roi } from "../../../common/types/type_widget_tdl";
 import { ImagePlot } from "./ImagePlot";
@@ -78,8 +79,10 @@ export class Image extends BaseWidget {
                     whiteSpace: allText.wrapWord ? "normal" : "pre",
                     justifyContent: allText.horizontalAlign,
                     backgroundColor: this._getElementAreaRawBackgroundStyle(),
-                    // only the image channel, not the PVs of the regions of interest
-                    outline: this._getDisconnectOutlineStyle(this.getChannelNames().slice(0, 1)),
+                    // An old picture looks like one of a lost PV. The PVs of the regions of interest do not count.
+                    outline: this.getPlot().isShowingOldFrame()
+                        ? AlarmOutlineStyle[ChannelSeverity.NOT_CONNECTED]
+                        : this._getDisconnectOutlineStyle(this.getChannelNames().slice(0, 1)),
                     alignItems: "flex-end"
                 }}
                 onMouseDown={(event) => {

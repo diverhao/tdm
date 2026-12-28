@@ -52,6 +52,8 @@ export class DisplayWindowAgent {
     private readonly _windowAgentsManager: WindowAgentsManager;
 
     private _modified: boolean = false;
+    // counts how often a display without changes was modified
+    private _changesId: number = 0;
 
     private readonly _displayWindowAttachedScript: DisplayWindowAttachedScript;
 
@@ -378,7 +380,15 @@ export class DisplayWindowAgent {
     };
 
     setModified = (newStatus: boolean) => {
+        if (newStatus && !this._modified) {
+            this._changesId++;
+        }
         this._modified = newStatus;
+    };
+
+    /** It changes when the display has other changes than before, because it was saved or replaced in the meantime. */
+    getChangesId = () => {
+        return this._changesId;
     };
 
     isUtilityWindow = () => {

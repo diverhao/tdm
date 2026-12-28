@@ -207,6 +207,17 @@ test("a slider without a range writes nothing when it is dragged", t => {
     assert.equal(left(), "200px");
 });
 
+test("a short drag on a very large scale does not go to the end of it", t => {
+    // the size of the second scale is too large for a number
+    for (const [minPvValue, maxPvValue, written] of [[0, 1e307, [1e306]], [-1.7e308, 1.7e308, []]]) {
+        const { move, newWrites } = drag(t, { value: 0, text: { minPvValue, maxPvValue } });
+        move(120);
+        assert.deepEqual(newWrites(), written);
+        fire("mouseup");
+        t.mock.timers.reset();
+    }
+});
+
 test("the block stays under the mouse while the PV lags behind, and shows the PV afterwards", t => {
     const { widget, pv, values, move, wait, left, ref } = drag(t, { text: { appearance: "contemporary" } });
     pv.accepts = false;

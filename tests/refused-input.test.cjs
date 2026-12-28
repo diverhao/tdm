@@ -99,14 +99,15 @@ test("a unit that changes while the operator types or is asked is noticed", asyn
     await restart("cm");
     display.page.press("Enter");
     assert.deepEqual(await display.writes(), []);
-    assert.deepEqual(display.dialogs.splice(0).map(({ humanReadableMessages }) => humanReadableMessages[0]), [`Failed to change ca://MM: "75 mm" is not a number in cm.`]);
+    const refused = ["Failed to change ca://MM: the PV has another type, unit or other states now."];
+    assert.deepEqual(display.dialogs.splice(0).map(({ humanReadableMessages }) => humanReadableMessages[0]), refused);
 
     display.operator.enter(input, "75 cm");
     await display.settle();
     const [question] = display.dialogs.splice(0);
     await restart("mm");
     assert.deepEqual(await display.answer(question, "Yes"), []);
-    assert.deepEqual(display.dialogs.map(({ humanReadableMessages }) => humanReadableMessages[0]), [`Failed to change ca://MM: "75 cm" is not a number in mm.`]);
+    assert.deepEqual(display.dialogs.map(({ humanReadableMessages }) => humanReadableMessages[0]), refused);
 });
 
 test("an Action Button tells why the PV did not take its text, a program gets as much of it as fits", async t => {

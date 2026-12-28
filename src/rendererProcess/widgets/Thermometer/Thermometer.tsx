@@ -8,6 +8,7 @@ import { ThermometerRule } from "./ThermometerRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { defaultThermometerTdl, type_Thermometer_tdl } from "../../../common/types/type_widget_tdl";
 import { calcScaleFraction } from "../../global/PlotHelpers";
+import { calcGaugeNumber, calcGaugeSeverity } from "../calcGaugeNumber";
 import { ThermometerScale } from "./ThermometerScale";
 
 /**
@@ -84,7 +85,7 @@ export class Thermometer extends BaseWidget {
                     fontSize: this.getAllStyle().fontSize,
                     fontStyle: this.getAllStyle().fontStyle,
                     fontWeight: this.getAllStyle().fontWeight,
-                    outline: this._getElementAreaRawOutlineStyle(),
+                    outline: this._getElementAreaRawOutlineStyle(calcGaugeSeverity(this)),
                     color: this._getElementAreaRawTextStyle(),
                     backgroundColor: this.getAllText()["invisibleInOperation"] ? "rgba(0,0,0,0)" : this._getElementAreaRawBackgroundStyle(),
                 }}
@@ -148,19 +149,15 @@ export class Thermometer extends BaseWidget {
 
     _ElementMercury = () => {
         const { widthTube, rBulb } = this.calcTubeAndBulb();
-        const wallThickness = this.containerWallThickness;
-        const distance = 2;
-        // a narrow tube has only a thin column
-        const widthMercury = Math.max(widthTube - 2 * distance - wallThickness, 1);
-        const rMercury = Math.max(rBulb - distance - wallThickness / 2, widthMercury / 2);
+        const { widthMercury, rMercury } = this.calcMercurySize();
         const left = (widthTube - widthMercury) / 2;
         const bulbCenter = this.getAllStyle()["height"] - rBulb;
         // where the column meets the bulb
         const fullHeight = bulbCenter - rMercury + calcBulbAdjustment(rMercury, widthMercury);
         // The end of the column is round, its highest point is at the tick of the value.
         const rTop = widthMercury / 2;
-        const tickPosition = this.calcTubeLength() * (1 - this.calcMercuryLevel() / 100);
-        const top = Math.min(tickPosition + rTop, bulbCenter);
+        const tickPosition = this.calcScaleLength() * (1 - this.calcMercuryLevel() / 100);
+        const top = tickPosition + rTop;
 
         const path = top <= fullHeight
             ? `M ${left} ${top} A ${rTop} ${rTop} 0 0 1 ${widthMercury + left} ${top} `
@@ -200,7 +197,7 @@ export class Thermometer extends BaseWidget {
             <ThermometerScale
                 left={allStyle["width"] / 2 + widthTube / 2 + 2}
                 width={allStyle["width"] / 2 - (widthTube / 2 + 2)}
-                length={this.calcTubeLength()}
+                length={this.calcScaleLength()}
                 minPvValue={minPvValue}
                 maxPvValue={maxPvValue}
                 numTickIntervals={allText["numTickIntervals"]}
@@ -226,8 +223,26 @@ export class Thermometer extends BaseWidget {
         return { widthTube: tubeWidth * factor, rBulb: diameter * factor / 2 };
     };
 
+    /** Width of the column and radius of the mercury in the bulb, in pixel. There is a gap to the wall. */
+    calcMercurySize = (): { widthMercury: number; rMercury: number } => {
+        const { widthTube, rBulb } = this.calcTubeAndBulb();
+        const distance = 2;
+        // a narrow tube has only a thin column
+        const widthMercury = Math.max(widthTube - 2 * distance - this.containerWallThickness, 1);
+        return { widthMercury, rMercury: Math.max(rBulb - distance - this.containerWallThickness / 2, widthMercury / 2) };
+    };
+
     /**
-     * Length of the tube above the bulb, in pixel. The scale has the same length.
+     * Length of the scale from the top, in pixel. It ends where the tube meets the bulb. With a wide tube this is below the
+     * top of the mercury in the bulb, which is always full: then the scale ends at this top, so that each value can be seen.
+     */
+    calcScaleLength = (): number => {
+        const { rBulb } = this.calcTubeAndBulb();
+        return Math.min(this.calcTubeLength(), this.getAllStyle()["height"] - rBulb - this.calcMercurySize().rMercury);
+    };
+
+    /**
+     * Length of the tube above the bulb, in pixel.
      */
     calcTubeLength = (): number => {
         const { widthTube, rBulb } = this.calcTubeAndBulb();
@@ -242,8 +257,8 @@ export class Thermometer extends BaseWidget {
             return 33;
         }
 
-        const channelValue = this._getChannelValue(true);
-        if (typeof channelValue !== "number") {
+        const channelValue = calcGaugeNumber(this._getChannelValue(true), this.getChannelNames()[0]);
+        if (channelValue === undefined) {
             return 0;
         }
         const [minPvValue, maxPvValue] = this.calcPvLimits();

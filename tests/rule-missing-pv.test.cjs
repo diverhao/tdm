@@ -67,6 +67,22 @@ test("a PVA PV has no value until its first sample, also if it is a structure wi
     assert.deepEqual([channels.isWithoutSample("pva://A"), areTrue()], [false, conditions.map(() => true)]);
 });
 
+test("an empty waveform is like a PV without a value, also for a formula", async t => {
+    t.mock.method(Log, "warn", () => {});
+    for (const name of ["ca://WF", "pva://WF"]) {
+        const conditions = [`[${name}] != 5`, `not ([${name}] == 5)`, `[${name}] == 5 ? 0 : 1`, `[ca://B] == 7 and [${name}] != 5`, `[${name}] == undefined`];
+        const pv = name.startsWith("pva") ? { type: "DOUBLE_ARRAY", value: [] } : { value: [] };
+        const { ioc, settle, areTrue, get, channels } = await open(t, { [name]: pv, "ca://B": { value: 7 } }, conditions);
+        const formula = get("Label_0");
+        formula.getChannelNamesLevel0()[0] = `[${name}] != 5`;
+        formula.processChannelNames();
+        assert.deepEqual([channels.getWidgetValue(name), areTrue(), formula._getFirstChannelValue()], [[], [false, false, false, false, true], `<${name}>`]);
+        ioc.set(name, { value: [3] });
+        await settle();
+        assert.deepEqual([areTrue(), formula._getFirstChannelValue()], [[true, true, true, true, false], 1]);
+    }
+});
+
 test("one missing PV is enough, also if the others would make the condition true", async t => {
     const conditions = ["[A] == 1 or [B] == 1", "[B] == 1 or [A] == 1", "[A] == 1 ? true : [B] == 1", "[A] == 7 or [B] == undefined", "[A] == 1"];
     const { ioc, settle, areTrue } = await open(t, { "ca://A": { value: 1 }, "ca://B": { value: 0 } }, conditions);

@@ -338,6 +338,62 @@ test("a display that is saved while the next one is on its way to the page does 
     assert.equal(JSON.parse(readFileSync(first, "utf-8")).Canvas.windowName, "Old");
 });
 
+test("a Reload that crosses the next display on its way to the page keeps the name and the contents together", async t => {
+    const { display, page, link, first, second } = await openFiles(t);
+    page.rendersAtOnce = false;
+    link(second, { editable: true });
+    await until("the next display", () => page.events("new-tdl").length === 2);
+    // the page still shows the first one
+    page.send("reload-tdl-file", { displayWindowId: display.getId(), tdlFileName: first, mode: "operating", editable: false, externalMacros: [] });
+    await until("the reloaded display", () => page.events("new-tdl").length === 3);
+    const { tdlFileName, newTdl, editable } = page.events("new-tdl").at(-1);
+    assert.deepEqual([tdlFileName, newTdl.Canvas.windowName, editable], [first, "First", false]);
+    assert.deepEqual([display.getTdlFileName(), display.getTdl().Canvas.windowName], [first, "First"]);
+});
+
+test("the next display is sent again after a lost connection, although the previous one had changes", async t => {
+    const { tdm, display, page, link, second } = await openFiles(t);
+    page.edit();
+    await until("the modified mark", () => display.isModified());
+    // the user has given up the changes, but the display gets lost on its way
+    page.rendersAtOnce = false;
+    const { handle } = page;
+    page.handle = () => {};
+    link(second);
+    await until("the next display", () => display.getTdlFileName() === second);
+    page.socket.terminate();
+    await until("the lost connection", () => tdm.main.getIpcManager().getClients()[display.getId()] === undefined);
+    page.handle = handle;
+    await page.connect(true);
+    await until("the display", () => page.events("new-tdl").length === 2);
+    assert.equal(page.events("new-tdl")[1].tdlFileName, second);
+});
+
+test("the file of a late Save As does not go to the Text Editor of the next display", async t => {
+    const { tdm, display, page, first } = await openFiles(t);
+    let finishSaving;
+    t.mock.method(electron.dialog, "showSaveDialog", () => new Promise(resolve => finishSaving = resolve));
+    const saveAs = async (fileContents, saveId) => {
+        finishSaving = undefined;
+        page.send("save-text-file", { displayWindowId: display.getId(), widgetKey: "TextEditor_1", fileName: "", fileContents, saveId });
+        await until("the dialog", () => finishSaving);
+    };
+    const names = () => page.events("update-text-editor-file-name").map(({ fileName }) => fileName);
+    const [notes, late] = ["notes.txt", "late.txt"].map(name => join(tdm.folder, name));
+    await saveAs("notes", 1);
+    finishSaving({ canceled: false, filePath: notes });
+    await until("the new name", () => names().length === 1);
+
+    await saveAs("late", 2);
+    page.send("reload-tdl-file", { displayWindowId: display.getId(), tdlFileName: first, mode: "operating", editable: true, externalMacros: [] });
+    await until("the reloaded display", () => page.events("new-tdl").length === 2);
+    finishSaving({ canceled: false, filePath: late });
+    await until("the file", () => existsSync(late));
+    await settled();
+    assert.equal(readFileSync(late, "utf-8"), "late", "the user has asked for it");
+    assert.deepEqual([names(), page.events("update-text-editor-modified-status").length], [[notes], 1]);
+});
+
 test("the file dialog of a display is not used for the next display in its window", async t => {
     const { tdm, display, page, link, second } = await openFiles(t);
     let finishSaving;

@@ -92,6 +92,7 @@ export class FileDragAndDrop {
             // use parent window's macros
             macros: canvas.getAllMacros().getArr(),
             windowId: this._displayWindowClient.getWindowId(),
+            openedByHand: true,
         });
     };
 

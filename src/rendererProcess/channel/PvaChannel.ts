@@ -20,6 +20,7 @@ import { parseEnumInput } from "./parseEnumInput";
 import { isWritablePvaType, parsePvaInput } from "./parsePvaInput";
 import { WRITE_ANSWER_TIMEOUT } from "./ReadWriteIos";
 import type { type_inputOptions } from "./type_inputOptions";
+import { WaitingSamples } from "./WaitingSamples";
 
 
 // Normative types
@@ -91,6 +92,11 @@ export class PvaChannel {
     private _serverAddr: string = "";
     // not read yet, or the server was away: it may come back with another structure
     private _needsMetadata: boolean = true;
+    // it is still the one from before the server was away
+    private _hasOldMetadata: boolean = false;
+
+    /** The first samples after a reconnection, until the metadata is read. */
+    readonly waitingSamples = new WaitingSamples();
 
     private _widgetKeys: Set<string> = new Set();
     // the ChannelsManager that created this channel and keeps it in its channels
@@ -153,6 +159,7 @@ export class PvaChannel {
         this._serverAddr = serverAddr;
         this._valuePvRequest = pvaValueRequest(this.getPvaFieldType());
         this._needsMetadata = false;
+        this._hasOldMetadata = false;
         this.setConnected();
     };
 
@@ -164,11 +171,16 @@ export class PvaChannel {
     };
 
     handleDisconnected = () => {
+        this._hasOldMetadata ||= !this._needsMetadata;
         this._needsMetadata = true;
+        this.waitingSamples.clear();
         this.setState(ChannelState.NOT_CONNECTED);
     };
 
     needsMetadata = () => this._needsMetadata;
+
+    /** The server was away, and its type has not been read again. New samples have to wait for it. */
+    hasOldMetadata = () => this._hasOldMetadata;
 
     // ---------------------------- PUT ---------------------
 
@@ -183,6 +195,7 @@ export class PvaChannel {
             return await this._channelsManager.request<boolean>(this, WRITE_ANSWER_TIMEOUT, (ipc, ioId) => {
                 ipc.sendFromRendererProcess("pva-put", {
                     channelName: this.getChannelName(), ioId, value, valuePvRequest: this.getValuePvRequest(),
+                    stateName: typeof value === "number" ? this.getEnumChoices()[value] : undefined, ...options.bitChange,
                 });
             }) ?? false;
         } catch (error) {
@@ -197,9 +210,9 @@ export class PvaChannel {
         if (!this.isConnected()) {
             throw new Error("the PV is not connected");
         }
-        // The first new value comes before the metadata, and the server may have restarted with another structure.
+        // a single read can be answered before the first metadata
         if (this._needsMetadata) {
-            throw new Error("the type of the PV is being read again");
+            throw new Error("the type of the PV is not known yet");
         }
 
         if (this.isEnum()) {
@@ -470,67 +483,68 @@ export class PvaChannel {
         return Channel_ACCESS_RIGHTS[right];
     }
 
-    /** A server sends NaN for a limit that is not set, this counts as unavailable. */
-    private getFiniteNumber = (path: string): number => {
+    /** Undefined if it is unavailable. A server sends NaN for a limit that is not set, and a large integer comes as text. */
+    private getLimit = (path: string): number | undefined => {
         if (this._channelsManager.getRoot().getWindowState().isEditing()) {
             return 0;
         }
         const value: unknown = this.getPvaFieldData(path);
-        return typeof value === "number" && Number.isFinite(value) ? value : 0;
+        const limit = typeof value === "string" ? Number(value) : value;
+        return typeof limit === "number" && Number.isFinite(limit) ? limit : undefined;
     };
 
     /**
      * Return the cached upper display limit.
      *
-     * @returns Cached limit, or `0` while editing or when unavailable.
+     * @returns Cached limit, `0` while editing, or `undefined` when unavailable.
      */
-    getUpperDisplayLimit = (): number => {
-        return this.getFiniteNumber("display.limitHigh");
+    getUpperDisplayLimit = (): number | undefined => {
+        return this.getLimit("display.limitHigh");
     };
 
     /**
      * Return the cached lower display limit.
      *
-     * @returns Cached limit, or `0` while editing or when unavailable.
+     * @returns Cached limit, `0` while editing, or `undefined` when unavailable.
      */
-    getLowerDisplayLimit = (): number => {
-        return this.getFiniteNumber("display.limitLow");
+    getLowerDisplayLimit = (): number | undefined => {
+        return this.getLimit("display.limitLow");
     };
 
     /**
      * Return the cached upper control limit.
      *
-     * @returns Cached limit, or `0` while editing or when unavailable.
+     * @returns Cached limit, `0` while editing, or `undefined` when unavailable.
      */
-    getUpperCtrlLimit = (): number => {
-        return this.getFiniteNumber("control.limitHigh");
+    getUpperCtrlLimit = (): number | undefined => {
+        return this.getLimit("control.limitHigh");
     };
 
     /**
      * Return the cached lower control limit.
      *
-     * @returns Cached limit, or `0` while editing or when unavailable.
+     * @returns Cached limit, `0` while editing, or `undefined` when unavailable.
      */
-    getLowerCtrlLimit = (): number => {
-        return this.getFiniteNumber("control.limitLow");
+    getLowerCtrlLimit = (): number | undefined => {
+        return this.getLimit("control.limitLow");
     };
 
     /**
      * Return the cached upper alarm limit.
      *
-     * @returns Cached limit, or `0` while editing or when unavailable.
+     * @returns Cached limit, `0` while editing, or `undefined` when unavailable.
      */
-    getUpperAlarmLimit = (): number => {
-        return this.getFiniteNumber("valueAlarm.highAlarmLimit");
+    getUpperAlarmLimit = (): number | undefined => {
+        return this.getLimit("valueAlarm.highAlarmLimit");
     };
 
     /**
      * Return the cached lower alarm limit.
      *
-     * @returns Cached limit, or `0` while editing or when unavailable.
+     * @returns Cached limit, `0` while editing, or `undefined` when unavailable.
      */
-    getLowerAlarmLimit = (): number => {
-        return this.getFiniteNumber("valueAlarm.lowAlarmLimit");
+    getLowerAlarmLimit = (): number | undefined => {
+        return this.getLimit("valueAlarm.lowAlarmLimit");
     };
 
     /**

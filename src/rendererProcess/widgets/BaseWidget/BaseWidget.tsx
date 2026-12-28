@@ -15,6 +15,8 @@ import { findOwnedBit, findTwoStateItem, isTwoStateWidget } from "./twoStateWrit
 import { findListedNames, findListedStates } from "./findListedStates";
 import { formatNumber } from "../../../common/formatNumber";
 import { decodeText, findCharacterArray } from "../../channel/characterText";
+import type { type_bitChange } from "../../../common/bits";
+import { isPartOfArray } from "../../channel/isPartOfArray";
 import type { type_inputOptions } from "../../channel/type_inputOptions";
 import { signedIntegerSize } from "../../channel/signedIntegerSize";
 import { lazyKatex } from "../../lazy/lazyLibraries";
@@ -989,7 +991,8 @@ export abstract class BaseWidget {
         // (1) formula channel name or regular channel name
         let resultLevel1: string[] = [];
         const mainChannelName = this.getChannelNamesLevel0()[0];
-        this._isPartOfArray = removeDuplicated && partOfArrayPattern.test(BaseWidget.expandChannelName(mainChannelName ?? "", macros));
+        const expandedName = BaseWidget.expandChannelName(mainChannelName ?? "", macros);
+        this._isPartOfArray = removeDuplicated && (partOfArrayPattern.test(expandedName) || isPartOfArray(expandedName));
         // obtain regular channel name from formula channel
         if (removeDuplicated
             && mainChannelName !== undefined
@@ -1171,6 +1174,12 @@ export abstract class BaseWidget {
         return result;
     };
 
+    /** The result of the formula for other values of its PVs than the present ones, undefined if there is none. */
+    protected calculateFormulaWith = (getValue: (pvName: string) => unknown) => {
+        const { _formula: formula } = this;
+        return formula && this.calculateFormula(formula, formula.pvNames.map(pvName => isNumericText(pvName) ? pvName : getValue(pvName)));
+    };
+
     private calculateFormula = (formula: type_pv_expression, values: unknown[]) => {
         // "max([wf], 7)" is the maximum of all elements here, but not in Phoebus
         if (this._isFormulaFromPhoebus && values.some((value) => Array.isArray(value) && value.length !== 1)) {
@@ -1291,12 +1300,14 @@ export abstract class BaseWidget {
      * @param calcValue Calculates the value again when it is written. After a confirmation the PV can have another
      *                  value than at the time of the click, this matters if the widget changes only a part of it.
      * @param change What the user is asked to confirm, if this is not a change to the value, for example "set bit 0 of X to 1".
+     * @param bitChange The value differs from the present one only in this bit.
      */
     putChannelValue = (
         channelName: string,
         value: string | number | string[] | number[] | undefined,
         calcValue: () => string | number | string[] | number[] | undefined = () => value,
         change?: string,
+        bitChange?: type_bitChange,
     ) => {
         if (g_widgets1.isEditing() || value === undefined || typeof channelName !== "string") {
             return;
@@ -1351,7 +1362,7 @@ export abstract class BaseWidget {
                 } else if (typeof newValue === "string" && this.getAllText()["format"] === "string") {
                     void this.putText(channelName, newValue);
                 } else {
-                    this.putInput(channelName, newValue, this.getInputOptions());
+                    this.putInput(channelName, newValue, { ...this.getInputOptions(), bitChange });
                 }
             } catch (e) {
                 Log.error(e);
@@ -1815,8 +1826,7 @@ export abstract class BaseWidget {
         return calc3dButtonStyle(this.getAllStyle(), this.getAllText()["appearance"], buttonPressed, backgroundColor);
     }
 
-    _getElementAreaRawOutlineStyle = (): string => {
-        const severity = this._getChannelSeverity();
+    _getElementAreaRawOutlineStyle = (severity: ChannelSeverity = this._getChannelSeverity()): string => {
         // if this channel is not connected, always show alarm border
         if (severity === ChannelSeverity.NOT_CONNECTED) {
             return AlarmOutlineStyle[ChannelSeverity.NOT_CONNECTED];
@@ -1846,7 +1856,7 @@ export abstract class BaseWidget {
     _getDisconnectOutlineStyle(channelNames: string[]): string {
         const channelsManager = g_widgets1.getChannelsManager();
         const isDisconnected = channelNames.some(name => name !== ""
-            && (channelsManager.getWidgetSeverity(name) === ChannelSeverity.NOT_CONNECTED || channelsManager.isWithoutSample(name)));
+            && (channelsManager.getWidgetSeverity(name) === ChannelSeverity.NOT_CONNECTED || channelsManager.isWaitingForSample(name)));
         return AlarmOutlineStyle[isDisconnected ? ChannelSeverity.NOT_CONNECTED : ChannelSeverity.NO_ALARM];
     }
 

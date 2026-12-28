@@ -81,6 +81,92 @@ async function testTyping() {
     assert.deepEqual(writes(), []);
     await display.move(...current);
     assert.equal(await display.cursor(...current), "text");
+
+    // An untouched box shows new values while the PV cannot be written, and takes keys after another click. This needs real
+    // keys, display.type() would give the focus back to the box.
+    for (const isFocusedFirst of [true, false]) {
+        display.ioc.set("ca://CURRENT", { value: 23, access: 3 });
+        await display.settle();
+        if (isFocusedFirst) await display.click(...current);
+        display.ioc.setAccess("ca://CURRENT", 1);
+        await display.settle();
+        if (!isFocusedFirst) await display.click(...current);
+        display.ioc.set("ca://CURRENT", { value: 99 });
+        await display.settle();
+        assert.equal((await texts())[0], "99.00 mA");
+        display.ioc.setAccess("ca://CURRENT", 3);
+        await display.settle();
+        await display.key("5");
+        await display.key("Enter");
+        assert.deepEqual([await typed(), (await texts())[0], writes()], [undefined, "99.00 mA", []]);
+        await display.click(...current);
+        await display.key("5");
+        await display.key("Enter");
+        assert.deepEqual(writes(), [["ca://CURRENT", 5]]);
+    }
+}
+
+/** The PV comes or goes while a number is typed. The number is written with all its keys or not at all. */
+async function testNumberInPieces() {
+    const settle = () => display.settle(4);
+    const away = async () => { display.ioc.disconnect("ca://CURRENT"); await settle(); };
+    const back = async () => { display.ioc.reconnect("ca://CURRENT", { value: 5 }); await settle(); };
+    for (const [type, place] of [["TextEntry", [20, 20, 160, 30]], ["Spinner", [20, 20, 160, 30]], ["Probe", [20, 20, 500, 400]]]) {
+        display.ioc.set("ca://CURRENT", { value: 5, access: 3 });
+        await display.load([widget(type, `${type}_1`, { place, pvs: ["ca://CURRENT"] })]);
+        await settle();
+        const { x, y, height } = (await display.find("input[name=value]"))[0];
+        for (const [events, expected] of [
+            [{ 0: away, 1: back }, []], [{ 0: away, 3: back }, []], [{ 2: away, 3: back }, [1234]], [{ 1: away, 4: back }, [1234]],
+        ]) {
+            writes();
+            await display.click(400, 600);
+            await display.click(x + 5, y + height / 2);
+            for (const [index, key] of [..."1234"].entries()) {
+                await events[index]?.();
+                await display.key(key);
+            }
+            await events[4]?.();
+            await display.key("Enter");
+            await settle();
+            assert.deepEqual([writes().map(([, value]) => value), await message()], [expected, undefined], `${type}, ${Object.keys(events)}`);
+            assert.equal(await typed(), undefined);
+            display.ioc.set("ca://CURRENT", { value: 5 });
+        }
+    }
+}
+
+/** An untouched box loses the focus when the PV goes away. The next click selects the new value, and one more sets the cursor. */
+async function testReturnOfPv() {
+    for (const [type, place, fields] of [
+        ["TextEntry", [20, 20, 160, 30]], ["Spinner", [20, 20, 160, 30]], ["Probe", [20, 20, 500, 400]], ["PvTable", [20, 20, 800, 200], { channelValues: [], channelSelects: [], fieldNames: [] }],
+    ]) {
+        display.ioc.set("ca://CURRENT", { value: 5 });
+        await display.load([widget(type, `${type}_1`, { place, pvs: ["ca://CURRENT"], text: { showUnit: false }, ...fields })]);
+        await display.settle(6);
+        writes();
+        const { x, y, height } = (await display.find("input:not([type=checkbox])")).at(type === "PvTable" ? -1 : type === "Probe" ? 1 : 0);
+        const click = () => display.click(x + 100, y + height / 2);
+        await click();
+        display.ioc.disconnect("ca://CURRENT");
+        await display.settle(4);
+        assert.equal(await typed(), undefined, type);
+        display.ioc.reconnect("ca://CURRENT", { value: 67.89 });
+        await display.settle(6);
+        for (const key of ["1", "2", "Enter"]) await display.key(key);
+        assert.deepEqual([await typed(), writes()], [undefined, []], `${type}: keys without a click`);
+        await click();
+        // a table does not select the text
+        assert.deepEqual(await typed(), type === "PvTable" ? ["67.89", "", 5] : ["67.89", "67.89", 0], type);
+        await click();
+        display.ioc.set("ca://CURRENT", { value: 99.99 });
+        await display.settle();
+        assert.deepEqual(await typed(), ["67.89", "", 5], `${type}: the next value does not take the cursor away`);
+        await display.key("4");
+        await display.key("Enter");
+        await display.settle();
+        assert.deepEqual([writes(), await typed()], [[["ca://CURRENT", 67.894]], undefined], type);
+    }
 }
 
 async function testSelection() {
@@ -141,6 +227,31 @@ async function testKindsOfValues() {
     await display.type("Open");
     await display.key("Enter");
     assert.deepEqual(writes(), [["ca://STATE", 1]]);
+}
+
+/** The question before a write shows the whole text: where its lines end, and which spaces it has. */
+async function testQuestion() {
+    const [entry] = await showEntries(["MESSAGE"], { text: { format: "string", confirmOnWrite: true } });
+    /** The question on the page, and whether its last character is inside of the box */
+    const readQuestion = () => display.run(() => {
+        const box = document.getElementById("element-prompt").firstElementChild, walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+        while (!walker.nextNode().data.startsWith("You are about to"));
+        const { currentNode: node } = walker, range = document.createRange();
+        range.setStart(node, node.data.length - 1);
+        range.setEnd(node, node.data.length);
+        const last = range.getBoundingClientRect(), frame = box.getBoundingClientRect();
+        return [node.parentElement.innerText, last.width > 0 && last.left >= frame.left && last.right <= frame.right];
+    });
+    for (const text of ["Ramp  A", "Ramp A", "W".repeat(150) + "8"]) {
+        await display.click(...entry);
+        await display.type(text);
+        await display.key("Enter");
+        assert.deepEqual(await readQuestion(), [`You are about to change MESSAGE to ${text}`, true]);
+        const [yes] = (await display.find("#element-prompt *")).filter(({ text }) => text === "Yes");
+        await display.click(yes.x + yes.width / 2, yes.y + yes.height / 2);
+        await display.settle();
+        assert.deepEqual(writes(), [["ca://MESSAGE", [...Buffer.from(text), 0]]]);
+    }
 }
 
 const shownOnly = ["TextUpdate", "Label", "LED", "LEDMultiState", "ByteMonitor", "Symbol", "TextSymbol", "Rectangle", "Arc", "Polyline", "Media"];
@@ -225,10 +336,10 @@ async function testDrawingPolyline() {
 runWithElectron("Text Entry and shown values", async () => {
     display = await HiddenDisplay.open({
         "ca://CURRENT": { value: 20, units: "mA" }, "ca://NAME": { type: "STRING", value: "alpha beta gamma" }, "ca://READBACK": { value: 7, access: 1 },
-        "ca://STATUS": { type: "LONG", value: 255 }, "ca://STATE": { type: "ENUM", labels: ["Closed", "Open"], value: 0 }, "ca://MESSAGE": { type: "CHAR", count: 40, value: Array(40).fill(0) },
+        "ca://STATUS": { type: "LONG", value: 255 }, "ca://STATE": { type: "ENUM", labels: ["Closed", "Open"], value: 0 }, "ca://MESSAGE": { type: "CHAR", count: 200, value: Array(200).fill(0) },
     }, { width: 900, height: 700 });
     try {
-        for (const test of [testTyping, testSelection, testKindsOfValues, testClicksOnShownValues, testEditing, testDrawingPolyline]) await test();
+        for (const test of [testTyping, testNumberInPieces, testReturnOfPv, testSelection, testKindsOfValues, testQuestion, testClicksOnShownValues, testEditing, testDrawingPolyline]) await test();
         assert.deepEqual(display.problems, []);
     } finally {
         display.close();

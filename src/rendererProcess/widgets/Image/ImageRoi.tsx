@@ -14,10 +14,11 @@
  * - On mouseUp the image-pixel positions/sizes that have changed are written to
  *   their EPICS PVs (x, y, width, height) defined in `regionsOfInterest`.
  * - Only the left button drags, and only while all PVs of the region have a value.
+ *   While one of them has none, the border of the box is dotted.
  */
 import * as React from "react";
 import type { ImagePlot } from "./ImagePlot";
-import { stripIaDeclaration } from "../../../common/Epics";
+import { Channel_ACCESS_RIGHTS, stripIaDeclaration } from "../../../common/Epics";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { undoRotationOfMovement } from "../../global/PlotHelpers";
 import { type_Image_roi } from "../../../common/types/type_widget_tdl";
@@ -178,6 +179,8 @@ export class ImageRoi {
         const screenHeight = (box.h / yRange) * plotH;
 
         const borderColor = roiData.color || "yellow";
+        // a box with a default or an old value must not look like the region that the detector uses
+        const borderStyle = this.hasRoiValues(roiData) ? "solid" : "dotted";
 
         const startDrag = (event: React.MouseEvent, handle: keyof typeof dragHandles) => {
             // the other buttons are for the widget, for example to open the context menu
@@ -262,7 +265,7 @@ export class ImageRoi {
                     style={{
                         position: "absolute",
                         inset: 0,
-                        border: `2px solid ${borderColor}`,
+                        border: `2px ${borderStyle} ${borderColor}`,
                         boxSizing: "border-box",
                         pointerEvents: "none",
                     }}
@@ -394,20 +397,33 @@ export class ImageRoi {
     /**
      * Write the positions/sizes that a drag has changed to their PVs, in whole image pixels. The size is the
      * distance of the rounded edges, so that rounding does not move the edge opposite to the dragged one.
+     *
+     * If one of these PVs cannot be written, none is: a new position with the old size is a region that nobody chose.
      */
     private writeRoiBox = (roi: type_Image_roi, before: type_RoiBox, after: type_RoiBox) => {
-        const write = (pvName: string, oldValue: number, newValue: number, rounded: number) => {
+        const channelsManager = g_widgets1.getChannelsManager();
+        const changes: [string, number][] = [];
+        const addChange = (pvName: string, oldValue: number, newValue: number, rounded: number) => {
             const name = this.resolvePvName(pvName);
             // a drag of less than half an image pixel does not change the PV
             if (newValue !== oldValue && rounded !== oldValue && name !== undefined) {
-                void g_widgets1.getChannelsManager().put(name, rounded);
+                changes.push([name, rounded]);
             }
         };
         const [x, y] = [Math.round(after.x), Math.round(after.y)];
-        write(roi.xPv, before.x, after.x, x);
-        write(roi.yPv, before.y, after.y, y);
-        write(roi.widthPv, before.w, after.w, Math.round(after.x + after.w) - x);
-        write(roi.heightPv, before.h, after.h, Math.round(after.y + after.h) - y);
+        addChange(roi.xPv, before.x, after.x, x);
+        addChange(roi.yPv, before.y, after.y, y);
+        addChange(roi.widthPv, before.w, after.w, Math.round(after.x + after.w) - x);
+        addChange(roi.heightPv, before.h, after.h, Math.round(after.y + after.h) - y);
+
+        const canWrite = ([name, value]: [string, number]) => {
+            const accessRight = channelsManager.getAccessRight(name);
+            return accessRight !== Channel_ACCESS_RIGHTS.READ_ONLY && accessRight !== Channel_ACCESS_RIGHTS.NO_ACCESS
+                && channelsManager.findInputProblem(name, value) === undefined;
+        };
+        if (changes.every(canWrite)) {
+            changes.forEach(([name, value]) => void channelsManager.put(name, value));
+        }
     };
 
     /**

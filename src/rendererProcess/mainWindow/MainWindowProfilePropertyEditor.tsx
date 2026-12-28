@@ -854,7 +854,8 @@ export class MainWindowProfilePropertyEditor {
                 {category[propertyName]["value"].map((element: [string, string], index: number) => {
                     return (
                         <this._ElementMapPropertyValueItem
-                            key={`${propertyName}-${element}-${index}`}
+                            // "A,B" and "C" are another pair than "A" and "B,C": with the same key a moved row would keep its texts
+                            key={JSON.stringify([propertyName, element, index])}
                             propertyName={propertyName}
                             // string array
                             propertyValue={category[propertyName]["value"]}

@@ -1012,6 +1012,11 @@ export class ImagePlot {
         this.getMainWidget().forceUpdate({});
     };
 
+    /** Whether the last frame could not be shown, so that the picture on the screen is an older one. */
+    isShowingOldFrame = () => {
+        return this.hasImage() && this._imageProblem !== "";
+    };
+
     /** Whether there is a picture to show. */
     hasImage = () => {
         return this.textureData !== undefined;

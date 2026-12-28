@@ -172,7 +172,9 @@ test("the main process learns after a reconnection that the script of the displa
 });
 
 test("the Enter key does not reach an input box behind a message", t => {
-    const { page, socket, input, receive } = openConnected(t);
+    const { page, socket, input, receive, widgets } = openConnected(t);
+    // the box takes keys as soon as it shows the value
+    page.act(() => widgets().getRoot().flushWidgets(["GroupSelection2"]));
     page.type(input(), "42");
     const showMessage = () => receive("dialog-show-message-box", { info: { messageType: "error", humanReadableMessages: ["Something else failed"], rawMessages: [] } });
     showMessage();

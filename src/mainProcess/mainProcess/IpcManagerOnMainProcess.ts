@@ -595,7 +595,7 @@ export class IpcManagerOnMainProcess {
      * opener server and the contents of the startup page, e.g. all profiles, to the main window.
      */
     handleWebsocketIpcConnectedOnMainWindow = (eventMeta: ipc_event_meta, data: IpcMainWinToMainProc["websocket-ipc-connected-on-main-window"]) => {
-        const { windowId, reconnect, hasProfiles } = data;
+        const { windowId, reconnect, hasProfiles, profilesFileName } = data;
 
         const windowAgent = this.getMainProcess().getWindowAgentsManager().getAgent(windowId);
         if (!(windowAgent instanceof MainWindowAgent)) {
@@ -613,7 +613,7 @@ export class IpcManagerOnMainProcess {
             resolve();
         } else if (reconnect === true) {
             // the messages in the meantime did not reach the window
-            lifeCycleManager.resendAfterReconnect(hasProfiles === true);
+            lifeCycleManager.resendAfterReconnect(hasProfiles === true && !this.isProfilesFileOutdated(profilesFileName));
         } else {
             Log.error(`Main window ${windowId} WebSocket IPC connected with no pending resolver.`);
         }
@@ -663,11 +663,34 @@ export class IpcManagerOnMainProcess {
     };
 
     /**
+     * Whether the main window still shows the profiles of the previous file, because another one was just opened, or was
+     * opened while the page had no connection.
+     *
+     * @param shownFileName the file of the profiles on the page
+     */
+    private isProfilesFileOutdated = (shownFileName: string | undefined): boolean => {
+        return shownFileName !== undefined && shownFileName !== this.getMainProcess().getProfiles().getFilePath();
+    };
+
+    /**
      * Invoked upon the profile is selected. <br>
+     *
+     * The present file can have another profile with this name. If the user has not seen it yet, nothing is started and
+     * the page gets the present profiles.
      */
     handleProfileSelected = async (eventMeta: ipc_event_meta, data: IpcMainWinToMainProc["profile-selected"]) => {
-        const { selectedProfileName, args } = data;
-        await this.getMainProcess().initializeFromProfile(selectedProfileName, args);
+        const { selectedProfileName, args, profilesFileName } = data;
+        const mainProcess = this.getMainProcess();
+        const lifeCycleManager = mainProcess.getWindowAgentsManager().getMainWindowAgent()?.getMainWindowLifeCycleManager();
+        if (this.isProfilesFileOutdated(profilesFileName)) {
+            Log.info(`Profile ${selectedProfileName} of ${profilesFileName} is not started, another profiles file was opened`);
+            lifeCycleManager?.sendBasicMainWindowInfo();
+            return;
+        }
+        await mainProcess.initializeFromProfile(selectedProfileName, args);
+        if (mainProcess.getProfiles().getSelectedProfile() !== undefined) {
+            lifeCycleManager?.handleProfileChosen();
+        }
     };
 
     // ------------------------- window agents ------------------------
@@ -897,6 +920,8 @@ export class IpcManagerOnMainProcess {
      * @param editable if the display is editable
      * 
      * @param macros the externally provided macros, they come before the TDL-provided macros
+     *
+     * @param openedByHand the user has chosen the file, then the macros of the command line are added
      *
      * @param inSameWindow show the display in the window that asks for it instead of a new one
      *

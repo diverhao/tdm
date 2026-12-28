@@ -178,7 +178,8 @@ class WsPvClient:
             # An old value must not overwrite what the operator writes in the meantime.
             self.log("error", "Not connected to TDM, nothing is written to " + data["channelName"])
             return
-        self.dataTmp.append(data)
+        # a copy, the script may fill the same list with its next values
+        self.dataTmp.append(json.loads(message))
         if len(self.dataTmp) > self.dataTmpMax:
             dropped = self.dataTmp.pop(0)
             if dropped["command"] == "GET":

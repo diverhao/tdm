@@ -464,6 +464,11 @@ export const parseIaChannelName = (channelNameExpr: string): type_iaChannelInfo 
             return { channelProtocol, channelName, enumChoices: [], value: 0 };
         }
 
+        // from the macro that a Boolean PV of a .bob file starts with, which can also be "TRUE" as in Phoebus
+        if (/^(true|false)$/i.test(initialValueExpr)) {
+            return { channelProtocol, channelName, enumChoices: [], value: initialValueExpr.toLowerCase() === "true" ? 1 : 0 };
+        }
+
         const initialValue: unknown = JSON.parse(initialValueExpr);
         if (isIaValue(initialValue)) {
             return { channelProtocol, channelName, enumChoices: [], value: initialValue };

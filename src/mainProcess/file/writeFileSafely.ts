@@ -33,16 +33,35 @@ function findReplaceableFile(fileName: string): { realFileName: string, stats: f
 }
 
 /**
+ * Remember a file before its contents are compared, for writeFileSafely().
+ *
+ * @returns a function that throws if somebody has written to the file since then
+ */
+export function rememberFile(fileName: string): () => void {
+    const getState = () => {
+        const stats = fs.statSync(fileName, { throwIfNoEntry: false });
+        return `${stats?.mtimeMs} ${stats?.size}`;
+    };
+    const state = getState();
+    return () => {
+        if (getState() !== state) throw new Error(`File ${fileName} was changed by another program at the same moment.`);
+    };
+}
+
+/**
  * Write a file without losing its old contents if the write fails midway, e.g. because the disk is full
  * or TDM is killed: the new contents go to a temporary file beside it, which then takes over the name.
  *
  * Files that cannot be replaced without a side effect are written in place.
  *
+ * @param requireUnchanged see rememberFile(). It takes some time to write a large file to the disk, so this is checked last.
+ *
  * @throws when the file cannot be written. The old contents are then still there, unless the file was written in place.
  */
-export function writeFileSafely(fileName: string, contents: string, encoding: BufferEncoding = "utf-8"): void {
+export function writeFileSafely(fileName: string, contents: string, encoding: BufferEncoding = "utf-8", requireUnchanged?: () => void): void {
     const target = findReplaceableFile(fileName);
     if (target === undefined) {
+        requireUnchanged?.();
         fs.writeFileSync(fileName, contents, encoding);
         return;
     }
@@ -60,6 +79,7 @@ export function writeFileSafely(fileName: string, contents: string, encoding: Bu
         } finally {
             fs.closeSync(file);
         }
+        requireUnchanged?.();
         isReplaced = takeOver(temporaryFileName, realFileName, stats);
     } finally {
         if (!isReplaced) fs.rmSync(temporaryFileName, { force: true });

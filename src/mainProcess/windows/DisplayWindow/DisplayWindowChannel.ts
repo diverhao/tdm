@@ -1,8 +1,12 @@
+import { getBit } from "../../../common/bits";
 import { channelKey, ChannelProtocol, isInternalChannelData, verifyDbrData } from "../../../common/Epics";
+import type { type_pva_value, type_pva_value_pv_request } from "../../../common/Epics";
+import { Log } from "../../../common/Log";
 import type { IpcDispWinToMainProc } from "../../../common/types/IpcEventArgType";
 import type { DisplayWindowAgent } from "./DisplayWindowAgent";
 
 const { CA, PVA, LOC, GLB } = ChannelProtocol;
+type type_putOptions = IpcDispWinToMainProc["ca-put" | "pva-put" | "local-channel-put"];
 type Register = <K extends keyof IpcDispWinToMainProc>(
     event: K, handler: (target: DisplayWindowChannel, data: IpcDispWinToMainProc[K]) => void | Promise<void>
 ) => void;
@@ -82,13 +86,25 @@ export class DisplayWindowChannel {
         }
     }
 
-    private async put(protocol: ChannelProtocol, options: IpcDispWinToMainProc["ca-put" | "pva-put" | "local-channel-put"]) {
+    /** The page sends a whole number also if it changes only one bit. The other bits may be different by now. */
+    private calcWrittenValue(channelName: string, valueField: type_pva_value_pv_request | undefined, options: type_putOptions): type_pva_value | undefined {
+        const value = "dbrData" in options ? options.dbrData.value : options.value;
+        if (!("bit" in options) || options.bit === undefined || typeof value !== "number") return value;
+        const { bit, signedSize } = options;
+        return this.channels.calcWord(channelName, valueField, getBit(value, bit) ?? 0, { bit, signedSize });
+    }
+
+    private async put(protocol: ChannelProtocol, options: type_putOptions) {
         const channelName = channelKey(protocol, options.channelName);
         if (!channelName) return;
-        const value = "dbrData" in options ? options.dbrData.value : options.value;
         const valueField = "valuePvRequest" in options ? options.valuePvRequest : undefined;
         const process = "process" in options && options.process;
-        const success = await this.channels.put(channelName, value, valueField, process);
+        const stateName = "stateName" in options ? options.stateName : undefined;
+        const value = this.calcWrittenValue(channelName, valueField, options);
+        // The page may not have been told yet that the PV is lost, or that this number is another state now.
+        const isOutdated = value === undefined || this.channels.isLost(channelName, stateName) || this.channels.isOutdated(channelName, value, valueField, stateName);
+        if (isOutdated) Log.warn("Nothing was written to", channelName, "It is away, has sent no number yet, or has other states than the page has shown.");
+        const success = !isOutdated && await this.channels.put(channelName, value, valueField, process);
         this.finish(channelName, options.ioId, success);
     }
 

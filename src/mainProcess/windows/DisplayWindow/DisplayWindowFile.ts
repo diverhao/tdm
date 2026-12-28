@@ -7,7 +7,7 @@ import { DisplayWindowAgent } from "./DisplayWindowAgent";
 import { DbParser } from "../../file/DbParser";
 import { FileReader } from "../../file/FileReader";
 import { getFileRefusal, requireFileAccess } from "../../file/fileAccess";
-import { canWriteFile, writeFileSafely } from "../../file/writeFileSafely";
+import { canWriteFile, rememberFile, writeFileSafely } from "../../file/writeFileSafely";
 import { fileToDataUri } from "../../global/GlobalMethods";
 import { fileDialogOptionsByType, isForeignDisplayFile, isOfFileType, replaceForeignDisplayExtension, type_fileType } from "../../../common/types/type_Files";
 import { Profile } from "../../profile/Profile";
@@ -21,6 +21,9 @@ export type type_saveFileResult = {
     /** what the user must know before the file is overwritten, `undefined` if there is nothing to ask */
     question?: string[],
 };
+
+/** Unlike "a" this creates no file: if a recording is moved while it is being saved, its rest alone could not be played. */
+const appendToExistingFile = fs.constants.O_WRONLY | fs.constants.O_APPEND;
 
 /** What the user must know before a display or a text overwrites a file. */
 export const overwriteQuestions = {
@@ -73,12 +76,25 @@ export class DisplayWindowFile {
             if (tdl === undefined && inSameWindow === true && tdlFileNames?.length === 1 && !["db", "template"].includes(FileReader.tdlFileType(tdlFileNames[0]))) {
                 await this.openFileInThisWindow(data, tdlFileNames[0], selectedProfile);
             } else {
-                await this.getFileAccess().openDisplays(data, selectedProfile);
+                const macros = this.isOpenedByHand(data) ? this.getMainProcess().addCommandLineMacros(data.macros) : data.macros;
+                await this.getFileAccess().openDisplays({ ...data, macros }, selectedProfile);
             }
         } catch (e) {
             Log.error(e);
             windowAgent.showError([`Failed to open file ${tdlFileNames}`], [`${e}`]);
         }
+    };
+
+    /**
+     * Whether the user has chosen the file: in a dialog, in a display, or in a tool like the File Browser. A link of a
+     * display already has all macros that its author wanted, and the TDL Viewer opens its display as it was shown.
+     */
+    private isOpenedByHand = ({ tdlFileNames, openedByHand }: IpcDispWinToMainProc["open-tdl-file"]): boolean => {
+        if (tdlFileNames === undefined || openedByHand === true) {
+            return true;
+        }
+        const utilityType = this.getDisplayWindowAgent().getUtilityType();
+        return utilityType !== undefined && utilityType !== "TdlViewer";
     };
 
     /**
@@ -100,6 +116,8 @@ export class DisplayWindowFile {
         this.requireNoNewChanges(wasModified);
         this._numReplacements++;
         displayWindowAgent.setTdl(tdlResult.tdl);
+        // the changes of the previous display are given up
+        displayWindowAgent.setModified(false);
         displayWindowAgent.setTdlFileName(tdlResult.fullTdlFileName);
         displayWindowAgent.setInitialMode(data.mode);
         displayWindowAgent.setEditable(data.editable || data.mode === "editing");
@@ -112,7 +130,7 @@ export class DisplayWindowFile {
      * Reload TDL file from web page or desktop mode
      */
     reloadTdlFile = async (data: IpcDispWinToMainProc["reload-tdl-file"], selectedProfile: Profile) => {
-        const { tdlFileName, mode, externalMacros } = data;
+        const { tdlFileName, mode, editable, externalMacros } = data;
         const displayWindowAgent = this.getDisplayWindowAgent();
         const request = ++this._lastReplacement;
         const presentTdl = displayWindowAgent.getTdl();
@@ -129,8 +147,13 @@ export class DisplayWindowFile {
             this.requireNoNewChanges(wasModified);
             this._numReplacements++;
             displayWindowAgent.setTdl(tdlResult.tdl);
+            displayWindowAgent.setModified(false);
+            // The page can ask for its display while the next one is on its way to it. The name must belong to the contents.
+            displayWindowAgent.setTdlFileName(tdlResult.fullTdlFileName);
             displayWindowAgent.setInitialMode(mode);
+            displayWindowAgent.setEditable(editable);
             displayWindowAgent.setMacros(externalMacros);
+            displayWindowAgent.setIsUtilityWindow(tdlResult.tdl["Canvas"]["isUtilityWindow"] === true);
         } catch (e) {
             // the display goes on with its present contents
             Log.error(`Cannot reload file ${tdlFileName}`, e);
@@ -205,6 +228,7 @@ export class DisplayWindowFile {
         if (!canWriteFile(fileName)) {
             return failure(`Failed to save file ${fileName}: cannot write.`);
         }
+        const requireUnchanged = rememberFile(fileName);
         const textEditor = dataType === "text" ? this.getDisplayWindowAgent().getDisplayWindowTextEditor() : undefined;
         const question = overwrite ? undefined
             : dataType === "tdl" ? this.findOverwriteQuestion(fileName) : textEditor?.findOverwriteQuestion(widgetKey, fileName);
@@ -212,7 +236,7 @@ export class DisplayWindowFile {
             return { ...failure(""), question };
         }
         try {
-            writeFileSafely(fileName, fileContent, encoding);
+            writeFileSafely(fileName, fileContent, encoding, requireUnchanged);
         } catch (e) {
             Log.error(`Cannot save file ${fileName}`, e);
             return failure(`Failed to save file ${fileName}: failed to write`);
@@ -245,7 +269,12 @@ export class DisplayWindowFile {
         if (dataType === "tdl") {
             return `tdl ${this._numReplacements}`;
         }
-        return dataType === "text" ? `text ${widgetKey}` : undefined;
+        return dataType === "text" ? `text ${this._numReplacements} ${widgetKey}` : undefined;
+    };
+
+    /** It changes when another display comes into this window, or the same one again. */
+    getNumReplacements = () => {
+        return this._numReplacements;
     };
 
     /**
@@ -360,7 +389,7 @@ export class DisplayWindowFile {
             throw new Error("A part of the video is missing.");
         }
         // the name is the time, a file that exists already is another video
-        await fs.promises.writeFile(fileName, contents, { flag: isFirstPart ? "wx" : "a" });
+        await fs.promises.writeFile(fileName, contents, { flag: isFirstPart ? "wx" : appendToExistingFile });
         this._video = { fileName, size: isFirstPart ? contents.length : size + contents.length, isFinished: isLastPart };
         if (isLastPart) {
             this.getDisplayWindowAgent().showInfo([`Video file saved to ${fileName}`]);

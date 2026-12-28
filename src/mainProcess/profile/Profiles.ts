@@ -37,11 +37,18 @@ export class Profiles {
 
     /**
      * Use the profiles that were just read from a file, or written to it.
+     *
+     * @param contents the text that these profiles come from. Another program may have changed the file since then.
      */
-    updateProfiles = (filePath: string, profilesJson: Record<string, any>) => {
+    updateProfiles = (filePath: string, profilesJson: Record<string, any>, contents = readText(filePath)) => {
         this._filePath = filePath;
-        this._fileContents.set(filePath, readText(filePath));
+        this.rememberContents(filePath, contents);
         this.setProfiles(profilesJson);
+    }
+
+    /** What TDM has just read from or written to a file, see isFileChanged(). */
+    rememberContents = (filePath: string, contents: string | undefined) => {
+        this._fileContents.set(filePath, contents);
     }
 
     /**

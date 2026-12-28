@@ -98,7 +98,8 @@ export class ArchiverAppliance {
         const areArraysBins = data.every(({ val }) => !Array.isArray(val) || (val.length === 5 && (!isBin(val) || isConsistentBin(val))));
         let unusable = 0;
         for (const element of data) {
-            const time = element["secs"] * 1000 + element['nanos'] / 1000000;
+            // null, which parseReply() also makes of NaN, would count as the time 0
+            const time = element["secs"] === null ? NaN : element["secs"] * 1000 + element['nanos'] / 1000000;
             const value = element["val"];
             if (Number.isFinite(value)) {
                 samples.push([time, value as number]);

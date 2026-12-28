@@ -85,6 +85,34 @@ test("a record is also found by its aliases", () => {
         [["PRIMARY", "SOURCE PP"], ["OTHER", "ALIAS PP"], ["ALIAS", "SOURCE PP"], ["ALSO", "SOURCE PP"], ["THIRD", "SOURCE PP"]]);
 });
 
+test("a file can give an alias to a record of an earlier file, and add fields to this record afterwards", () => {
+    const text = `alias("$(I)WF", "$(P)IWF") alias("$(P)IWF", "THIRD") alias("NOBODY", "NOTHING")
+        record(aai, "$(I)WF") { info(archive, "x") } record(ao, "$(P)A") { field(DOL, "$(P)IWF") }`;
+    assert.deepEqual(new DbParser(text).parseWithAliases().map(({ NAME, RTYP }) => `${NAME} ${RTYP}`), ["$(I)WF aai", "$(P)A ao", "$(P)IWF aai", "THIRD aai"]);
+});
+
+test("a record can be changed and deleted under its aliases, too", () => {
+    const read = text => new DbParser(`record(ai, P) { field(INP, "OLD") alias(X) } alias(P, Y) ${text}`).parseWithAliases()
+        .map(({ NAME, RTYP, INP }) => `${NAME} ${RTYP} ${INP}`);
+    for (const type of ['"*"', "ai"]) {
+        assert.deepEqual(read(`record(${type}, X) { field(INP, "NEW") }`), ["P ai NEW", "X ai NEW", "Y ai NEW"]);
+    }
+    assert.deepEqual(read('record(bo, X) { field(INP, "NEW") }'), ["P ai OLD", "X ai OLD", "Y ai OLD"], "another type");
+    assert.deepEqual(read('record("#", X)'), ["P ai OLD", "Y ai OLD"]);
+    // the names of a deleted record are free again
+    assert.deepEqual(read('record("#", P) record(bo, P) record(ao, X)'), ["P bo undefined", "X ao undefined"]);
+});
+
+test("a record without its closing bracket does not take the fields of the next one", () => {
+    const expected = [{ RTYP: "ai", NAME: "P", VAL: "3" }, { RTYP: "bo", NAME: "Q", VAL: "1", FLNK: "R" }];
+    for (const keyword of ["record", "grecord"]) {
+        assert.deepEqual(parseDb(`record(ai, P) { field(VAL, 3)\n${keyword}(bo, Q) { field(VAL, 1) field(FLNK, R) }`), expected);
+    }
+    // the word alone does not begin a record
+    const text = `record(ai, P) { include "record.db" info(record, "record(bo, Q)") field(DESC, "record(bo, Q) {") field(VAL, 3) }`;
+    assert.deepEqual(parseDb(text), [{ RTYP: "ai", NAME: "P", DESC: "record(bo, Q) {", VAL: "3" }]);
+});
+
 test("an incomplete database does not hang or throw", () => {
     const text = `record(ai, "A") { field(DESC, "x\\"y$(M="z") , {a:"b"}) info(c, d) } # end`;
     for (let length = 0; length <= text.length; length++) {

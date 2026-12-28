@@ -4,6 +4,8 @@ const { join } = require("node:path");
 const { readFileSync, writeFileSync } = require("node:fs");
 const { startTdm, until, profilesJson, electron, built } = require("./support/tdm.cjs");
 const { FileReader } = built("mainProcess/file/FileReader");
+const { WrittenWords } = built("common/WrittenWords");
+const { openTdlFilesAsRequestedByAnotherInstance } = built("mainProcess/global/tdmInstances");
 const { BrowserWindow, Menu, app, dialog } = electron;
 
 const pageOf = agent => agent.getBrowserWindow().page;
@@ -30,7 +32,9 @@ test("TDM ends after the release of a push button that was held down in its last
     const connected = new Promise(resolve => {
         connect = () => resolve({ getAccessRight: () => 3, put: async value => writes.push([value, tdm.isStopped()]) });
     });
-    tdm.main.getChannelAgentsManager().getConnection = () => ({ retain() {}, release() {}, cancelRequests() {}, connect: () => connected });
+    tdm.main.getChannelAgentsManager().getConnection = () => ({
+        retain() {}, release() {}, cancelRequests() {}, connect: () => connected, getWrittenWords: () => new WrittenWords(),
+    });
     display.getDisplayWindowChannelsManager().getHeldPushButtons().hold({ widgetKey: "BooleanButton_1", channelName: "ca://A", value: 0 });
     const quit = t.mock.method(app, "quit", () => {});
     display.getBrowserWindow().destroy();
@@ -367,6 +371,39 @@ test("a main window without connection asks as long as the profiles can be edite
     page.window.close();
     await until("the main window to close", () => page.window.isDestroyed());
 });
+
+test("a main window without connection closes without a question after the user has chosen a profile", async t => {
+    const tdm = await startTdm(t);
+    await tdm.open("/a.tdl");
+    const { page } = tdm.mainWindow();
+    page.socket.terminate();
+    await until("the lost connection", () => tdm.main.getIpcManager().getClients()["0"] === undefined);
+    page.window.close();
+    assert.deepEqual([dialog.questions.length, page.window.isDestroyed()], [0, true]);
+});
+
+for (const state of ["has no connection", "hangs"]) {
+    test(`a main window that ${state} asks although a file from outside has started a profile, its editor may be open`, async t => {
+        const tdm = await startTdm(t, { profile: null });
+        const { page } = tdm.mainWindow();
+        const file = join(tdm.folder, "a.tdl");
+        writeFileSync(file, JSON.stringify(FileReader.getBlankWhiteTdl()));
+        await openTdlFilesAsRequestedByAnotherInstance([file], tdm.main);
+        await until("the profile", () => page.events("after-profile-selected").length === 1);
+        if (state === "hangs") {
+            t.mock.timers.enable({ apis: ["setTimeout"] });
+            page.window.webContents.hanging = true;
+            page.window.close();
+            t.mock.timers.tick(5100);
+        } else {
+            page.socket.terminate();
+            await until("the lost connection", () => tdm.main.getIpcManager().getClients()["0"] === undefined);
+            page.window.close();
+        }
+        for (let i = 0; i < 4; i++) await new Promise(setImmediate);
+        assert.deepEqual([dialog.questions.length, page.window.isDestroyed()], [1, false]);
+    });
+}
 
 test("the next display uses the hidden window, and only then the next hidden window is created", async t => {
     const tdm = await startTdm(t);

@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const { setImmediate: nextTurn } = require("node:timers/promises");
 const React = require("react");
 const three = require("three");
 const { editing, operating, definitions, widgetTdl, openDisplay } = require("./support/renderer.cjs");
@@ -246,6 +247,28 @@ test("the outline shows that a channel of the plot is not connected", () => {
     assert.equal(outline(), "dotted 1.5px rgba(200,0,200,1)");
     setMode(editing);
     assert.equal(outline(), "none");
+});
+
+test("the outline stays after a reconnection until the first new waveform arrives", async t => {
+    const { ioc, server, channels, settle, get } = await openLiveDisplay(t, { "ca://X": { value: [2, 4, 6], count: 3 }, "ca://Y": { value: [25, 50, 75], count: 3 } },
+        // the page of the test has no graphics card
+        [widgetTdl("XYPlot", "XYPlot_1", { channelNames: ["ca://X", "ca://Y"], yAxes: [trace("y", { lineStyle: "none", pointType: "none" })] })]);
+    const widget = get("XYPlot_1");
+    /** Whether the plot has the outline, and its curve */
+    const shown = () => [widget._getDisconnectOutlineStyle(widget.getChannelNames()) !== "none", widget.getPlot().yAxes[0].yData];
+    assert.deepEqual(shown(), [false, [25, 50, 75]]);
+    // the IOC of Y restarts while the page has no connection to the main process
+    ioc.disconnect("ca://Y");
+    channels.handleIpcReconnected();
+    server.resendAfterReconnect();
+    await settle();
+    // the main process sends the metadata at once, but the first value together with others, up to 100 ms later
+    ioc.reconnect("ca://Y", { value: [75, 10, 25] });
+    for (let i = 0; i < 20 && !channels.getChannel("ca://Y").isConnected(); i++) await nextTurn();
+    assert.equal(channels.getWidgetSeverity("ca://Y"), 0);
+    assert.deepEqual(shown(), [true, [25, 50, 75]]);
+    await settle();
+    assert.deepEqual(shown(), [false, [75, 10, 25]]);
 });
 
 test("the vertical grid lines are at the ticks of the x axis", () => {

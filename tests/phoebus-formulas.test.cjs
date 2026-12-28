@@ -85,6 +85,15 @@ test("numbers that differ by one are different, however large they are", () => {
     ]) assert.equal(isTrue(expression, x, y), expected, `${expression} with ${x}, ${y}`);
 });
 
+test("a comparison takes a text for the number that it shows, and any other text for NaN", () => {
+    check([
+        ['=X == "1" ? 7 : 9', 1, , 7], ['=X == "1" ? 7 : 9', 6, , 9], ['=X < "5"', 1, , 1], ['=X < "5"', 6, , 0], ['="5" > X', 1, , 1], ['=X >= " 2.5 "', 2.5, , 1], ['="2" < "10"', , , 1],
+        ['=X == "ON"', 1, , 0], ['=X != "ON"', 1, , 1], ['=X < "ON"', 1, , 0], ['=X == ""', 0, , 0], ['="a" == "a"', , , 0],
+        // one that is chosen
+        ['=(X ? "1" : "2") == Y', 1, 1, 1], ['=(X ? "1" : "2") == Y', 0, 1, 0], ['=(X ? "1" : "2") == "2"', 0, , 1], ['=(X ? "On" : "Off") == "On"', 1, , 0],
+    ]);
+});
+
 test("a function without a real result gives NaN, as in Java", () => {
     check([
         ["=sqrt(X)", -1, , NaN], ["=sqrt(X)", 4, , 2], ["=acos(X)", 2, , NaN], ["=acos(X)", 1, , 0], ["=asin(X)", -2, , NaN], ["=log(X)", -1, , NaN], ["=log(X)", 0, , -Infinity], ["=log10(X)", 1000, , 3],
@@ -99,7 +108,7 @@ test("a function without a real result gives NaN, as in Java", () => {
 
 test("a formula has no result while a PV has no value, or a waveform instead of a number", () => {
     assert.equal(show("=min(X, 3)", {}), "<X>");
-    for (const formula of ["=bitAND(X,1)", "=round(X)", "=X == Y", "=sqrt(X)", "=X ? 1 : 2"]) {
+    for (const formula of ["=bitAND(X,1)", "=round(X)", "=X == Y", '=X == "1" ? 7 : 9', "=sqrt(X)", "=X ? 1 : 2"]) {
         // the name of the PV is shown instead
         for (const X of [undefined, [1, 2]]) assert.equal(show(formula, { X, Y: 1 }), "<X>", `${formula} with ${X}`);
     }

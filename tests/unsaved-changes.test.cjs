@@ -20,6 +20,7 @@ function createHistory() {
     history.registerAction(true);
     return {
         history, titles,
+        startSaving: () => history.startSaving({ Canvas: { text } }),
         edit(newText) {
             text = newText;
             history.registerAction();
@@ -55,9 +56,9 @@ test("a display is modified when its content is not the saved one", () => {
 });
 
 test("changes made while the display is being saved are not in the file", () => {
-    const { history, edit, undo } = createHistory();
+    const { history, startSaving, edit, undo } = createHistory();
     edit("1");
-    const first = history.startSaving();
+    const first = startSaving();
     edit("2");
     history.finishSaving(first);
     assert.equal(history.getModified(), true);
@@ -66,23 +67,23 @@ test("changes made while the display is being saved are not in the file", () => 
 
     // the saved content is cut off before the file is written
     edit("3");
-    const second = history.startSaving();
+    const second = startSaving();
     undo();
     edit("4");
     history.finishSaving(second);
     assert.equal(history.getModified(), true);
 
-    history.finishSaving(history.startSaving());
+    history.finishSaving(startSaving());
     assert.equal(history.getModified(), false);
 });
 
 test("the display belongs to the file that was written last", () => {
-    const { history, edit, undo } = createHistory();
+    const { history, startSaving, edit, undo } = createHistory();
     edit("1");
-    const saveAs = history.startSaving();
+    const saveAs = startSaving();
     // the dialog of Save As is still open when the display is saved in its old file
     edit("2");
-    history.finishSaving(history.startSaving());
+    history.finishSaving(startSaving());
     assert.equal(history.getModified(), false);
     history.finishSaving(saveAs);
     assert.equal(history.getModified(), true, "the new file has the older content");
@@ -90,7 +91,7 @@ test("the display belongs to the file that was written last", () => {
     assert.equal(history.getModified(), false);
 
     // both requests have the same content, the user goes on editing before the second reply
-    const [older, newer] = [history.startSaving(), history.startSaving()];
+    const [older, newer] = [startSaving(), startSaving()];
     history.finishSaving(newer);
     edit("3");
     history.finishSaving(older);
@@ -99,7 +100,7 @@ test("the display belongs to the file that was written last", () => {
     assert.equal(history.getModified(), false);
 
     // another display was loaded before the user answered the dialog
-    const late = history.startSaving();
+    const late = startSaving();
     history.clearHistory();
     history.registerAction(true);
     history.finishSaving(late);
@@ -195,6 +196,52 @@ test("a window that records a video closes when the video is saved, or when the 
         prompt.press(button);
         assert.deepEqual(await selected(), [answer]);
     }
+
+    // the display is edited while the video is being saved
+    close();
+    history.getModified = () => true;
+    t.mock.timers.tick(10000);
+    await selected();
+    prompt.press("Don't Save");
+    assert.deepEqual(await selected(), [], "only the video was given up");
+    assert.match(prompt.box.humanReadableMessages[0], /^Save changes to this display/);
+    prompt.press("Save");
+    assert.deepEqual(await selected(), ["save"], "nobody waits for the video again");
+});
+
+test("an edit after the last question, while the end of a video is being saved, is not lost", async t => {
+    const { page, client, edit, receive, take } = openEditingWindow(t);
+    let isBusy = true, finish;
+    t.mock.method(client.getVideoRecorder(), "isBusy", () => isBusy);
+    t.mock.method(client.getVideoRecorder(), "finish", () => new Promise(resolve => {
+        finish = () => { isBusy = false; resolve(true); };
+    }));
+    const close = () => receive("window-will-be-closed", {});
+    const answers = async () => {
+        await page.settle();
+        return take("window-will-be-closed-user-select").map(({ select, saveId, fileContent }) =>
+            ({ select, saveId, left: fileContent && JSON.parse(fileContent).Label_1.style.left }));
+    };
+    // there was nothing to ask when the window was closed
+    close();
+    edit(30);
+    finish();
+    assert.deepEqual(await answers(), []);
+    assert.match(page.text(), /Save changes to this display before closing/);
+    page.click("Cancel");
+    assert.deepEqual((await answers()).map(({ select }) => select), ["cancel"]);
+
+    isBusy = true;
+    close();
+    page.click("Save");
+    edit(40);
+    finish();
+    const [{ select, saveId, left }] = await answers();
+    assert.deepEqual([select, left], ["save", 30]);
+    // with this number the main process tells what is saved, and asks again before it closes the window
+    receive("tdl-file-saved", { newTdlFileName: "/displays/a.tdl", saveId });
+    close();
+    assert.match(page.text(), /Save changes to this display before closing/);
 });
 
 test("reloading asks only for a modified display", t => {
@@ -476,6 +523,24 @@ test("a display without a file is checked for newer changes after its window has
     }
 });
 
+test("a display whose window was resized while it was running is asked about only once", t => {
+    const { page, edit, receive, take, client, get, isModified } = openEditingWindow(t);
+    client.setTdlFileName("");
+    edit(30);
+    const setMode = mode => page.act(() => void globals.g_widgets1.getRoot().getWindowModeController().setMode(mode, true, true));
+    setMode(operating);
+    // there is no undo step for this
+    globals.g_widgets1.getCanvasWidget().getStyle().width += 60;
+    setMode(editing);
+    receive("window-will-be-closed", {});
+    page.click("Save");
+    const [{ saveId }] = take("window-will-be-closed-user-select");
+    receive("tdl-file-saved", { newTdlFileName: "/displays/new.tdl", saveId });
+    assert.equal(isModified(), false);
+    receive("window-will-be-closed", {});
+    assert.deepEqual(take("window-will-be-closed-user-select").map(({ select }) => select), ["don't save"]);
+});
+
 test("a display that comes into the window behind the closing question does not get the file of the previous one", t => {
     const { page, edit, receive, take, client, load } = openEditingWindow(t);
     client.setTdlFileName("");
@@ -658,12 +723,189 @@ test("what is changed in a running PV Table is not lost when a later edit is und
     // what is saved while the display runs is no unsaved change when it is edited again
     setMode(operating);
     page.act(() => get("PvTable_1").setChannelNames(["d"]));
-    const saveId = history.startSaving();
+    const saveId = history.startSaving(client.getDisplayWindowFile().generateTdl());
     receive("tdl-file-saved", { newTdlFileName: "/displays/a.tdl", saveId });
     setMode(editing);
     assert.equal(history.getModified(), false);
     page.act(() => client.getDisplayWindowFile().undo());
     assert.deepEqual([history.getModified(), get("PvTable_1").getTdlCopy().channelNames], [true, ["a", "b"]]);
+});
+
+test("closing a running display asks about changed rows and snapshots of a PV Table, not about check marks", async t => {
+    const { page, client, get, load, receive, take } = openWindow(t);
+    const table = fields => widgetTdl("PvTable", "PvTable_1", { channelNames: ["loc://a = 7", "loc://b"], channelValues: [], channelSelects: [true, true], ...fields });
+    const question = "Save changes to this display before closing?";
+    const close = () => {
+        receive("window-will-be-closed", {});
+        return [page.has(question), take("window-will-be-closed-user-select").map(({ select }) => select)];
+    };
+    const change = action => page.act(() => action(get("PvTable_1")));
+    load([table()], { mode: "operating" });
+    change(widget => widget.getRows().toggleSelected(0));
+    assert.deepEqual(close(), [false, ["don't save"]]);
+
+    for (const [what, action] of [
+        ["a row", widget => widget.setChannelNames(["loc://a = 7", "loc://b", "c"])], ["the order", widget => widget.getRows().swap(0, 1)],
+        ["a column", widget => widget.setFieldNames(["EGU"])],
+        ["a snapshot", widget => widget.getRows().takeSnapshot({ expandName: name => name, addProtocol: name => name }, () => 7)],
+    ]) {
+        load([table()], { mode: "operating" });
+        change(action);
+        assert.deepEqual(close(), [true, []], what);
+        assert.match(page.text(), /A PV Table was changed while the display was running/, what);
+        page.click("Cancel");
+        assert.deepEqual(take("window-will-be-closed-user-select").map(({ select }) => select), ["cancel"], what);
+        assert.equal(client.getActionHistory().getModified(), false, `${what}: the question alone does not make the display modified`);
+        assert.equal(leave(), false, "in desktop mode the main process asks");
+        assert.deepEqual(close(), [true, []], what);
+        page.click("Don't Save");
+        assert.deepEqual(take("window-will-be-closed-user-select").map(({ select }) => select), ["don't save"], what);
+    }
+
+    // nobody can save a display that is not editable
+    t.mock.method(globals.g_widgets1.getRoot(), "getEditable", () => false);
+    assert.deepEqual(close(), [false, ["don't save"]]);
+
+    // it is saved with the changes, and there is no second question
+    load([table()], { mode: "operating" });
+    change(widget => widget.setChannelNames(["c"]));
+    assert.deepEqual(close(), [true, []]);
+    page.click("Save");
+    const [{ select, fileName, fileContent }] = take("window-will-be-closed-user-select");
+    assert.deepEqual([select, fileName, JSON.parse(fileContent).PvTable_1.channelNames], ["save", "/displays/a.tdl", ["c"]]);
+});
+
+for (const [what, event, question, start] of [
+    ["is reloaded", "reload-tdl-file", "Save changes to this display before reloading it?", () => globals.g_widgets1.getWidgetCreator().reloadTdlFile()],
+    ["makes room for a linked display", "open-tdl-file", "Save changes to this display before opening another one?", client => client.getDisplayWindowFile().openTdlFileInThisWindow("b.tdl", {})],
+]) {
+    test(`a running display with a changed PV Table asks before it ${what}`, async t => {
+        const { page, client, get, load, receive, take } = openWindow(t);
+        load([widgetTdl("PvTable", "PvTable_1", { channelNames: ["a"], channelValues: [], channelSelects: [true] })], { mode: "operating" });
+        const change = action => page.act(() => action(get("PvTable_1")));
+        const replace = () => {
+            page.act(() => start(client));
+            return [page.has(question), take(event).length];
+        };
+        assert.deepEqual(replace(), [false, 1]);
+        change(widget => widget.getRows().toggleSelected(0));
+        assert.deepEqual(replace(), [false, 1], "a check mark alone");
+
+        change(widget => widget.setChannelNames(["a", "b"]));
+        assert.deepEqual(replace(), [true, 0]);
+        assert.match(page.text(), /A PV Table was changed while the display was running/);
+        page.click("Cancel");
+        assert.deepEqual([take(event).length, get("PvTable_1").getTdlCopy().channelNames], [0, ["a", "b"]]);
+        assert.deepEqual(replace(), [true, 0]);
+        page.click("Don't Save");
+        assert.equal(take(event).length, 1);
+
+        // after "Save" it goes on when the file is written, but not over a row that was added since then
+        assert.deepEqual(replace(), [true, 0]);
+        const save = async () => {
+            page.click("Save");
+            await page.settle();
+            const [{ saveId, tdl }] = take("save-tdl-file");
+            return [tdl.PvTable_1.channelNames, () => receive("tdl-file-saved", { newTdlFileName: "/displays/a.tdl", saveId })];
+        };
+        const [firstNames, finishFirst] = await save();
+        change(widget => widget.setChannelNames(["a", "b", "c"]));
+        finishFirst();
+        assert.deepEqual([firstNames, page.has(question), take(event).length], [["a", "b"], true, 0]);
+        const [secondNames, finishSecond] = await save();
+        assert.equal(take(event).length, 0, "the file is not written yet");
+        finishSecond();
+        assert.deepEqual([secondNames, page.has(question), take(event).length], [["a", "b", "c"], false, 1]);
+    });
+}
+
+test("a web browser asks before it leaves a running display with a changed PV Table", t => {
+    const { page, get, load } = openWindow(t, { isDesktop: false });
+    load([widgetTdl("PvTable", "PvTable_1", { channelNames: ["a"], channelValues: [], channelSelects: [true] })], { mode: "operating" });
+    assert.equal(leave(), false);
+    page.act(() => get("PvTable_1").setChannelNames(["a", "b"]));
+    assert.equal(leave(), true);
+});
+
+test("a table that has changed by itself is no reason for a question when the display is closed", t => {
+    const { load, receive, take, page, get } = openWindow(t);
+    // the values belong to another device than the one that the macros of this window select
+    load([widgetTdl("PvTable", "PvTable_1", {
+        channelNames: ["$(DEVICE):set"], channelValues: [5], channelSelects: [true], channelValueNames: ["ca://A:set"], macros: [["DEVICE", "B"]],
+    })], { mode: "operating" });
+    assert.deepEqual(get("PvTable_1").getRows().getValues(), [undefined]);
+    receive("window-will-be-closed", {});
+    assert.deepEqual([page.has("Save changes to this display before closing?"), take("window-will-be-closed-user-select").map(({ select }) => select)], [false, ["don't save"]]);
+});
+
+/** A running PV Table. "Save As" is sent to the main process, and the user takes his time to choose the file. */
+function openRunningTable(t) {
+    const { page, client, get, load, tick, receive, take } = openWindow(t);
+    load([widgetTdl("PvTable", "PvTable_1", { channelNames: ["old"], channelValues: [], channelSelects: [true] })]);
+    return {
+        change: name => page.act(() => get("PvTable_1").setChannelNames([name])),
+        async saveAs() {
+            client.getDisplayWindowFile().saveTdl("");
+            await page.settle();
+            const [{ saveId }] = take("save-tdl-file");
+            return () => receive("tdl-file-saved", { newTdlFileName: "/displays/b.tdl", saveId });
+        },
+        edit() {
+            page.act(() => void globals.g_widgets1.getRoot().getWindowModeController().setMode(editing, true, true));
+            tick(0);
+        },
+        undo: () => page.act(() => client.getDisplayWindowFile().undo()),
+        state: () => [...get("PvTable_1").getTdlCopy().channelNames, client.getActionHistory().getModified() ? "modified" : "saved"],
+        titles: () => take("set-window-title").map(({ modified }) => modified),
+    };
+}
+
+test("a change of a running display after 'Save As' was sent does not count as saved", async t => {
+    const { change, saveAs, edit, undo, state, titles } = openRunningTable(t);
+    change("first");
+    const finishSaving = await saveAs();
+    change("second");
+    finishSaving();
+    assert.deepEqual(titles(), [""]);
+    edit();
+    assert.deepEqual(state(), ["second", "modified"]);
+    undo();
+    assert.deepEqual(state(), ["first", "saved"]);
+    undo();
+    assert.deepEqual(state(), ["old", "modified"]);
+});
+
+test("the file of 'Save As' is chosen after the display is edited again", async t => {
+    const { change, saveAs, edit, undo, state } = openRunningTable(t);
+    change("first");
+    const finishSaving = await saveAs();
+    edit();
+    finishSaving();
+    assert.deepEqual(state(), ["first", "saved"]);
+    undo();
+    assert.deepEqual(state(), ["old", "modified"]);
+});
+
+test("no step of the history has the file if the running display was changed after 'Save As' and is edited again", async t => {
+    const { change, saveAs, edit, undo, state } = openRunningTable(t);
+    change("first");
+    const finishSaving = await saveAs();
+    change("second");
+    edit();
+    finishSaving();
+    assert.deepEqual(state(), ["second", "modified"]);
+    undo();
+    assert.deepEqual(state(), ["old", "modified"]);
+});
+
+test("a change of a running display that is taken back after 'Save As' was sent is in the file, not in the display", async t => {
+    const { change, saveAs, edit, state } = openRunningTable(t);
+    change("first");
+    const finishSaving = await saveAs();
+    change("old");
+    edit();
+    finishSaving();
+    assert.deepEqual(state(), ["old", "modified"]);
 });
 
 test("a web page that is closed by its button asks about the display only once", t => {
@@ -685,6 +927,12 @@ test("a web page that is closed by its button asks about the display only once",
     // the browser did not close this page
     tick(1000);
     assert.equal(leave(), true);
+
+    // the same for a table that was changed while the display runs
+    load([button, widgetTdl("PvTable", "PvTable_1", { channelNames: ["a"], channelValues: [], channelSelects: [true] })], { mode: "operating" });
+    page.act(() => get("PvTable_1").setChannelNames(["b"]));
+    assert.deepEqual(close("Cancel"), []);
+    assert.deepEqual(close("Don't Save"), [false]);
 });
 
 test("in desktop mode the main process asks, a question of the browser would keep the window open", t => {

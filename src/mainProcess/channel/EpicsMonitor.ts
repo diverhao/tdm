@@ -2,6 +2,7 @@ import { type ChannelMonitor, ChannelMonitor_STATES, Channel_STATES } from "epic
 import type { ChannelSample } from "../../common/Epics";
 import { Log } from "../../common/Log";
 import type { ChannelListener } from "./ChannelAgentsManager";
+import { ANSWER_TIMEOUT } from "./EpicsConnection";
 
 /** Seconds until a refused subscription is requested again: after the first, second ... refusal. The last one is used from then on. */
 const RETRY_DELAYS = [5, 10, 30, 60, 300];
@@ -66,11 +67,15 @@ export class EpicsMonitor {
         const revision = this.revision;
         if (!this.active) {
             const pending = this.pending ??= this.open(start);
+            // The metadata of a CA PV has a value, too. It must not look like a live one if the server sends nothing.
+            const timer = read && setTimeout(() => {
+                if (this.listeners.has(listener)) listener.onDisconnect();
+            }, ANSWER_TIMEOUT * 1000);
             const monitor = await pending;
+            clearTimeout(timer);
             if (this.pending === pending) this.pending = undefined;
             if (!monitor) {
                 if (!this.listeners.has(listener)) return false;
-                // The metadata of a CA PV has a value, too. It must not look like a live one.
                 if (read) listener.onDisconnect();
                 this.retryLater(start, read);
                 return true;

@@ -415,7 +415,12 @@ export class ActionButton extends BaseWidget {
         if (isOver()) {
             return;
         }
-        const problem = this.isDisabled() ? "the button is disabled now" : await channelsManager.writeOnce(channelName, value, this.getWidgetKey());
+        const findCancelReason = () => {
+            // for example an Embedded Display shows another file now
+            const isRemoved = g_widgets1.getBaseWidget(this.getWidgetKey()) !== this;
+            return isRemoved ? "the button is not on the display any more" : this.isDisabled() ? "the button is disabled now" : undefined;
+        };
+        const problem = findCancelReason() ?? await channelsManager.writeOnce(channelName, value, this.getWidgetKey(), undefined, findCancelReason);
         if (problem === undefined || isOver()) {
             return;
         }

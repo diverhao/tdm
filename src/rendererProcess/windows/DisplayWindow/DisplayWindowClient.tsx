@@ -203,12 +203,12 @@ export class DisplayWindowClient {
 
         titleContents = `${hostname}${titleContents}`
 
-        // in web mode the main process only wants to know whether the display is modified
+        // in web mode the main process only wants to know whether something is modified
         this.getIpcManager().sendFromRendererProcess("set-window-title",
             {
                 windowId: this.getWindowId(),
                 newTitle: titleContents,
-                modified: modified
+                modified: mark
             }
         );
         if (this.getMainProcessMode() !== "desktop") {

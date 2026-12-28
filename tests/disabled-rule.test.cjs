@@ -98,6 +98,21 @@ test("a rule can disable the control while the PV is missing", async t => {
     assert.equal(isDisabled(), true);
 });
 
+test("a rule knows an odd number from an even one, also if it is a large 64-bit integer", async t => {
+    const [odd, even] = [2n ** 53n + 1n, 2n ** 53n + 2n];
+    const oddRule = [{ ...rules[0], boolExpression: "[pva://COUNT] % 2 == 1" }];
+    const { ActionButton: { fields, operate } } = controls;
+    const display = await openLiveDisplay(t, { "ca://A": { value: 0 }, "pva://COUNT": { type: "INT64", value: odd } }, [
+        widgetTdl("ActionButton", "ActionButton", { channelNames: [], rules: oddRule, ...fields, style: { left: 10, top: 10, width: 124, height: 30 } }),
+    ]);
+    operate({ ...display, key: "ActionButton" });
+    assert.deepEqual(await display.writes(), []);
+    display.ioc.set("pva://COUNT", { value: even });
+    await display.settle();
+    operate({ ...display, key: "ActionButton" });
+    assert.deepEqual(await display.writes(), [["ca://A", 1]]);
+});
+
 test("nothing is written if the control was disabled before the user answered", async t => {
     const confirm = { confirmOnWrite: true };
     for (const [type, fields] of [["CheckBox", { ...twoStates, text: { ...twoStates.text, ...confirm } }], ["ActionButton", { actions: [writeAction(confirm)] }]]) {

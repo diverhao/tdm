@@ -4,7 +4,7 @@ const { editing, operating, widgetTdl, openDisplay, fire, listenerCount, Log } =
 const React = require("react");
 const { mount } = require("./support/mount.cjs");
 const { openLiveDisplay } = require("./support/live-display.cjs");
-const { ChannelSeverity, NDArray_ColorMode } = require("../dist/common/Epics");
+const { Channel_ACCESS_RIGHTS, ChannelSeverity, NDArray_ColorMode } = require("../dist/common/Epics");
 const { colorMapNames, colorMapTable, colorMapGradient } = require("../dist/rendererProcess/widgets/Image/ImageColorMapData");
 
 const roi = { xPv: "ca://R:X", yPv: "ca://R:Y", widthPv: "ca://R:W", heightPv: "ca://R:H", color: "red" };
@@ -15,6 +15,9 @@ const frame = (sizes, value, { colorMode, binning = [], attribute = [] } = {}) =
     attribute: [...attribute, ...colorMode === undefined ? [] : [{ name: "ColorMode", value: { value: colorMode } }]],
     value: { index: 6, value },
 });
+
+/** Whether an Image on the page has the outline of a lost PV */
+const hasLostOutline = element => element.childNodes.some(function find(node) { return node.style?.outline?.startsWith("dotted") || node.childNodes?.some(find); });
 
 /** A display with one Image widget. show() delivers a frame, update() new values of other PVs. */
 function openImage({ text, style, channelNames = ["pva://IMG"], regionsOfInterest = [], ...options } = {}) {
@@ -363,7 +366,7 @@ test("the outline shows that the image is not connected", () => {
 test("the outline stays after a reconnection until the first new image arrives", async t => {
     const { ioc, server, channels, settle, element } = await openLiveDisplay(t, { "pva://IMG": { structure: frame([2, 1], [0, 100]) } },
         [widgetTdl("Image", "Image_1", { channelNames: ["pva://IMG"] })]);
-    const isMarked = () => element("Image_1").childNodes.some(function find(node) { return node.style?.outline?.startsWith("dotted") || node.childNodes?.some(find); });
+    const isMarked = () => hasLostOutline(element("Image_1"));
     assert.equal(isMarked(), false);
     ioc.disconnect("pva://IMG");
     await settle();
@@ -379,6 +382,35 @@ test("the outline stays after a reconnection until the first new image arrives",
     ioc.reconnect("pva://IMG", {});
     await settle();
     assert.equal(isMarked(), false);
+});
+
+test("the outline shows that the camera sends frames that cannot be shown, and the picture is an old one", async t => {
+    t.mock.method(Log, "error", () => {});
+    const good = { ...frame([2, 1], [0, 100]), codec: { name: "" } }, compressed = { ...frame([2, 1], [1, 2, 3]), codec: { name: "lz4" } };
+    const { ioc, settle, element, get } = await openLiveDisplay(t, { "pva://IMG": { structure: compressed } }, [widgetTdl("Image", "Image_1", { channelNames: ["pva://IMG"] })]);
+    const plot = get("Image_1").getPlot();
+    const isMarkedAfter = async structure => {
+        ioc.set("pva://IMG", { structure });
+        await settle();
+        return hasLostOutline(element("Image_1"));
+    };
+    assert.equal(hasLostOutline(element("Image_1")), false, "there is no picture yet");
+    assert.equal(await isMarkedAfter(good), false);
+    for (const bad of [compressed, frame([2, 1], [1]), frame([0, 1], []), frame([2, 1], [1, 2], { colorMode: NDArray_ColorMode.bayer })]) {
+        assert.equal(await isMarkedAfter(bad), true, JSON.stringify(bad));
+        assert.equal(plot.readPixel(1, 0), 100);
+        assert.equal(await isMarkedAfter(good), false);
+    }
+    // the first frame after a lost connection
+    ioc.disconnect("pva://IMG");
+    await settle();
+    ioc.reconnect("pva://IMG", { structure: compressed });
+    await settle();
+    assert.equal(hasLostOutline(element("Image_1")), true);
+    assert.equal(await isMarkedAfter(good), false);
+    // a paused picture is meant to be an old one
+    plot.getConfigPage().setPlaying(false);
+    assert.equal(await isMarkedAfter(compressed), false);
 });
 
 test("the size of the plot does not depend on the arrival of data", () => {
@@ -551,6 +583,62 @@ test("a region of interest with a PV that is wrong or away is not dragged", t =>
     // only the name of an internal PV has an initial value
     assert.deepEqual(drag({ yPv: "ca://YP=37" }), []);
     assert.deepEqual(drag({ yPv: "loc://y = 37" }), [["ca://R:X", 40], ["loc://y = 37", 47]]);
+});
+
+/** An image on the page with one region of interest. 5 screen pixels are one image pixel. */
+async function openRegion(t, fields) {
+    const pvs = { "ca://R:X": { value: 30 }, "ca://R:Y": { value: 40 }, "ca://R:W": { value: 20 }, "ca://R:H": { value: 10 } };
+    const display = await openLiveDisplay(t, { "pva://IMG": { structure: frame([100, 100], Array(10000).fill(0)) }, ...pvs }, [widgetTdl("Image", "Image_1", {
+        style: { width: 616, height: 596 }, text: { xMax: 100, yMax: 100 }, channelNames: ["pva://IMG"], regionsOfInterest: [{ ...roi, ...fields }],
+    })]);
+    const findBoxes = matches => display.page.all("div", display.element("Image_1")).filter(({ style }) => matches(style));
+    return { ...display, findBoxes };
+}
+
+test("the border of a region of interest is dotted while one of its PVs has no value", async t => {
+    const borderOf = ({ findBoxes }) => findBoxes(({ border }) => border?.endsWith(" red")).map(({ style }) => style.border);
+    const display = await openRegion(t), { ioc, settle } = display;
+    assert.deepEqual(borderOf(display), ["2px solid red"]);
+    ioc.disconnect("ca://R:X");
+    ioc.set("ca://R:Y", { value: 27 });
+    await settle();
+    assert.deepEqual(borderOf(display), ["2px dotted red"], "the box has the old X and the new Y");
+    // the box stays at its place
+    ioc.reconnect("ca://R:X");
+    await settle();
+    assert.deepEqual(borderOf(display), ["2px solid red"]);
+    assert.deepEqual(borderOf(await openRegion(t, { xPv: "ca://R:WRONG" })), ["2px dotted red"], "a PV that does not exist");
+    assert.deepEqual(borderOf(await openRegion(t, { xPv: "" })), ["2px solid red"], "a region needs no X");
+});
+
+test("a drag of an edge writes nothing if one of the two values cannot be written", async t => {
+    const { ioc, page, channels, settle, writes, findBoxes } = await openRegion(t);
+    const dragEdge = async index => {
+        page.send(findBoxes(({ cursor }) => cursor === "ew-resize")[index], "mousedown", { button: 0, buttons: 1, clientX: 200, clientY: 200 });
+        page.act(() => fire("mousemove", { clientX: 225, clientY: 200, buttons: 1 }));
+        page.act(() => fire("mouseup", { button: 0, buttons: 0 }));
+        const result = await writes();
+        ioc.set("ca://R:X", { value: 30 });
+        ioc.set("ca://R:W", { value: 20 });
+        await settle();
+        return result;
+    };
+    const [left, right] = [0, 1];
+    assert.deepEqual(await dragEdge(left), [["ca://R:X", 35], ["ca://R:W", 15]]);
+    for (const name of ["ca://R:X", "ca://R:W"]) {
+        ioc.setAccess(name, Channel_ACCESS_RIGHTS.READ_ONLY);
+        await settle();
+        assert.deepEqual(await dragEdge(left), [], `${name} is read-only`);
+        // the right edge does not change X
+        assert.deepEqual(await dragEdge(right), name === "ca://R:X" ? [["ca://R:W", 25]] : []);
+        ioc.setAccess(name, Channel_ACCESS_RIGHTS.READ_WRITE);
+        await settle();
+    }
+    // the first value after a restart of the IOC is there, the type of the PV is not
+    const width = channels.getChannel("ca://R:W");
+    width.handleDisconnected();
+    width.handleMonitorResult({ value: 20, severity: 0, status: 0, secondsSinceEpoch: 1, nanoSeconds: 0 });
+    assert.deepEqual(await dragEdge(left), []);
 });
 
 test("a region of interest follows its PVs, its Y counts from the first row of the image", t => {

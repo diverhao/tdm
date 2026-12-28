@@ -40,6 +40,12 @@ export class SeqStateSet {
     private _isSameState = false;
     /** After a transition to the same state: how long the conditions without delay() can be true because of old values. */
     private _oldValuesUntil = 0;
+    /**
+     * If the next check is only due because of what the last action has written: the conditions whose actions have led to
+     * it. These actions must not run again until the shortest open delay() ends.
+     */
+    private _doneConditions: Condition[] = [];
+    private _doneUntil = 0;
 
     constructor(program: SeqProgram, name: string) {
         this._program = program;
@@ -184,6 +190,10 @@ export class SeqStateSet {
     private work = async (run: SeqRun, reason: "start" | "update" | "time") => {
         this._busyRun = run;
         this._cancelNextCheck();
+        if (reason !== "time") {
+            // this check has another reason
+            this._doneConditions = [];
+        }
         let newEntrance = reason === "start";
         let mayHaveOldValues = reason === "time" && this._isSameState;
         try {
@@ -199,6 +209,8 @@ export class SeqStateSet {
                 mayHaveOldValues = condition !== undefined && this._isSameState;
                 if (condition !== undefined && this._isSameState) {
                     await this.enterSameState(condition, run);
+                } else {
+                    this._doneConditions = [];
                 }
             } while (newEntrance || this._checkAgain);
             if (this._nextCheckAt < Infinity) {
@@ -229,6 +241,8 @@ export class SeqStateSet {
         this._checkAgain = false;
         this.restartDelays();
         const newValuesAt = this._enteredAt + maxTimeForNewValue;
+        const doneConditions = [...this._doneConditions, condition];
+        this._doneConditions = [];
         this._isFindingDelays = true;
         const hasWaited = await this._currentState?.findDelays(condition, run);
         if (hasWaited) {
@@ -238,10 +252,15 @@ export class SeqStateSet {
             this._checkAgain ||= !this._newChanges.isEmpty();
         } else {
             this._oldValuesUntil = newValuesAt;
-            // the action must not be started again by what it has written
-            this._newChanges.removeOwnValues();
-            if (!this._newChanges.isEmpty()) {
-                this._nextCheckAt = Math.min(this._nextCheckAt, newValuesAt);
+            // the action must not be started again by what it has written, but the other conditions have not seen it yet
+            const hasOwnValues = this._newChanges.removeOwnValues();
+            const hasOtherChanges = !this._newChanges.isEmpty();
+            if ((hasOwnValues || hasOtherChanges) && newValuesAt < this._nextCheckAt) {
+                if (!hasOtherChanges) {
+                    this._doneConditions = doneConditions;
+                    this._doneUntil = this._nextCheckAt;
+                }
+                this._nextCheckAt = newValuesAt;
             }
         }
         this._presentChanges = new SeqChanges();
@@ -252,10 +271,13 @@ export class SeqStateSet {
      * value from before the last action, because the new one has not come back yet. If so, the conditions are checked again
      * a little later. <br>
      *
-     * A condition without delay() waits for a PV, and the IOC can change this PV because the action has written another one.
+     * A condition without delay() waits for a PV, and the IOC can change this PV because the action has written another one. <br>
+     *
+     * After an action whose own values are the only news, its condition waits for the next PV update or the end of a delay().
      */
     mustWaitForNewValues = (condition: Condition): boolean => {
-        const until = condition.usesDelay() ? this._awaitedValues.getEnd() : this._oldValuesUntil;
+        const newValuesUntil = condition.usesDelay() ? this._awaitedValues.getEnd() : this._oldValuesUntil;
+        const until = this._doneConditions.includes(condition) ? this._doneUntil : newValuesUntil;
         if (until <= performance.now()) {
             return false;
         }

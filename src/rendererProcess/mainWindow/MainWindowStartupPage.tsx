@@ -533,6 +533,7 @@ export class MainWindowStartupPage {
             this.getMainWindowClient().getIpcManager().sendFromRendererProcess("profile-selected",
                 {
                     selectedProfileName: profileName,
+                    profilesFileName: this.getMainWindowClient().getProfilesFileName(),
                     args: {
                         macros: [],
                         settings: "",
@@ -565,7 +566,8 @@ export class MainWindowStartupPage {
                 // after that, the main process sends back the `after-profile-selected` event
                 this.getMainWindowClient().getIpcManager().sendFromRendererProcess("profile-selected",
                     {
-                        selectedProfileName: profileName
+                        selectedProfileName: profileName,
+                        profilesFileName: this.getMainWindowClient().getProfilesFileName(),
                     }
                 );
             }

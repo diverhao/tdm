@@ -59,22 +59,25 @@ export function registerChannelUpdates(
 
     on("ca-get-result", data => reply(data, channel => {
         if (!(channel instanceof CaChannel)) return;
-        channel.handleGetResult(data.newDbrData);
+        // with old metadata the channel must not look connected, so only the caller gets the answer
+        if (!channel.hasOldMetadata()) channel.handleGetResult(data.newDbrData);
         return data.newDbrData;
     }));
     on("ca-get-meta-result", data => reply(data, channel => {
         if (!(channel instanceof CaChannel)) return;
         channel.handleGetMetaResult(data.newDbrGrData, data.serverAddr, data.dataType, data.dataCount, data.accessRight);
+        handleWaitingSamples(data.channelName, channel);
         return true;
     }));
     on("pva-get-result", data => reply(data, channel => {
         if (!(channel instanceof PvaChannel)) return;
-        channel.handlePvaGetResult(data.pvaData);
+        if (!channel.hasOldMetadata()) channel.handlePvaGetResult(data.pvaData);
         return data.pvaData;
     }));
     on("pva-get-meta-result", data => reply(data, channel => {
         if (!(channel instanceof PvaChannel)) return;
         channel.handlePvaGetMetaResult(data.pvaType, data.serverAddr);
+        handleWaitingSamples(data.channelName, channel);
         return true;
     }));
     const internal = (data: IpcMainProcToDispWin["ia-get-result"], meta: boolean) => reply(data, channel => {
@@ -101,14 +104,29 @@ export function registerChannelUpdates(
         return true;
     }));
 
-    on("new-channel-data", ({ newDbrData, incomplete = {} }) => {
+    /** The metadata of the channel has just been read. */
+    const handleWaitingSamples = (name: string, channel: CaChannel | PvaChannel) => {
+        const { samples, gaps } = channel.waitingSamples.take();
+        if (samples.length > 0) handleSamples({ [name]: samples }, { [name]: gaps });
+    };
+
+    const handleSamples = (newDbrData: ChannelBatch, incomplete: Record<string, number[]> = {}) => {
         const manager = current();
         if (!manager) return;
         const affected = new Map<string, ChannelBatch>();
         for (const [name, samples] of Object.entries(newDbrData)) {
             const channel = manager.getChannel(name);
             if (!channel) continue;
-            const wasConnected = channel.isConnected();
+            if (channel instanceof CaChannel || channel instanceof PvaChannel) {
+                if (channel.hasOldMetadata()) {
+                    // A sample has no limits, unit or labels, and those of before may be wrong now. So it waits for the new ones.
+                    manager.refreshMetadata(channel, channel.waitingSamples.isEmpty());
+                    channel.waitingSamples.add(samples, incomplete[name]);
+                    continue;
+                }
+                // the new metadata can come before the first sample
+                if (channel.waitingSamples.takeGap()) incomplete[name] = [0, ...(incomplete[name] ?? [])];
+            }
             let updated = false;
             const beforeSample = (index: number) => {
                 const isAfterGap = incomplete[name]?.includes(index);
@@ -145,8 +163,6 @@ export function registerChannelUpdates(
                 }
             }
             if (updated) {
-                // A sample has no limits, unit or labels, and after a reconnect these may have changed.
-                if (channel.needsMetadata()) manager.refreshMetadata(channel, !wasConnected);
                 for (const key of channel.getWidgetKeys()) {
                     let batch = affected.get(key);
                     if (!batch) {
@@ -176,5 +192,6 @@ export function registerChannelUpdates(
             }
         }
         if (isRedrawNeeded) redraw(manager);
-    });
+    };
+    on("new-channel-data", ({ newDbrData, incomplete }) => handleSamples(newDbrData, incomplete));
 }

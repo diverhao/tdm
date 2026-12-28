@@ -16,6 +16,11 @@ const phoebusTerm = (name: type_phoebusFunction, ...operands: type_term[]) => fu
 /** With a whole number as exponent the result is never complex. */
 const raiseNumber = (a: type_term, b: type_term) => (Number.isInteger(b.constant) ? raiseTerm(a, b) : phoebusTerm("realOrNaN", raiseTerm(a, b)));
 
+/** A formula compares only numbers, a rule also texts. The text "5" counts as 5 here, and one that is no number as NaN. */
+const compareAsNumbers = (a: type_term, operator: type_comparison, b: type_term) => (
+    a.type === "text" || b.type === "text" ? compareTerms(phoebusTerm("compareNumbers", a, b), operator, constantTerm(0)) : compareTerms(a, operator, b)
+);
+
 const tokenPattern = /\s*(`[^`]*`|'[^']*'|"(?:\\.|[^"\\])*"|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|[A-Za-z_][\w:]*|&&|\|\||==|!=|<=|>=|\S)/gy;
 
 /**
@@ -82,7 +87,7 @@ export class BobFormulaParser {
         return result;
     };
 
-    private parseComparison = () => this.parseChain<type_comparison>(this.parseSum, ["==", "!=", "<=", ">=", "<", ">"], compareTerms);
+    private parseComparison = () => this.parseChain<type_comparison>(this.parseSum, ["==", "!=", "<=", ">=", "<", ">"], compareAsNumbers);
     private parseSum = () => this.parseChain(this.parseProduct, ["+", "-"], addTerms);
     private parseProduct = () => this.parseChain(this.parseSign, ["^", "*", "/"], (a, operator, b) => (
         operator === "^" ? raiseNumber(a, b) : operator === "*" ? multiplyTerms(a, b) : divideNumbers(a, b)

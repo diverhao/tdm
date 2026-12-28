@@ -138,6 +138,19 @@ test("a formula and a rule do not use the value of a PV that is gone", async t =
     assert.deepEqual([formula(), isColored()], ["9.00", false]);
 });
 
+test("a formula shows no number while its waveform is empty", async t => {
+    for (const name of ["ca://W", "pva://W"]) {
+        const { ioc, settle, text: shown } = await openLiveDisplay(t, { [name]: { type: name === "pva://W" ? "DOUBLE_ARRAY" : "DOUBLE", count: 3, value: [9] } }, [text("TextUpdate_1", `[${name}] - 8`, 0)]);
+        const texts = [];
+        for (const value of [[9], [], [0]]) {
+            ioc.set(name, { value });
+            await settle();
+            texts.push(shown("TextUpdate_1"));
+        }
+        assert.deepEqual(texts, ["1.00", `<${name}>`, "-8.00"]);
+    }
+});
+
 test("a formula that has a result without one of its PVs does not look connected", async t => {
     const names = ["[ca://A] > 1 and [ca://B] == 1", "[ca://B] == 1 or [ca://A] > 1", "[ca://A] + ([ca://NONE] == 1)", "[ca://A] * [2]"];
     const { ioc, settle, element, text: shown } = await openLiveDisplay(t, { "ca://A": { value: 4 }, "ca://B": { value: 1 } },
@@ -253,7 +266,7 @@ test("a scale uses the limits of the PV only if they are a range", async t => {
     const { ioc, settle, text: shown } = await openLiveDisplay(t, { "ca://A": { value: 5 }, "pva://A": { value: 5 } }, ["ca://A", "pva://A"].map((name, index) => ({
         ...at("Meter", [name], { style: place(index), text: { usePvLimits: true, minPvValue: 0, maxPvValue: 1000 } }), widgetKey: `Meter_${index}`,
     })));
-    for (const [limits, highest] of [[[0, 500], "500"], [[NaN, NaN], "1000"], [[5, 5], "1000"], [[9, 1], "1000"], [[-Infinity, 500], "500"], [[0, 0], "1000"]]) {
+    for (const [limits, highest] of [[[0, 500], "500"], [[NaN, NaN], "1000"], [[5, 5], "1000"], [[9, 1], "1000"], [[-Infinity, 500], "1000"], [[0, 0], "1000"]]) {
         for (const [index, name] of ["ca://A", "pva://A"].entries()) {
             ioc.disconnect(name);
             await settle();
@@ -361,6 +374,33 @@ test("after the window has lost its connection to the main process it shows what
     ioc.reconnect("ca://B", { value: 9 });
     await settle();
     assert.deepEqual(texts(), ["8.00", "7.00", "9.00"]);
+});
+
+test("an internal PV that others can change looks lost while the window has no connection, a local one that only its page changes does not", async t => {
+    const { NO_ALARM, NOT_CONNECTED } = ChannelSeverity;
+    for (const [declaration, script, change, texts] of [
+        // another window writes to the same global PV
+        ['glb://MODE:["Off", "On", "Auto"] = 1', "", server => server.getChannelAgent("glb://MODE").put(2), ["On", "<glb://MODE>", "Auto"]],
+        ["loc://SUM = 4", "/displays/calculate.py", server => server.putFromScript("loc://SUM", 42), ["4", "<loc://SUM>", "42"]],
+        ["loc://PAGE = 3", "", () => {}, ["3", "3", "3"]],
+    ]) {
+        const display = await openLiveDisplay(t, {}, [text("TextUpdate_1", declaration, 0)], { canvas: { script } });
+        const { channels, server, agent, settle, page } = display;
+        const name = declaration.split(/:\[| =/)[0];
+        const shown = () => [display.text("TextUpdate_1"), channels.getWidgetSeverity(name)];
+        const before = shown();
+        agent.isConnected = false;
+        page.act(() => channels.handleIpcLost());
+        await change(server);
+        await settle();
+        const cutOff = shown();
+        agent.isConnected = true;
+        channels.handleIpcReconnected();
+        server.resendAfterReconnect();
+        await settle();
+        const severities = [NO_ALARM, texts[1].startsWith("<") ? NOT_CONNECTED : NO_ALARM, NO_ALARM];
+        assert.deepEqual([before, cutOff, shown()], texts.map((shownText, index) => [shownText, severities[index]]));
+    }
 });
 
 test("a display that is loaded again shows the values and the alarms of now", async t => {

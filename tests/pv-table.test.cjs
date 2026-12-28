@@ -1,7 +1,9 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { openDisplay, widgetTdl, editing, operating } = require("./support/renderer.cjs");
+const { openLiveDisplay } = require("./support/live-display.cjs");
 const { openPage } = require("./support/browser-page.cjs");
+const globals = require("../dist/rendererProcess/global/GlobalVariables");
 const { Macros } = require("../dist/common/Macros");
 const { normalizeWidgetTdl } = require("../dist/rendererProcess/widgets/WidgetTdl");
 const { splitChannelNames } = require("../dist/rendererProcess/channel/splitChannelNames");
@@ -147,6 +149,33 @@ test("a file keeps the PVs of its saved values, so that it does not write them t
         old.table.setMacros(new Macros([["P", "z:"]]));
         assert.deepEqual(old.restore(), { b: 2 });
     }
+});
+
+test("undo and redo do not take the values of an old file to the PVs of another macro", async t => {
+    const display = await openLiveDisplay(t, { "ca://X:SET": { value: 11 }, "ca://Y:SET": { value: 57 } }, [widgetTdl("PvTable", "PvTable", {
+        style: { left: 10, top: 10 }, channelNames: ["$(P):SET"], channelValues: [11], channelSelects: [true], fieldNames: [],
+    })], { canvas: { macros: [["P", "X"]] } });
+    const { page, setMode, history, writes, root } = display;
+    const { undo, redo } = root.getDisplayWindowClient().getDisplayWindowFile();
+    const macros = () => globals.g_widgets1.getWidget2("Canvas").getMacros().getArr();
+    const restore = () => {
+        page.click("Restore value snapshot");
+        return writes();
+    };
+    assert.deepEqual(await restore(), [["ca://X:SET", 11]]);
+    await setMode(editing);
+    macros()[0][1] = "Y";
+    history.registerAction();
+    for (const step of [undo, redo, undo, redo]) page.act(step);
+    // the file stays as it was
+    assert.equal("channelValueNames" in display.get("PvTable").getTdlCopy(false), false);
+    await setMode(operating);
+    assert.deepEqual([macros(), await restore()], [[["P", "Y"]], []]);
+    // the value was not dropped in the entry of the history that belongs to it
+    await setMode(editing);
+    page.act(undo);
+    await setMode(operating);
+    assert.deepEqual([macros(), await restore()], [[["P", "X"]], [["ca://X:SET", 11]]]);
 });
 
 test("a saved value goes back to a PV of the same protocol only", () => {

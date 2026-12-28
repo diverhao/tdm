@@ -14,12 +14,12 @@ const macros = values => `<macros>${Object.entries(values).map(([name, value]) =
 const label = (text, extra = "") => widget("label", `<text>${text}</text>${extra}`);
 const group = (values, content) => widget("group", macros(values) + content);
 
-async function convert(t, content, files = {}, encoding = "utf-8") {
+async function convert(t, content, files = {}, { encoding = "utf-8", outerMacros } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "tdm-phoebus-macros-"));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const all = { "main.bob": content, ...files };
     for (const [name, text] of Object.entries(all)) writeFileSync(join(dir, name), Buffer.from(`<?xml version="1.0" encoding="${encoding}"?><!-- a comment --><display version="2.0.0">${text}</display>`, encoding === "utf-8" ? "utf-8" : "latin1"));
-    return (await FileReader.readTdlFile(join(dir, "main.bob"))).tdl;
+    return (await FileReader.readTdlFile(join(dir, "main.bob"), undefined, undefined, false, [], outerMacros)).tdl;
 }
 
 /** The texts of all labels as the operator sees them */
@@ -224,7 +224,7 @@ test("the macros of a template: its own ones win, its default values come after 
 });
 
 test("a file in another encoding is read with its characters", async t => {
-    assert.equal(Object.values(await convert(t, label("5 °C, 3 µm"), {}, "ISO-8859-1"))[1].text.text, "5 °C, 3 µm");
+    assert.equal(Object.values(await convert(t, label("5 °C, 3 µm"), {}, { encoding: "ISO-8859-1" }))[1].text.text, "5 °C, 3 µm");
     assert.equal(Object.values(await convert(t, label("5 °C, 3 µm")))[1].text.text, "5 °C, 3 µm");
 });
 
@@ -243,8 +243,26 @@ test("the names of local PVs get the initial value in the form of TDM", () => {
     }
     for (const [bobName, name] of [
         ["loc://a$(N)(3)", "loc://a$(N) = 3"], ["loc://$(P)$(R)<VString>($(TYPE))", 'loc://$(P)$(R) = "$(TYPE)"'], ["loc://a($(N))", "loc://a = $(N)"],
+        ['loc://a<VEnum>($(N), "Off", "On")', 'loc://a:["Off", "On"] = $(N)'], ["loc://a<VBoolean>($(N=true))", "loc://a = $(N=true)"],
         ["pva://X:Y", "pva://X:Y"], ["pva://X:Y/value/index", "pva://X:Y/value.index"], [" X:Y.VAL ", "X:Y.VAL"], ["ca://X", "ca://X"], ["sim://sine(0,1,1)", "sim://sine(0,1,1)"], ["", ""],
     ]) assert.equal(convertBobPvName(bobName), name, bobName);
+});
+
+test("a local PV starts with the value of a macro", async t => {
+    const names = ['loc://e<VEnum>($(S), "Stop", "Run")', "loc://b<VBoolean>($(B))", "loc://d<VDouble>($(S))"];
+    const updates = names.map(name => widget("textupdate", `<pv_name>${name.replace("<", "&lt;").replace(">", "&gt;")}</pv_name>`)).join("");
+    const start = async (content, outerMacros = []) => {
+        const { Canvas, ...widgets } = await convert(t, content, {}, { outerMacros });
+        const display = openDisplay(Object.values(widgets), { canvas: Canvas, externalMacros: outerMacros });
+        return Object.values(widgets).filter(({ type }) => type === "TextUpdate").map(({ widgetKey }) => parseIaChannelName(display.get(widgetKey).getChannelNamesLevel3()[0])?.value);
+    };
+    for (const [S, B, value] of [["1", "true", 1], ["1", "TRUE", 1], ["0", "false", 0]]) {
+        assert.deepEqual(await start(group({ S, B }, updates)), [value, value, value]);
+        assert.deepEqual(await start(macros({ S, B }) + updates), [value, value, value]);
+        assert.deepEqual(await start(updates, [["S", S], ["B", B]]), [value, value, value]);
+    }
+    // there is no such state, and such a PV does not exist
+    assert.deepEqual(await start(updates, [["S", "2"], ["B", "maybe"]]), [undefined, undefined, 2]);
 });
 
 test("a calculated PV becomes a calculation of TDM", t => {
@@ -290,6 +308,24 @@ test("an action can use the name and the text of its button", async t => {
     // a macro with this name wins
     assert.deepEqual(await written(macros({ name: "own" })), ["own", "Execute", "P", "$(other)"]);
     assert.deepEqual(await written("", [["text", "outside"]]), ["Dispatch", "outside", "P", "$(other)"]);
+});
+
+test("$(pv_name) is the PV of the button only if there is no macro with this name", async t => {
+    const button = widget("action_button", '<pv_name>LAB:A</pv_name><actions><action type="write_pv"><pv_name>$(pv_name)</pv_name><value>1</value></action></actions>');
+    const target = async (content, outerMacros) => {
+        const { Canvas, ...widgets } = await convert(t, content, {}, { outerMacros });
+        const { widgetKey } = Object.values(widgets).find(({ type }) => type === "ActionButton");
+        const opened = openDisplay(Object.values(widgets), { canvas: Canvas, externalMacros: outerMacros }).get(widgetKey);
+        return opened.expandMacros(opened.getActions()[0].channelName);
+    };
+    const outside = [["pv_name", "LAB:B"]], own = { pv_name: "LAB:C" };
+    assert.equal(await target(button, []), "LAB:A");
+    assert.equal(await target(button, [["other", "LAB:B"]]), "LAB:A");
+    assert.equal(await target(button, outside), "LAB:B");
+    assert.equal(await target(macros(own) + button, outside), "LAB:C");
+    assert.equal(await target(group(own, button), outside), "LAB:C");
+    // it is converted like any other name
+    assert.equal(await target(button, [["pv_name", "pva://LAB/value/index"]]), "pva://LAB/value.index");
 });
 
 test("a macro after a backslash stays as it is", async t => {

@@ -102,7 +102,7 @@ export class RepeaterHelper extends BaseWidgetHelper {
         const { width: templateWidth, height: templateHeight } = Canvas["style"];
         const templateWidgetTdls: Record<string, any>[] = Object.values(templateWidgetsTdl);
 
-        // a Repeater puts all widgets of a row at the same height, and the first row is below a gap
+        // the widgets of the template are only repeated themselves if they are on one line. The first row is below a gap.
         const lineTop = Math.min(...templateWidgetTdls.map(({ style }) => style["top"]));
         const lineHeight = Math.max(...templateWidgetTdls.map(({ style }) => style["top"] + style["height"])) - lineTop;
         const lineGap = templateHeight + gap - lineHeight;

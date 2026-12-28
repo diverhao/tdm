@@ -7,7 +7,7 @@ import { EdlConverter } from "./EdlConverter";
 import { readRemoteText } from "./readRemoteText";
 import { expandSearchPath, isFileAllowed, requireFileAccess } from "./fileAccess";
 import { isRemotePath } from "../../common/GlobalMethods";
-import { joinFilePath } from "../../common/filePath";
+import { isAbsoluteFilePath, joinFilePath } from "../../common/filePath";
 import { Log } from "../../common/Log";
 import { StpConverter } from "./StpConverter";
 import { type_tdl } from "../../common/GlobalVariables";
@@ -117,9 +117,9 @@ export class FileReader {
     /**
      * Obtain the complete name of a display or database file.
      *
-     * A web address and the absolute path of an existing file stay as they are. Any other name belongs to
-     * `currentTdlFolder` if this is a web address, otherwise it is searched there first, then in the search paths of
-     * the profile.
+     * A web address stays as it is. Any other name belongs to `currentTdlFolder` if this is a web address. Otherwise an
+     * absolute path means only this file, and a relative one is searched in `currentTdlFolder` first, then in the search
+     * paths of the profile.
      *
      * @returns undefined if the file is not found
      */
@@ -133,8 +133,12 @@ export class FileReader {
         }
 
         // local location
-        if (path.isAbsolute(tdlFileName) && await this.isExisting(tdlFileName)) {
-            return tdlFileName;
+        if (isAbsoluteFilePath(tdlFileName)) {
+            if (await this.isExisting(tdlFileName)) {
+                return tdlFileName;
+            }
+            Log.error("Cannot find tdl file", tdlFileName);
+            return undefined;
         }
 
         const searchFolders = this.getSearchFolders(profile, currentTdlFolder);
@@ -163,7 +167,7 @@ export class FileReader {
     static findFile = async (fileName: string, profile?: Profile, currentTdlFolder?: string): Promise<string | undefined> => {
         const fullFileName = await this.resolveTdlFileName(fileName, profile, currentTdlFolder);
         let searchedNames = [fullFileName ?? fileName];
-        if (fullFileName === undefined && !path.isAbsolute(fileName)) {
+        if (fullFileName === undefined && !isAbsoluteFilePath(fileName)) {
             searchedNames = this.getSearchFolders(profile, currentTdlFolder).map((folder) => path.join(folder, fileName));
         }
         searchedNames.forEach((name) => requireFileAccess(name, "read", fileName));
@@ -352,6 +356,7 @@ export class FileReader {
 
     /**
      * Convert the files in a folder for the File Converter, and copy the other files if the destination is another folder.
+     * Files that are in the destination already are replaced.
      *
      * @param maxDepth number of folder levels, 1 for the files in this folder only
      * @param report gets the start and the result of each conversion, and what could not be copied
@@ -382,20 +387,18 @@ export class FileReader {
             return;
         }
 
-        // a .tdl file in the source folder may have the name of a converted one
-        const convertedFileNames = new Set<string>();
-        for (const entry of entries) {
+        // The copies come first: an old "a.tdl", or on some disks "a.TDL", may have the name of a converted file and must not replace it.
+        const isCopied = (entry: fs.Dirent) => !entry.isDirectory() && !convertedFileTypes.includes(path.extname(entry.name));
+        for (const entry of [...entries.filter(isCopied), ...entries.filter((entry) => !isCopied(entry))]) {
             const sourceName = path.join(sourceFolder, entry.name);
             const destinationName = path.join(destinationFolder, entry.name);
             if (entry.isDirectory()) {
                 if (path.join(realSourceFolder, entry.name) !== skippedFolder) {
                     await this.convertFolder(sourceName, destinationName, maxDepth - 1, report, skippedFolder);
                 }
-            } else if (convertedFileTypes.includes(path.extname(entry.name))) {
-                if (await this.convertFile(sourceName, destinationFolder, report)) {
-                    convertedFileNames.add(this.getConvertedFileName(sourceName, destinationFolder));
-                }
-            } else if (!isSameFolder && !convertedFileNames.has(destinationName)) {
+            } else if (!isCopied(entry)) {
+                await this.convertFile(sourceName, destinationFolder, report);
+            } else if (!isSameFolder) {
                 try {
                     if (entry.isSymbolicLink() && fs.statSync(sourceName).isDirectory()) {
                         throw new Error("It is a link to a folder, the files in it are not converted.");

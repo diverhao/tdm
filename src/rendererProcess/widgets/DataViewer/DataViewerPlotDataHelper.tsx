@@ -22,8 +22,9 @@ const isSameTime = (request: type_archiveRequest, startTime: number, endTime: nu
 type type_archiveRequest = {
     startTime: number;
     endTime: number;
-    // the trace has archived samples from it
-    isAnswered: boolean;
+    // The times of the first and the last sample of its replies. Between them the trace has only samples of this request
+    // and of newer ones.
+    answered: [number, number][];
 };
 
 /** The samples of the traces of a DataViewerPlot: live data, archived data and the export. See traceData.ts for how they are stored. */
@@ -41,6 +42,13 @@ export class DataViewerPlotDataHelper {
 
     // The traces whose samples are older than the last gap, although they arrive after it.
     private readonly _lateClocks = new WeakSet<type_DataViewer_yAxis>();
+
+    // The traces that have a gap only because samples are missing. Their PV is connected, so it does not send the last one again.
+    private readonly _missingSamples = new WeakSet<type_DataViewer_yAxis>();
+
+    // The newest live sample of each trace as its PV sent it. Its point on the line can have another time, see addSamples(),
+    // and a 64-bit integer that does not fit into a number is a text here.
+    private readonly _lastSamples = new WeakMap<type_DataViewer_yAxis, [number, number | string]>();
 
     // The time stamp of the newest sample of each PVA trace.
     private readonly _pvaTimeStamps = new WeakMap<type_DataViewer_yAxis, Record<string, unknown>>();
@@ -70,15 +78,21 @@ export class DataViewerPlotDataHelper {
         this._archiveRequests.delete(yAxis);
         this._gaps.delete(yAxis);
         this._lateClocks.delete(yAxis);
+        this._missingSamples.delete(yAxis);
         this._pvaTimeStamps.delete(yAxis);
+        this._lastSamples.delete(yAxis);
     };
 
-    /** Let the last value of each trace reach the present time. */
+    /**
+     * Let the last value of each trace reach the present time. An archived value is known only until the end of the time
+     * that the archive was asked for.
+     */
     extendLines = () => {
         this.checkPause();
         const now = Date.now();
-        for (const { xData } of this.getPlot().yAxes) {
-            if (xData.length > 1) {
+        for (const yAxis of this.getPlot().yAxes) {
+            const { xData } = yAxis;
+            if (xData.length > 1 && (this._liveBegins.has(yAxis) || this._gaps.has(yAxis))) {
                 xData[xData.length - 1] = now;
             }
         }
@@ -132,6 +146,7 @@ export class DataViewerPlotDataHelper {
         }
         if (xData.length > 1 && !this._gaps.has(yAxis)) {
             xData[xData.length - 1] = xData[xData.length - 2];
+            this._missingSamples.add(yAxis);
         }
         this.beginGap(yAxis);
     };
@@ -155,7 +170,11 @@ export class DataViewerPlotDataHelper {
     };
 
     /** Time and value of the newest sample of a trace. A gap at the end is not a sample. */
-    findLastSample = (yAxis: type_DataViewer_yAxis): [number, number] | undefined => {
+    findLastSample = (yAxis: type_DataViewer_yAxis): [number, number | string] | undefined => {
+        const lastSample = this._lastSamples.get(yAxis);
+        if (lastSample !== undefined) {
+            return lastSample;
+        }
         const { xData, yData } = yAxis;
         // the last point only extends the line, a gap has two more points
         const index = xData.length - (this._gaps.has(yAxis) ? 4 : 2);
@@ -178,8 +197,9 @@ export class DataViewerPlotDataHelper {
             if (!channelName) {
                 return;
             }
-            // the archive data must be earlier than the live data
-            const endTime = Math.min(plot.xAxis["valMax"], this.findFirstLiveTime(yAxis));
+            // The archive data must be earlier than the live data. The plot can also show the future, which no archive knows:
+            // its last value counts until the end of the requested time.
+            const endTime = Math.min(plot.xAxis["valMax"], Date.now(), this.findFirstLiveTime(yAxis));
             endTimes.set(channelName, Math.max(endTime, endTimes.get(channelName) ?? -Infinity));
         });
 
@@ -206,7 +226,7 @@ export class DataViewerPlotDataHelper {
         const newest = requests[requests.length - 1];
         if (newest === undefined || !isSameTime(newest, startTime, endTime)) {
             const others = requests.filter(request => !isSameTime(request, startTime, endTime));
-            this._archiveRequests.set(yAxis, [...others.slice(-9), { startTime, endTime, isAnswered: false }]);
+            this._archiveRequests.set(yAxis, [...others.slice(-9), { startTime, endTime, answered: [] }]);
         }
     };
 
@@ -245,18 +265,20 @@ export class DataViewerPlotDataHelper {
         const size = index === -1 ? times.length : index;
         const requests = this._archiveRequests.get(yAxis) ?? [];
         const requestIndex = requests.findIndex(request => isSameTime(request, startTime, endTime));
-        const newerRequests = requests.slice(requestIndex + 1).filter(request => request.isAnswered);
+        const newerRequests = requests.slice(requestIndex + 1).filter(({ answered }) => answered.length > 0);
         const request = requests[requestIndex];
-        if (size === 0 || !this.makeRoomForArchivedSamples(yAxis, size, request?.isAnswered !== true, newerRequests.length > 0)) {
+        if (size === 0 || !this.makeRoomForArchivedSamples(yAxis, size, !request?.answered.length, newerRequests.length > 0)) {
             return;
         }
         if (request !== undefined) {
-            request.isAnswered = true;
+            const first = times[0], last = times[size - 1];
+            // the same time can be asked for again and again
+            request.answered = [...request.answered.filter(range => range[0] < first || range[1] > last), [first, last]];
         }
 
         // the reply is late: the samples of the newer requests, which can have more detail, are put over it again
-        const newerSamples = newerRequests.map(newer =>
-            [...findArchivedSamples(yAxis["xData"], yAxis["yData"], newer.startTime, newer.endTime, this._liveBegins.get(yAxis)), newer.endTime] as const);
+        const newerSamples = newerRequests.flatMap(newer => newer.answered.map(range =>
+            [...findArchivedSamples(yAxis["xData"], yAxis["yData"], ...range, this._liveBegins.get(yAxis)), newer.endTime] as const));
         this.mergeSamples(yAxis, times.slice(0, size), values.slice(0, size), endTime);
         newerSamples.forEach(samples => this.mergeSamples(yAxis, ...samples));
 
@@ -274,7 +296,10 @@ export class DataViewerPlotDataHelper {
 
     private mergeSamples = (yAxis: type_DataViewer_yAxis, times: number[], values: number[], endTime: number) => {
         const oldSize = yAxis["xData"].length;
-        const [xData, yData] = mergeArchiveData(yAxis["xData"], yAxis["yData"], times, values, Math.min(endTime, this.findFirstLiveTime(yAxis)));
+        // between the first and the last sample of a reply a gap can only come from the archive
+        const isReportedGap = (time: number) => (this._archiveRequests.get(yAxis) ?? [])
+            .some(({ answered }) => answered.some(([first, last]) => first <= time && time <= last));
+        const [xData, yData] = mergeArchiveData(yAxis["xData"], yAxis["yData"], times, values, Math.min(endTime, this.findFirstLiveTime(yAxis)), isReportedGap);
         yAxis["xData"] = xData;
         yAxis["yData"] = yData;
         const liveBegin = this._liveBegins.get(yAxis);
@@ -299,6 +324,7 @@ export class DataViewerPlotDataHelper {
             return false;
         }
         if (isFirstReply) {
+            this._archiveRequests.get(yAxis)?.forEach(request => request.answered = []);
             // also the first live point, it is the end of the archived line
             yAxis["xData"].splice(0, liveBegin + 1);
             yAxis["yData"].splice(0, liveBegin + 1);
@@ -368,13 +394,13 @@ export class DataViewerPlotDataHelper {
     };
 
     /**
-     * Start an empty trace, or one that ends with a gap, with the present value of its PV. A PV that the window already
-     * monitors, for example for another widget, sends no sample to a new trace until it changes. A PV that is not
-     * connected yet is left alone, its first sample comes by itself.
+     * Start the live line of a trace that has none, or that ends with a gap, with the present value of its PV. A PV that
+     * the window already monitors, for example for another widget, sends no sample to a new trace until it changes. A PV
+     * that is not connected yet is left alone, its first sample comes by itself.
      */
     addPresentSample = async (yAxis: type_DataViewer_yAxis) => {
         const plot = this.getPlot();
-        const hasNoValue = () => yAxis["xData"].length === 0 || this._gaps.has(yAxis);
+        const hasNoValue = () => !this._liveBegins.has(yAxis) || this._gaps.has(yAxis);
         const findChannelName = () => plot.getChannelNames()[plot.yAxes.indexOf(yAxis)];
         const channelName = findChannelName();
         const channel = channelName ? g_widgets1.getChannelsManager().findChannel(channelName) : undefined;
@@ -383,7 +409,7 @@ export class DataViewerPlotDataHelper {
         }
         // the network can be slow when the computer has just woken up
         const sample = await channel.get(30);
-        // meanwhile the trace can have a sample, or another PV
+        // meanwhile the trace can have a live sample, or another PV
         if (sample !== undefined && hasNoValue() && findChannelName() === channelName) {
             this.addSamples(yAxis, channelName, channel, [sample]);
         }
@@ -402,15 +428,20 @@ export class DataViewerPlotDataHelper {
                 // The PV can have got this value before it was disconnected. The new line still starts after the gap. When
                 // the clock of the server is behind, the next samples are older than that, too: they count from their
                 // arrival until the time stamps have passed the line, which must not go back over the gap.
+                // When the clock is ahead, the sample from before the gap, which is sent again, can be newer than the line.
                 const { xData } = yAxis;
-                const isLate = (this._gaps.has(yAxis) || this._lateClocks.has(yAxis)) && timeStamp < xData[xData.length - 2];
+                const [lastTimeStamp] = this._lastSamples.get(yAxis) ?? [-Infinity];
+                const isSentAgain = !this._missingSamples.delete(yAxis) && timeStamp <= lastTimeStamp;
+                const isLate = (this._gaps.has(yAxis) || this._lateClocks.has(yAxis))
+                    && (timeStamp < xData[xData.length - 2] || isSentAgain);
                 if (isLate) {
                     this._lateClocks.add(yAxis);
                 } else {
                     this._lateClocks.delete(yAxis);
                 }
-                this.addSample(yAxis, isLate ? Date.now() : timeStamp, value);
+                this.addSample(yAxis, isLate ? Date.now() : timeStamp, Number(value));
                 this._gaps.delete(yAxis);
+                this._lastSamples.set(yAxis, [timeStamp, value]);
             }
         }
 
@@ -450,9 +481,10 @@ export class DataViewerPlotDataHelper {
     };
 
     /**
-     * The number that a sample has on the plot, or undefined if it cannot be plotted.
+     * The number that a sample has on the plot, or undefined if it cannot be plotted. A 64-bit integer that does not fit
+     * into a number is a text.
      */
-    private calcPlotValue = (sample: ChannelSample, channelName: string, channel: RendererChannel): number | undefined => {
+    private calcPlotValue = (sample: ChannelSample, channelName: string, channel: RendererChannel): number | string | undefined => {
         if (typeof sample !== "object" || sample === null) {
             Log.debug("data is not valid", sample);
             return undefined;
@@ -461,18 +493,18 @@ export class DataViewerPlotDataHelper {
         if (g_widgets1.getChannelsManager().isSeverityView(channelName, channel)) {
             return "severity" in sample && typeof sample.severity === "number" ? sample.severity : undefined;
         }
-        // a PVA sample starts at the PV, also if the channel is one field of it
-        const raw = channel instanceof PvaChannel && channel.getPvRequest() !== ""
+        // A PVA sample starts at the PV, also if the channel is one field of it. Only an enum has its number in the field
+        // "index": that of a union tells which member is selected, and in any other structure it can be anything.
+        const value = channel instanceof PvaChannel && (channel.getPvRequest() !== "" || channel.isEnum())
             ? channel.getPvaFieldData(channel.getValuePvRequest(), sample)
             : "value" in sample ? sample.value : undefined;
-        const value = raw && typeof raw === "object" && "index" in raw ? raw.index : raw;
         if (typeof value === "boolean") {
             return Number(value);
         }
         if (typeof value === "string" && channel instanceof PvaChannel) {
             // a 64-bit integer that does not fit into a number comes as text
             const typeIndex = channel.getPvaFieldType(channel.getValuePvRequest())?.typeIndex;
-            return typeIndex === "0x23" || typeIndex === "0x27" ? Number(value) : undefined;
+            return typeIndex === "0x23" || typeIndex === "0x27" ? value : undefined;
         }
         return typeof value === "number" ? value : undefined;
     };
@@ -535,6 +567,11 @@ export class DataViewerPlotDataHelper {
         const yData = yAxis["yData"];
         if (!this._liveBegins.has(yAxis)) {
             this.removeArchivedSamplesFrom(yAxis, timeStamp);
+            if (Math.floor(timeStamp) > xData[xData.length - 1] && !Number.isNaN(yData[yData.length - 1])) {
+                // Nobody knows the value from the end of the archived line until now. An archive can have the same sample with
+                // a time in whole milliseconds, then nothing is missing.
+                this.beginGap(yAxis);
+            }
             // instead of the last point, which only extends the line
             this._liveBegins.set(yAxis, Math.max(xData.length - 1, 0));
         }

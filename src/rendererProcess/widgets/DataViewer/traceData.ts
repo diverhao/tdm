@@ -15,9 +15,13 @@
  * @param archiveX Times of the archived samples, ascending
  * @param endTime The archive was asked for the time until then. The last value is not known any longer, so that a gap
  *                begins there if the trace has no value for this time either.
+ * @param isReportedGap Whether an archive has told that a gap begins at this time. Any other gap is only the end of the
+ *                      time that an archive was asked for, so that the last archived value can go on there.
  * @returns the new x and y data
  */
-export function mergeArchiveData(x: number[], y: number[], archiveX: number[], archiveY: number[], endTime: number = Infinity): [number[], number[]] {
+export function mergeArchiveData(
+    x: number[], y: number[], archiveX: number[], archiveY: number[], endTime: number = Infinity, isReportedGap: (time: number) => boolean = () => false,
+): [number[], number[]] {
     const size = Math.min(archiveX.length, archiveY.length);
     if (size === 0) {
         return [x, y];
@@ -30,7 +34,7 @@ export function mergeArchiveData(x: number[], y: number[], archiveX: number[], a
     };
     const begin = Math.min(indexOfFirst(time => time >= archiveX[0]), lastIndex);
     let end = Math.max(begin, indexOfFirst(time => time > archiveX[size - 1]));
-    if (end > 0 && endTime > x[end] && x[end + 1] === x[end] && Number.isNaN(y[end + 1])) {
+    if (end > 0 && endTime > x[end] && x[end + 1] === x[end] && Number.isNaN(y[end + 1]) && !isReportedGap(x[end])) {
         // a gap begins while the last archived value is still known
         end += 2;
     }
@@ -71,7 +75,7 @@ export function mergeArchiveData(x: number[], y: number[], archiveX: number[], a
 }
 
 /**
- * The archived samples of a trace from one time up to, but not including, another one.
+ * The archived samples of a trace from one time to another one, with those at both times.
  *
  * @param size The number of points before the live ones, see above for their order
  * @returns their times and values
@@ -80,8 +84,9 @@ export function findArchivedSamples(x: number[], y: number[], startTime: number,
     const times: number[] = [];
     const values: number[] = [];
     for (let ii = 0; ii < size; ii += 2) {
-        // a gap before the first number is where another time range has ended
-        if (x[ii] >= startTime && x[ii] < endTime && (times.length > 0 || !Number.isNaN(y[ii]))) {
+        // a gap at the time of a sample is no sample, the archive was asked for the time until then
+        const isEnd = Number.isNaN(y[ii]) && x[ii] === x[ii - 2];
+        if (x[ii] >= startTime && x[ii] <= endTime && !isEnd) {
             times.push(x[ii]);
             values.push(y[ii]);
         }

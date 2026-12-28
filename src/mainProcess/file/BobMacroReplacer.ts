@@ -21,6 +21,8 @@ const settingNames = new Set([
     "show_scale", "scale_visible", "log_scale", "show_value", "show_index", "opacity", "stretch_image", "preserve_ratio",
     "start_angle", "total_angle", "arrows", "arrow_length",
     "direction", "tab_width", "tab_height", "tab_spacing", "grid_visible", "grid_step_x", "grid_step_y",
+    // of an axis, a trace or a region of an image
+    "autoscale", "show_grid", "axis", "trace_type", "point_type", "point_size", "interactive",
 ]);
 
 /** Widgets with a file that is read while the display is converted */
@@ -105,7 +107,7 @@ export class BobMacroReplacer {
             const replace = name === "widget" ? this.replaceInWidget : displayOpeners.includes(name) ? this.replaceInOpener : undefined;
             return value.map((item) => replace?.(item, scope) ?? this.replaceInValue(name, item, scope));
         } else if (typeof value === "object" && value !== null) {
-            return Object.fromEntries(Object.entries(value).map(([itemName, item]) => [itemName, this.replaceInValue(itemName, item, scope)]));
+            return Object.fromEntries(Object.entries(value).map(([itemName, item]) => [itemName, this.replaceInProperty(itemName, item, scope)]));
         }
         return value;
     };
@@ -179,8 +181,8 @@ export class BobMacroReplacer {
         } else if (name === "DNAME") {
             return this.textOf(this.displayJson["name"]);
         } else if (name === "pv_name" && pvName && !this.displayMacroNames.has(name)) {
-            // Phoebus takes a property of the widget if there is no such macro
-            return pvName;
+            // Phoebus takes a property of the widget only if there is no such macro, also not from outside
+            return this.outerMacros?.getArr().find(([outerName]) => outerName === name)?.[1] ?? pvName;
         } else if (["name", "text"].includes(name) && !this.displayMacroNames.has(name)) {
             // the same, but a macro from outside can have such a name
             const property = this.textOf(widgetJson?.[name]);

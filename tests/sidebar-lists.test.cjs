@@ -351,18 +351,25 @@ test("each field of a trace of an XY Plot changes its own part of the file, trac
     display.checkSaved();
 });
 
-test("the rows of a Repeater keep what the text of their macros does not show", t => {
-    const rows = [[["M", "Hello, world"], ["PV", 'loc://status:["OFF", "ON"] = 1']], [["A", "x,B=3 "]], []];
+function openRows(t, rows) {
     const display = openDisplayPage(t, [widgetTdl("Repeater", "Repeater_1", { widgetsMacros: rows })]);
     display.select("Repeater_1");
-    const saved = () => display.tdl().Repeater_1.widgetsMacros;
-    /** Open the text and press OK, after a change of the text if there is one. */
-    const configure = (change = text => text) => {
-        const input = display.get("Repeater_1").getSidebar().getSidebarLargeInput();
-        const open = t.mock.method(input, "createTextareaElement", (text, title, readableText, submit) => display.page.act(() => submit(change(text))));
-        display.page.click(display.page.all("div", display.sidebar()).findLast(node => node.textContent.trim() === "Configure"));
-        assert.equal(open.mock.callCount(), 1);
+    return {
+        ...display,
+        saved: () => display.tdl().Repeater_1.widgetsMacros,
+        /** Open the text of the rows and press OK, after a change of the text if there is one. */
+        configure: (change = text => text) => {
+            const input = display.get("Repeater_1").getSidebar().getSidebarLargeInput();
+            const open = t.mock.method(input, "createTextareaElement", (text, title, readableText, submit) => display.page.act(() => submit(change(text))));
+            display.page.click(display.page.all("div", display.sidebar()).findLast(node => node.textContent.trim() === "Configure"));
+            assert.equal(open.mock.callCount(), 1);
+        },
     };
+}
+
+test("the rows of a Repeater keep what the text of their macros does not show", t => {
+    const rows = [[["M", "Hello, world"], ["PV", 'loc://status:["OFF", "ON"] = 1']], [["A", "x,B=3 "]], []];
+    const { saved, configure, ...display } = openRows(t, rows);
     const steps = display.numSteps();
     configure();
     assert.deepEqual([saved(), display.numSteps()], [rows, steps]);
@@ -370,4 +377,27 @@ test("the rows of a Repeater keep what the text of their macros does not show", 
     assert.deepEqual(saved(), [[["M", "Bye, world"], rows[0][1]], rows[1], [], [["N", "1"], ["P", "2"]]]);
     display.checkUndo();
     display.checkSaved();
+});
+
+test("a row of a Repeater that was not edited keeps its macros, also if another one looks the same or if it has a line break", t => {
+    const edit = (rows, change) => {
+        const { saved, configure } = openRows(t, rows);
+        configure(change);
+        return saved();
+    };
+    // both are shown as "NOTE = west, DEST = A"
+    const one = [["NOTE", "west, DEST = A"]], two = [["NOTE", "west"], ["DEST", "A"]];
+    const lines = [["LABEL", "Multi\nline"], ["P", "EAST"]];
+    const [x, y, z] = ["x", "y", "z"].map(value => [["X", value]]);
+    for (const kept of [[one, two], [two, one], [lines], [lines, one, two]]) {
+        assert.deepEqual(edit([...kept, x], text => text.replace("x", "z")), [...kept, z]);
+        assert.deepEqual(edit([x, ...kept], text => text.replace("x", "z")), [z, ...kept]);
+        assert.deepEqual(edit([x, ...kept, y], text => text.replace("X = x\n", "").replace("y", "z")), [...kept, z]);
+        assert.deepEqual(edit([x, ...kept], text => `${text.replace("x", "z")}\nX = y`), [z, ...kept, y]);
+        assert.deepEqual(edit([...kept, x], text => `X = x\n${text.replace("\nX = x", "")}`), [x, ...kept]);
+    }
+    assert.deepEqual(edit([x, one, two, y], text => text.replace("x", "z").replace("west", "east").replace("y", "z")), [z, [["NOTE", "east"], ["DEST", "A"]], two, z]);
+    assert.deepEqual(edit([one, x], text => `${text}\n${text}`), [one, x, one, x]);
+    assert.deepEqual(edit([one, [], two], text => `${text}\n`), [one, [], two, []]);
+    assert.deepEqual(edit([one, two], () => ""), [[]]);
 });

@@ -61,7 +61,7 @@ import { ErrorBox } from "../widgets/ErrorBox/ErrorBox";
 import { defaultCanvasTdl, type_base_widget_tdl, type_base_widget_type_name, type_Canvas_tdl, type_GroupSelection2_tdl, type_MouseSelectionRegion_tdl } from "../../common/types/type_widget_tdl";
 import type { WidgetsManager } from "./WidgetsManager";
 import { normalizeWidgetTdl } from "./WidgetTdl";
-import { renewGroupNames, renewWidgetKeys } from "./renewWidgetKeys";
+import { renameNumberedWidgets, renewGroupNames, renewWidgetKeys } from "./renewWidgetKeys";
 import { isSameWidget } from "../history/ActionHistory";
 
 /**
@@ -261,7 +261,7 @@ export class WidgetCreator {
     // and the selection container. Only base widgets come from the remaining entries.
     loadWidgets = (tdl: type_tdl) => {
         // the Canvas of a hand-written file can lack its type, and a null entry becomes an ErrorBox
-        const entries = Object.entries(tdl).filter(([key, widget]) => key !== "Canvas" && widget?.type !== "Canvas");
+        const entries = renameNumberedWidgets(Object.entries(tdl).filter(([key, widget]) => key !== "Canvas" && widget?.type !== "Canvas"));
         // Two widgets with the same key would replace each other. One keeps the key, because Groups and Repeaters may
         // know it by this key. The others are named like their entry in the file.
         const owners = new Map<unknown, unknown>();
@@ -650,6 +650,10 @@ export class WidgetCreator {
         if (widget instanceof Group || widget instanceof Repeater || widget instanceof EmbeddedDisplay) {
             widget.removeThisWidget();
         }
+        if (widget instanceof TextEditor && this.canEdit()) {
+            // undo brings it back, but not a row of a Repeater or a part of an embedded display that is replaced in operation
+            this.getRoot().getDisplayWindowClient().getDisplayWindowFile().keepTextEditor(widget);
+        }
         // (2) if selected, take it out of the selection; only the selection box changes
         const groupSelection2 = widgetsManager.getGroupSelection2Widget();
         if (groupSelection2.getWidgets().delete(widgetKey)) {
@@ -662,6 +666,11 @@ export class WidgetCreator {
         // (4) remove it
         widgetsManager.getBaseWidgets().delete(widgetKey);
         widgetsManager.unmarkForRedraw(widgetKey);
+
+        // (5) a changed text has a mark in the title, and the main process would still ask about it
+        if (widget instanceof TextEditor && widget.getModified()) {
+            widgetsManager.getRoot().getDisplayWindowClient().updateWindowTitle();
+        }
     };
 
     /**

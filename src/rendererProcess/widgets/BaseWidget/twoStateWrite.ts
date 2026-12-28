@@ -1,5 +1,5 @@
 import { Channel_DBR_TYPE, ChannelProtocol } from "../../../common/Epics";
-import { getBit, setBit } from "../../../common/bits";
+import { getBit, setBit, type type_bitChange } from "../../../common/bits";
 import type { RendererChannel } from "../../channel/ChannelsManager";
 import { signedIntegerSize } from "../../channel/signedIntegerSize";
 import { g_widgets1 } from "../../global/GlobalVariables";
@@ -29,7 +29,7 @@ export type type_writeTarget = {
 };
 
 /** A value to write, or why there is none, as a part of a message to the user. */
-type type_itemWrite = { value: number | string, problem?: undefined } | { value?: undefined, problem: string };
+type type_itemWrite = { value: number | string, bitChange?: type_bitChange, problem?: undefined } | { value?: undefined, bitChange?: undefined, problem: string };
 
 const twoStateTypes = new Set(["BooleanButton", "CheckBox", "SlideButton"]);
 
@@ -108,26 +108,21 @@ export const toggleItem = (widget: BaseWidget) => {
 export const writeItem = (widget: BaseWidget, target: type_writeTarget, item: number) => {
     const { channelName } = target;
     // it is calculated again when the user has confirmed the write
-    const calcValue = () => {
-        const { value, problem } = calcItemWrite(widget, target, item);
-        if (problem !== undefined) {
-            widget.showWriteProblem(channelName, problem);
+    const calcWrite = () => {
+        const write = calcItemWrite(widget, target, item);
+        if (write.problem !== undefined) {
+            widget.showWriteProblem(channelName, write.problem);
         }
-        return value;
+        return write;
     };
-    const value = calcValue();
+    const { value, bitChange } = calcWrite();
     if (value !== undefined) {
-        widget.putChannelValue(channelName, value, calcValue, describeBitChange(target, item));
+        widget.putChannelValue(channelName, value, () => calcWrite().value, describeBitChange(target, item), bitChange);
     }
 };
 
 /** Why a push button must not go down: the write for the press or the one for the release is not possible. */
 export const findPushProblem = (widget: BaseWidget, target: type_writeTarget, itemAfterPress: 0 | 1): string | undefined => {
-    const channel = g_widgets1.getChannelsManager().findChannel(target.channelName);
-    if (target.bit !== undefined && channel?.protocol === ChannelProtocol.CA && !channel.hasMonitorData()) {
-        // the main process could not release it either, it knows only the monitored value
-        return "it has not sent its value yet";
-    }
     return calcItemWrite(widget, target, 1 - itemAfterPress).problem ?? calcItemWrite(widget, target, itemAfterPress).problem;
 };
 
@@ -135,11 +130,9 @@ export const findPushProblem = (widget: BaseWidget, target: type_writeTarget, it
 export const holdItem = (widget: BaseWidget, { channelName, bit, itemValues }: type_writeTarget, item: 0 | 1) => {
     const channels = g_widgets1.getChannelsManager();
     const channel = channels.findChannel(channelName);
-    const word = channels.getWidgetValue(channelName, true);
-    // the other bits can change until then, a boolean has none
-    const change = channel !== undefined && typeof word === "number" && bit !== undefined && !isBoolean(channel)
-        ? { bit, signedSize: calcWordSize(widget, channel, word, bit) }
-        : undefined;
+    const isNumber = typeof channels.getWidgetValue(channelName, true) === "number";
+    // the other bits can change until then
+    const change = channel !== undefined && isNumber && bit !== undefined ? calcBitChange(widget, channel, bit) : undefined;
     channels.holdPushButton(widget.getWidgetKey(), channelName, itemValues[item], change);
 };
 
@@ -162,7 +155,7 @@ export const releaseItem = async (widget: BaseWidget, target: type_writeTarget, 
         const [oldName, newName] = [stateNames, channels.getEnumChoices(channelName)].map((names) => names?.[write.value as number]);
         if (oldName !== newName) {
             problem = `this would now set it to ${newName ?? write.value} instead of ${oldName ?? write.value}`;
-        } else if (await channels.put(channelName, write.value) || channel !== channels.findChannel(channelName) || isReleasedByMainProcess()) {
+        } else if (await channels.put(channelName, write.value, { bitChange: write.bitChange }) || channel !== channels.findChannel(channelName) || isReleasedByMainProcess()) {
             // it is written, or the display was replaced in the meantime
             return;
         } else {
@@ -213,6 +206,10 @@ const changeBit = (widget: BaseWidget, channel: RendererChannel, channelName: st
     const channels = g_widgets1.getChannelsManager();
     // not _getChannelValue(): this is a text if the PV has no value
     const pvValue = channels.getWidgetValue(channelName, true);
+    if (channel.protocol === ChannelProtocol.CA && !channel.hasMonitorData()) {
+        // The metadata has a value, too, but the other bits may have changed since. The main process does not know it at all.
+        return { problem: "it has not sent its value yet" };
+    }
     if (typeof pvValue !== "number") {
         return { problem: pvValue === undefined ? "it has no value yet" : `one bit of the value ${pvValue} cannot be changed` };
     }
@@ -220,35 +217,31 @@ const changeBit = (widget: BaseWidget, channel: RendererChannel, channelName: st
         return { problem: `it has no bit ${bit}` };
     }
     // another bit that was written just before may not have arrived yet
-    const word = Math.trunc(channels.getWrittenWord(channelName) ?? pvValue);
-    if (!Number.isFinite(word)) {
-        // there are no other bits to keep
-        return { value: bitValue };
-    }
-    const result = setBit(word, bit, bitValue, calcWordSize(widget, channel, word, bit));
+    const presentWord = Math.trunc(channels.getWrittenWord(channelName) ?? pvValue);
+    // NaN and Infinity have no other bits to keep
+    const word = Number.isFinite(presentWord) ? presentWord : 0;
+    const bitChange = calcBitChange(widget, channel, bit);
+    const result = setBit(word, bit, bitValue, bitChange?.signedSize);
     // the other bits of a very large number would not be kept
     if (!Number.isSafeInteger(result) || (isFloat32(channel) && Math.fround(result) !== result)) {
         return { problem: `one bit of the value ${pvValue} cannot be changed` };
     }
     // the changed number of an enum PV may be a state that does not exist
     const numStates = channels.getNumerOfStringsUsed(channelName) ?? 0;
-    return numStates > 0 && result >= numStates ? { problem: `it has no state ${result}` } : { value: result };
+    return numStates > 0 && result >= numStates ? { problem: `it has no state ${result}` } : { value: result, bitChange };
 };
 
 /** A 64-bit integer that does not fit in a number arrives as text, too. Its other bits would be lost. */
 const isLongInteger = (text: string): boolean => /^-?\d+$/.test(text) && !Number.isSafeInteger(Number(text));
 
 /**
- * Size in bits of a word whose top bit makes it negative, undefined if there is no such bit.
+ * How the main process changes a bit in the newest number that it knows, undefined for a boolean, which has no other bits.
  *
- * A floating-point or local PV can also hold a signed 32-bit word. It is one if it is negative, and in Phoebus always.
+ * In Phoebus a floating-point or local PV holds a signed 32-bit word.
  */
-const calcWordSize = (widget: BaseWidget, channel: RendererChannel, word: number, bit: number): number | undefined => {
-    const size = signedIntegerSize(channel);
-    if (size !== undefined || bit > 31 || word < -(2 ** 31) || word >= 2 ** 31) {
-        return size;
-    }
-    return word < 0 || (isPhoebusWidget(widget) && unsignedIntegerSize(channel) === undefined) ? 32 : undefined;
+const calcBitChange = (widget: BaseWidget, channel: RendererChannel, bit: number): type_bitChange | undefined => {
+    const isSignedWord = isPhoebusWidget(widget) && unsignedIntegerSize(channel) === undefined;
+    return isBoolean(channel) ? undefined : { bit, signedSize: signedIntegerSize(channel) ?? (isSignedWord ? 32 : undefined) };
 };
 
 /** The type of the PVA field with the value, NaN if it is not known or for another protocol. */

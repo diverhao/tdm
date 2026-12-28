@@ -8,8 +8,10 @@ export class DbParser {
     private _index: number = 0;
     /** The records by their names */
     private readonly _records = new Map<string, Record<string, string>>();
-    /** The other names of the records, with the name of the record */
-    private readonly _aliases = new Map<string, string>();
+    /** The records by their other names. A name is either here or in the records, not in both. */
+    private readonly _aliases = new Map<string, Record<string, string>>();
+    /** The calls of alias() for a record that was not there yet */
+    private readonly _earlyAliases: [name: string, alias: string][] = [];
 
     constructor(text: string) {
         this._text = text;
@@ -35,12 +37,13 @@ export class DbParser {
                 const { fields, aliases } = this.readRecordBody();
                 if (args.length === 2) {
                     this.addRecord(args[0], args[1], fields);
-                    aliases.forEach(alias => this._aliases.set(alias, args[1]));
+                    aliases.forEach(alias => this.addAlias(args[1], alias));
                 }
             } else if (keyword === "alias" && args?.length === 2) {
-                this._aliases.set(args[1], args[0]);
+                this.addAlias(args[0], args[1]);
             }
         }
+        this._earlyAliases.splice(0).forEach(([name, alias]) => this.addAlias(name, alias));
         return [...this._records.values()];
     };
 
@@ -49,28 +52,48 @@ export class DbParser {
      */
     parseWithAliases = (): Record<string, string>[] => {
         this.parse();
-        for (const [alias, name] of this._aliases) {
-            const record = this._records.get(name);
-            if (record !== undefined && !this._records.has(alias)) {
-                this._records.set(alias, { ...record, NAME: alias });
-            }
-        }
-        return [...this._records.values()];
+        const aliases = [...this._aliases].map(([alias, record]) => ({ ...record, NAME: alias }));
+        return [...this._records.values(), ...aliases];
     };
 
     /**
-     * A record can be there several times, EPICS base takes them in this order: one with the same type, or with "*" for the
-     * type, changes the fields of the first one. "#" deletes the record. One with another type is an error.
+     * A record can be there several times, also under an alias. EPICS base takes them in this order: one with the same type,
+     * or with "*" for the type, changes the fields of the first one. "#" deletes the record with all its aliases, or only
+     * the alias if this is the name of one. One with another type is an error.
      */
     private addRecord = (type: string, name: string, fields: Record<string, string>) => {
-        const record = this._records.get(name);
+        const record = this.findRecord(name);
         if (type === "#") {
-            this._records.delete(name);
+            const isRecord = this._records.delete(name);
+            for (const [alias, other] of this._aliases) {
+                if (alias === name || (isRecord && other === record)) {
+                    this._aliases.delete(alias);
+                }
+            }
         } else if (record === undefined) {
             this._records.set(name, { RTYP: type, NAME: name, ...fields });
         } else if (type === "*" || type === record["RTYP"]) {
             Object.assign(record, fields);
         }
+    };
+
+    /**
+     * As in EPICS base, the record must be there already and the alias must not. The name can be an alias, too.
+     *
+     * The record can also come from a file that the IOC has loaded before. If this file adds fields to it later, they are
+     * all that is known about it.
+     */
+    private addAlias = (name: string, alias: string) => {
+        const record = this.findRecord(name);
+        if (record === undefined) {
+            this._earlyAliases.push([name, alias]);
+        } else if (this.findRecord(alias) === undefined) {
+            this._aliases.set(alias, record);
+        }
+    };
+
+    private findRecord = (name: string) => {
+        return this._records.get(name) ?? this._aliases.get(name);
     };
 
     /**
@@ -89,12 +112,18 @@ export class DbParser {
                 this._index++;
                 break;
             }
+            const start = this._index;
             const keyword = this.readWord();
             if (keyword === "") {
                 this._index++;
                 continue;
             }
             const args = this.readArguments(true);
+            if ((keyword === "record" || keyword === "grecord") && args !== undefined) {
+                // the closing bracket is missing, this is the next record
+                this._index = start;
+                break;
+            }
             // the head of the record tells its name and its type, EPICS base refuses these two fields
             if (keyword === "field" && args?.length === 2 && args[0] !== "NAME" && args[0] !== "RTYP") {
                 fields[args[0]] = args[1];

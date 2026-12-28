@@ -24,6 +24,8 @@ export class DisplayWindowTextEditor {
      * widget and the name of the file.
      */
     private readonly _knownContents = new Map<string, string>();
+    // the last request of each widget for the file that it is to show
+    private readonly _lastReads = new Map<string, symbol>();
 
     constructor(displayWindowAgent: DisplayWindowAgent) {
         this._displayWindowAgent = displayWindowAgent;
@@ -32,8 +34,18 @@ export class DisplayWindowTextEditor {
     handleOpenTextFile = async (options: IpcDispWinToMainProc["open-text-file"]) => {
         const { displayWindowId, widgetKey, openNewWindow, fileName, fileContent, manualOpen } = options;
         const displayWindowAgent = this.getDisplayWindowAgent();
+        const isOwnFile = !manualOpen && !openNewWindow;
+        const request = Symbol();
+        if (isOwnFile) {
+            this._lastReads.set(widgetKey, request);
+        }
 
         const result = await displayWindowAgent.getDisplayWindowFile().getFileAccess().openFile(fileName, fileContent, manualOpen, "text");
+        if (isOwnFile && this._lastReads.get(widgetKey) !== request) {
+            // Undo or a reload of the display has made the editor anew, and the new one has asked again. It takes the first
+            // answer, and this text can be older than the one that its next save is compared with.
+            return;
+        }
         if (result === undefined) {
             if (manualOpen === false && openNewWindow === false) {
                 this.sendFailedToRead(options);
@@ -97,6 +109,7 @@ export class DisplayWindowTextEditor {
         const displayWindowAgent = this.getDisplayWindowAgent();
         const { widgetKey, fileContents, encoding, saveId } = data;
         const displayWindowFile = displayWindowAgent.getDisplayWindowFile();
+        const numReplacements = displayWindowFile.getNumReplacements();
         // an empty file name means save-as
         const fileName = data["fileName"]
             || await displayWindowFile.getFileAccess().selectFileToSave({ title: "Save file to" }, displayWindowFile.getDialogPurpose("text", widgetKey));
@@ -119,6 +132,11 @@ export class DisplayWindowTextEditor {
             return false;
         }
 
+        if (numReplacements !== displayWindowFile.getNumReplacements()) {
+            // while the file dialog was open another display came into this window, its editor can have the same key
+            Log.info(`File ${fileName} is saved, but its text is not in this window any more.`);
+            return true;
+        }
         this.rememberContents(widgetKey, fileName, fileContents, encoding);
         this.sendSaved(widgetKey, fileName, fileName !== data["fileName"], saveId);
         return true;

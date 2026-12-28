@@ -55,14 +55,15 @@ export class MainWindowFile {
     /** Open displays in new windows, see WindowFileAccess.openDisplays() */
     openTdlFiles = async (data: IpcMainWinToMainProc["open-tdl-file"]) => {
         const windowAgent = this.getMainWindowAgent();
-        const selectedProfile = windowAgent.getWindowAgentsManager().getMainProcess().getProfiles().getSelectedProfile();
+        const mainProcess = windowAgent.getWindowAgentsManager().getMainProcess();
+        const selectedProfile = mainProcess.getProfiles().getSelectedProfile();
         if (selectedProfile === undefined) {
             Log.error("Profile not selected!");
             return;
         }
 
         try {
-            await this.getFileAccess().openDisplays(data, selectedProfile);
+            await this.getFileAccess().openDisplays({ ...data, macros: mainProcess.addCommandLineMacros(data.macros) }, selectedProfile);
         } catch (e) {
             Log.error(e);
             windowAgent.showError([`Failed to open file ${data.tdlFileNames}`], [`${e}`]);
@@ -99,7 +100,7 @@ export class MainWindowFile {
 
             const profilesJson = JSON.parse(fileResult.fileContent);
             Profiles.validateProfiles(profilesJson);
-            profiles.updateProfiles(fileResult.fileName, profilesJson);
+            profiles.updateProfiles(fileResult.fileName, profilesJson, fileResult.fileContent);
             mainProcess.enableLogToFile();
             mainWindowAgent.getMainWindowLifeCycleManager().sendBasicMainWindowInfo();
         } catch (e) {
@@ -115,10 +116,10 @@ export class MainWindowFile {
      *
      * @param isShown false for a profile that is still being edited: the user may discard the changes if they cannot be saved
      */
-    saveProfiles = async ({ filePath1, modifiedProfiles }: IpcMainWinToMainProc["save-profiles"], isShown = true): Promise<boolean> => {
+    saveProfiles = async ({ filePath1, modifiedProfiles, saveId }: IpcMainWinToMainProc["save-profiles"], isShown = true): Promise<boolean> => {
         const usedFilePath = this.getMainWindowAgent().getWindowAgentsManager().getMainProcess().getProfiles().getFilePath();
         const filePath = filePath1 ?? usedFilePath;
-        return this.writeProfiles(filePath, modifiedProfiles, { isShown, isUsed: filePath === usedFilePath });
+        return this.writeProfiles(filePath, modifiedProfiles, { isShown, isUsed: filePath === usedFilePath, saveId });
     };
 
     saveProfilesAs = async ({ filePath1, modifiedProfiles }: IpcMainWinToMainProc["save-profiles-as"]): Promise<boolean> => {
@@ -133,7 +134,7 @@ export class MainWindowFile {
     private writeProfiles = async (
         filePath: string,
         modifiedProfiles: IpcMainWinToMainProc["save-profiles"]["modifiedProfiles"],
-        { isShown, isUsed }: { isShown: boolean, isUsed: boolean },
+        { isShown, isUsed, saveId }: { isShown: boolean, isUsed: boolean, saveId?: number },
     ): Promise<boolean> => {
         const mainWindowAgent = this.getMainWindowAgent();
         const mainProcess = mainWindowAgent.getWindowAgentsManager().getMainProcess();
@@ -158,14 +159,26 @@ export class MainWindowFile {
             const isStillUsed = isUsed && openedFile === this._openedFile;
             const profilesJson = (isShown && isStillUsed ? profiles : new Profiles("", modifiedProfiles)).serialize();
             Profiles.validateProfiles(profilesJson);
-            writeFileSafely(savedFilePath, JSON.stringify(profilesJson, null, 4));
+            const contents = JSON.stringify(profilesJson, null, 4);
+            // The same check as in selectFileToWrite(), once more. If two requests came together, this TDM itself has
+            // written to the file since then, and that is no conflict.
+            const requireUnchanged = () => {
+                if (profiles.isFileChanged(filePath)) throw new Error(`File ${filePath} was changed by another program at the same moment.`);
+            };
+            // the dialog has asked the user about any other file
+            writeFileSafely(savedFilePath, contents, "utf-8", savedFilePath === filePath ? requireUnchanged : undefined);
             if (isStillUsed) {
-                profiles.updateProfiles(savedFilePath, profilesJson);
+                profiles.updateProfiles(savedFilePath, profilesJson, contents);
                 mainProcess.enableLogToFile();
+            } else if (savedFilePath !== profiles.getFilePath()) {
+                // The editor may save the same profile again. But if the user has chosen the file in use, the start page
+                // does not show these profiles and must not replace them.
+                profiles.rememberContents(savedFilePath, contents);
             }
             mainWindowAgent.sendFromMainProcess("log-file-name", {
                 logFileName: mainProcess.getLogFileName(),
                 profilesFileName: profiles.getFilePath(),
+                saveId,
             });
             return true;
         } catch (e) {

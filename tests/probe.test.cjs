@@ -146,14 +146,62 @@ test("a PV that is lost again while its type is read is waited for again", async
     assert.equal(probe.getRtyp(), "ai");
 });
 
+test("a type that cannot be read after an IOC restart is not known, and it is read until it is", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let type = "longout";
+    const { probe, channels, reads, connect } = openProbe("abc", { recordType: () => type, values: { "ca://abc.VAL": 5 } });
+    const restart = async () => {
+        channels.getChannel("ca://abc").handleDisconnected();
+        probe.handleChannelDisconnected();
+        await connect("abc");
+    };
+    const wait = async seconds => {
+        t.mock.timers.tick(seconds * 1000);
+        await nextTurn();
+    };
+    probe.processDbd(dbd);
+    await connect("abc");
+    assert.match(probe.generateRecord(), /record\(longout, "abc"\)/);
+    type = undefined;
+    // the second time it is still known that this was a record
+    for (let i = 0; i < 2; i++) {
+        await restart();
+        assert.equal(probe.getRtyp(), undefined);
+        assert.equal(probe.getBasicInfoData()["Type"], "");
+        assert.equal(probe.generateRecord(), undefined, "no definition with the old type and the new values");
+    }
+    reads.length = 0;
+    await wait(5);
+    assert.deepEqual(reads, ["ca://abc.RTYP"]);
+    type = "ai";
+    await wait(5);
+    assert.equal(probe.getRtyp(), "ai");
+    assert.match(probe.generateRecord(), /record\(ai, "abc"\)/);
+    assert.equal(channels.getChannel("ca://abc.HOPR"), undefined, "the field of the old type is released");
+    reads.length = 0;
+    await wait(60);
+    assert.deepEqual(reads, []);
+});
+
+test("a PV that is no record is asked for its type only once", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { probe, reads, connect } = openProbe("abc", { recordType: () => undefined });
+    probe.processDbd(dbd);
+    await connect("abc");
+    t.mock.timers.tick(60000);
+    await nextTurn();
+    assert.deepEqual(reads, ["ca://abc.RTYP"]);
+});
+
 test("Process writes to the record of the PV, and does nothing without a PV", async () => {
     const written = [];
-    for (const name of ["abc.VAL", "pva://abc", "pva://abc/display/units", "loc://abc", ""]) {
+    // a dot belongs to the name of an internal PV, in the other protocols it stands before a field
+    for (const name of ["abc.VAL", "pva://abc", "pva://abc/display/units", "loc://abc", "glb://abc.PROC", "loc://zone.rate", "glb://zone.rate.PROC", ""]) {
         const { probe, channels } = openProbe(name);
         channels.writeOnce = async (...args) => { written.push(args); };
         await probe.processRecord();
     }
-    assert.deepEqual(written, ["abc", "pva://abc", "pva://abc", "loc://abc"].map(name => [`${name}.PROC`, 1, "Probe_1"]));
+    assert.deepEqual(written, ["abc", "pva://abc", "pva://abc", "loc://abc", "glb://abc", "loc://zone.rate", "glb://zone.rate"].map(name => [`${name}.PROC`, 1, "Probe_1"]));
 });
 
 test("another PV replaces the channels of the old one, and a late answer for the old one is ignored", async () => {
@@ -395,6 +443,22 @@ test("a field is written after the Enter key, and data that arrives does not rep
     page.focus(input("PREC"));
     page.press("Enter");
     assert.equal(writes.length, 1);
+});
+
+test("an untouched field shows the record while it cannot be written, and loses the focus", async t => {
+    const { page, input, writes, values, redraw, channels } = await showProbe(t, { "ca://abc.DESC": "old" });
+    const setAccess = accessRight => {
+        channels.getChannel("ca://abc.DESC").setAccessRight(accessRight);
+        redraw();
+    };
+    page.focus(input("DESC"));
+    setAccess(Channel_ACCESS_RIGHTS.READ_ONLY);
+    values["ca://abc.DESC"] = "other";
+    redraw();
+    assert.equal(input("DESC").value, "other");
+    setAccess(Channel_ACCESS_RIGHTS.READ_WRITE);
+    page.press("Enter");
+    assert.deepEqual([writes, document.activeElement === input("DESC")], [[], false]);
 });
 
 test("the choice of a menu field is written, and a value without a choice is shown as it is", async t => {

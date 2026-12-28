@@ -122,13 +122,56 @@ test("the macros of the command line also count when the default displays are op
     }
 });
 
+test("a file that the user opens by hand gets the macros of the command line, a link of a display does not", async t => {
+    const { folder } = await startTdm(t, { profile: null });
+    const first = writeDisplay(folder, "first.tdl");
+    const tdm = await startTdm(t, { args: { macros: [["AREA", "north"]], profile: "Ops", fileNames: [first] }, profile: null });
+    const areas = file => displays(tdm).filter(agent => agent.getTdlFileName() === file).map(agent => new Macros(agent.getMacros()).apply("$(AREA)"));
+    await until("the display of the command line", () => areas(first).length === 1);
+    let count = 0;
+    /** The macro in a new file that this window opens, chosen in the file dialog or by its name */
+    const open = async (page, { isInDialog = false, ...fields } = {}) => {
+        const file = writeDisplay(folder, `${++count}.tdl`);
+        t.mock.method(electron.dialog, "showOpenDialog", async () => ({ canceled: false, filePaths: [file] }));
+        page.send("open-tdl-file", { tdlFileNames: isInDialog ? undefined : [file], mode: "operating", editable: false, macros: [], windowId: page.id, ...fields });
+        await until(file, () => areas(file).length === 1);
+        return areas(file)[0];
+    };
+    const pageOf = agent => until("the page", () => agent.getBrowserWindow()?.page?.events("new-tdl").length > 0 && agent.getBrowserWindow().page);
+    const { page: main } = tdm.mainWindow();
+    const display = await pageOf(displays(tdm)[0]);
+    const openTool = async (utilityType, utilityOptions) => {
+        main.send("create-utility-display-window", { utilityType, utilityOptions, windowId: "0" });
+        return pageOf(await until(utilityType, () => displays(tdm).find(agent => agent.getUtilityType() === utilityType)));
+    };
+
+    // the buttons of the main window, and a file that is dropped on it
+    assert.deepEqual([await open(main, { isInDialog: true }), await open(main)], ["north", "north"]);
+    assert.equal(await open(display, { isInDialog: true }), "north");
+    assert.equal(await open(await openTool("FileBrowser", { path: "/", modal: false })), "north");
+    // a file that is dropped on a display gets the macros of the display, too
+    assert.equal(await open(display, { openedByHand: true, macros: [["B", "1"]] }), "north");
+    assert.equal(await open(display, { openedByHand: true, macros: [["AREA", "east"]] }), "east");
+
+    // an Action Button without "Use Parent Macros", and the copy of such a display in the TDL Viewer
+    assert.equal(await open(display, { macros: [["B", "1"]] }), "$(AREA)");
+    const viewer = await openTool("TdlViewer", { tdl: FileReader.getBlankWhiteTdl(), tdlFileName: "", tdlFolder: folder, externalMacros: [] });
+    assert.equal(await open(viewer), "$(AREA)");
+
+    // the same file is the same display
+    t.mock.method(electron.dialog, "showOpenDialog", async () => ({ canceled: false, filePaths: [first] }));
+    main.send("open-tdl-file", { mode: "operating", editable: false, macros: [], windowId: "0" });
+    await settled();
+    assert.deepEqual(areas(first), ["north"]);
+});
+
 test("a main window that lost its connection gets what it has missed", async t => {
     const tdm = await startTdm(t, { profile: null });
     const { page } = tdm.mainWindow();
     const clients = tdm.main.getIpcManager().getClients();
-    const reconnect = async hasProfiles => {
+    const reconnect = async (hasProfiles, profilesFileName = tdm.settings) => {
         const { connect, send } = page;
-        page.send = (eventName, data) => send.call(page, eventName, { ...data, hasProfiles });
+        page.send = (eventName, data) => send.call(page, eventName, { ...data, hasProfiles, profilesFileName });
         await connect(true);
         delete page.send;
     };
@@ -147,10 +190,19 @@ test("a main window that lost its connection gets what it has missed", async t =
     await settled();
     assert.deepEqual(page.received.map(({ eventName }) => eventName), ["update-ws-opener-port"]);
 
+    // another profiles file was opened while there was no connection
+    await lose();
+    const other = join(tdm.folder, "other.json");
+    writeFileSync(other, JSON.stringify(profilesJson("Ops", "Night")));
+    await tdm.windows.getMainWindowAgent().getMainWindowFile().openProfiles({ profilesFileName1: other });
+    await reconnect(true);
+    await until("the other profiles", () => page.events("after-main-window-gui-created").length === 1);
+    assert.equal(page.events("after-main-window-gui-created")[0].profilesFileName, other);
+
     // the profile was started while there was no connection
     await lose();
     await tdm.main.initializeFromProfile("Ops", undefined);
-    await reconnect(true);
+    await reconnect(true, other);
     await until("the profile", () => page.events("after-profile-selected").length === 1);
     assert.deepEqual(page.events("after-profile-selected"), [{ profileName: "Ops" }]);
 });

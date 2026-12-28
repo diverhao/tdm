@@ -63,6 +63,8 @@ test("CA severity view shares a monitor, batched samples keep their original val
     assert.equal(c.getWidgetSeverity("PV"), ChannelSeverity.NOT_CONNECTED);
     ca.monitors.get("")();
     await w.flush();
+    // the metadata comes after the sample
+    await w.flush();
     assert.equal(c.getWidgetValue("PV"), 9);
     c.destroyChannel("PV", "first");
     assert.deepEqual(n.cancellations, []);

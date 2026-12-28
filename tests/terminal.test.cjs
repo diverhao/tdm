@@ -3,6 +3,7 @@ const { test } = require("node:test");
 const { setImmediate: nextTurn } = require("node:timers/promises");
 
 const { openDisplay, widgetTdl, fire, listenerCount, editing, operating } = require("./support/renderer.cjs");
+const { openLiveDisplay } = require("./support/live-display.cjs");
 // xterm asks for the browser while it is loaded, but its buffer needs none
 globalThis.self ??= globalThis;
 const { Terminal: Xterm } = require("@xterm/xterm");
@@ -163,7 +164,7 @@ test("keys that are pressed while a write is waiting are handled after its answe
     };
     const { type, screen } = createTerminal(t, { channels });
     await type("tcaput SYS:X a  b", keys.enter, keys.enter, "pwd", keys.enter);
-    assert.deepEqual(puts.map(({ args }) => args.slice(0, 3)), [["SYS:X", "a b", "Terminal_1"]]);
+    assert.deepEqual(puts.map(({ args }) => args.slice(0, 3)), [["SYS:X", "a  b", "Terminal_1"]]);
     assert.deepEqual(await screen(), [`${prompt} tcaput SYS:X a  b`]);
 
     puts[0].resolve({ index: 1, choices: ["Off", "On"] });
@@ -184,6 +185,36 @@ test("keys that are pressed while a write is waiting are handled after its answe
     await type(keys.ctrlC, "tcaput SYS:X 20 °Cé", keys.left, keys.backspace, "µ", keys.enter);
     assert.deepEqual(puts[2].args.slice(0, 2), ["SYS:X", "20 °µé"]);
     assert.deepEqual((await screen()).slice(-1), [`${prompt} tcaput SYS:X 20 °µé`]);
+});
+
+test("tcaput takes the value as it was typed, without the blanks around it", async t => {
+    const { writes, get } = await openLiveDisplay(t, {
+        "ca://TEXT": { type: "STRING", value: "" }, "ca://A": { value: 5, units: "mm" },
+        "ca://RAMP": { type: "ENUM", value: 2, labels: ["Ramp  A", "Ramp A", "Off"] },
+    }, [widgetTdl("Terminal", "Terminal_1", { channelNames: [] })]);
+    for (const [line, expected] of [
+        ["tcaput ca://RAMP Ramp  A", [["ca://RAMP", 0]]], ["tcaput ca://RAMP Ramp A", [["ca://RAMP", 1]]],
+        ["  tcaput   ca://TEXT   a   b  ", [["ca://TEXT", "a   b"]]], ["tcaput ca://A 7.5  mm", [["ca://A", 7.5]]],
+        ["tcaput ca://A  ", []], ["tcaput", []],
+    ]) {
+        get("Terminal_1")._commands.executeLine(line);
+        assert.deepEqual(await writes(), expected, line);
+    }
+});
+
+test("commands that are waiting when editing begins are given up", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { writes, get, setMode } = await openLiveDisplay(t, { "ca://A": { value: 5 }, "ca://AWAY": { online: false } },
+        [widgetTdl("Terminal", "Terminal_1", { channelNames: [] })]);
+    const { _commands: commands } = get("Terminal_1");
+    for (const key of "tcaget ca://AWAY\rtcaput ca://A 7\r") commands.handleKey(key);
+    await writes();
+    for (const mode of [editing, operating, editing]) await setMode(mode);
+    t.mock.timers.tick(5000);
+    assert.deepEqual(await writes(), []);
+    t.mock.timers.reset();
+    const lines = await readScreen(get("Terminal_1").getTerminal());
+    assert.deepEqual(lines.filter(line => line.startsWith(prompt)), [`${prompt} tcaget ca://AWAY`, prompt]);
 });
 
 test("tcamonitor runs until the next command or Ctrl-c", async t => {

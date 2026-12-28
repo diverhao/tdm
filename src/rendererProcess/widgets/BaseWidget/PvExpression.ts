@@ -1,6 +1,6 @@
 import { isNumericText } from "../../../common/Epics";
 import { phoebusFunctions } from "../../../common/phoebusFunctions";
-import { lazyMathjs } from "../../lazy/lazyLibraries";
+import { lazyIntegerMath, lazyMathjs } from "../../lazy/lazyLibraries";
 
 /** A text with PV names in square brackets, for example `sin([val1]) > 99 * [val2]` */
 export type type_pv_expression = {
@@ -63,15 +63,19 @@ function endsInsideQuotes(text: string): boolean {
  * compared as a text: the state "pi" of a PV is not a number.
  */
 function toOperand(value: unknown): string {
-    if (Array.isArray(value) && value.length !== 1) {
-        // the elements are the arguments of a function, as in "max([wf])"
-        return value.map((element) => (typeof element === "string" ? toOperand(element) : `${element}`)).join();
+    if (Array.isArray(value)) {
+        // The elements are the arguments of a function, as in "max([wf])". An empty waveform is like a PV without a value:
+        // with nothing in its place "[wf] - 8" would be the number -8.
+        return value.length === 0 ? "(undefined)" : value.map((element) => (typeof element === "string" ? toOperand(element) : `${element}`)).join();
     }
     const text = `${value}`;
     const isText = typeof value === "string" && text.trim() !== "" && !isNumericText(text) && !/^\s*(true|false)\s*$/.test(text);
     // [x]^2 with x = -3 is (-3)^2, and 2[x] with x = 7 is 2(7), not 27
     return isText ? JSON.stringify(text) : `(${text})`;
 }
+
+/** The only element of a waveform counts like the value of a scalar PV. */
+const toSingleValue = (value: unknown): unknown => Array.isArray(value) && value.length === 1 ? value[0] : value;
 
 /** The indices of the PV names that stand in quotes, as in `equalText("[val1]", "On")`. */
 export function findQuotedPvs(parts: (string | number)[]): Set<number> {
@@ -86,6 +90,11 @@ export function findQuotedPvs(parts: (string | number)[]): Set<number> {
     }
     return result;
 }
+
+/** Whether an expression asks for a missing value, as in `[val1] == undefined`. */
+export const asksForMissingValue = (parts: (string | number)[]): boolean => {
+    return parts.some((part) => typeof part === "string" && /\bundefined\b/.test(part));
+};
 
 /**
  * Add a PV value to the end of an expression that is being filled in.
@@ -129,11 +138,11 @@ const operatorAfter = /^\s*($|[-+*/^%=<>!&|),?:])|^\s+(and|or|xor|mod)\b/;
 const assignment = /[^=!<>]=(?!=)/;
 
 /**
- * Parse an expression with a variable for each PV name.
+ * The expression with a variable for each PV name.
  *
  * @returns undefined if this could give another result than the text with the values, for example for a name in quotes
  */
-function compilePvExpression(parts: (string | number)[]): type_compiled_expression | undefined {
+function insertVariables(parts: (string | number)[]): string | undefined {
     let text = "";
     for (const [index, part] of parts.entries()) {
         if (typeof part === "string") {
@@ -146,7 +155,13 @@ function compilePvExpression(parts: (string | number)[]): type_compiled_expressi
         }
         text += `(pv${part}_)`;
     }
-    if (assignment.test(` ${text}`)) {
+    return assignment.test(` ${text}`) ? undefined : text;
+}
+
+/** Undefined for an expression that needs the text of its values. */
+function compilePvExpression(parts: (string | number)[]): type_compiled_expression | undefined {
+    const text = insertVariables(parts);
+    if (text === undefined) {
         return undefined;
     }
     if (!compiledTexts.has(text)) {
@@ -161,6 +176,35 @@ function compilePvExpression(parts: (string | number)[]): type_compiled_expressi
 function compileText(text: string): type_compiled_expression | undefined {
     try {
         return lazyMathjs().compile(text);
+    } catch {
+        return undefined;
+    }
+}
+
+/** A 64-bit integer that a number cannot hold. It arrives as text, see stringifyChannelData(). */
+const isLargeInteger = (value: unknown) => typeof value === "string" && /^-?\d{16,20}$/.test(value) && !Number.isSafeInteger(Number(value));
+
+const toInteger = (value: unknown) => Number.isSafeInteger(value) || (typeof value === "string" && /^-?\d+$/.test(value)) ? BigInt(value as string) : value;
+
+/**
+ * Everything but sums, products, remainders and comparisons of integers. A quotient would lose its fraction, a power can
+ * have millions of digits, and most functions calculate with floating point numbers anyway.
+ */
+const otherCalculation = /[/^|~"']|<<|>>|!(?!=)|\b(?!(and|or|xor|not|mod|bitAnd|abs|min|max|true|false|undefined|pv\d+_)\b)[a-z_]/i;
+
+/**
+ * Calculate with all digits of large integers. As floating point numbers two neighbors would be equal and an odd one even.
+ *
+ * @returns undefined if this is not possible, for example because one of the other values has a fraction
+ */
+function calculateIntegers(parts: (string | number)[], values: unknown[]): unknown {
+    const text = insertVariables(parts);
+    if (text === undefined || otherCalculation.test(text) || values.some(Array.isArray)) {
+        return undefined;
+    }
+    try {
+        const result: unknown = lazyIntegerMath().integerMath.evaluate(text, Object.fromEntries(values.map((value, index) => [`pv${index}_`, toInteger(value)])));
+        return typeof result === "bigint" ? Number(result) : result;
     } catch {
         return undefined;
     }
@@ -183,7 +227,7 @@ export function evaluatePvExpression(parts: (string | number)[], pvNames: string
     }
 
     // in some cases the name is just a number
-    const values = pvNames.map((pvName, index) => isNumericText(pvName) ? Number(pvName) : getValue(pvName, index));
+    const values = pvNames.map((pvName, index) => isNumericText(pvName) ? Number(pvName) : toSingleValue(getValue(pvName, index)));
 
     // an expression is calculated for each new value of its PVs, and to parse it takes most of the time
     if (values.every((value) => typeof value === "number" || value === undefined)) {
@@ -194,6 +238,17 @@ export function evaluatePvExpression(parts: (string | number)[], pvNames: string
         if (compiled !== undefined) {
             return compiled.evaluate({ ...phoebusFunctions, ...Object.fromEntries(values.map((value, index) => [`pv${index}_`, value])) });
         }
+    }
+
+    const integerResult = values.some(isLargeInteger) ? calculateIntegers(parts, values) : undefined;
+    if (integerResult !== undefined) {
+        return integerResult;
+    }
+
+    // The PV of an empty waveform is there and has no alarm, so nobody would see that "[wf] != 5" is true without a value.
+    const isEmptyOperand = (value: unknown, index: number) => Array.isArray(value) && value.length === 0 && !findQuotedPvs(parts).has(index);
+    if (values.some(isEmptyOperand) && !asksForMissingValue(parts)) {
+        throw new Error("a waveform in it is empty");
     }
 
     let text = "";

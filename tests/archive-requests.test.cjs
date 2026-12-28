@@ -1,6 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { startTdm, until } = require("./support/tdm.cjs");
+const { mergeArchiveData } = require("../dist/rendererProcess/widgets/DataViewer/traceData");
 
 test("archive data is sent when it arrives, and the last archive in the list wins for the same time", async t => {
     const tdm = await startTdm(t);
@@ -48,6 +49,32 @@ test("archive data is sent when it arrives, and the last archive in the list win
     assert.deepEqual(values().slice(4), [22, 21, 20]);
     // the window gets the beginning of a gap as such
     assert.deepEqual(page.events("new-archive-data")[0].archiveData, [[1000, 2000], [12, NaN]]);
+});
+
+test("the order of the archives decides, not that of their replies, also when only neighbors overlap", async t => {
+    const tdm = await startTdm(t);
+    const { page } = (await tdm.open("/a.tdl")).getBrowserWindow();
+    const times = [[1, 2, 3], [2, 3, 4, 5, 6], [5, 6, 7, 8, 9]];
+    let answers;
+    tdm.main.getSql = () => undefined;
+    tdm.main.getArchiverAppliances = () => ({ getAppliances: () => times.map((time, index) => ({
+        requestArchiveData: () => new Promise(resolve => answers[index] = () => resolve([time, time.map(at => 10 * (index + 1) + at)])),
+    })) });
+    const received = () => page.events("new-archive-data").map(data => data.archiveData);
+    for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+        answers = [];
+        const start = received().length;
+        page.send("request-archive-data", { displayWindowId: page.id, widgetKey: "DataViewer_1", channelName: "ca://A:B", startTime: 0, endTime: 10 });
+        await until("the requests", () => answers.filter(Boolean).length === 3);
+        for (const index of order) {
+            const count = received().length;
+            answers[index]();
+            await until("the data", () => received().length > count);
+        }
+        const [x, y] = received().slice(start).reduce(([x, y], data) => mergeArchiveData(x, y, ...data), [[], []]);
+        const shown = new Map(x.map((time, index) => [time, y[index]]));
+        assert.deepEqual([...shown.values()], [11, 22, 23, 24, 35, 36, 37, 38, 39], `order ${order}`);
+    }
 });
 
 test("only the value of a PVA channel has archive data, not its other fields", async t => {

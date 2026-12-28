@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openDisplay, widgetTdl, fire } = require("./support/renderer.cjs");
+const { openDisplay, widgetTdl, definitions, fire } = require("./support/renderer.cjs");
 const { openWindow } = require("./support/browser-window.cjs");
 const lazyLibraries = require("../dist/rendererProcess/lazy/lazyLibraries");
 const globals = require("../dist/rendererProcess/global/GlobalVariables");
@@ -434,6 +434,53 @@ test("a local file in a web page does not replace a text that is not saved", asy
     assert.deepEqual([shown(), get(widgetKey).getModified()], ["\ufeffC", false]);
 });
 
+test("undo brings a deleted Text Editor back with its text", t => {
+    const { page, client, load, get, widgets, type } = openEditorWindow(t);
+    const show = () => load([widgetTdl("TextEditor", "TextEditor_1", { text: { fileName: "", fileContent: "" } })], { mode: "editing" });
+    const step = name => page.act(() => client.getDisplayWindowFile()[name]());
+    const remove = () => page.act(() => {
+        widgets().getWidgetEditor().selectAllWidgets(true);
+        widgets().getWidgetCreator().removeSelectedWidgets(true);
+        assert.equal(get("TextEditor_1"), undefined);
+    });
+    const state = () => [get("TextEditor_1").getFileContent(), get("TextEditor_1").getModified()];
+    show();
+    type("draft");
+    remove();
+    step("undo");
+    assert.deepEqual(state(), ["draft", true]);
+    type("my ");
+    step("redo");
+    assert.equal(get("TextEditor_1"), undefined);
+    step("undo");
+    assert.deepEqual(state(), ["my draft", true]);
+
+    // the next display can have an editor with the same key
+    show();
+    remove();
+    step("undo");
+    assert.deepEqual(state(), ["", false]);
+});
+
+test("a changed text that is gone with its embedded display is no unsaved change any more", t => {
+    const { load, receive, take, get, page, type } = openEditorWindow(t);
+    const tab = name => ({ name, tdlFileName: `${name}.tdl`, macros: [], isWebpage: false });
+    load([widgetTdl("EmbeddedDisplay", "EmbeddedDisplay_1", { displays: [tab("notes"), tab("empty")] })]);
+    /** Open a tab, the main process reads its file. */
+    const showTab = (index, widgets) => {
+        page.act(() => get("EmbeddedDisplay_1").selectTab(index, true));
+        const { currentTdlFolder, ...request } = take("read-embedded-display-tdl").at(-1);
+        const tdl = { Canvas: structuredClone(definitions.defaultCanvasTdl), ...widgets };
+        receive("read-embedded-display-tdl-reply", { ...request, fullTdlFileName: `/displays/${request.tdlFileName}`, tdl });
+    };
+    const modified = () => take("set-window-title").map(({ modified }) => modified);
+    showTab(0, { TextEditor_1: widgetTdl("TextEditor", "TextEditor_1", { text: { fileName: "", fileContent: "" } }) });
+    type("draft");
+    assert.deepEqual(modified(), [" [Modified]"]);
+    showTab(1, {});
+    assert.deepEqual(modified(), [""]);
+});
+
 test("a Text Editor in a regular display keeps its text at undo and redo, and the display its title", t => {
     const { page, client, receive, load, loadTool, get, widgets, take, type, shown } = openEditorWindow(t);
     const label = widgetTdl("Label", "Label_1", { style: { left: 20, top: 20, width: 100, height: 40 } });
@@ -446,8 +493,8 @@ test("a Text Editor in a regular display keeps its text at undo and redo, and th
     take();
     type("my ");
     assert.equal(widgets().getCanvasWidget().getWindowName(), "Dashboard");
-    // the title has the mark once, not for each key. The display itself is not changed.
-    assert.deepEqual(take("set-window-title").map(({ newTitle, modified }) => [newTitle.endsWith(" [Modified]"), modified]), [[true, ""]]);
+    // the title has the mark once, not for each key, and the main process knows that there is something to save
+    assert.deepEqual(take("set-window-title").map(({ newTitle, modified }) => [newTitle.endsWith(" [Modified]"), modified]), [[true, " [Modified]"]]);
 
     get("Label_1").getStyle().left = 99;
     client.getActionHistory().registerAction();
@@ -460,12 +507,18 @@ test("a Text Editor in a regular display keeps its text at undo and redo, and th
     }
     assert.deepEqual(take("open-text-file"), []);
 
+    client.getActionHistory().markAsSaved();
+    page.act(() => get("Contents").saveFile());
+    const [{ saveId }] = take("save-text-file");
+    receive("update-text-editor-modified-status", { displayWindowId: "1-1", widgetKey: "Contents", saveId });
+    assert.deepEqual(take("set-window-title").map(({ modified }) => modified), [""]);
+
     // a dropped file belongs to the display, the editor only takes it in its own window
     window.electronAPI = { getFilePath: file => file.path };
     t.after(() => { delete window.electronAPI; });
     const drop = () => new FileDragAndDrop(client).openFiles([{ path: "/a/b.tdl" }]);
     drop();
-    assert.deepEqual(take().filter(({ event }) => event.startsWith("open-") || event.startsWith("create-")).map(({ event }) => event), ["open-tdl-file"]);
+    assert.deepEqual(take().filter(({ event }) => event.startsWith("open-") || event.startsWith("create-")).map(({ event, data }) => [event, data.openedByHand]), [["open-tdl-file", true]]);
     loadTool("TextEditor", {}, "TDM Text Editor");
     take();
     drop();

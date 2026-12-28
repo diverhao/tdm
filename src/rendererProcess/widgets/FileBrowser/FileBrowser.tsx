@@ -1093,6 +1093,8 @@ export class FileBrowser extends BaseWidget {
             macros: [],
             currentTdlFolder: this.getFolderPath(),
             windowId: displayWindowClient.getWindowId(),
+            // the File Browser can also be a widget of a display
+            openedByHand: true,
         });
 
         // close the modal window

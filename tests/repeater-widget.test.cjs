@@ -134,6 +134,30 @@ test("a Group with tabs can be the template of a row", async () => {
     assert.deepEqual(display.texts(), ["a$(ID)"]);
 });
 
+test("the widgets of a row keep the lines of their template", async () => {
+    const at = (key, top) => label(key, 10, top);
+    const box = (key, top, height, widgetKeys) => {
+        const tdl = repeater(key, 0, widgetKeys);
+        return { ...tdl, style: { ...tdl.style, top, height }, text: { ...tdl.text, gap: 5 } };
+    };
+    const tops = async (...widgets) => {
+        const display = open(widgets);
+        await display.setMode(operating);
+        const result = display.all().filter(widget => widget.getType() !== "Repeater").map(widget => widget.getStyle().top);
+        await display.setMode(editing);
+        assert.deepEqual(display.all().map(widget => widget.getStyle().top), widgets.map(({ style }) => style.top));
+        return result;
+    };
+    assert.deepEqual(await tops(box("r", 0, 100, ["Label_a", "Label_b"]), at("a", 20), at("b", 20)), [5, 5, 20, 20]);
+    // from 20 to 60, and a gap of 5
+    assert.deepEqual(await tops(box("r", 0, 100, ["Label_a", "Label_b"]), at("a", 20), at("b", 50)), [5, 35, 50, 80]);
+    const group = widgetTdl("Group", "Group_g", { style: { left: 0, top: 10, width: 90, height: 60 }, items: [{ name: "1", backgroundColor: "red", widgetKeys: ["Label_a", "Label_b"] }] });
+    assert.deepEqual(await tops(box("r", 0, 100, ["Group_g", "Label_a", "Label_b"]), group, at("a", 15), at("b", 40)), [5, 10, 35, 70, 75, 100]);
+    // a Repeater below a label, its rows are 15 apart
+    const nested = await tops(box("r", 0, 200, ["Label_a", "Repeater_i", "Label_b"]), at("a", 10), box("i", 30, 50, ["Label_b"]), at("b", 40));
+    assert.deepEqual(nested.sort((a, b) => a - b), [5, 30, 45, 80, 105, 120]);
+});
+
 test("template widgets follow a Repeater that was hidden during operation", async () => {
     const display = open([repeater("r", 0, ["Label_t"]), label("t", 10, 10)]);
     await display.setMode(operating);

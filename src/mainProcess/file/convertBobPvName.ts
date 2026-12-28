@@ -20,17 +20,21 @@ const convertNumber = (item: string) => (Number.isFinite(Number(item)) ? `${Numb
  */
 const convertInitialValue = (type: string, items: string[]): string => {
     const texts = () => items.map((item) => JSON.stringify(readText(item)));
+    const [firstItem = ""] = items;
+    // its value is not known here, TDM fills it in when the display is open
+    const isMacro = firstItem.includes("$");
     // the same tolerant comparison of the types as in Phoebus
     if (type.includes("table")) {
         return "";
     } else if (type.includes("enum")) {
-        const [index, ...labels] = texts();
-        return labels.length === 0 ? "" : `:[${labels.join(", ")}] = ${Math.min(Number(readText(index)) || 0, labels.length - 1)}`;
+        const [, ...labels] = texts();
+        const index = isMacro ? firstItem : Math.min(Number(readText(firstItem)) || 0, labels.length - 1);
+        return labels.length === 0 ? "" : `:[${labels.join(", ")}] = ${index}`;
     } else if (type.includes("string") || (type === "" && items.some((item) => item.startsWith('"')))) {
         const isArray = type.includes("array") || (type === "" && items.length > 1);
         return isArray ? ` = [${texts().join(", ")}]` : ` = ${texts()[0] ?? '""'}`;
     } else if (type.includes("boolean")) {
-        return ` = ${items[0]?.toLowerCase() === "true" ? 1 : 0}`;
+        return ` = ${isMacro ? firstItem : firstItem.toLowerCase() === "true" ? 1 : 0}`;
     } else if (type.includes("array") || (type === "" && items.length > 1)) {
         return ` = [${items.map(convertNumber).join(", ")}]`;
     } else {

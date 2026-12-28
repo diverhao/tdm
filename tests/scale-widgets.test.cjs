@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { openDisplay, widgetTdl } = require("./support/renderer.cjs");
+const { openLiveDisplay } = require("./support/live-display.cjs");
 const { calcScaleFraction, calcTickPositions } = require("../dist/rendererProcess/global/PlotHelpers");
 const { ThermometerScale } = require("../dist/rendererProcess/widgets/Thermometer/ThermometerScale");
 const { calcDialTicks, MeterDialNumbers } = require("../dist/rendererProcess/widgets/Meter/MeterDial");
@@ -93,6 +94,72 @@ test("the level of Tank and Thermometer follows the Linear or Log10 setting", ()
     }
 });
 
+/** Tank, Thermometer and Meter with one PV and a scale from 0. */
+async function openGauges(t, name, fields, maxPvValue) {
+    const { ioc, settle, get } = await openLiveDisplay(t, { [name]: fields }, ["Tank", "Thermometer", "Meter"].map((type, index) => widgetTdl(type, type, {
+        style: { left: 20, top: 30 + 300 * index, width: 200, height: 200 }, channelNames: [name],
+        text: { minPvValue: 0, maxPvValue, usePvLimits: false, angleRange: 180, displayScale: "Linear" },
+    })));
+    /** What the three show in percent of the scale */
+    const levels = async (change = () => {}) => {
+        change();
+        await settle();
+        return [get("Tank").calcWaterLevel() / 2, get("Thermometer").calcMercuryLevel(), 100 - get("Meter").calcPointerAngle() / Math.PI * 100].map(Math.round);
+    };
+    return { ioc, levels, levelsFor: value => levels(() => ioc.set(name, { value })) };
+}
+
+test("a gauge shows the only element of a waveform like a number", async t => {
+    for (const [name, fields] of [["ca://W", { value: [90], count: 12 }], ["pva://W", { type: "DOUBLE_ARRAY", value: [90] }]]) {
+        const { levels, levelsFor } = await openGauges(t, name, fields, 100);
+        assert.deepEqual(await levels(), [90, 90, 90], name);
+        assert.deepEqual(await levelsFor([10]), [10, 10, 10], name);
+        // no number: empty, and the pointer is upright
+        for (const value of [[], [90, 80]]) assert.deepEqual(await levelsFor(value), [0, 0, 50], `${name} ${value}`);
+    }
+});
+
+test("a gauge or a slider marks a value that is not a number like an invalid one, also if the PV has no alarm for it", async t => {
+    const invalid = "dashed 1.5px rgba(255,0,255,1)", minor = "solid 1.5px red", away = "dotted 1.5px rgba(200,0,200,1)";
+    const outlinesOf = async (name, pvs, text) => {
+        const types = ["Tank", "Thermometer", "Meter", "ScaledSlider"];
+        const { ioc, settle, find } = await openLiveDisplay(t, pvs, types.map((type, index) => widgetTdl(type, type, {
+            style: { left: 20, top: 30 + 300 * index, width: 200, height: 200 }, channelNames: [name], text: { minPvValue: 0, maxPvValue: 100, usePvLimits: false, ...text },
+        })));
+        return async (change = () => {}) => {
+            change(ioc);
+            await settle();
+            const outlines = new Set(types.map(type => find(type, "div", ({ style }) => Boolean(style.outline)).style.outline));
+            assert.equal(outlines.size, 1, [...outlines].join());
+            return [...outlines][0];
+        };
+    };
+    for (const name of ["ca://A", "pva://A"]) {
+        const outlines = await outlinesOf(name, { [name]: { value: 5 } });
+        assert.equal(await outlines(), "none", name);
+        assert.equal(await outlines(ioc => ioc.set(name, { value: NaN })), invalid, name);
+        assert.equal(await outlines(ioc => ioc.set(name, { value: 0 })), "none", name);
+        assert.equal(await outlines(ioc => ioc.set(name, { value: 5, severity: 1 })), minor, name);
+        assert.equal(await outlines(ioc => ioc.disconnect(name)), away, name);
+    }
+    const quotient = await outlinesOf("[ca://A] / [ca://B]", { "ca://A": { value: 0 }, "ca://B": { value: 0 } });
+    assert.equal(await quotient(), invalid);
+    assert.equal(await quotient(ioc => ioc.set("ca://B", { value: 2 })), "none");
+    // the author has switched off the outline for alarms
+    const withoutBorder = await outlinesOf("ca://A", { "ca://A": { value: NaN, severity: 3 } }, { alarmBorder: false });
+    assert.equal(await withoutBorder(), "none");
+});
+
+test("a gauge shows a 64-bit integer that does not fit into a number", async t => {
+    const { ioc, levels, levelsFor } = await openGauges(t, "pva://N", { type: "INT64", value: 9007199254740991n }, 1e16);
+    assert.deepEqual(await levels(), [90, 90, 90]);
+    assert.deepEqual(await levelsFor(9007199254740992n), [90, 90, 90]);
+    assert.deepEqual(await levelsFor(10000000000000000n), [100, 100, 100]);
+    assert.deepEqual(await levels(() => ioc.disconnect("pva://N")), [0, 0, 50]);
+    // digits in a text are no number
+    assert.deepEqual(await (await openGauges(t, "pva://S", { type: "STRING", value: "90" }, 100)).levels(), [0, 0, 50]);
+});
+
 test("the pointer of a Meter points to the number of its value, also with reversed limits", () => {
     for (const [minPvValue, maxPvValue] of [[0, 100], [100, 0]]) {
         for (const value of [0, 25, 100, 170]) {
@@ -156,6 +223,19 @@ test("the column of a Thermometer ends at the tick of its value", () => {
             const { minPvValue, maxPvValue, displayScale, length } = thermometer._ElementScale().props;
             const [tick] = calcTickPositions([value], minPvValue, maxPvValue, length, { scale: displayScale }, "vertical");
             close(y - radius, tick, `${value} with ${JSON.stringify(size)}`);
+        }
+    }
+});
+
+test("a Thermometer whose tube is as wide as its bulb shows small values, too", () => {
+    for (const [bulbDiameter, tubeWidth, height] of [[60, 60, 200], [30, 60, 200], [40, 38, 200], [60, 60, 50]]) {
+        for (const value of [0, 5, 10, 16, 50, 100]) {
+            const thermometer = open("Thermometer", value, { text: { bulbDiameter, tubeWidth }, style: { height } });
+            const { d } = thermometer._ElementMercury().props.children.props;
+            // the highest point of the column, or of the bulb, which is always full
+            const circles = [...d.matchAll(/M \S+ (\S+) [aA] (\S+)/g)].map(([, y, radius]) => y - radius);
+            const [tick] = calcTickPositions([value], 0, 100, thermometer._ElementScale().props.length, { scale: "Linear" }, "vertical");
+            close(Math.min(...circles), tick, `${value} with a bulb of ${bulbDiameter}, a tube of ${tubeWidth} and a height of ${height}:`);
         }
     }
 });

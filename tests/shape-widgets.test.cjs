@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { test } = require("node:test");
 const { openDisplay, widgetTdl, editing, operating } = require("./support/renderer.cjs");
 const { openPage } = require("./support/browser-page.cjs");
+const { openLiveDisplay } = require("./support/live-display.cjs");
 const { strokeDasharray } = require("../dist/rendererProcess/widgets/strokeDasharray");
 const { PolylineSmoother } = require("../dist/rendererProcess/widgets/Polyline/PolylineSmoother");
 const { moveMapKeyBefore } = require("../dist/common/GlobalMethods");
@@ -128,6 +129,26 @@ test("a table shows empty cells for missing data and copies the lines that still
     table.mouseRightButtonDownContextMenuActions["Copy selected data"]();
     await new Promise(setImmediate);
     assert.deepEqual(written, [["1 p true", " r "], ["1"]]);
+});
+
+test("the columns of a table belong to their labels, in whatever order they arrive", async t => {
+    const types = { inlet: "DOUBLE_ARRAY", outlet: "DOUBLE_ARRAY" }, labels = ["Inlet", "Outlet"];
+    const partial = { labels, value: { outlet: [30, 31] } };
+    const { ioc, get, settle } = await openLiveDisplay(t, { "pva://t": { type: "TABLE", labels, columnTypes: types, structure: partial } },
+        [widgetTdl("Table", "Table_1", { channelNames: ["pva://t"] })]);
+    const rowsAfter = async (change = () => {}) => {
+        change();
+        await settle();
+        return get("Table_1").processData();
+    };
+    const send = structure => () => ioc.set("pva://t", { structure });
+    assert.deepEqual(await rowsAfter(), [labels, [undefined, 30], [undefined, 31]]);
+    assert.deepEqual(await rowsAfter(send({ labels, value: { inlet: [10, 11], outlet: [30, 31] } })), [labels, [10, 30], [11, 31]]);
+    assert.deepEqual(await rowsAfter(send({ value: { inlet: [61, 62] } })), [labels, [61, 30], [62, 31]]);
+    // the old rows can still be seen while the server is away, and it comes back with another order
+    assert.deepEqual(await rowsAfter(() => ioc.disconnect("pva://t")), [labels, [61, 30], [62, 31]]);
+    const newTypes = { outlet: "DOUBLE_ARRAY", inlet: "DOUBLE_ARRAY" }, newLabels = ["Outlet", "Inlet"];
+    assert.deepEqual(await rowsAfter(() => ioc.reconnect("pva://t", { columnTypes: newTypes, structure: { labels: newLabels, value: { inlet: [10] } } })), [newLabels, [undefined, 10]]);
 });
 
 test("a large PVA table draws only the rows around the view, at the place where the user is", t => {

@@ -64,9 +64,12 @@ export const requestArchiveData = async (
         received[index] = archiveData;
         send(archiveData);
         // Where two archives have data for the same time, the plot shows the data that comes last. This must
-        // not depend on their speed, so the archives further down in the list are sent again.
+        // not depend on their speed, so the archives further down in the list are sent again. Each of them can replace data
+        // of the next ones, too.
+        const sent = [archiveData];
         for (const later of received.slice(index + 1)) {
-            if (later !== undefined && haveSameTimes(archiveData, later)) {
+            if (later !== undefined && sent.some(data => haveSameTimes(data, later))) {
+                sent.push(later);
                 send(later);
             }
         }

@@ -161,6 +161,8 @@ const ipcOpenTdlFileSchema = ipcObject({
     sendContentsToWindow: ipcOptional(ipcBoolean()),
     // show the display in the window that asks for it, not in a new one
     inSameWindow: ipcOptional(ipcBoolean()),
+    // the user has chosen the file, it is not a link of the display (in the window of a tool this is known without it)
+    openedByHand: ipcOptional(ipcBoolean()),
 });
 
 const ipcCreateUtilityDisplayWindowSchema = ipcObject({
@@ -194,6 +196,8 @@ const ipcPvaChannel = ipcObject({ channelName: ipcPvaName });
 const ipcIaChannel = ipcObject({ channelName: ipcIaName });
 const caRequest = { channelName: ipcCaName, ioId: ipcOptional(ipcIoId) };
 const pvaRequest = { channelName: ipcPvaName, ioId: ipcOptional(ipcIoId) };
+// Only this bit of the PV changes, the other bits stay as they are. For the size see setBit().
+const ipcBitChange = { bit: ipcOptional(ipcNumber()), signedSize: ipcOptional(ipcNumber()) };
 const iaRequest = { channelName: ipcIaName, ioId: ipcOptional(ipcIoId) };
 const channelReply = { channelName: ipcKey, ioId: ipcOptional(ipcIoId) };
 const ipcPvaInput = ipcCustom<type_pva_value>("PVA scalar or array", value =>
@@ -329,11 +333,14 @@ const IpcDispWinToMainProcSchema = {
     "pva-get-meta": ipcObject({ ...pvaRequest, ioTimeout: ipcOptional(ipcTimeout) }),
     "local-channel-get-meta": ipcIaMetadata,
     "global-channel-get-meta": ipcIaMetadata,
-    "ca-put": ipcObject({ ...caRequest, dbrData: ipcDbrInput }),
+    // stateName: the name that the page has for the written state of an enum PV
+    "ca-put": ipcObject({ ...caRequest, dbrData: ipcDbrInput, stateName: ipcOptional(ipcString()), ...ipcBitChange }),
     "pva-put": ipcObject({
         ...pvaRequest,
         value: ipcPvaInput,
         valuePvRequest: ipcPvaValueRequest,
+        stateName: ipcOptional(ipcString()),
+        ...ipcBitChange,
     }),
     "local-channel-put": ipcIaPut,
     "global-channel-put": ipcIaPut,
@@ -343,10 +350,8 @@ const IpcDispWinToMainProcSchema = {
         channelName: ipcKey,
         value: ipcPvaInput,
         valuePvRequest: ipcOptional(ipcPvaValueRequest),
-        // the value belongs to this bit of the PV, the other bits stay as they are
-        bit: ipcOptional(ipcNumber()),
-        // size of the PV in bits if it is a signed integer
-        signedSize: ipcOptional(ipcNumber()),
+        stateName: ipcOptional(ipcString()),
+        ...ipcBitChange,
     }),
     // the page has written the release value itself
     "push-button-released": ipcObject({ widgetKey: ipcString() }),
@@ -528,9 +533,13 @@ const IpcMainWinToMainProcSchema = {
         reconnect: ipcBoolean(),
         // whether the page has got the profiles over an earlier connection
         hasProfiles: ipcOptional(ipcBoolean()),
+        // the file that these profiles came from
+        profilesFileName: ipcOptional(ipcString()),
     }),
     "profile-selected": ipcObject({
         selectedProfileName: ipcString(),
+        // the file that the profiles on the page came from
+        profilesFileName: ipcOptional(ipcString()),
         args: ipcOptional(ipcInputArgsSchema),
         openDefaultDisplayWindows: ipcOptional(ipcBoolean()),
     }),
@@ -551,6 +560,8 @@ const IpcMainWinToMainProcSchema = {
     "save-profiles": ipcObject({
         modifiedProfiles: ipcAnyRecord(),
         filePath1: ipcOptional(ipcString()),
+        // comes back in "log-file-name"
+        saveId: ipcOptional(ipcNumber()),
     }),
     "save-profiles-as": ipcObject({
         modifiedProfiles: ipcAnyRecord(),
@@ -558,9 +569,10 @@ const IpcMainWinToMainProcSchema = {
     }),
     "main-window-will-be-closed-user-select": ipcObject({
         select: ipcLiteral("save", "don't save", "cancel"),
-        // only for "save": the profiles, and the file they came from
+        // only for "save", as in "save-profiles"
         modifiedProfiles: ipcOptional(ipcAnyRecord()),
         filePath1: ipcOptional(ipcString()),
+        saveId: ipcOptional(ipcNumber()),
     }),
     "open-webpage": ipcOpenWebpageSchema,
 } as const satisfies Readonly<Record<string, type_IpcValueSchema<any>>>;
@@ -930,6 +942,8 @@ const IpcMainProcToMainWinSchema = {
     "log-file-name": ipcObject({
         logFileName: ipcString(),
         profilesFileName: ipcString(),
+        // the number of the request, "save-profiles-as" has none
+        saveId: ipcOptional(ipcNumber()),
     }),
 } as const satisfies Readonly<Record<string, type_IpcValueSchema<any>>>;
 

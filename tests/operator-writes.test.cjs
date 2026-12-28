@@ -82,6 +82,20 @@ test("what an operator does at a control reaches its PV over CA and PVA, once an
     }
 });
 
+test("a PV with a text takes every text, also the name of a property of an array", async t => {
+    for (const channelName of ["ca://TEXT", "pva://TEXT"]) {
+        const display = await openLiveDisplay(t, { [channelName]: { type: "STRING", value: "" } }, [widget("TextEntry", channelName)]);
+        for (const text of ["length", "__proto__", "at"]) {
+            typeText(display, text);
+            assert.deepEqual((await display.writes()).map(write => write.at(-1)), [text], channelName);
+        }
+        // the main process releases the button when the page is gone
+        display.channels.holdPushButton("a button", channelName, "length");
+        display.server.getHeldPushButtons().releaseAll();
+        assert.deepEqual((await display.writes()).map(write => write.at(-1)), ["length"], channelName);
+    }
+});
+
 test("local and global variables get the same values", async t => {
     for (const { pv, type, act, expected, name } of allWays) {
         for (const channelName of ["loc://x", "glb://x"]) {
@@ -328,6 +342,67 @@ test("a menu of actions writes only to the PV of the chosen entry, and not later
     assert.deepEqual(display.dialogs.map(({ humanReadableMessages: [text] }) => text), ["Failed to change ca://GONE to 2: the PV is not connected."]);
     display.ioc.reconnect("ca://GONE");
     assert.deepEqual(await display.writes(), []);
+});
+
+test("the write of an Action Button that waits is given up when the button is disabled or leaves the display", async t => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const disable = async ({ ioc, settle }) => { ioc.set("ca://STATE", { value: 1 }); await settle(); };
+    const remove = ({ manager }) => manager.removeBaseWidget("ActionButton", false);
+    const isDisabled = ["Failed to change ca://A to 67: the button is disabled now."], isGone = ["Failed to change ca://A to 67: the button is not on the display any more."];
+    for (const [confirmOnWrite, whileAsked, whileSearched, message] of [
+        [false, undefined, undefined, undefined], [true, undefined, undefined, undefined],
+        [false, undefined, disable, isDisabled], [false, undefined, remove, isGone], [true, undefined, remove, isGone], [true, disable, undefined, isDisabled], [true, remove, undefined, isGone],
+    ]) {
+        const button = {
+            ...actionButton([writeAction("ca://A", "67", { confirmOnWrite })]),
+            rules: [{ boolExpression: "[ca://STATE] == 1", propertyName: "Disabled", propertyValue: "true", id: "1" }],
+        };
+        const display = await openLiveDisplay(t, pvs(), [button]);
+        display.ioc.disconnect("ca://A");
+        display.get("ActionButton").executeAction(0);
+        await whileAsked?.(display);
+        if (confirmOnWrite) display.dialogs.splice(0)[0].buttons.find(({ text }) => text === "Yes").handleClick();
+        await display.settle();
+        await whileSearched?.(display);
+        display.ioc.reconnect("ca://A");
+        await display.settle();
+        assert.deepEqual(await display.writes(), message === undefined ? [["ca://A", 67]] : []);
+        assert.deepEqual(display.dialogs.map(({ humanReadableMessages }) => humanReadableMessages), message === undefined ? [] : [message]);
+    }
+});
+
+test("nothing writes to a part of an array, the IOC would replace all of it", async t => {
+    const table = name => widgetTdl("PvTable", "PvTable", { style: { left: 20, top: 100 }, channelNames: [name], channelValues: [7], channelSelects: [true], fieldNames: [] });
+    for (const [name, isPart] of [
+        ["ca://WF.VAL[2]", true], ["ca://WF.VAL[0:1]", true], ['ca://WF.VAL{"arr":{"s":2,"e":2}}', true], ['ca://WF.VAL[2]{"dbnd":{"d":1}}', true], ["pva://WF.VAL[2]", true],
+        ["pva://WF.VAL[2]/value", true], ['pva://WF.VAL{"arr":{"s":2}}/value', true],
+        // the brackets belong to the name of the record, or the filter leaves out samples and no elements
+        ["ca://DEV[2]", false], ["ca://DEV[2].VAL", false], ['ca://WF.VAL{"dbnd":{"d":1}}', false],
+    ]) {
+        const display = await openLiveDisplay(t, { [name.replace("/value", "")]: { value: 33 } }, [actionButton([writeAction(name, "7")]), table(name)]);
+        const written = async () => (await display.writes()).map(write => write.at(-1));
+        const messages = () => display.dialogs.splice(0).map(({ humanReadableMessages: [text], rawMessages: [problem] }) => problem ?? text);
+        display.get("ActionButton").executeAction(0);
+        const byAction = [await written(), messages()];
+        display.operator.enter(display.page.all("input", display.element("PvTable")).at(-1), "7");
+        const byEnter = [await written(), messages()];
+        display.page.click("Restore value snapshot");
+        const byRestore = [await written(), messages()];
+        for (const [values, texts] of [byAction, byEnter, byRestore]) {
+            assert.deepEqual([values, texts.length], isPart ? [[], 1] : [[7], 0], name);
+            if (isPart) assert.match(texts[0], /it is a part of an array, a write would replace the whole array/);
+        }
+    }
+    const entry = await openLiveDisplay(t, { 'ca://WF.VAL{"arr":{"s":2}}': { value: 33 } }, [widget("TextEntry", 'ca://WF.VAL{"arr":{"s":2}}')]);
+    assert.equal(entry.get("TextEntry")._getChannelAccessRight(), READ_ONLY);
+    // an internal PV can have a point and brackets in its name
+    for (const name of ["loc://axis.pos[1]", "glb://axis.pos[2:3]"]) {
+        const local = await openLiveDisplay(t, {}, [widget("TextEntry", name)]);
+        await local.settle();
+        local.operator.enter(local.page.all("input", local.element("TextEntry"))[0], "7");
+        await local.settle();
+        assert.deepEqual([local.channels.getWidgetValue(name), local.dialogs], [7, []], name);
+    }
 });
 
 test("a snapshot is restored for the checked PVs that had a number, also when they have changed since", async t => {

@@ -7,6 +7,7 @@ import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ScaledSliderSidebar } from "./ScaledSliderSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
+import { calcGaugeSeverity } from "../calcGaugeNumber";
 import { canWriteNow } from "../canWriteNow";
 import { findStepStart } from "../findStepStart";
 import { ScaledSliderRule } from "./ScaledSliderRule";
@@ -104,7 +105,7 @@ export class ScaledSlider extends BaseWidget {
         const fontFamily = this.getAllText().fontFamily;
         const fontSize = this.getAllText().fontSize;
         const fontStyle = this.getAllText().fontStyle;
-        const outline = this._getElementAreaRawOutlineStyle();
+        const outline = this._getElementAreaRawOutlineStyle(calcGaugeSeverity(this));
         const position = "relative";
         const backgroundColor = this._getElementAreaRawBackgroundStyle();
 
@@ -843,7 +844,13 @@ export class ScaledSlider extends BaseWidget {
             // the block fills the slider
             return;
         }
-        const dChannelValue = (dX * (maxChannelValue - minChannelValue)) / fullSize;
+        const scaleSize = maxChannelValue - minChannelValue;
+        const product = dX * scaleSize;
+        // the product of a very large scale can be too large for a number
+        const dChannelValue = Number.isFinite(product) ? product / fullSize : (dX / fullSize) * scaleSize;
+        if (!Number.isFinite(dChannelValue)) {
+            return;
+        }
         if (dChannelValue === 0 && this._dragValue === channelValue0) {
             // the mouse did not move yet
             return;

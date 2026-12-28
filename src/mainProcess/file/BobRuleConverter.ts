@@ -72,8 +72,13 @@ export class BobRuleConverter {
         const isAlwaysDisabled = widgetTdl["text"]?.["disabled"] === true;
         const rules = this.readRules(bobWidgetJson).filter(({ property }) => !(isAlwaysDisabled && property === "enabled"));
         const rulesTdl: type_ruleTdl[] = [...widgetTdl["rules"]];
-        // a rule for "enabled" changes the TDL
         const settings = this.getSettings(widgetTdl);
+        // With a rule for this property it was converted as an enabled one, see BobPropertyConverter. If the file says that
+        // it is disabled, only a rule that TDM can have enables it.
+        const isControl = bobRuleNames[widgetTdl["type"]]?.["text.disabled"] !== undefined;
+        if (isControl && this.hasRuleFor(bobWidgetJson, "enabled") && !this.isTrue(bobWidgetJson["enabled"]?.[0])) {
+            widgetTdl["text"]["disabled"] = true;
+        }
         for (const rule of rules) {
             if (isEmbeddedDisplay && ["file", "visible"].includes(rule.property)) {
                 continue;
@@ -158,9 +163,6 @@ export class BobRuleConverter {
         const isOpposite = rule.cases.reduceRight((otherwise, { condition, value }) => (
             chooseTerm(condition, constantTerm(this.isTrue(value) !== isEnabled), otherwise)
         ), constantTerm(false));
-        if (!isEnabled) {
-            widgetTdl["text"]["disabled"] = true;
-        }
         return this.createRules(isOpposite, ruleName, `${isEnabled}`, rule);
     };
 
@@ -185,6 +187,10 @@ export class BobRuleConverter {
     private static convertValue = (name: string, value: string | number | boolean) => `${name === "text.displayScale" ? value === "Log10" : value}`;
 
     // ------------------------- reading a rule -------------------------
+
+    static hasRuleFor = (bobWidgetJson: type_bobJson, propertyName: string): boolean => {
+        return (bobWidgetJson["rules"]?.[0]?.["rule"] ?? []).some((ruleJson: type_bobJson) => ruleJson["$"]?.["prop_id"] === propertyName);
+    };
 
     /** The rules of a widget that Phoebus can run. The others are reported. */
     private static readRules = (bobWidgetJson: type_bobJson): type_rule[] => {
@@ -231,7 +237,11 @@ export class BobRuleConverter {
             expressions.push(expression);
             return BobExpressionParser.parse(expression, pvNames);
         };
-        const conditions: string[] = (ruleJson["exp"] ?? []).map((expJson: type_bobJson) => expJson["$"]?.["bool_exp"] ?? "");
+        // TDM keeps a local Boolean PV as the number 1 or 0, its text in Phoebus is "true" or "false"
+        const isBoolean = (pv: string) => /^\s*loc:[^<"]*<[^>]*boolean/i.test(this.textOf((ruleJson["pv_name"] ?? ruleJson["pv"])[Number(pv)]));
+        const conditions: string[] = (ruleJson["exp"] ?? []).map((expJson: type_bobJson) => (
+            (expJson["$"]?.["bool_exp"] ?? "").replace(/\bpvStr(\d+)\b/g, (text: string, pv: string) => (isBoolean(pv) ? `("true" if pvInt${pv} else "false")` : text))
+        ));
         const readCases = (expJson: type_bobJson, index: number): type_case[] => {
             const condition = truthOf(parse(conditions[index]));
             const value = expJson["value"]?.[0] ?? "";
@@ -241,6 +251,12 @@ export class BobRuleConverter {
                 // Phoebus takes 1 and 0 for true and false, and ignores any other number
                 const isEqualTo = (number: number) => andTerms(condition, compareTerms(calculated, "==", constantTerm(number)));
                 return [{ condition: isEqualTo(1), value: "true" }, { condition: isEqualTo(0), value: "false" }, { condition, value: bobWidgetJson[property]?.[0] }];
+            }
+            if (calculated.type === "integer" && calculated.pv !== undefined) {
+                // This is pvSev0. In a text, its PV would give the name of the severity instead of the number.
+                return [0, 1, 2, 3, 4].map((severity) => (
+                    { condition: andTerms(condition, compareTerms(calculated, "==", constantTerm(severity))), value: `${severity}` }
+                ));
             }
             if (calculated.type !== "boolean") return [{ condition, value: calculated.plainText, calculated }];
             return [{ condition: andTerms(condition, calculated), value: "true" }, { condition, value: "false" }];
@@ -258,9 +274,8 @@ export class BobRuleConverter {
         }
 
         const contains = (expression: string, variable: string) => new RegExp(`\\b${variable}\\b`).test(expression);
-        const hasLabel = (expression: string) => (expression.match(/"[^"]*"|'[^']*'/g) ?? []).some((text) => Number.isNaN(Number(text.slice(1, -1))));
         const getUse = (pv: number): type_pvUse => {
-            if (conditions.some((condition) => contains(condition, `pvStr${pv}`) && hasLabel(condition))) return "label";
+            if (conditions.some((condition) => contains(condition, `pvStr${pv}`))) return "text";
             return expressions.some((expression) => contains(expression, `pv(Int|Sev|LegacySev)?${pv}`)) ? "number" : "text";
         };
         return {
@@ -398,10 +413,6 @@ export class BobRuleConverter {
                 this.report(name, bobWidgetJson, `it does not hide ${shownTypes.join(", ")}`);
             }
         }
-    };
-
-    static hasVisibilityRule = (bobWidgetJson: type_bobJson): boolean => {
-        return (bobWidgetJson["rules"]?.[0]?.["rule"] ?? []).some((ruleJson: type_bobJson) => ruleJson["$"]?.["prop_id"] === "visible");
     };
 
     /** Whether a widget is visible or enabled. Everything else, for example a macro, is true, the default of these properties. */

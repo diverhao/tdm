@@ -29,9 +29,12 @@ export class SeqChanges {
         this._hasNewAlarm ||= changes._hasNewAlarm;
     }
 
-    removeOwnValues = () => {
+    /** @returns whether there were any */
+    removeOwnValues = (): boolean => {
+        const hasOwnValues = this._ownValues.size > 0;
         this._ownValues.forEach(channelName => this._values.delete(channelName));
         this._ownValues.clear();
+        return hasOwnValues;
     }
 
     hasNewValue = (channelName: string) => {

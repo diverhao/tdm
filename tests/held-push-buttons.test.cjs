@@ -8,6 +8,7 @@ const { startWeb, until } = require("./support/web.cjs");
 const { createServer } = require("./support/display.cjs");
 const { createIoc } = require("./support/ioc.cjs");
 const { Channel_ACCESS_RIGHTS } = require("../dist/common/Epics");
+const { Log } = require("../dist/common/Log");
 
 const press = { button: 0, buttons: 1, preventDefault() {} }, letGo = { button: 0, buttons: 0 };
 const pushButton = (channelName, text = {}, fields = {}) => widgetTdl("BooleanButton", "BooleanButton_1", {
@@ -69,13 +70,46 @@ test("nothing is written when the word of the released bit is not known", async 
     server.getHeldPushButtons().releaseAll();
     assert.deepEqual(await writes(), []);
 
-    const other = await openLiveDisplay(t, { "ca://A": { value: 4 } }, [pushButton("ca://A", { bit: 0 })]);
-    await hold(other);
-    other.ioc.set("ca://A", { value: NaN });
-    await other.settle();
-    other.server.getHeldPushButtons().releaseAll();
-    // there are no other bits to keep
-    assert.deepEqual((await other.writes()).map(write => write.at(-1)), [5, 0]);
+});
+
+test("the release of a bit changes no other bit of a PV that has become NaN", async t => {
+    for (const [mode, bit, expected] of [["Push", 0, [5, 0]], ["Push (inverted)", 2, [0, 4]]]) {
+        const display = await openLiveDisplay(t, { "ca://A": { value: 4 } }, [pushButton("ca://A", { bit, mode })]);
+        await hold(display);
+        display.ioc.set("ca://A", { value: NaN });
+        await display.settle();
+        display.server.getHeldPushButtons().releaseAll();
+        assert.deepEqual((await display.writes()).map(write => write.at(-1)), expected, mode);
+    }
+});
+
+test("the main process does not release a button with a state that means something else now", async t => {
+    t.mock.method(Log, "error", () => {});
+    for (const name of ["ca://A", "pva://A"]) {
+        // only the name of another state is new in the last two cases
+        for (const [labels, isRestarted, expected] of [
+            [["RUN", "STOP"], false, []], [["RUN", "STOP"], true, []], [["STOP", "GO"], false, [0]], [["STOP", "GO"], true, [0]],
+        ]) {
+            t.mock.timers.reset();
+            t.mock.timers.enable({ apis: ["setTimeout"] });
+            const display = await openLiveDisplay(t, { [name]: { type: "ENUM", labels: ["STOP", "RUN"] } }, [pushButton(name)]);
+            const { ioc, settle, server, writes } = display;
+            // the subscription for the names of the states of a CA PV begins one second later
+            t.mock.timers.tick(1000);
+            await hold(display);
+            assert.deepEqual((await writes()).map(write => write.at(-1)), [1], name);
+            if (isRestarted) {
+                ioc.disconnect(name);
+                await settle();
+                ioc.reconnect(name, { labels });
+            } else {
+                ioc.set(name, { labels });
+            }
+            await settle();
+            server.getHeldPushButtons().releaseAll();
+            assert.deepEqual((await writes()).map(write => write.at(-1)), expected, `${name}, ${labels}, restarted: ${isRestarted}`);
+        }
+    }
 });
 
 test("a button in the page goes down with the mouse button and stays down until it goes up", async t => {
@@ -182,9 +216,9 @@ test("the pages of two windows that hold two bits of a word go away at the same 
 });
 
 test("a field of a PVA structure is found with points and with slashes in its name", t => {
-    const { server } = createServer(createIoc({}), "1-1", () => {});
+    const ioc = createIoc({}), { server } = createServer(ioc, "1-1", () => {});
     const writes = [];
-    server.getChannelAgent = () => ({ getPresentSample: () => ({ inner: { value: 7 } }) });
+    server.getChannelAgent = name => Object.assign(ioc.agents.createChannelAgent(name, "1-1"), { getPresentSample: () => ({ inner: { value: 7 } }) });
     server.put = async (...args) => writes.push(args);
     for (const [channelName, valuePvRequest] of [["pva://S/inner.value", ""], ["pva://S/inner/value", ""], ["pva://S/inner", "value"]]) {
         server.getHeldPushButtons().hold({ widgetKey: "BooleanButton_1", channelName, valuePvRequest, value: 0, bit: 0 });

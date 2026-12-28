@@ -121,10 +121,12 @@ export class WsPvClient {
     };
 
     sendData = (data: Record<string, any>) => {
+        const message = JSON.stringify(data);
         if (this.ws.readyState === 1) {
-            this.ws.send(JSON.stringify(data));
+            this.ws.send(message);
         } else {
-            this.dataTmp.push(data);
+            // a copy, the script may fill the same array with its next values
+            this.dataTmp.push(JSON.parse(message));
             if (this.dataTmp.length > this.dataTmpMax) {
                 const dropped = this.dataTmp.shift();
                 // there will be no answer

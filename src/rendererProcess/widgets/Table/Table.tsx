@@ -6,6 +6,7 @@ import * as GlobalMethods from "../../../common/GlobalMethods";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { copyText } from "../../global/copyText";
+import { PvaChannel } from "../../channel/PvaChannel";
 import { Table as Tab } from "../../helperWidgets/Table/Table"
 import { defaultTableTdl, type_Table_tdl } from "../../../common/types/type_widget_tdl";
 
@@ -231,11 +232,16 @@ export class Table extends BaseWidget {
             return undefined;
         }
         try {
-            const dbrData = g_widgets1.getChannelsManager().getPvaFieldData(channelName);
+            const channels = g_widgets1.getChannelsManager();
+            const dbrData = channels.getPvaFieldData(channelName);
             if (!dbrData?.value) return undefined;
             const labels = dbrData["labels"];
             const valuesObj = dbrData["value"] as any;
-            const values = Object.values(valuesObj) as (number | string | boolean)[][];
+            // The labels are in the order of the type. The data is in the order in which the columns have arrived, and a server
+            // may leave out columns that it has not set yet.
+            const channel = channels.findChannel(channelName);
+            const type = channel instanceof PvaChannel ? channel.getPvaFieldType("value") : undefined;
+            const values = Object.keys(type?.fields ?? valuesObj).map(name => valuesObj[name]) as ((number | string | boolean)[] | undefined)[];
             // "labels" and "value" are mandatory fields
             if (Array.isArray(values) === false || Array.isArray(labels) === false) {
                 return undefined;

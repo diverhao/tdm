@@ -927,6 +927,30 @@ test("the Canvas is found whatever its key in the file is, and the display gets 
     assert.equal(root.getWidgetsManager().getWidget2("Canvas").getTdlCopy().widgetKey, "Canvas");
 });
 
+test("widgets whose keys are numbers can be brought to the front, and they stay there in the file", () => {
+    const text = (key, contents) => widgetTdl("Label", key, { ...box(20, 20, 50, 20), text: { text: contents } });
+    const { root, history, editor, manager, keys } = edit([text("1", "one"), text("2", "two"), text("Label_3", "three"),
+        widgetTdl("Group", "Group_g", { ...box(0, 0, 300, 200), items: [{ name: "A", backgroundColor: "rgba(255,255,255,1)", widgetKeys: ["1", "2"] }] })]);
+    const contents = tdl => Object.values(tdl).filter(({ type }) => type === "Label").map(({ text }) => text.text);
+    const saved = () => JSON.parse(JSON.stringify(history.getDisplayWindowClient().getDisplayWindowFile().generateTdl()));
+    const [one, two, three] = keys();
+    assert.deepEqual([contents(saved()), three, history.getModified()], [["one", "two", "three"], "Label_3", false]);
+    assert.deepEqual(saved().Group_g.items[0].widgetKeys, [one, two]);
+    manager.getBaseWidget(one).simpleSelect(false);
+    editor.moveSelectedWidgetsInZ("front", false);
+    assert.deepEqual([contents(saved()), history.getModified()], [["two", "three", "one"], true]);
+    assert.deepEqual(contents(history.popTdl()), ["one", "two", "three"]);
+
+    // a widget without a key has the name of its entry in the file
+    const { widgetKey, key, ...withoutKey } = text("1", "one");
+    const { Group_g: group, Canvas } = saved();
+    const tdl = { 1: withoutKey, 2: null, Group_g: { ...group, items: [{ ...group.items[0], widgetKeys: ["1"] }] }, Canvas };
+    const opened = new Root(tdl, root.getDisplayWindowClient(), editing, true, new Macros([])).getWidgetsManager();
+    const [member] = opened.getBaseWidget("Group_g").getItems()[0].getWidgetKeys();
+    assert.equal(opened.getBaseWidget(member).getText().text, "one");
+    assert.equal(opened.getBaseWidgets().size, 3);
+});
+
 test("a resize while the mouse works on a widget waits until the widget is complete", t => {
     const { creator, setInner, settle, actions, history, size } = openWindow(t, 600);
     settle();

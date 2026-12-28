@@ -333,6 +333,33 @@ test("a read does not go before the older samples that still wait, and not after
     }
 });
 
+test("an update that comes together with the answer to a read stays the present value, also without a later time stamp", async t => {
+    const ca = (value, severity, nanoSeconds) => ({ value, severity, status: 0, secondsSinceEpoch: 1000, nanoSeconds });
+    const pva = (value, severity, nanoseconds) => ({ value, alarm: { severity }, timeStamp: { secondsPastEpoch: 1700000000, nanoseconds } });
+    const withoutTime = (value, severity) => ({ value, alarm: { severity }, timeStamp: undefined });
+    for (const [name, sample] of [["ca://PV", ca], ["pva://PV", pva], ["pva://PV", withoutTime]]) {
+        const n = network();
+        const w = createDisplay(t, n, "1-1", { plot: [name] });
+        w.renderer.connectChannel(name, "plot");
+        await w.flush();
+        const channel = n.connections.get(name);
+        channel.get = channel.getPva = async () => {
+            // both were in one packet, so the update is here before anybody gets the answer
+            for (const data of [channel.dbr, channel.pva]) Object.assign(data, sample(9, 2, 5));
+            channel.monitors.get("")();
+            return sample(8, 0, 5);
+        };
+        assert.equal(await w.renderer.readChannel(name, "terminal"), 8);
+        await w.flush();
+        assert.deepEqual([w.renderer.getWidgetValue(name), w.renderer.getWidgetSeverity(name)], [9, ChannelSeverity.MAJOR], name);
+        // without an update meanwhile the answer is the newest value, also with the same time
+        channel.get = channel.getPva = async () => sample(10, 0, 5);
+        assert.equal(await w.renderer.readChannel(name, "terminal"), 10);
+        await w.flush();
+        assert.equal(w.renderer.getWidgetValue(name), 10, name);
+    }
+});
+
 test("a window that joins a CA subscription keeps what it has read when its page is connected again", async t => {
     const n = network();
     const first = createDisplay(t, n, "1-1"), second = createDisplay(t, n, "1-2");
@@ -344,6 +371,8 @@ test("a window that joins a CA subscription keeps what it has read when its page
     assert.equal(second.renderer.getWidgetValue("PV"), 5.2);
     second.renderer.handleIpcReconnected();
     second.server.resendAfterReconnect();
+    // the value waits for the metadata
+    await second.flush();
     assert.equal(second.renderer.getWidgetValue("PV"), 5.2);
 });
 

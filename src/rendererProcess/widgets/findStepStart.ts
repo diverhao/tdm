@@ -20,9 +20,9 @@ export const findStepStart = (channelName: string, value: number, isRepeat: bool
         return undefined;
     }
     const channel = channels.findChannel(channelName);
-    const low = channel?.getLowerCtrlLimit() ?? 0;
-    const high = channel?.getUpperCtrlLimit() ?? 0;
-    if (low >= high) {
+    const low = channel?.getLowerCtrlLimit();
+    const high = channel?.getUpperCtrlLimit();
+    if (low === undefined || high === undefined || low >= high) {
         return writtenValue;
     }
     // A record at its limit does not answer, because its value stays the same. The number that it has there is the limit,

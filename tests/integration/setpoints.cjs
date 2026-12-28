@@ -234,6 +234,15 @@ runWithElectron("setpoints", async () => {
     assert.deepEqual(await holdKey(true), []);
     await disable(false);
     assert.deepEqual([await holdKey(true), await holdKey(false)], [[], [37]]);
+    // a key that is still held does not step another Spinner when the mouse goes there
+    const spinner = (index, y, name) => widget("Spinner", `Spinner_${index}`, { place: [100, y, 200, 40], pvs: [name] });
+    await d.load([spinner(1, 200, pv), spinner(2, 300, "ca://HIDE")], { canvas });
+    await set(50);
+    await d.move(290, 210);
+    assert.deepEqual([await holdKey(false), await holdKey(true)], [[51], [52]]);
+    await d.move(290, 310);
+    assert.deepEqual([await holdKey(true), await holdKey(false)], [[], [1]]);
+    await disable(false);
     await openSlider({});
 
     // without the permission to write

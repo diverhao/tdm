@@ -3,7 +3,7 @@ import { GlbChannel } from "./GlbChannel";
 import { LocChannel } from "./LocChannel";
 import { PvaChannel } from "./PvaChannel";
 import {
-    Channel_ACCESS_RIGHTS, channelPrefixes, ChannelSeverity, getChannelProtocol, isDbrValue,
+    CA_ALARM_SEVRITY, Channel_ACCESS_RIGHTS, channelPrefixes, ChannelSeverity, getChannelProtocol, isDbrValue,
     normalizeChannelName, stringifyChannelData, stripIaDeclaration, type_IaValue, type_pva_value,
 } from "../../common/Epics";
 import type { Root } from "../helperWidgets/Root/Root";
@@ -13,9 +13,10 @@ import { ChannelPropertyGetters } from "./ChannelPropertyGetters";
 import { ChannelConnector } from "./ChannelConnector";
 import { ChannelCreator } from "./ChannelCreator";
 import { encodeText, findCharacterArray } from "./characterText";
+import { isPartOfArray } from "./isPartOfArray";
 import { ReadWriteIos } from "./ReadWriteIos";
 import type { type_inputOptions } from "./type_inputOptions";
-import { WrittenWords } from "./WrittenWords";
+import { WrittenWords } from "../../common/WrittenWords";
 import { Log } from "../../common/Log";
 
 export type RendererChannel = CaChannel | PvaChannel | LocChannel | GlbChannel;
@@ -35,7 +36,9 @@ export class ChannelsManager {
     private readonly _ios = ReadWriteIos.getInstance();
     private readonly _connector = new ChannelConnector();
     private readonly _lastWrites = new Map<string, () => void>();
-    private readonly _writtenWords = new WrittenWords();
+    private readonly _writtenWords = new WeakMap<RendererChannel, WrittenWords>();
+    /** Done when the last write to a PV that may have no widget knows the type of the PV, or has failed. */
+    private readonly _preparedWrites = new WeakMap<RendererChannel, Promise<boolean>>();
     private readonly _lastWriteIds = new WeakMap<RendererChannel, number>();
     private _lastWriteId = 0;
     private _lastOwnerId = 0;
@@ -203,8 +206,10 @@ export class ChannelsManager {
     /** The window gets no values from the main process any more, so nobody knows the present ones of its PVs. */
     handleIpcLost() {
         const widgets = this.getRoot().getWidgetsManager();
+        const hasScript = Boolean(widgets.getCanvasWidget().getScript());
         for (const channel of this._channels.values()) {
-            if (!(channel instanceof CaChannel || channel instanceof PvaChannel) || !channel.isConnected()) continue;
+            // only this page and the script of the display write to a local PV
+            if (!channel.isConnected() || (channel instanceof LocChannel && !hasScript)) continue;
             channel.handleDisconnected();
             for (const key of channel.getWidgetKeys()) {
                 const widget = widgets.getBaseWidget(key);
@@ -270,11 +275,13 @@ export class ChannelsManager {
         const channel = this.findChannel(name);
         if (!channel || ((channel instanceof LocChannel || channel instanceof GlbChannel) && this.isProcessField(name))) return;
         try {
+            const value = change.bit === undefined ? channel.parseInput(releaseValue) : releaseValue;
             this.getIpc().sendFromRendererProcess("push-button-held", {
                 widgetKey,
                 channelName: this.keyOf(channel),
-                value: change.bit === undefined ? channel.parseInput(releaseValue) : releaseValue,
+                value,
                 valuePvRequest: channel instanceof PvaChannel ? channel.getValuePvRequest() : undefined,
+                stateName: change.bit === undefined && typeof value === "number" ? channel.getEnumChoices()[value] : undefined,
                 ...change,
             });
         } catch (error) {
@@ -372,9 +379,11 @@ export class ChannelsManager {
         this.startWrite(channel);
         const isInternal = channel instanceof LocChannel || channel instanceof GlbChannel;
         if (isInternal && this.isProcessField(name)) return channel.put(value, true);
-        const word = this._writtenWords.add(channel, this.findWrittenNumber(channel, value, options));
+        const writtenWords = this._writtenWords.get(channel) ?? new WrittenWords();
+        this._writtenWords.set(channel, writtenWords);
+        const word = writtenWords.add(this.findWrittenNumber(channel, value, options));
         return (isInternal ? channel.put(value, false, options) : channel.put(value, options)).then(isSent => {
-            if (!isSent) this._writtenWords.removeWord(channel, word);
+            if (!isSent) writtenWords.removeWord(word);
             return isSent;
         });
     }
@@ -404,7 +413,9 @@ export class ChannelsManager {
     findInputProblem(name: string, input: type_IaValue, options: type_inputOptions = {}): string | undefined {
         const channel = this.findChannel(name);
         if (!channel?.isConnected() || this.isSeverityView(name, channel)) return undefined;
-        if ((channel instanceof LocChannel || channel instanceof GlbChannel) && this.isProcessField(name)) return undefined;
+        const isInternal = channel instanceof LocChannel || channel instanceof GlbChannel;
+        if (isInternal && this.isProcessField(name)) return undefined;
+        if (isPartOfArray(this.expandName(name))) return "it is a part of an array, a write would replace the whole array";
         try {
             channel.parseInput(input, options);
             return undefined;
@@ -432,12 +443,12 @@ export class ChannelsManager {
      */
     getWrittenWord(name: string): number | undefined {
         const channel = this.findChannel(name);
-        return channel && this._writtenWords.get(channel);
+        return channel && this._writtenWords.get(channel)?.get();
     }
 
     /** A new value of a PV has arrived. */
     handleNewValue(channel: RendererChannel) {
-        this._writtenWords.handleNewValue(channel);
+        this._writtenWords.get(channel)?.handleNewValue(channel.getValueForDisplay(true));
     }
 
     /**
@@ -507,14 +518,17 @@ export class ChannelsManager {
     /**
      * Write to a PV that may have no widget in this display. Connect to it for the write if necessary.
      *
+     * @param findCancelReason why the write must not be sent any more, asked right before it is sent
      * @returns why the PV cannot be written, or undefined if the write was sent
      */
-    async writeOnce(name: string, value: type_IaValue, widgetKey: string, timeout = 3): Promise<string | undefined> {
+    async writeOnce(name: string, value: type_IaValue, widgetKey: string, timeout = 3, findCancelReason = (): string | undefined => undefined): Promise<string | undefined> {
         const owner = this.oneShotOwner(widgetKey, "write");
         const channel = this.createChannel(name, owner);
         if (!channel) return "it is not a valid PV name";
         try {
             if (!await this.prepareWrite(channel, timeout)) return "the PV is not connected";
+            const cancelReason = findCancelReason();
+            if (cancelReason !== undefined) return cancelReason;
             const accessRight = channel.getAccessRight();
             if (accessRight === Channel_ACCESS_RIGHTS.READ_ONLY || accessRight === Channel_ACCESS_RIGHTS.NO_ACCESS
                 || this.isSeverityView(name, channel)) {
@@ -539,15 +553,30 @@ export class ChannelsManager {
         if (!channel) return undefined;
         try {
             if (!await this.prepareWrite(channel, timeout) || isCancelled() || !await this.put(name, input)) return undefined;
-            if (await channel.get(timeout) === undefined) return undefined;
+            // a PV that was away meanwhile keeps its old value until its metadata is read again
+            if (await channel.get(timeout) === undefined || !channel.isConnected()) return undefined;
             return channel.getValue();
         } finally {
             channel.destroy(owner);
         }
     }
 
-    /** Learn what is needed to turn an input into the value to write. */
-    private async prepareWrite(channel: RendererChannel, timeout: number) {
+    /**
+     * Learn what is needed to turn an input into the value to write. Each write has its own request and time limit, but
+     * it waits for the earlier ones, too: if it overtook them, the PV would keep an older value.
+     */
+    private prepareWrite(channel: RendererChannel, timeout: number): Promise<boolean> {
+        const earlierWrite = this._preparedWrites.get(channel);
+        const isTypeKnown = this.learnType(channel, timeout);
+        const isPrepared = (async () => {
+            await earlierWrite;
+            return isTypeKnown;
+        })();
+        this._preparedWrites.set(channel, isPrepared);
+        return isPrepared;
+    }
+
+    private async learnType(channel: RendererChannel, timeout: number): Promise<boolean> {
         // a channel that was only read is connected, but its type is not known
         if (channel.needsMetadata() && !await channel.getMeta(timeout)) return false;
         // The choices of a PVA enum are a part of its data, not of its type.
@@ -582,6 +611,22 @@ export class ChannelsManager {
         return stringifyChannelData(value, { nonFinite: "null" });
     }
 
+    /**
+     * The value for a rule of a .bob file that compares texts: the name of a state, never its number. It is undefined as
+     * long as the name is not known. Before its metadata arrives a CA channel does not even know whether it has states.
+     */
+    getStateText(name: string): type_IaValue | undefined {
+        const channel = this.findChannel(name);
+        const value = this.getWidgetValue(name);
+        if (!channel?.isConnected() || typeof value !== "number") return value;
+        // Phoebus reads the field .SEVR itself, which has these states
+        if (this.isSeverityView(name, channel)) return CA_ALARM_SEVRITY[value];
+        // getWidgetValue() makes 1 and 0 of it
+        if (channel instanceof PvaChannel && typeof channel.getValue() === "boolean") return `${channel.getValue()}`;
+        const hasStates = channel instanceof PvaChannel ? channel.isEnum() : channel.getEnumChoices().length > 0;
+        return hasStates || channel.needsMetadata() ? undefined : value;
+    }
+
     getWidgetSeverity(name: string): ChannelSeverity {
         if (this.getRoot().getWindowState().isEditing()) return ChannelSeverity.NO_ALARM;
         const channel = this.findChannel(name);
@@ -590,13 +635,19 @@ export class ChannelsManager {
         return severity > 3 ? ChannelSeverity.INVALID : Number(severity);
     }
 
-    /**
-     * A PVA channel knows its type before its first value, also after its server was away. Until the value arrives a plot
-     * still shows the old one.
-     */
+    /** A PVA channel knows its type before its first value, also after its server was away. */
     isWithoutSample(name: string): boolean {
         const channel = this.findChannel(name);
         return channel instanceof PvaChannel && channel.isConnected() && channel.hasNoSample();
+    }
+
+    /**
+     * Whether a plot has no data of a connected PV yet, or still the old one after a reconnection. It draws only samples,
+     * while the other widgets also use the value that a CA channel gets together with its metadata.
+     */
+    isWaitingForSample(name: string): boolean {
+        const channel = this.findChannel(name);
+        return this.isWithoutSample(name) || (channel instanceof CaChannel && channel.isConnected() && !channel.hasMonitorData());
     }
 
     /** Copy data for the PV table without adding UI fields to a live channel cache. */

@@ -161,6 +161,18 @@ export class PvTableRows {
     };
 
     /**
+     * Undo and redo replace the lines by new ones. If the file does not tell the PVs of the saved values, only the lines
+     * before know them.
+     */
+    takeOverValueNames = (previous: PvTableRows) => {
+        for (const row of this.rows) {
+            if (row.value !== undefined) {
+                row.valueName ??= previous.rows.find(({ name, value }) => name === row.name && value === row.value)?.valueName;
+            }
+        }
+    };
+
+    /**
      * The saved values to write back, with the PVs that they belong to: the checked lines that have a value. A PV with
      * several lines is there once, with the value of its last line.
      */

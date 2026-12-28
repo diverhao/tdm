@@ -2,7 +2,7 @@ import { XYPlot } from "./XYPlot";
 import * as React from "react";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import type { type_IaValue } from "../../../common/Epics";
-import { PvaChannel } from "../../channel/PvaChannel";
+import { hasLongIntegers } from "../../channel/hasLongIntegers";
 import { generateRgbaColor } from "../../../common/GlobalMethods";
 import { g_widgets1, getBasePath, getMouseEventClientX, getMouseEventClientY } from "../../global/GlobalVariables";
 import { XYPlotPlotLegend } from "./XYPlotPlotLegend";
@@ -842,18 +842,7 @@ export class XYPlotPlot {
         if (typeof elements[0] === "number") {
             return elements as number[];
         }
-        return this.hasLongIntegers(channelName) ? elements.map(Number) : [];
-    };
-
-    /** Whether the values are 64-bit integers. If one of them does not fit into a number, all of them arrive as text. */
-    private hasLongIntegers = (channelName: string): boolean => {
-        const channel = g_widgets1.getChannelsManager().findChannel(channelName);
-        if (!(channel instanceof PvaChannel)) {
-            return false;
-        }
-        // without the bits that tell the kind of an array
-        const elementType = Number(channel.getPvaFieldType(channel.getValuePvRequest())?.typeIndex) & ~0x18;
-        return elementType === 0x23 || elementType === 0x27;
+        return hasLongIntegers(g_widgets1.getChannelsManager().findChannel(channelName)) ? elements.map(Number) : [];
     };
 
     // ---------------------- getters and setters -------------------------------

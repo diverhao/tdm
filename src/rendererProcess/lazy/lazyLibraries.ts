@@ -8,6 +8,7 @@
  * renderer puts it back into the start of all windows. Types may be imported with `import type`.
  */
 export const lazyMathjs = () => require("./mathjs") as typeof import("./mathjs");
+export const lazyIntegerMath = () => require("./integerMath") as typeof import("./integerMath");
 export const lazyKatex = () => require("./katex") as typeof import("./katex");
 export const lazyThree = () => require("./three") as typeof import("./three");
 export const lazyVisNetwork = () => require("./visNetwork") as typeof import("./visNetwork");

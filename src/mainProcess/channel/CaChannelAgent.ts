@@ -76,6 +76,19 @@ export class CaChannelAgent {
 
     getPresentSample = () => this.monitor.getPresentSample();
 
+    isConnected = () => this.connection.isConnected();
+
+    /** The names of the states, undefined if they are not known at the moment. */
+    getStateNames = (): string[] | undefined => this.properties && (this.properties.strings ?? []);
+
+    getWrittenWords = () => this.connection.getWrittenWords();
+
+    /** What was just written, as long as the PV has not answered, else its present value. Undefined if this is not known. */
+    getNewestValue = () => {
+        const present = this.getPresentSample();
+        return this.connection.findWrittenWords()?.get() ?? (verifyDbrData(present) ? present.value : undefined);
+    };
+
     private requestedCount(channel: Channel) {
         // CA 4.13+ accepts zero to request the current element count (NORD).
         // A request for the native capacity (NELM) pads short waveforms.
@@ -163,7 +176,9 @@ export class CaChannelAgent {
         return this.monitor.subscribe(
             listener,
             async () => (await this.connection.connect(this, 0))?.createMonitor(undefined, monitor => {
-                this.monitor.publish(this.sample(channel, monitor.getChannel().getDbrData()));
+                const sample = this.sample(channel, monitor.getChannel().getDbrData());
+                this.connection.findWrittenWords()?.handleNewValue(sample.value);
+                this.monitor.publish(sample);
                 this.followProperties(channel);
             }, channel.getDbrType_TIME(), this.requestedCount(channel)),
             () => this.readSnapshot(channel),

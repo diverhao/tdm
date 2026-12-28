@@ -332,6 +332,33 @@ test("ca: metadata that a connected server never sends is asked for again, and n
     await window.connected("the widget");
 });
 
+test("ca: the value of the metadata does not look like a live one for ever when the server sends no update", async t => {
+    const { server, key, display } = await open(t, "ca", CaServer);
+    const answer = server.onRequest;
+    let sendUpdate, isHeld = true;
+    server.onRequest = (request, socket) => {
+        const { command, type, id, mask } = request;
+        if (command !== CA.EVENT_ADD || !isHeld) return answer(request, socket);
+        // the value and the alarm, the other subscription is for the properties
+        if (mask === 5) sendUpdate = () => socket.write(caMessage(CA.EVENT_ADD, { type, count: 1, cid: 1, id, payload: caTimeDouble(42) }));
+        return true;
+    };
+    const first = display("1-1"), second = display("1-2");
+    first.renderer.connectChannel(key, "a");
+    await first.connected("the first window");
+    await tickSeconds(t, 5);
+    second.renderer.connectChannel(key, "a");
+    await second.connected("the second window");
+    assert.equal(first.value(), 1.5, "a slow start is not a fault");
+    // the connection is not silent, the server answers the echo of the client
+    await tickSeconds(t, 65, () => false, 500);
+    assert.deepEqual([first.value(), second.value()], [undefined, undefined], "nobody knows the present value");
+    isHeld = false;
+    sendUpdate();
+    await first.connected("the first window after the update", 42);
+    await second.connected("the second window after the update", 42);
+});
+
 test("pva: a closed window takes its subscription along that never got a value, the other fields go on", async t => {
     const { server, context, key, display } = await open(t, "pva", PvaServer);
     const window = display("1-1");
@@ -378,6 +405,84 @@ test("pva: a slow write is never done after it was reported as failed", async t 
         assert.equal(result, isWritten);
         assert.equal(written() - before, Number(isWritten));
     }
+});
+
+for (const isReversed of [false, true]) {
+    test(`pva: quick writes of a script keep their order while the type of the PV is not known, its answers come in ${isReversed ? "another" : "the same"} order`, async t => {
+        const { server, key, display } = await open(t, "pva", PvaServer);
+        const channels = display("1-1").server;
+        const requests = [];
+        let isConnecting = true;
+        server.onRequest = (request, socket) => {
+            if (request.command !== PVA.GET_FIELD) return false;
+            if (isConnecting) socket.write(pvaMessage(PVA.GET_FIELD, Buffer.concat([uint32(request.id), statusError("not yet")])));
+            else requests.push(() => server.reply(request, socket));
+            return true;
+        };
+        // the PV is connected without its type
+        const monitoring = channels.monitor(key);
+        await tickUntil(t, "the subscription", () => server.requested(PVA.MONITOR).length > 1);
+        assert.equal(await monitoring, true);
+        isConnecting = false;
+        const writes = [1, 2].map(value => channels.putFromScript(key, value));
+        await until("no requests", () => requests.length === 2);
+        if (isReversed) requests.reverse();
+        requests[0]();
+        await settle();
+        // the type is known now
+        writes.push(channels.putFromScript(key, 3));
+        await settle();
+        requests[1]();
+        assert.deepEqual(await Promise.all(writes), [true, true, true]);
+        const values = server.requested(PVA.PUT).filter(({ subcommand }) => subcommand === 0).map(({ payload }) => payload.readDoubleLE(11));
+        assert.deepEqual(values, [1, 2, 3]);
+    });
+}
+
+test("pva: a write right after the PV is back does not overtake one that has waited for the PV", async t => {
+    const { server, key, display } = await open(t, "pva", PvaServer);
+    const channels = display("1-1").server;
+    const monitoring = channels.monitor(key);
+    await tickUntil(t, "the subscription", () => server.requested(PVA.MONITOR).length > 1);
+    await monitoring;
+    const answers = [];
+    server.onRequest = (request, socket) => request.command === PVA.GET_FIELD && answers.push(() => server.reply(request, socket)) > 0;
+    server.answerSearch = false;
+    server.tcp.drop();
+    await until("the PV is not lost", () => !channels.getChannelAgent(key).isConnected());
+    const writes = [channels.putFromScript(key, 1)];
+    server.answerSearch = true;
+    await tickSeconds(t, 0.8, () => answers.length === 1, 20);
+    // connected again, but its type is not known yet
+    writes.push(channels.putFromScript(`${key}/value`, 2));
+    await until("no request", () => answers.length === 2);
+    for (const answer of answers) {
+        answer();
+        await settle();
+    }
+    assert.deepEqual(await Promise.all(writes), [true, true]);
+    const values = server.requested(PVA.PUT).filter(({ subcommand }) => subcommand === 0).map(({ payload }) => payload.readDoubleLE(11));
+    assert.deepEqual(values, [1, 2]);
+});
+
+test("pva: the writes of a script to several PVs reach the server in their order", async t => {
+    const { server, display } = await open(t, "pva", PvaServer);
+    const channels = display("1-1").server;
+    const names = ["ENABLE", "GO"], monitoring = names.map(name => channels.monitor(`pva://${name}`));
+    await tickUntil(t, "the subscriptions", () => server.requested(PVA.MONITOR).length > 3);
+    await Promise.all(monitoring);
+    // before each value the server tells its type, here in a packet of its own
+    let answers = Promise.resolve();
+    server.onRequest = (request, socket) => {
+        if (request.command !== PVA.PUT || request.subcommand !== 8) return false;
+        answers = answers.then(settle).then(() => server.reply(request, socket));
+        return true;
+    };
+    // the script has sent all of them at once
+    const writes = [["ENABLE", 0], ["ENABLE", 1], ["GO", 2]].map(([name, value]) => channels.putFromScript(`pva://${name}`, value));
+    assert.deepEqual(await Promise.all(writes), [true, true, true]);
+    const values = server.requested(PVA.PUT).filter(({ subcommand }) => subcommand === 0).map(({ payload }) => payload.readDoubleLE(11));
+    assert.deepEqual(values, [0, 1, 2]);
 });
 
 test("the EPICS statistics tell a PV of the other protocol from one with the same name", async t => {

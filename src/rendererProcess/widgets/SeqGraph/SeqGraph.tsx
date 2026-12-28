@@ -39,6 +39,8 @@ export class SeqGraph extends BaseWidget {
     private _lastBuildId = 0;
     /** What the present program was built from, see getSource(). */
     private _builtSource = "";
+    /** The macros that the present program was built with. It stays with its PVs when the user edits them. */
+    private _builtMacros = new Macros([]);
     /** The channels of the present program are connected, later ones must be connected one by one. */
     private _hasConnectedChannels = false;
     /** How many of the channel names of this widget come from the program, they are the last ones. */
@@ -481,6 +483,7 @@ export class SeqGraph extends BaseWidget {
         try {
             const emulateMode = this.getEmulateMode();
             this._builtSource = this.getSource();
+            this._builtMacros = this.getAllMacros();
             const { preamble, stateSets: stateSetsData } = parseSeq(this.replaceMacros(this.getText()["seqContent"]), emulateMode);
 
             // (1)
@@ -527,13 +530,16 @@ export class SeqGraph extends BaseWidget {
 
     /** Everything that the program is built from */
     private getSource = () => {
-        return `${this.getEmulateMode()} ${this.replaceMacros(this.getText()["seqContent"])}`;
+        return JSON.stringify([this.getEmulateMode(), this.getText()["seqContent"], this.getAllMacros().getArr()]);
     }
 
-    /** Add the channels of the program that this widget does not have yet, and connect them. */
+    /**
+     * Add the channels of the program that this widget does not have yet, and connect them. The macros are filled in here,
+     * because a connect() in a state can come after an edit of the macros.
+     */
     private connectProgramChannels = () => {
         const channelNames = this.getSeqProgram().getChannelNames();
-        this.getChannelNamesLevel0().push(...channelNames.slice(this._numProgramChannelNames));
+        this.getChannelNamesLevel0().push(...channelNames.slice(this._numProgramChannelNames).map(this.expandName));
         this._numProgramChannelNames = channelNames.length;
         this.processChannelNames();
         g_widgets1.getChannelsManager().connectAllChannels([this.getWidgetKey()]);
@@ -580,8 +586,8 @@ export class SeqGraph extends BaseWidget {
                 (channelName: string, value: type_IaValue) => {
                     const run = currentRun();
                     const written = run.perform(() => this.caput(channelName, value, currentStateSet()));
-                    // a function of the preamble that waits for the write would belong to the next run afterwards
-                    return goOnForSameStateSet(run, getRun === undefined ? written : run.whileRunning(written));
+                    // Code of a stopped run must not go on: a function of the preamble that it calls would work for the next run.
+                    return goOnForSameStateSet(run, run.whileRunning(written));
                 },
                 this.value_of,
                 (seconds: number) => {
@@ -765,12 +771,12 @@ export class SeqGraph extends BaseWidget {
     // -------------------- functions for the user's code --------------------
 
     /**
-     * The macros of this widget, as for the connection of the PV. The channels manager only knows those of the window,
-     * which differ in an EmbeddedDisplay, and the program would write to another PV than the one it is connected to.
+     * The macros that this widget had when the program was built. The channels manager only knows the present ones of the
+     * window, and the program would write to another PV than the one it is connected to.
      */
     private expandName = (channelName: string) => {
         // the name comes from the user's code, it can be missing
-        return channelName?.includes("$") ? BaseWidget.expandChannelName(channelName, this.getAllMacros()) : channelName;
+        return channelName?.includes("$") ? BaseWidget.expandChannelName(channelName, this._builtMacros) : channelName;
     };
 
     /** Two names with the same key are the same channel. */

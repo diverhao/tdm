@@ -297,8 +297,9 @@ export abstract class Prompt {
                 flexDirection: "column",
             }}>
                 {messages.map((message: string, index: number) => {
-                    // a message that is longer than the window needs several lines
-                    return <div key={index} style={{ minHeight: 20, display: "inline-flex", justifyContent: 'center', alignItems: "center" }}>{message}</div>
+                    // A message that is longer than the window needs several lines. It can have a value without a space, and the
+                    // number of spaces in a value matters.
+                    return <div key={index} style={{ minHeight: 20, display: "inline-flex", justifyContent: 'center', alignItems: "center", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{message}</div>
                 })}
             </div>
         )

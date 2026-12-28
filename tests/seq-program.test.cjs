@@ -822,20 +822,24 @@ test("a number other than 0 is true in a condition, a text is not", async () => 
     assert.equal(await isTrue('value_of("switch")', { switch: "OFF" }), false);
 });
 
-test("a helper function that waits for the end of a write does not go on after Stop and Run", async () => {
-    const seq = await open(`global.write = async () => { await caput("slow", 1); caput("next", 1); };
-        ss a { state s { when (true) { await global.write(); } state t } state t { } }`);
-    await seq.run();
-    await pass(0.5);
-    seq.seq.stopSeqProgram();
-    await seq.run();
-    assert.deepEqual(seq.puts(), ["slow=1", "slow=1"]);
-    await pass(0.75); // the end of the first write
-    assert.deepEqual(seq.puts(), []);
-    await pass(0.5);
-    assert.deepEqual(seq.puts(), ["next=1"]);
-    seq.seq.stopSeqProgram();
-});
+for (const [name, helper, action] of [
+    ["a helper function", 'async () => { await caput("slow", 1); caput("next", 1); }', "await global.help();"],
+    ["an action", '() => caput("next", 1)', 'await caput("slow", 1); await global.help();'],
+]) {
+    test(`${name} that waits for the end of a write does not go on after Stop and Run`, async () => {
+        const seq = await open(`global.help = ${helper}; ss a { state s { when (true) { ${action} } state t } state t { } }`);
+        await seq.run();
+        await pass(0.5);
+        seq.seq.stopSeqProgram();
+        await seq.run();
+        assert.deepEqual(seq.puts(), ["slow=1", "slow=1"]);
+        await pass(0.75); // the end of the first write
+        assert.deepEqual(seq.puts(), []);
+        await pass(0.5);
+        assert.deepEqual(seq.puts(), ["next=1"]);
+        seq.seq.stopSeqProgram();
+    });
+}
 
 test("an error in a condition is shown once and the next PV event checks again", async () => {
     const seq = await open(`connect("pv");
@@ -1135,6 +1139,31 @@ test("Run tells in the log that the program was changed after the last build", a
     seq.seq.stopSeqProgram();
 });
 
+for (const macro of ["$(S)", "${S}"]) {
+    test(`an edited macro ${macro} counts from the next build on, until then the program stays with its PVs`, async () => {
+        const seq = await open(`connect("T:${macro}", "go"); ss a {
+            state s { entry { print(value_of("T:${macro}")); } when (value_of("go") == 1) { connect("U:${macro}"); caput("T:${macro}", 42); } state t }
+            state t { } }`, { "T:SET": 14, "T:WORD": 23, go: 1 });
+        const macros = seq.seq.getMacros().getArr();
+        const connected = () => [...seq.root.getChannelsManager().getChannels().keys()].sort();
+        macros.push(["S", "SET"]);
+        await seq.rebuild();
+        // the table in "Edit Program Code" changes the macros in place
+        macros[0][1] = "WORD";
+        await seq.run();
+        assert.deepEqual(seq.puts(), ["T:SET=42"]);
+        assert.deepEqual(connected(), ["ca://T:SET", "ca://U:SET", "ca://go"]);
+        assert.equal(seq.log()[0], "14");
+        assert.match(seq.log()[1], /changed after the last build/);
+        await seq.rebuild();
+        await seq.run();
+        assert.deepEqual(seq.puts(), ["T:WORD=42"]);
+        assert.deepEqual(connected(), ["ca://T:WORD", "ca://U:WORD", "ca://go"]);
+        assert.equal(seq.log()[0], "23");
+        seq.seq.stopSeqProgram();
+    });
+}
+
 test("the log tells when two states of a state set have the same name", async () => {
     const seq = await open(`ss a { state s { when (false) { } state t }  state s { when (true) { caput("x", 9); } state t }  state t { } }
         ss b { state s { } }`);
@@ -1170,6 +1199,72 @@ test("an alarm of a PV that a waiting action has written is not forgotten", asyn
     assert.deepEqual(seq.states(), ["alarm"]);
     seq.seq.stopSeqProgram();
 });
+
+for (const condition of ['severity_of("x") == 3', 'value_of("x") == 8']) {
+    test(`the other conditions see what a waiting action has written: when (${condition})`, async () => {
+        const seq = await open(`connect("x", "go"); ss a { state online {
+            when (${condition}) { caput("close", 1); } state alarm
+            when (value_is_changed("go")) { caput("x", 8); await delay(0.3); } state online } state alarm { } }`, { x: 0, go: 0 });
+        const update = connectPvs(seq);
+        // the IOC sends the alarm together with the value
+        seq.root.getChannelsManager().getWidgetSeverity = name => name === "x" && seq.values.x === 8 ? 3 : 0;
+        await seq.run();
+        await update("go", 1);
+        await pass(3);
+        assert.deepEqual(seq.puts(), ["x=8", "close=1"]);
+        assert.deepEqual(seq.states(), ["alarm"]);
+        seq.seq.stopSeqProgram();
+    });
+}
+
+test("two waiting actions that undo each other run once for each update from outside", async () => {
+    const seq = await open(`connect("x", "go"); ss a { state s {
+        when (value_of("x") == 1) { caput("x", 0); await delay(0.3); } state s
+        when (value_of("go") == 1) { caput("x", 1); await delay(0.3); } state s } }`, { x: 0, go: 0 });
+    const update = connectPvs(seq);
+    await seq.run();
+    for (let i = 0; i < 2; i++) {
+        await update("go", 1);
+        await pass(30);
+        assert.deepEqual(seq.puts(), ["x=1", "x=0"]);
+    }
+    seq.seq.stopSeqProgram();
+});
+
+test("a waiting action whose condition stays true is only repeated when the delay() beside it ends", async () => {
+    const seq = await open(`connect("x", "go"); ss a { state s {
+        when (value_of("go") == 1) { caput("x", value_of("x") + 1); await delay(0.5); } state s
+        when (delay(5)) { } state s } }`, { x: 0, go: 0 });
+    const update = connectPvs(seq);
+    await seq.run();
+    await update("go", 1);
+    await pass(5.4);
+    assert.deepEqual(seq.puts(), ["x=1"]);
+    await pass(0.1);
+    assert.deepEqual(seq.puts(), ["x=2"]);
+    seq.seq.stopSeqProgram();
+});
+
+for (const [name, before, after] of [
+    ["another PV has changed", 'when (value_is_changed("other"))', ""],
+    ["its state is entered again", "when (delay(5)) { global.again = true; } state t  when (global.again)", "state t { when (delay(1)) { } state s }"],
+]) {
+    test(`a waiting action whose condition stays true runs again when ${name}, also after another waiting action`, async () => {
+        const seq = await open(`connect("go", "other", "x", "y"); ss a { state s {
+            ${before} { global.again = false; caput("y", 1); await delay(0.3); } state s
+            when (value_of("go") == 1) { caput("x", value_of("x") + 1); await delay(0.3); } state s } ${after} }`, { go: 0, other: 0, x: 0, y: 0 });
+        const update = connectPvs(seq);
+        await seq.run();
+        await pass(2);
+        seq.puts();
+        await update("go", 1);
+        await pass(0.5);
+        if (after === "") await update("other", 1);
+        await pass(10);
+        assert.deepEqual(seq.puts(), ["x=1", "y=1", "x=2"]);
+        seq.seq.stopSeqProgram();
+    });
+}
 
 test("a change of a PV during an action counts when the write of the action was refused", async () => {
     const seq = await open(`connect("x", "y"); ss a { state s {

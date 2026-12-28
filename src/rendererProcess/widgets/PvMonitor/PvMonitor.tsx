@@ -15,6 +15,17 @@ import { defaultPvMonitorTdl, type_PvMonitor_tdl } from "../../../common/types/t
 import { EpicsDate } from "../../../common/EpicsDate";
 import { ChannelProtocol } from "../../../common/Epics";
 
+/** A sample of one of several PVs, until those of the other ones have arrived. */
+type type_formulaSample = {
+    channelName: string;
+    time: EpicsDate;
+    /** The log follows the time stamps, but the samples of one PV never change places, whatever its clock does. */
+    order: number;
+    /** What the formula gets from this PV. It can have several names in it, for example "A", "ca://A" and "A.SEVR". */
+    values: [string, unknown][];
+    isAfterGap: boolean;
+};
+
 export class PvMonitor extends BaseWidget {
     // 2 columns: time stamp and data
     private readonly _table: Table;
@@ -25,6 +36,12 @@ export class PvMonitor extends BaseWidget {
     // these examples are shown until the display is operated for the first time
     private readonly _log = new PvMonitorLog([{ time: "123", contents: "ABC" }, { time: "456", contents: "DEF" }, { time: "789", contents: "GHI" }]);
     showSettings: boolean = false;
+    /** The new samples for a formula of several PVs. They arrive one PV after the other. */
+    private readonly _formulaSamples: type_formulaSample[] = [];
+    /** The values with which this formula was calculated last, by the names in it. */
+    private readonly _operands = new Map<string, unknown>();
+    /** Some samples of these PVs are missing before their next one. */
+    private readonly _incompleteNames = new Set<string>();
 
     constructor(widgetTdl: type_PvMonitor_tdl) {
         super(widgetTdl);
@@ -80,26 +97,39 @@ export class PvMonitor extends BaseWidget {
         return value === undefined ? undefined : { time: `${channel.getTimeStamp()}`, contents: `${value}` };
     }
 
-    /** Undefined for the other PVs, they belong to the rules. */
-    private findLoggedName = (channelKey: string): string | undefined => {
+    /** The logged names of a PV, a formula can have several for the same one. The PVs of the rules have none. */
+    private findLoggedNames = (channelKey: string): string[] => {
         const channels = g_widgets1.getChannelsManager();
-        return this.getLoggedNames().find(name => channels.keyFor(name) === channelKey);
+        return this.getLoggedNames().filter(name => channels.keyFor(name) === channelKey);
     }
+
+    private hasSeveralNames = () => this.getLoggedNames().length > 1;
 
     /** Called before a sample if some are missing before it. */
     mapMissingSamples = (channelKey: string) => {
-        const channelName = this.findLoggedName(channelKey);
-        if (channelName !== undefined) {
-            const isOneOfSeveral = this.getLoggedNames().length > 1;
-            this.getLog().addNote(`Some values ${isOneOfSeveral ? `of ${channelName} ` : ""}are missing here.`);
+        const [channelName] = this.findLoggedNames(channelKey);
+        if (channelName === undefined) {
+            return;
+        }
+        if (this.hasSeveralNames()) {
+            this._incompleteNames.add(channelName);
+        } else {
+            this.getLog().addNote("Some values are missing here.");
         }
     }
 
     /** Called for each sample, while the channel holds it. */
     logSample = (channelKey: string) => {
         try {
-            const channelName = this.findLoggedName(channelKey);
-            const line = channelName === undefined ? undefined : this.createLine(channelName);
+            const channelNames = this.findLoggedNames(channelKey);
+            if (channelNames.length === 0) {
+                return;
+            }
+            if (this.hasSeveralNames()) {
+                this.keepSample(channelNames);
+                return;
+            }
+            const line = this.createLine(channelNames[0]);
             if (line !== undefined) {
                 this.getLog().append(line);
             }
@@ -108,9 +138,58 @@ export class PvMonitor extends BaseWidget {
         }
     }
 
+    /** @param channelNames the names of the PV in the formula */
+    private keepSample = (channelNames: string[]) => {
+        const channels = g_widgets1.getChannelsManager();
+        const [channelName] = channelNames;
+        const time = channels.findChannel(channelName)?.getTimeStamp();
+        if (time === undefined) {
+            return;
+        }
+        const previousSample = this._formulaSamples.findLast(sample => sample.channelName === channelName);
+        this._formulaSamples.push({
+            channelName,
+            time,
+            order: Math.max(time.getEpicsTimeMs(), previousSample?.order ?? -Infinity),
+            values: channelNames.map(name => [name, channels.getWidgetValue(name, true)]),
+            isAfterGap: this._incompleteNames.delete(channelName),
+        });
+    }
+
+    /** Each new sample gives a line with the result for the values that all PVs had at its time. */
+    private logFormulaSamples = () => {
+        // the other PVs can have got a value without a sample, with their metadata
+        const newNames = new Set(this._formulaSamples.flatMap(({ values }) => values.map(([name]) => name)));
+        this.readOperands(this.getLoggedNames().filter(name => !newNames.has(name)));
+        for (const { channelName, time, values, isAfterGap } of this._formulaSamples.splice(0).sort((a, b) => a.order - b.order)) {
+            if (isAfterGap) {
+                this.getLog().addNote(`Some values of ${channelName} are missing here.`);
+            }
+            values.forEach(([name, value]) => this._operands.set(name, value));
+            const result = this.calculateFormulaWith(name => this._operands.get(name));
+            if (result !== undefined) {
+                this.getLog().append({ time: `${time}`, contents: `${result}` });
+            }
+        }
+    }
+
+    /** The value that a PV had before it was lost does not count any more. */
+    handleChannelDisconnected() {
+        this.readOperands();
+    }
+
+    private readOperands = (names = this.getLoggedNames()) => {
+        for (const name of names) {
+            this._operands.set(name, g_widgets1.getChannelsManager().getWidgetValue(name, true));
+        }
+    }
+
     /** @param channelKeys the channels that have new data */
     mapDbrDataWitNewData = (channelKeys: string[]) => {
         channelKeys.forEach(this.logSample);
+        if (this._formulaSamples.length > 0) {
+            this.logFormulaSamples();
+        }
         this.trimLog();
     }
 
@@ -141,6 +220,9 @@ export class PvMonitor extends BaseWidget {
 
         // a formula can have more than one PV, or none
         channels.connectAllChannels([this.getWidgetKey()]);
+        // the window may already monitor them for another widget
+        this._operands.clear();
+        this.readOperands();
         this.redraw();
     }
 
@@ -611,5 +693,6 @@ export class PvMonitor extends BaseWidget {
     jobsAsOperatingModeBegins() {
         super.jobsAsOperatingModeBegins();
         this.clearLog();
+        this._operands.clear();
     }
 }

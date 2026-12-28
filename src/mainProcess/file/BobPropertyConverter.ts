@@ -176,7 +176,7 @@ export class BobPropertyConverter {
             const widgetsTdl = type === "template"
                 ? await RepeaterHelper.convertBobToTdl(bobWidgetJson, fullTdlFileName, convertBobSuffix, openFileNames)
                 : await GroupHelper.convertBobToTdl(
-                    type === "group" && BobRuleConverter.hasVisibilityRule(bobWidgetJson) ? splitBobGroup(bobWidgetJson) : bobWidgetJson,
+                    type === "group" && BobRuleConverter.hasRuleFor(bobWidgetJson, "visible") ? splitBobGroup(bobWidgetJson) : bobWidgetJson,
                     type, fullTdlFileName, convertBobSuffix, openFileNames,
                 );
             BobRuleConverter.moveRules(Object.values(widgetsTdl));
@@ -192,7 +192,7 @@ export class BobPropertyConverter {
         }
 
         // a rule that enables and disables a control becomes a rule of TDM, the control itself is converted as an enabled one
-        const enabled = this.hasRuleFor(bobWidgetJson, "enabled") ? { enabled: ["true"] } : {};
+        const enabled = BobRuleConverter.hasRuleFor(bobWidgetJson, "enabled") ? { enabled: ["true"] } : {};
         const convertWidget = (widgetJson: Record<string, any>) => this.convertSingleBobWidget({ ...this.limitPlace(widgetJson), ...enabled }, type, convertBobSuffix);
         const widgetTdl = type === "stripchart" || type === "databrowser"
             ? await DataViewerHelper.convertBobToTdl(bobWidgetJson, type, fullTdlFileName, openFileNames)
@@ -1009,18 +1009,13 @@ export class BobPropertyConverter {
     /** Why TDM cannot write what this control writes in Phoebus, undefined if it can. */
     static findWriteObstacle = (bobWidgetJson: Record<string, any>): string | undefined => {
         // TDM cannot give a widget another PV while the display is open
-        if (this.hasRuleFor(bobWidgetJson, "pv_name")) return 'TDM has no rule for "pv_name"';
+        if (BobRuleConverter.hasRuleFor(bobWidgetJson, "pv_name")) return 'TDM has no rule for "pv_name"';
         const limits = this.convertBobBoolean(bobWidgetJson["limits_from_pv"], true) ? [] : ["minimum", "maximum"];
         const settings = ["bit", "mode", "format", "items_from_pv", "increment", "limits_from_pv", ...limits];
         const setting = settings.find((name) => this.isOpenSetting(bobWidgetJson[name]));
         if (setting !== undefined) return `"${setting}" depends on a macro from outside`;
         // the numbers of FormatOption in Phoebus: a text means hours, degrees or a binary number there
         return [8, 9, 10].includes(this.convertBobNum(bobWidgetJson["format"])) ? "TDM cannot read a number in this format" : undefined;
-    };
-
-    static hasRuleFor = (bobWidgetJson: Record<string, any>, propertyName: string): boolean => {
-        const rules: any[] = bobWidgetJson["rules"]?.[0]?.["rule"] ?? [];
-        return rules.some((rule) => rule["$"]?.["prop_id"] === propertyName);
     };
 
     /** Whether a setting still has a macro, which is only known when the display is open. See BobMacroReplacer */

@@ -114,7 +114,8 @@ test("a shell is recognized by the name of the program, not by its folder", () =
     }
 });
 
-test("a start from the file manager attaches to the running TDM, unless the user or the web mode says otherwise", t => {
+/** @returns a function for the value of --attach that TDM uses if it is not started from a shell */
+function startWithoutShell(t) {
     t.mock.method(console, "log", () => {});
     const platform = Object.getOwnPropertyDescriptor(process, "platform");
     t.after(() => Object.defineProperty(process, "platform", platform));
@@ -125,13 +126,25 @@ test("a start from the file manager attaches to the running TDM, unless the user
     process.stdin.isTTY = false;
     t.after(() => { process.stdin.isTTY = isTTY; });
 
-    const attach = (args, ...options) => {
+    return (args, ...options) => {
         const result = { ...defaults, ...args };
         processArgsAttach(result, ["/opt/tdm", ...options]);
         return result.attach;
     };
+}
+
+test("a start from the file manager attaches to the running TDM, unless the user or the web mode says otherwise", t => {
+    const attach = startWithoutShell(t);
     assert.equal(attach({}, "/a.tdl"), -2);
     assert.equal(attach({ attach: -1 }, "--attach", "-1", "/a.tdl"), -1);
     assert.equal(attach({ attach: 9527 }, "--attach", "9527", "/a.tdl"), 9527);
     assert.equal(attach({ mainProcessMode: "web" }, "--main-process-mode", "web"), -1);
+});
+
+test("a launcher or a script that names a profile or a profiles file starts a TDM of its own, unless it says --attach", t => {
+    const attach = startWithoutShell(t);
+    assert.equal(attach({ profile: "Ring" }, "--profile", "Ring", "/a.tdl"), -1);
+    assert.equal(attach({ settings: "/site.json" }, "--settings", "/site.json", "/a.tdl"), -1);
+    assert.equal(attach({ macros: [["A", "1"]] }, "--macros", "A=1", "/a.tdl"), -2);
+    assert.equal(attach({ attach: -2, profile: "Ring" }, "--attach", "--profile", "Ring", "/a.tdl"), -2);
 });

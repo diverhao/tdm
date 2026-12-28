@@ -140,6 +140,16 @@ test("the pairs of a map are changed together, and nothing is changed before OK"
     assert.deepEqual(category().Aliases.value, [["k1", "v1"], ["key", "new value"], ["", ""]]);
 });
 
+test("a moved pair of a map is shown at its new place, also if the pairs only differ in the place of a comma", t => {
+    const pairs = [["LIST", "1,2"], ["LIST,1", "2"]];
+    const { page, category, frame, itemButton } = edit(t, { Lab: { Aliases: property(pairs, { type: "[string,string][]" }) } });
+    itemButton("LIST", 3);
+    assert.deepEqual(category().Aliases.value, [pairs[1], pairs[0]]);
+    assert.match(page.text(frame("Aliases")), /LIST,1\s*2\s*LIST\s*1,2/);
+    itemButton("LIST", 1);
+    assert.deepEqual(category().Aliases.value, [pairs[1]]);
+});
+
 test("a choice is selected in the list, and the choices can be edited", t => {
     const { page, frame, category } = edit(t);
     page.choose(page.menusWith("OFF", frame("Mode"))[0], "OFF");

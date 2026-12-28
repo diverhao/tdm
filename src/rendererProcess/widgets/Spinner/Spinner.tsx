@@ -10,7 +10,7 @@ import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { calcTextAlign } from "../calcTextAlign";
 import { canWriteNow } from "../canWriteNow";
 import { findStepStart } from "../findStepStart";
-import { canEditDraft, editDraft, findShownValue, startDraft, submitDraft, type type_valueDraft } from "../valueDraft";
+import { canEditDraft, editDraft, findShownValue, startDraft, submitDraft, type type_valueDraft, useDraft } from "../valueDraft";
 import { SpinnerRule } from "./SpinnerRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { Channel_ACCESS_RIGHTS } from "../../../common/Epics";
@@ -24,8 +24,9 @@ export class Spinner extends BaseWidget {
 
     // repeats the step while the mouse button is held on an arrow
     private readonly _holdRepeat = new HoldRepeat(this.mouseDownDelay, () => canWriteNow(this));
-    // the arrow key that is held must be pressed again
-    private _isKeyStopped: boolean = false;
+    // The arrow key that was pressed here and is still held. The mouse can bring the focus here while a key is held that was
+    // pressed for another control.
+    private _heldKey: string | undefined = undefined;
 
     _rules: BaseWidgetRules;
 
@@ -153,7 +154,7 @@ export class Spinner extends BaseWidget {
                     ref={spinnerRef}
                     tabIndex={0}
                     onKeyDown={this.handleKeyDown}
-                    onBlur={this._holdRepeat.stop}
+                    onBlur={this.stopSteps}
                     // focus the element so that we can use keyboard event
                     onMouseEnter={(event) => {
                         if (!g_widgets1.isEditing()) {
@@ -212,10 +213,11 @@ export class Spinner extends BaseWidget {
     };
 
     _ValueInputForm = ({ valueRaw }: { valueRaw: string }) => {
-        // undefined when the input box follows the channel value
-        const [draft, setDraft] = React.useState<type_valueDraft | undefined>(undefined);
-        const shownValue = findShownValue(this);
         const keyRef = React.useRef<HTMLInputElement>(null);
+        const canEdit = canEditDraft(this);
+        const [draft, setDraft] = useDraft<type_valueDraft>(keyRef, canEdit);
+        const text = draft?.text ?? valueRaw;
+        const shownValue = findShownValue(this);
 
         // see TextEntry
         const mustLeave = draft !== undefined && this.isDisabled();
@@ -250,7 +252,8 @@ export class Spinner extends BaseWidget {
                 <input
                     ref={keyRef}
                     style={{
-                        backgroundColor: "rgba(0,0,0,0)",
+                        // a new Spinner has no highlight color, then the color of the element behind it stays visible
+                        backgroundColor: (draft && this.getAllText().highlightBackgroundColor) ?? "rgba(0,0,0,0)",
                         border: "none",
                         width: "100%",
                         height: "100%",
@@ -281,28 +284,28 @@ export class Spinner extends BaseWidget {
                     }}
                     type="text"
                     name="value"
-                    value={draft?.text ?? valueRaw}
+                    value={text}
                     onKeyDown={(event) => {
                         if (isEnterKey(event)) {
                             handleSubmit(event);
                         }
                     }}
-                    onFocus={(event) => {
-                        setDraft(startDraft(this, valueRaw, shownValue));
+                    onFocus={() => {
+                        if (canEdit) {
+                            setDraft(startDraft(this, valueRaw, shownValue));
+                        }
                         keyRef.current?.select();
-                        event.target.style["backgroundColor"] = this.getAllText().highlightBackgroundColor;
                     }}
                     onChange={(event) => {
                         event.preventDefault();
-                        if (!canEditDraft(this)) {
+                        if (draft === undefined && !canEdit) {
                             return;
                         }
                         // the first key can come before the box is drawn with the focus
                         setDraft(editDraft(this, draft ?? startDraft(this, valueRaw, shownValue), event.target.value));
                     }}
-                    onBlur={(event) => {
+                    onBlur={() => {
                         setDraft(undefined);
-                        event.target.style["backgroundColor"] = `rgba(0,0,0,0)`;
                     }}
                 />
             </div>
@@ -330,14 +333,14 @@ export class Spinner extends BaseWidget {
         }
         if (!canWriteNow(this)) {
             // the held key must not go on by itself when the control can be operated again
-            this._isKeyStopped = true;
+            this._heldKey = undefined;
             return;
         }
         // each write asks for a confirmation, so a held key counts once
-        if (event.repeat && (this._isKeyStopped || this.getAllText()["confirmOnWrite"] === true)) {
+        if (event.repeat && (this._heldKey !== event.key || this.getAllText()["confirmOnWrite"] === true)) {
             return;
         }
-        this._isKeyStopped = false;
+        this._heldKey = event.key;
         this.changeChannelValue(event.key === "ArrowUp" ? "positive" : "negative", event.repeat);
     };
 
@@ -357,7 +360,7 @@ export class Spinner extends BaseWidget {
     /** End the steps of a held key or mouse button. */
     private stopSteps = () => {
         this._holdRepeat.stop();
-        this._isKeyStopped = true;
+        this._heldKey = undefined;
     };
 
     changeChannelValue = (direction: "positive" | "negative", isRepeat: boolean = false) => {

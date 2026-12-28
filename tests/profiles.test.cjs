@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
+const { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { built } = require("./support/main.cjs");
@@ -193,6 +193,62 @@ test("a profiles file that somebody else has changed is not overwritten", async 
     assert.equal(errors().length, 1);
 });
 
+test("a profiles file that another TDM saves at the same moment is not replaced", async t => {
+    const { page, settings, errors, saved } = await startWithProfiles(t);
+    const fs = require("node:fs");
+    const { fsyncSync } = fs;
+    const sync = t.mock.method(fs, "fsyncSync", descriptor => {
+        fsyncSync(descriptor);
+        writeFileSync(settings, JSON.stringify(profilesJson("Ops", "Friday")));
+    });
+    const save = (...names) => page.send("save-profiles", { modifiedProfiles: profilesJson(...names), filePath1: settings });
+    save("Ops", "Night");
+    await until("the message", () => errors().length === 1);
+    assert.match(errors()[0], /^Failed to save file .*profiles\.json/);
+    assert.ok("Friday" in read(settings));
+    sync.mock.restore();
+    save("Ops", "Night");
+    await until("the second message", () => errors().length === 2);
+    assert.match(errors()[1], /was changed after it was opened/);
+
+    // the user knows about the file that is chosen in the dialog
+    t.mock.method(dialog, "showSaveDialog", async () => ({ canceled: false, filePath: settings }));
+    page.send("save-profiles-as", { modifiedProfiles: profilesJson("Ops", "Night") });
+    await saved(1);
+    assert.ok("Night" in read(settings));
+});
+
+test("two requests to save that arrive together are both carried out", async t => {
+    const { page, settings, errors } = await startWithProfiles(t);
+    // as after several quick clicks while the main process writes to a slow disk
+    page.socket._socket.cork();
+    for (const [saveId, name] of ["Night", "Late"].entries()) {
+        page.send("save-profiles", { modifiedProfiles: profilesJson("Ops", name), filePath1: settings, saveId });
+    }
+    page.socket._socket.uncork();
+    await until("an answer or a message for each request", () => page.events("log-file-name").length + errors().length === 2);
+    assert.deepEqual(errors(), []);
+    assert.deepEqual(page.events("log-file-name").map(({ saveId }) => saveId), [0, 1]);
+    assert.ok("Late" in read(settings));
+});
+
+test("the user chooses another file when the folder of the profiles file cannot be opened any more", { skip: process.platform === "win32" || process.getuid() === 0 }, async t => {
+    const { page, settings, folder, errors, saved } = await startWithProfiles(t);
+    const otherFolder = mkdtempSync(join(tmpdir(), "tdm-other-")), other = join(otherFolder, "profiles.json");
+    t.after(() => rmSync(otherFolder, { recursive: true, force: true }));
+    t.mock.method(dialog, "showSaveDialog", async () => ({ canceled: false, filePath: other }));
+    chmodSync(folder, 0);
+    try {
+        page.send("save-profiles", { modifiedProfiles: profilesJson("Ops", "Night"), filePath1: settings });
+        await until("the file or a message", () => existsSync(other) || errors().length > 0);
+    } finally {
+        chmodSync(folder, 0o700);
+    }
+    await saved(1);
+    assert.deepEqual(errors(), []);
+    assert.ok("Night" in read(other));
+});
+
 test("the profiles are saved under another name as they are when the file dialog is answered", async t => {
     const { page, settings, folder, profiles, files, saved } = await startWithProfiles(t);
     const other = join(folder, "other.json");
@@ -234,6 +290,79 @@ test("each profiles file only gets its own profiles while another file is opened
     assert.equal(page.events("log-file-name")[0].profilesFileName, fast);
     assert.deepEqual([settings, fast].map(name => Object.keys(read(name)).slice(1)), [["Ops", "Untitled-1"], ["Fast"]]);
     assert.deepEqual([profiles.getFilePath(), profiles.getProfileNames()], [fast, ["For All Profiles", "Fast"]]);
+});
+
+test("the previous profiles file can be saved again and again while another file is used", async t => {
+    const { page, settings, folder, files, errors, saved } = await startWithProfiles(t);
+    const other = join(folder, "other.json");
+    writeFileSync(other, JSON.stringify(profilesJson("Other")));
+    await files.openProfiles({ profilesFileName1: other });
+    for (const [index, name] of ["First", "Second"].entries()) {
+        page.send("save-profiles", { modifiedProfiles: profilesJson("Ops", name), filePath1: settings });
+        await saved(index + 1);
+        assert.ok(name in read(settings));
+    }
+    assert.deepEqual(errors(), []);
+});
+
+test("the profiles in use do not replace the ones that the user has just saved over their file", { skip: process.getuid?.() === 0 }, async t => {
+    const { page, settings, folder, files, errors, saved } = await startWithProfiles(t);
+    const other = join(folder, "other.json");
+    writeFileSync(other, JSON.stringify(profilesJson("Other")));
+    // the editor still has a profile of the first file, which cannot be written
+    await files.openProfiles({ profilesFileName1: other });
+    require("node:fs").chmodSync(settings, 0o444);
+    t.mock.method(dialog, "showSaveDialog", async () => ({ canceled: false, filePath: other }));
+    page.send("save-profiles", { modifiedProfiles: profilesJson("Ops", "Night"), filePath1: settings });
+    await saved(1);
+    assert.ok("Night" in read(other));
+    // the start page shows what was in the file before
+    page.send("save-profiles", { modifiedProfiles: profilesJson("Other", "Late"), filePath1: other });
+    await until("an answer or a message", () => page.events("log-file-name").length + errors().length === 2);
+    assert.match(errors()[0] ?? "", /was changed after it was opened or saved in this window/);
+    assert.ok("Night" in read(other));
+});
+
+test("a change of the profiles file directly after it was read is not overwritten", async t => {
+    const { page, settings, files, errors } = await startWithProfiles(t);
+    const fileAccess = files.getFileAccess(), { openFile } = fileAccess;
+    fileAccess.openFile = async (...args) => {
+        const file = await openFile(...args);
+        // another TDM saves its profiles while the contents are on their way
+        writeFileSync(settings, JSON.stringify(profilesJson("Ops", "Friday")));
+        return file;
+    };
+    await files.openProfiles({ profilesFileName1: settings });
+    await until("the profiles", () => page.events("after-main-window-gui-created").length === 2);
+    assert.equal("Friday" in page.events("after-main-window-gui-created")[1].profiles, false);
+    page.send("save-profiles", { modifiedProfiles: profilesJson("Ops", "Night"), filePath1: settings });
+    await until("the message", () => errors().length === 1);
+    assert.match(errors()[0], /was changed after it was opened or saved in this window/);
+    assert.ok("Friday" in read(settings));
+});
+
+test("the answer tells which request to save was carried out", async t => {
+    const { page, settings, saved } = await startWithProfiles(t);
+    page.send("save-profiles", { modifiedProfiles: profilesJson("Ops", "Night"), filePath1: settings, saveId: 7 });
+    await saved(1);
+    page.send("main-window-will-be-closed-user-select", { select: "save", modifiedProfiles: profilesJson("Ops"), filePath1: settings, saveId: 8 });
+    await saved(2);
+    assert.deepEqual(page.events("log-file-name").map(({ saveId }) => saveId), [7, 8]);
+});
+
+test("a profile is only started from the file that the page shows", async t => {
+    const { page, profiles, settings, folder } = await startWithProfiles(t);
+    const other = join(folder, "other.json");
+    writeFileSync(other, JSON.stringify(profilesJson("Ops", "Night")));
+    const shown = () => page.events("after-main-window-gui-created").map(({ profilesFileName }) => profilesFileName);
+    page.send("open-profiles", { profilesFileName1: other });
+    await until("the other file", () => shown().length === 2);
+    // the click was on its way when the page got the other profiles
+    page.send("profile-selected", { selectedProfileName: "Ops", profilesFileName: settings });
+    await until("the profiles again", () => shown().length === 3);
+    assert.deepEqual([shown().at(-1), profiles.getSelectedProfile()], [other, undefined]);
+    page.send("profile-selected", { selectedProfileName: "Ops", profilesFileName: other });
+    await until("the profile", () => page.events("after-profile-selected").length === 1);
 });
 
 test("profiles that could not be read again are not written", async t => {

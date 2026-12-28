@@ -184,6 +184,23 @@ test("a converted file is not replaced by a file of the source folder with the s
     assert.equal(readFileSync(join(dest, "b.tdl"), "utf8"), "old");
 });
 
+test("where the disk does not care about capital letters, a converted file is not replaced either", async t => {
+    const { root, convert } = await openConverter(t);
+    const src = write(join(root, "src"), { "UNIT.bob": bob("new"), "unit.TDL": "old" });
+    const dest = write(join(root, "dest"), {});
+    assert.equal((await convert(src, dest)).status, "success");
+    assert.equal(labelIn(join(dest, "UNIT.tdl")), "new");
+});
+
+test("a folder that is converted again replaces everything that is in the destination already", async t => {
+    const { root, convert } = await openConverter(t);
+    const src = write(join(root, "src"), { "a.bob": bob("A"), "notes.txt": "old", "panel.tdl": "old", sub: { "b.txt": "old" } });
+    const dest = write(join(root, "dest"), { "a.tdl": "new", "notes.txt": "new", "panel.tdl": "new", "own.txt": "own", sub: { "b.txt": "new" } });
+    assert.equal((await convert(src, dest)).status, "success");
+    assert.deepEqual(["notes.txt", "panel.tdl", "sub/b.txt", "own.txt"].map(name => readFileSync(join(dest, name), "utf8")), ["old", "old", "old", "own"]);
+    assert.equal(labelIn(join(dest, "a.tdl")), "A");
+});
+
 test("a single file is converted, also with a relative name, and other files are refused", async t => {
     const { root, convert } = await openConverter(t);
     write(root, { "a.bob": bob("A"), "notes.txt": "x", "ready.tdl": "{}", dest: {}, empty: {} });

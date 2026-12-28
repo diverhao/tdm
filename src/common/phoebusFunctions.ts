@@ -3,7 +3,8 @@ import { getBit } from "./bits";
 /** A PV without a value is undefined, and the elements of a waveform are more than `count` values. */
 const toNumbers = (name: string, values: unknown[], count: number): number[] => {
     if (values.length !== count || values.includes(undefined)) throw new TypeError(`${name} needs ${count} numbers`);
-    return values.map(Number);
+    // an empty text is no number in Java
+    return values.map((value) => (value === "" ? NaN : Number(value)));
 };
 
 /** The largest number of the type long in Java */

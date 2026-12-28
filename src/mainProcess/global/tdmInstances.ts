@@ -74,13 +74,14 @@ function isStartedFromShell() {
  *  - on MacOS, it is handled by "open-file" event listener
  *  - on Linux or Windows, it is handled by "second-instance" event listener
  * 
- * An explicit `--attach` option always wins. The web server never attaches to a desktop TDM.
+ * An explicit `--attach` option always wins. The web server never attaches to a desktop TDM. A start with a profile or a
+ * profiles file comes from a launcher or a script, not from a double click. It must not end up in another profile.
  */
 export const processArgsAttach = (args: type_input_args, argv: string[] = process.argv) => {
     if (process.platform !== "linux" && process.platform !== "win32") {
         return;
     }
-    if (args["mainProcessMode"] !== "desktop" || argv.includes("--attach")) {
+    if (args["mainProcessMode"] !== "desktop" || ["--attach", "--profile", "--settings"].some((option) => argv.includes(option))) {
         return;
     }
     if (isStartedFromShell() === false) {
@@ -375,6 +376,10 @@ export const openTdlFilesAsRequestedByAnotherInstance = (filePaths: string[], ma
             return;
         }
 
+        // the command line of this TDM comes here, too, and must not wait for itself
+        if (args !== mainProcess.getRawArgs()) {
+            await mainProcess.waitForCommandLineProfile();
+        }
         const profiles = mainProcess.getProfiles();
         const selectedProfile = profiles.getSelectedProfile();
 
@@ -424,7 +429,7 @@ export const openTdlFilesAsRequestedByAnotherInstance = (filePaths: string[], ma
                 const displayWindowAgent = Object.values(windowAgentsManager.getAgents()).find((agent) =>
                     agent instanceof DisplayWindowAgent && windowAgentsManager.isRegularWindow(agent)
                 );
-                await windowAgentsManager.createDisplayWindows(fileNames, mode, editable, macros, currentTdlFolder, displayWindowAgent?.getId());
+                await windowAgentsManager.createDisplayWindows(fileNames, mode, editable, mainProcess.addCommandLineMacros(macros), currentTdlFolder, displayWindowAgent?.getId());
                 return;
             }
             await mainWindowAgent.getMainWindowFile().openTdlFiles({

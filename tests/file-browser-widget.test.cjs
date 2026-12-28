@@ -461,7 +461,8 @@ test("the File Browser that asks for a file closes when a file is opened, not wh
     assert.deepEqual(events(), [], "the folder is not selected any more");
     page.click("c.tdl");
     page.click("Open");
-    assert.deepEqual(events(), ["open-tdl-file", "close-window"]);
+    const [request, ...others] = take().filter(({ event }) => event !== "fetch-thumbnail");
+    assert.deepEqual([request.event, request.openedByHand, others.map(({ event }) => event)], ["open-tdl-file", true, ["close-window"]]);
     page.click("Cancel");
     assert.deepEqual(events(), ["close-window"]);
 });

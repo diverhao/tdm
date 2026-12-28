@@ -27,10 +27,10 @@ function mainWindow(profiles, { selected = "", answer } = {}) {
                 requests.push({ event, data });
             },
             handleDialogShowMessageBox: (_, { info }) => messages.push(info.humanReadableMessages[0]),
-            showWaitingProfiles() {},
+            showWaitingProfiles() {}, isAnotherFileWaiting: () => false,
         }),
         setState(state) { client.state = state; }, forceUpdate() {},
-        isSaved: () => true, setClosingProfiles() {}, getProfilesFileName: () => "/profiles.json",
+        isSaved: () => true, setEditedProfiles() {}, getNextSaveId: () => 1, getProfilesFileName: () => "/profiles.json",
     };
     return { client, requests, messages };
 }
@@ -97,7 +97,7 @@ test("display files that are dropped on a profile are opened with it", t => {
     assert.deepEqual(requests, []);
     drop("Ops", "/a.tdl", "", "/b.tdl");
     assert.equal(requests[0].event, "profile-selected");
-    assert.equal(requests[0].data.selectedProfileName, "Ops");
+    assert.deepEqual([requests[0].data.selectedProfileName, requests[0].data.profilesFileName], ["Ops", "/profiles.json"]);
     assert.deepEqual(requests[0].data.args.fileNames, ["/a.tdl", "/b.tdl"]);
 });
 
@@ -245,7 +245,7 @@ test("closing the window asks only while a profile is edited and has changes, an
     close();
     press("Save");
     assert.deepEqual(answers.splice(0), [{
-        select: "save", modifiedProfiles: { ...profiles, Ops: { About: { Site: { value: "new", DESCRIPTION: "" } } } }, filePath1: "/profiles.json",
+        select: "save", modifiedProfiles: { ...profiles, Ops: { About: { Site: { value: "new", DESCRIPTION: "" } } } }, filePath1: "/profiles.json", saveId: 1,
     }]);
     assert.equal(profiles.Ops.About.Site.value, "old");
     assert.ok(page.isModified());

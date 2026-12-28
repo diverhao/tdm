@@ -86,14 +86,20 @@ export class TerminalCommands {
         });
     };
 
-    /** Stop everything that is in work, without a new prompt. */
-    cancel = () => {
+    /**
+     * Stop everything that is in work, without a new prompt.
+     *
+     * @returns whether there was anything
+     */
+    cancel = (): boolean => {
+        const wasActive = this._job !== undefined || this._ongoingCommand !== undefined;
         this._waitingInputs.length = 0;
         if (this._job !== undefined) {
             this._job.cancelled = true;
             this._job = undefined;
         }
         this.stopOngoingCommand();
+        return wasActive;
     };
 
     private whenFree = (input: () => void) => {
@@ -299,13 +305,14 @@ export class TerminalCommands {
     private tcaput: type_Terminal_command = {
         takesArgument: true,
         execute: async (argument, job): Promise<type_Terminal_commandResult> => {
-            const [channelName, ...words] = argument.split(/\s+/);
-            if (channelName === "" || words.length === 0) {
+            // the blanks inside the value belong to it, a state can have such a label
+            const [, channelName, value] = /^(\S+)\s+(.+)$/s.exec(argument) ?? [];
+            if (channelName === undefined) {
                 return "syntax error";
             }
-            const value = await g_widgets1.getChannelsManager().writeAndReadChannel(
-                channelName, words.join(" "), this._terminal.getWidgetKey(), () => job.cancelled);
-            job.print(value === undefined ? `Put or readback failed for ${channelName}` : `${channelName}     ${formatValue(value)}`);
+            const readback = await g_widgets1.getChannelsManager().writeAndReadChannel(
+                channelName, value, this._terminal.getWidgetKey(), () => job.cancelled);
+            job.print(readback === undefined ? `Put or readback failed for ${channelName}` : `${channelName}     ${formatValue(readback)}`);
         },
     };
 
