@@ -3,8 +3,6 @@
     "version": "2026.05.02",
     "description": "A display manager for EPICS",
     "main": "./dist/mainProcess/startMainProcess.js",
-    "repository": "https://github.com/MyApp/my-app",
-    "homepage": "https://github.com/MyApp/my-app",
     "author": {
         "name": "Hao Hao",
         "email": "haoh@ornl.gov"
@@ -93,6 +91,7 @@
         "xml2js": "^0.6.2"
     },
     "build": {
+        "publish": null,
         "appId": "gov.ornl.sns.tdm",
         "productName": "TDM",
         "copyright": "",
