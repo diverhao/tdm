@@ -416,3 +416,58 @@ test("an Embedded Display with an angle from an old file stays in its Group when
         }
     }
 });
+
+test("a click on a Group with one tab gives it the widgets inside, and a drag moves them", () => {
+    // the converter of .bob files does not tell them
+    const display = open([label("a", 10, 10), group("g", [0, 0, 100, 100], [[]]), label("outside", 200, 10)]);
+    display.click("Group_g", { move: 30 });
+    assert.deepEqual([display.tabs("Group_g"), display.get("Label_a").getStyle().left, display.get("Label_outside").getStyle().left], [["a"], 40, 200]);
+});
+
+test("a widget that is shown with every tab moves with the Group, and stays on every tab", () => {
+    const display = open([group("g", [0, 0, 100, 100], [["Label_a"], []]), label("a", 10, 10), label("everywhere", 50, 50), label("beside", 150, 50)]);
+    display.click("Group_g", { move: 30 });
+    assert.deepEqual(["a", "everywhere", "beside"].map(key => display.get("Label_" + key).getStyle().left), [40, 80, 150]);
+    assert.deepEqual(display.tabs("Group_g"), ["a", ""]);
+    assert.deepEqual(display.selected(), ["a", "everywhere", "g"]);
+});
+
+test("a Group keeps its tabs when another one at the same place is separated from it", () => {
+    const display = open([
+        group("a", [0, 0, 200, 200], [["Group_b", "Label_x"], ["Label_y"]]), group("b", [0, 0, 200, 200], [["Group_a", "Label_x", "Label_y"]]),
+        label("x", 10, 10), label("y", 30, 30),
+    ]);
+    display.change("Group_a", { width: 180 });
+    assert.deepEqual(display.tabs("Group_a"), ["x", "y"]);
+});
+
+test("a widget that is shown with every tab is aligned and deselected together with its Group", () => {
+    const widgets = () => [
+        group("g", [300, 100, 200, 100], [["Label_a"], []]), label("a", 310, 110), label("everywhere", 350, 150),
+        label("bystander", 150, 120), label("ref", 100, 300),
+    ];
+    const lefts = display => Object.fromEntries(["a", "everywhere", "bystander", "ref"].map(key => [key, display.get("Label_" + key).getStyle().left]));
+    const display = open(widgets());
+    display.click("Group_g");
+    display.get("Label_ref").simpleSelect(false);
+    display.manager.getWidgetEditor().alignSelectedWidgets("left", false);
+    assert.equal(display.get("Group_g").getStyle().left, 100);
+    assert.deepEqual(lefts(display), { a: 110, everywhere: 150, bystander: 150, ref: 100 });
+
+    const other = open(widgets());
+    other.click("Group_g");
+    assert.deepEqual(other.selected(), ["a", "everywhere", "g"]);
+    other.click("Group_g", { shiftKey: true });
+    assert.deepEqual(other.selected(), []);
+});
+
+test("a copy of a Group with tabs does not exchange widgets with the original below it", () => {
+    const tabs = (key, offset) => [
+        group(key, [100 + offset, 100 + offset, 200, 100], [[`Label_${key}one`], []]), label(`${key}one`, 110 + offset, 110 + offset), label(`${key}status`, 200 + offset, 120 + offset),
+    ];
+    const display = open(tabs("a", 0));
+    const previousTdl = Object.fromEntries(display.keys().map(key => key === "a" ? "Group_a" : `Label_${key}`).map(key => [key, display.get(key).getTdlCopy(false)]));
+    for (const tdl of tabs("b", 10)) display.manager.createBaseWidget(tdl, false);
+    display.manager.refreshGroups(previousTdl);
+    assert.deepEqual([display.tabs("Group_a"), display.tabs("Group_b")], [["aone", ""], ["bone", ""]]);
+});

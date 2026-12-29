@@ -37,9 +37,12 @@ runWithElectron("Binary Image alignment and borders", async () => {
             await display.settle();
             const picture = await display.picture();
             const check = (x, y, color) => assert.ok(isColor(color)(...picture.color(x, y)), `expected ${color} at (${x}, ${y}) for switch ${value}`);
-            check(40, 70, value ? white : green);
+            // without a rule the picture is in the middle
+            check(40, 70, white);
+            check(95, 70, value ? white : green);
             check(200, 70, value ? green : white);
-            check(300, 40, value ? white : green);
+            check(300, 40, white);
+            check(300, 95, value ? white : green);
             check(300, 200, value ? green : white);
             const size = value ? 100 : 120;
             for (const left of [400, 560]) {

@@ -45,6 +45,8 @@ function openFolder(folderPath, items, options = {}) {
 }
 
 const readRequest = folderPath => ({ event: "fetch-folder-content", folderPath });
+/** Only to find out whether a bookmark in this folder is a file */
+const bookmarkRequest = folderPath => ({ ...readRequest(folderPath), isForBookmark: true });
 
 test("browsing does not change the start folder of the saved display", () => {
     const { browser, reply } = openFolder("/opt/displays", [folder("sub")]);
@@ -325,7 +327,7 @@ test("a bookmarked folder may have a dot in its path", () => {
     assert.deepEqual(browser.getFolderContent().map(item => item.type), ["folder", "file", "folder", "file"]);
     assert.deepEqual(names().slice(3), ["/b/flat.tdl"], "only the path is written in this row");
     browser.openItem(browser.getFolderContent()[1]);
-    assert.deepEqual(take(), [readRequest("/a")]);
+    assert.deepEqual(take(), [bookmarkRequest("/a")]);
     reply("/a", [file("main.tdl")]);
     assert.deepEqual(take()[0].tdlFileNames, ["/a/main.tdl"]);
     browser.openItem(browser.getFolderContent()[2]);
@@ -338,23 +340,40 @@ test("a display that was saved as .json can be opened, but not every .json file 
     const [bookmark] = browser.getFolderContent();
     assert.deepEqual([bookmark.type, browser.isRowVisible(bookmark)], ["file", true]);
     browser.openItem(bookmark);
-    assert.deepEqual(take(), [readRequest("/a")]);
+    assert.deepEqual(take(), [bookmarkRequest("/a")]);
     reply("/a", [file("main.json")]);
     assert.deepEqual(take()[0].tdlFileNames, ["/a/main.json"]);
     assert.deepEqual([isDisplayFile("data.json"), getFileKind("data.json", "file"), isDisplayFile("MAIN.TDL")], [false, "File", true]);
 });
 
-test("a bookmark uses the entry's type before opening or previewing it", () => {
+test("a bookmark that cannot be found in its folder is opened, the main process tells if there is no such file", () => {
+    const names = ["/dir/Main.tdl", "/dir/shut/ops.tdl"];
+    const { browser, take, reply } = openFileBrowser({ profile: { "File Browser Bookmarks": names.map(name => [name, "no"]) } });
+    browser.openStartFolder();
+    for (const [index, folderPath, content] of [[0, "/dir", [file("main.tdl")]], [1, "/dir/shut", undefined]]) {
+        const bookmark = browser.getFolderContent()[index];
+        browser.selectItem(bookmark);
+        assert.deepEqual(take().map(({ event, tdlFileName }) => [event, tdlFileName]), [["fetch-thumbnail", names[index]]], "a selection does not read the folder");
+        browser.openItem(bookmark);
+        assert.deepEqual(take(), [bookmarkRequest(folderPath)]);
+        if (content) reply(folderPath, content);
+        else browser.handleFetchFolderContentReply({ folderPath, folderContent: [], success: false });
+        assert.deepEqual(take().filter(({ event }) => event === "open-tdl-file").map(({ tdlFileNames }) => tdlFileNames), [[names[index]]]);
+    }
+});
+
+test("a bookmark uses the entry's type before opening it", () => {
     const profile = { "File Browser Bookmarks": [["/a/archive.tdl", "no"], ["/a/records.db", "no"]] };
     const { browser, take, reply } = openFileBrowser({ profile });
     browser.openStartFolder();
     assert.deepEqual(take(), []);
     const archive = browser.getFolderContent()[0];
     browser.selectItem(archive);
+    assert.deepEqual(take().map(({ event }) => event), ["fetch-thumbnail"]);
     browser.openItem(archive);
-    assert.deepEqual(take(), [readRequest("/a")], "share the lookup with the preview");
+    assert.deepEqual(take(), [bookmarkRequest("/a")]);
     reply("/a", [folder("archive.tdl"), file("records.db")]);
-    assert.deepEqual(take(), [readRequest("/a/archive.tdl")], "no preview for a folder");
+    assert.deepEqual(take(), [readRequest("/a/archive.tdl")], "it is a folder");
     browser.goToBookmarks();
     browser.openItem(browser.getFolderContent()[1]);
     assert.deepEqual(take()[0].tdlFileNames, ["/a/records.db"]);
@@ -365,7 +384,7 @@ test("the case of a Windows bookmark may differ from the listing", () => {
     const { browser, take, reply } = openFileBrowser({ profile });
     browser.openStartFolder();
     browser.openItem(browser.getFolderContent()[0]);
-    assert.deepEqual(take(), [readRequest("C:\\ops")]);
+    assert.deepEqual(take(), [bookmarkRequest("C:\\ops")]);
     reply("C:\\ops", [folder("Archive.DB")]);
     assert.deepEqual(take(), [readRequest("C:/ops/archive.db")]);
 });
@@ -375,7 +394,7 @@ test("a pending bookmark check cannot open a file after navigation, and a web fi
     const { browser, take, reply, root } = openFileBrowser({ profile, modal: true });
     browser.openStartFolder();
     browser.openItem(browser.getFolderContent()[0]);
-    assert.deepEqual(take(), [readRequest("/a")]);
+    assert.deepEqual(take(), [bookmarkRequest("/a")]);
     browser.goToFolder("/b");
     reply("/a", [file("records.db")]);
     assert.deepEqual(take(), [readRequest("/b")]);

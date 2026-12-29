@@ -430,3 +430,34 @@ test("the db files of the graph are listed, loaded again, opened and removed", a
     assert.equal(page.has("/ioc/b.db"), false);
     assert.deepEqual(Object.keys(graph.dbFiles), ["/ioc/b.db"]);
 });
+
+test("a database file does not replace the records that are shown live", async () => {
+    const graph = await open(["B"], ioc);
+    graph.change({ B: 10 });
+    const before = [graph.labels(), graph.edges()];
+    assert.match(before[0][0], /A\+1/);
+    graph.graph.loadDbFile("/a.db", [{ NAME: "B", RTYP: "calc", CALC: "OLD" }, { NAME: "A", RTYP: "ai", INP: "OLD CP" }]);
+    await graph.settle();
+    assert.deepEqual([graph.labels(), graph.edges()], before);
+    graph.graph.updateDbFile("/a.db");
+    await graph.settle();
+    assert.deepEqual([graph.labels(), graph.edges()], before);
+});
+
+test("a record of a template file is found if the display defines the macro in its name", async () => {
+    const graph = await open([], ioc, { externalMacros: [["P", "LAB:"]] });
+    graph.graph.loadDbFile("/a.template", [{ NAME: "$(P)SENSOR", RTYP: "ai", INP: "$(P)TEMP.VAL CP" }, { NAME: "$(P)TEMP", RTYP: "ao", OUT: "@dev" }]);
+    await graph.expand("$(P)SENSOR");
+    assert.deepEqual(graph.labels(), ["LAB:SENSOR\n(ai) (Passive)", "LAB:TEMP"]);
+    await graph.click("LAB:TEMP");
+    assert.deepEqual([graph.labels()[1], graph.reads], ["LAB:TEMP\n(ao) (Passive)", []]);
+});
+
+test("a graph that was opened empty shows the alarm of the first record that was entered", async () => {
+    const graph = await open([], ioc);
+    assert.equal(graph.graph.calcOutline(), "none");
+    graph.change({ B: 10 });
+    graph.severities.B = ChannelSeverity.MAJOR;
+    await graph.expand("B");
+    assert.match(graph.graph.calcOutline(), /red/);
+});

@@ -9,7 +9,6 @@ import { copyText } from "../../global/copyText";
 import { PvaChannel } from "../../channel/PvaChannel";
 import { Table as Tab } from "../../helperWidgets/Table/Table"
 import { defaultTableTdl, type_Table_tdl } from "../../../common/types/type_widget_tdl";
-import { WrappedTableRows } from "./WrappedTableRows";
 
 export class Table extends BaseWidget {
 
@@ -201,21 +200,19 @@ export class Table extends BaseWidget {
             )
         }
 
-        const { wrapWord, horizontalAlign, verticalAlign, alarmBackground } = this.getAllText();
+        const { horizontalAlign, alarmBackground } = this.getAllText();
+        // Each row has one line in its middle, whatever the settings for wrapping and the vertical alignment in a file are.
         const cellStyle: React.CSSProperties = {
-            whiteSpace: wrapWord ? "pre-wrap" : "pre",
-            overflowWrap: "anywhere",
+            whiteSpace: "pre",
             justifyContent: `safe ${horizontalAlign}`,
-            alignItems: `safe ${verticalAlign}`,
-            textAlign: horizontalAlign === "flex-end" ? "right" : horizontalAlign === "center" ? "center" : "left",
+            alignItems: "center",
             paddingRight: horizontalAlign === "flex-end" ? 5 : 0,
-            ...(wrapWord ? { height: "auto", alignSelf: "stretch" } : {}),
         };
+        const singleLine = (text: string) => text.replace(/\r?\n/g, " ");
         const headerStyle: React.CSSProperties = { ...cellStyle, position: "relative", paddingRight: horizontalAlign === "flex-end" ? 8 : 4 };
         // Keep the alarm visible through both the alternating stripes and a selected row.
         const hasAlarm = this.calcAlarmColor(alarmBackground, "") !== "";
         const lineStyle = (line: number): React.CSSProperties => ({
-            ...(wrapWord ? { height: "auto", maxHeight: "none" } : {}),
             ...(hasAlarm ? {
                 backgroundColor: "transparent",
                 boxShadow: tab.selectedLines.includes(line) ? `inset 0 0 0 2px ${tab.highlightColor}` : undefined,
@@ -225,7 +222,7 @@ export class Table extends BaseWidget {
             <this._ElementTableLine key={row + 1} selectable={true} lineIndex={row + 1} additionalStyle={lineStyle(row + 1)}>
                 {data.columns.map((column, index) => (
                     <this._ElementTableCell key={index} columnIndex={index} additionalStyle={cellStyle}>
-                        {`${column?.[row] ?? ""}`}
+                        {singleLine(`${column?.[row] ?? ""}`)}
                     </this._ElementTableCell>
                 ))}
             </this._ElementTableLine>
@@ -240,11 +237,8 @@ export class Table extends BaseWidget {
                     display: "grid",
                     // all lines are as wide as the widest one, so that their color goes to the last column
                     gridTemplateColumns: "minmax(max-content, 1fr)",
-                    // Never shrink wrapped rows down to the one-line minimum to fit the viewport.
-                    gridAutoRows: wrapWord ? "max-content" : undefined,
                     alignContent: "start",
                     overflow: "auto",
-                    overflowAnchor: wrapWord ? "none" : undefined,
                 }}
             >
                 {/* header row */}
@@ -260,7 +254,7 @@ export class Table extends BaseWidget {
                         return (
                             <this._ElementTableCell key={index} columnIndex={index} additionalStyle={headerStyle}>
                                 {/* content */}
-                                {`${label ?? ""}`}
+                                {singleLine(`${label ?? ""}`)}
                                 {/* resizer */}
                                 <this._ElementTableHeaderResizer columnIndex={index}></this._ElementTableHeaderResizer>
                             </this._ElementTableCell>
@@ -269,9 +263,7 @@ export class Table extends BaseWidget {
                     })}
                 </this._ElementTableLine>
                 {/* data rows, the first one is the line below the header */}
-                {wrapWord
-                    ? <WrappedTableRows rowCount={data.rowCount} minHeight={tab.lineHeight} drawLine={drawLine} />
-                    : <this._ElementLinesInView scrollRef={scrollRef} lineCount={data.rowCount} followsEnd={false} drawLine={drawLine} />}
+                <this._ElementLinesInView scrollRef={scrollRef} lineCount={data.rowCount} followsEnd={false} drawLine={drawLine} />
             </div>
         )
     }

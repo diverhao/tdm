@@ -172,7 +172,7 @@ export class ChannelGraph extends BaseWidget {
                     fontStyle: allStyle.fontStyle,
                     fontWeight: allStyle.fontWeight,
                     color: allStyle["color"],
-                    outline: this._getElementAreaRawOutlineStyle(),
+                    outline: this.calcOutline(),
                     boxSizing: "border-box",
 
                 }}
@@ -560,6 +560,14 @@ export class ChannelGraph extends BaseWidget {
         this.processChannelNames();
     }
 
+    /** Without a preset PV the frame shows the alarm of the record that was entered first. */
+    private calcOutline = () => {
+        const [firstName] = this._additionalChannels;
+        return this.getChannelNamesLevel0()[0] === undefined && firstName !== undefined
+            ? this._getElementAreaRawOutlineStyle(g_widgets1.getChannelsManager().getWidgetSeverity(firstName), firstName)
+            : this._getElementAreaRawOutlineStyle();
+    }
+
     // -------------------- expand a record ----------------
 
     /** Expand the PV with which this widget was opened. */
@@ -655,10 +663,13 @@ export class ChannelGraph extends BaseWidget {
 
     // -------------------- read a record ----------------
 
+    /** In a template file the names have macros. */
+    private getDbRecordName = ({ NAME }: Record<string, any>): string => `${NAME}`.includes("$") ? this.getAllMacros().apply(NAME) : NAME;
+
     private findDbRecord = (name: string) => {
         for (const records of Object.values(this.dbFiles)) {
             // the type "*" is for the fields of a record that is not in this file
-            const dbRecord = records.find(record => record["NAME"] === name && record["RTYP"] !== "*");
+            const dbRecord = records.find(record => record["RTYP"] !== "*" && this.getDbRecordName(record) === name);
             if (dbRecord?.["RTYP"]) return dbRecord;
         }
         return undefined;
@@ -805,8 +816,12 @@ export class ChannelGraph extends BaseWidget {
     private updateDbFile = (fileName: string, db?: Record<string, any>[]) => {
         const affected = new Set<string>();
         for (const records of [this.dbFiles[fileName] ?? [], db ?? []]) {
-            for (const { NAME, RTYP } of records) {
-                if (RTYP && RTYP !== "*" && this._expansions.has(NAME)) affected.add(NAME);
+            for (const record of records) {
+                const name = this.getDbRecordName(record);
+                const node = this.networkData.getNode(name);
+                // what came from the IOC stays, only an open request for it is replaced
+                const isLive = node?.source === "IOC" && node.typeText !== undefined;
+                if (record.RTYP && record.RTYP !== "*" && !isLive && this._expansions.has(name)) affected.add(name);
             }
         }
         if (db === undefined) delete this.dbFiles[fileName];

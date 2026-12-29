@@ -400,6 +400,12 @@ test("Copy and Save preserve the elements of a string waveform", t => {
     assert.deepEqual(saved()[0].map(text => JSON.parse(text)), values);
 });
 
+test("on the screen a waveform of texts has no quotes, and an empty one shows nothing", () => {
+    const { receive, contents } = openMonitor("a");
+    for (const value of [["OPEN", "SHUT"], [], [1, 2], "text"]) receive(value);
+    assert.deepEqual(contents(), ["OPEN,SHUT", "", "1,2", "text"]);
+});
+
 test("a new buffer limit drops the oldest lines, a wrong one changes nothing", t => {
     const { page, act, contents, monitor, receive } = showMonitor(t, [1, 2, 3, 4]);
     const limit = () => page.all("input").find(({ type, attributes }) => (attributes.type ?? type) === "number");

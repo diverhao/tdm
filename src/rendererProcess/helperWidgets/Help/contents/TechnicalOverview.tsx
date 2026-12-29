@@ -703,6 +703,7 @@ const treeStr = `
 │   │   ├── Keyboard.ts
 │   │   └── Mouse.ts
 │   ├── lazy
+│   │   ├── acorn.ts
 │   │   ├── codeMirror.ts
 │   │   ├── dom-to-image-more.d.ts
 │   │   ├── domToImage.ts
@@ -829,6 +830,7 @@ const treeStr = `
 │   │   │   ├── Image.tsx
 │   │   │   ├── ImageColorMapData.ts
 │   │   │   ├── ImageConfigPage.tsx
+│   │   │   ├── ImageIntensity.ts
 │   │   │   ├── ImagePlot.tsx
 │   │   │   ├── ImageRoi.tsx
 │   │   │   └── ImageSidebar.tsx
@@ -906,11 +908,13 @@ const treeStr = `
 │   │   │   ├── findInCode.ts
 │   │   │   ├── SeqAwaitedValues.ts
 │   │   │   ├── SeqChanges.ts
+│   │   │   ├── SeqExecution.ts
 │   │   │   ├── SeqGraph.tsx
 │   │   │   ├── SeqGraphConfigPage.tsx
 │   │   │   ├── SeqGraphLog.tsx
 │   │   │   ├── SeqGraphSidebar.tsx
 │   │   │   ├── SeqNetworkData.ts
+│   │   │   ├── SeqJavaScript.ts
 │   │   │   ├── SeqParser.ts
 │   │   │   ├── SeqProgram.ts
 │   │   │   ├── SeqRun.ts
@@ -1499,6 +1503,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/widgets/Image": "shows a 2-dimensional array, such as a camera image",
                 "/rendererProcess/widgets/Image/ImageColorMapData.ts": "color maps",
                 "/rendererProcess/widgets/Image/ImageConfigPage.tsx": "tool bar and settings page",
+                "/rendererProcess/widgets/Image/ImageIntensity.ts": "exact limits and levels of the pixel values",
                 "/rendererProcess/widgets/Image/ImagePlot.tsx": "the plot",
                 "/rendererProcess/widgets/Image/ImageRoi.tsx": "regions of interest",
                 "/rendererProcess/widgets/isHotSpot.ts": "whether a button is a hidden place to click on",
@@ -1539,6 +1544,8 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/widgets/SeqGraph/SeqGraphConfigPage.tsx": "settings page",
                 "/rendererProcess/widgets/SeqGraph/SeqGraphLog.tsx": "log of the program",
                 "/rendererProcess/widgets/SeqGraph/SeqNetworkData.ts": "states and transitions in the graph",
+                "/rendererProcess/widgets/SeqGraph/SeqExecution.ts": "for which state set a function of the preamble works",
+                "/rendererProcess/widgets/SeqGraph/SeqJavaScript.ts": "prepare the JavaScript code in a program",
                 "/rendererProcess/widgets/SeqGraph/SeqParser.ts": "read the source code",
                 "/rendererProcess/widgets/SeqGraph/SeqProgram.ts": "a sequencer program",
                 "/rendererProcess/widgets/SeqGraph/SeqRun.ts": "one run of the program",

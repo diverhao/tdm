@@ -54,7 +54,8 @@ export class FileBrowser extends BaseWidget {
     private _listedFolderPath: string = "";
     /** A bookmark may be a folder even when its name ends in a file extension. */
     private readonly _bookmarkTypes = new Map<string, type_single_file_folder["type"]>();
-    private _pendingBookmark?: { name: string, open: boolean };
+    /** The bookmark that will be opened as soon as its type is known */
+    private _pendingBookmark?: string;
 
     _folderContent: type_folder_content = [];
 
@@ -908,7 +909,7 @@ export class FileBrowser extends BaseWidget {
     }
 
     /** In web mode the main process allows only the bookmarks and the folders with displays. */
-    private fetchFolderContent = (folderPath = this.getFolderPath()) => {
+    private fetchFolderContent = (folderPath = this.getFolderPath(), isForBookmark?: true) => {
         if (folderPath === BOOKMARKS_PATH) {
             return;
         }
@@ -917,17 +918,18 @@ export class FileBrowser extends BaseWidget {
             displayWindowId: displayWindowClient.getWindowId(),
             widgetKey: this.getWidgetKey(),
             folderPath,
+            ...(isForBookmark && { isForBookmark }),
         });
     }
 
     handleFetchFolderContentReply = (message: IpcMainProcToDispWin["fetch-folder-content-reply"]) => {
         const pending = this._pendingBookmark;
-        if (pending !== undefined && message.folderPath === getParentFolder(pending.name)) {
+        if (pending !== undefined && message.folderPath === getParentFolder(pending)) {
             this._pendingBookmark = undefined;
             if (message.success !== false) {
                 this.rememberBookmarkTypes(message.folderPath, message.folderContent);
-                this.finishBookmarkLookup(pending.name, pending.open);
             }
+            this.openBookmark(pending);
             return;
         }
         if (message["folderPath"] !== this.getFolderPath()) {
@@ -1031,17 +1033,12 @@ export class FileBrowser extends BaseWidget {
         }
     }
 
-    /** Before previewing or opening an ambiguous bookmark, ask for its parent without navigating there. */
-    private waitForBookmarkType = (item: type_single_file_folder, action: "open" | "preview"): boolean => {
-        const { name } = item;
+    /** Before opening an ambiguous bookmark, ask for its parent without navigating there. */
+    private waitForBookmarkType = ({ name }: type_single_file_folder): boolean => {
         if (this._listedFolderPath !== BOOKMARKS_PATH || this._bookmarkTypes.has(bookmarkKey(name)) || !isAbsoluteFilePath(name)) {
             return false;
         }
         if (this.getFolderPath() !== BOOKMARKS_PATH) {
-            // Do not let a preview replace the user's pending navigation.
-            if (action === "preview") {
-                return true;
-            }
             this.setFolderPath(BOOKMARKS_PATH);
         }
         const parent = getParentFolder(name);
@@ -1050,28 +1047,22 @@ export class FileBrowser extends BaseWidget {
             && !this.getFolderContent().some(bookmark => isPathInside(bookmark.name, parent))) {
             return false;
         }
-        if (this._pendingBookmark?.name === name) {
-            // A double click can arrive while the preview is waiting for the same information.
-            this._pendingBookmark.open ||= action === "open";
-        } else {
-            this._pendingBookmark = { name, open: action === "open" };
-            this.fetchFolderContent(parent);
+        if (this._pendingBookmark !== name) {
+            this._pendingBookmark = name;
+            this.fetchFolderContent(parent, true);
         }
         return true;
     }
 
-    private finishBookmarkLookup = (name: string, open: boolean) => {
+    private openBookmark = (name: string) => {
         if (!this._bookmarkTypes.has(bookmarkKey(name))) {
-            if (open) {
-                g_widgets1.getRoot().getDisplayWindowClient().getPrompt().createElement("dialog-message-box", {
-                    messageType: "error", humanReadableMessages: [`Cannot find ${name} in its folder.`], rawMessages: [],
-                });
-            }
-            return;
+            // The folder cannot be listed, or it writes the name in another way, for example with other upper and lower case
+            // letters. The main process tells if there is no such file.
+            this._bookmarkTypes.set(bookmarkKey(name), "file");
         }
         this.updateFolderContent(this.getBookmarks());
         const item = this.getFolderContent().find(item => item.name === name);
-        if (open && item !== undefined) {
+        if (item !== undefined) {
             this.openItem(item);
         }
     }
@@ -1190,7 +1181,7 @@ export class FileBrowser extends BaseWidget {
             // clear filter
             this.filterText = "";
             this.goToFolder(fullName);
-        } else if (isOpenableFile(fullName) && !this.waitForBookmarkType(item, "open")) {
+        } else if (isOpenableFile(fullName) && !this.waitForBookmarkType(item)) {
             this.showListedFolderPath();
             this.openFile(fullName);
         }
@@ -1345,7 +1336,7 @@ export class FileBrowser extends BaseWidget {
 
     private fetchThumbnail = (item: type_single_file_folder) => {
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        if (displayWindowClient.getMainProcessMode() === "web" || !hasPreview(item) || this.waitForBookmarkType(item, "preview")) {
+        if (displayWindowClient.getMainProcessMode() === "web" || !hasPreview(item)) {
             return;
         }
         this._thumbnailFileName = this.getFullName(item);

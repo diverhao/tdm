@@ -14,7 +14,7 @@ import { SeqGraphSidebar } from "./SeqGraphSidebar";
 import { buildStateSets } from "./buildStateSets";
 import type { type_seqUpdate } from "./SeqChanges";
 import { SeqNetworkData } from "./SeqNetworkData";
-import { SeqExecution, type type_seqCaller } from "./SeqExecution";
+import { SeqExecution } from "./SeqExecution";
 import { prepareSeqCode } from "./SeqJavaScript";
 import { SeqProgram } from "./SeqProgram";
 import type { type_seqCode } from "./SeqRun";
@@ -38,6 +38,8 @@ export class SeqGraph extends BaseWidget {
     _seqProgram: SeqProgram;
     /** The build of the present program, with the error message if it fails. Its preamble can take some time. */
     private _building: Promise<string[] | undefined> = Promise.resolve(undefined);
+    /** Of the last build */
+    private _execution: SeqExecution | undefined = undefined;
     /** What the present program was built from, see getSource(). */
     private _builtSource = "";
     /** The macros that the present program was built with. It stays with its PVs when the user edits them. */
@@ -498,11 +500,14 @@ export class SeqGraph extends BaseWidget {
             const { preamble, stateSets: stateSetsData } = parseSeq(this.getText()["seqContent"], emulateMode, this.getMacros().getArr());
 
             // (1)
-            const execution = new SeqExecution();
-            const runPreamble = emulateMode ? undefined : this.compile(preamble, execution);
+            const global: Record<string, unknown> = {};
+            // After the next build, what this preamble has started still belongs to the first run, which is stopped then.
+            const execution: SeqExecution = new SeqExecution(() => this._execution === execution ? program.getRun() : run);
+            this._execution = execution;
+            const runPreamble = emulateMode ? undefined : this.compile(preamble, global, execution);
             const stateSets = buildStateSets(stateSetsData, program, (code, stateSet, isCondition) => {
                 // in emulation mode the code can be in another language
-                return emulateMode ? () => undefined : this.compile(code, execution, stateSet, isCondition);
+                return emulateMode ? () => undefined : this.compile(code, global, execution, stateSet, isCondition);
             });
 
             // (2)
@@ -552,45 +557,55 @@ export class SeqGraph extends BaseWidget {
         g_widgets1.getChannelsManager().connectAllChannels([this.getWidgetKey()]);
     }
 
-    /** In a condition delay() tests the elapsed time. In actions and preamble functions it waits. */
-    private compile = (code: string, execution: SeqExecution, stateSet?: SeqStateSet, isCondition = false): type_seqCode => {
-        const guarded = prepareSeqCode(code, !stateSet);
-        const createFunction = new Function(`{connect, caput, value_of, delay, global, value_is_changed, alarm_of, severity_of, print, ${guarded.wait}, ${guarded.capture}, ${guarded.bind}}`, `
+    /**
+     * Turn a piece of the user's code into a function. The code can use "await".
+     *
+     * @param stateSet the state set that the code belongs to, undefined for the preamble
+     * @param isCondition in a condition delay() tests the elapsed time, everywhere else it waits
+     */
+    private compile = (code: string, global: Record<string, unknown>, execution: SeqExecution, stateSet?: SeqStateSet, isCondition = false): type_seqCode => {
+        const prepared = prepareSeqCode(code, stateSet === undefined);
+        const createFunction = new Function(`{ connect, caput, value_of, delay, global, value_is_changed, alarm_of, severity_of, print, ${prepared.wait}, ${prepared.enter} }`, `
             return async () => {
-                ${guarded.code}
+                ${prepared.code}
             };
         `);
-        const bindings = (caller: () => type_seqCaller) => ({
-            connect: (...channelNames: string[]) => caller().run.perform(() => this.connect(...channelNames)),
-            caput: (channelName: string, value: type_IaValue) => {
-                const { run, stateSet } = caller();
-                return run.whileRunning(run.perform(() => this.caput(channelName, value, stateSet)));
-            },
-            value_of: this.value_of,
-            delay: (seconds: number) => isCondition && stateSet
-                ? caller().run.perform(() => stateSet.isDelayOver(seconds))
-                : caller().run.delay(seconds),
-            global: execution.view(caller()).global,
-            value_is_changed: (channelName: string) => {
-                const key = this.valueKey(channelName);
-                const { stateSet, condition } = caller();
-                return stateSet?.isChanged(key, condition) ?? this._lastChangedChannelNames.has(key);
-            },
-            alarm_of: this.alarm_of,
-            severity_of: this.severity_of,
-            print: (info: string) => caller().run.perform(() => this.getSeqProgram().prependLog(info)),
-            [guarded.wait]: (value: unknown) => caller().run.whileRunning(Promise.resolve(value)),
-            [guarded.bind]: (fn: unknown) => execution.view(caller()).bind(fn),
-        });
         return (run, condition) => {
-            const origin = { run, stateSet, condition };
-            const current = stateSet ? () => origin : () => execution.current(origin);
+            // the functions of the preamble work for the code that calls them
+            const origin = stateSet && { run, stateSet, condition };
+            const getActive = origin ? () => origin : execution.getActive;
+            const getCaller = origin ? () => origin : execution.getCurrent;
+            execution.enter(origin);
             return createFunction({
-                ...bindings(current),
-                [guarded.capture]: () => {
-                    const caller = current();
-                    return bindings(() => caller);
+                connect: (...channelNames: string[]) => getCaller().run.perform(() => this.connect(...channelNames)),
+                caput: (channelName: string, value: type_IaValue) => {
+                    const caller = getCaller();
+                    const written = caller.run.perform(() => this.caput(channelName, value, caller.stateSet));
+                    return execution.follow(caller.run.whileRunning(written), getActive());
                 },
+                value_of: this.value_of,
+                delay: (seconds: number) => {
+                    const caller = getCaller();
+                    return isCondition && stateSet
+                        ? caller.run.perform(() => stateSet.isDelayOver(seconds))
+                        : execution.follow(caller.run.delay(seconds), getActive());
+                },
+                global,
+                value_is_changed: (channelName: string) => {
+                    const key = this.valueKey(channelName);
+                    const caller = getCaller();
+                    // without a state set, for example in a timer of the preamble, it is the last update that counts
+                    return caller.stateSet?.isChanged(key, caller.condition) ?? this._lastChangedChannelNames.has(key);
+                },
+                alarm_of: this.alarm_of,
+                severity_of: this.severity_of,
+                print: (info: string) => getCaller().run.perform(() => this.getSeqProgram().prependLog(info)),
+                [prepared.wait]: (value: unknown) => {
+                    const caller = getActive();
+                    const promise = Promise.resolve(value);
+                    return execution.follow(caller === undefined ? promise : caller.run.whileRunning(promise), caller);
+                },
+                [prepared.enter]: () => origin && execution.enterFunction(origin),
             })();
         };
     }

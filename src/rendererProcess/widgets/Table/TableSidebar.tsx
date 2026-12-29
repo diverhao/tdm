@@ -62,8 +62,6 @@ export class TableSidebar extends BaseWidgetSidebar {
                     {/* color */}
                     {this.getSidebarTextColor().getElement()}
                     {this.getSidebarXAlign().getElement()}
-                    {this.getSidebarYAlign().getElement()}
-                    {this.getSidebarWrapWord().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
                 {/* ----------------------- font --------------------------- */}

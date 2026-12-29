@@ -214,17 +214,17 @@ test("selecting a Repeater keeps its place in the display unless it covers its t
     assert.deepEqual(drawn.keys(), ["Repeater_r", "Rectangle_b"]);
 });
 
-test("a rotated template above the canvas keeps the visible height and the gap", async () => {
+test("a rotated template above the canvas keeps the distance of the rows that the gap in the file belongs to", async () => {
     const frame = repeater("r", 0, [], 3);
     Object.assign(frame.style, { top: -180, height: 390 });
     frame.text.gap = 10;
-    // The unrotated width would not fit. The visible rectangle is 25 wide and ends above y=0.
+    // The visible rectangle is 25 wide and ends above y=0.
     const text = label("t", 0, 0);
     Object.assign(text.style, { left: -5, top: -120, width: 110, height: 25, transform: "rotate(90deg)" });
     const display = open([frame, text]);
     await display.setMode(operating);
     const rows = display.all().filter(w => w.getType() === "Label");
-    assert.deepEqual(rows.map(w => w.getStyle().top + (25 - 110) / 2), [-170, -50, 70]);
+    assert.deepEqual(rows.map(w => w.getStyle().top), [-170, -135, -100], "25 and the gap");
     await display.setMode(editing);
     assert.equal(display.get("Label_t").getStyle().top, -120);
 });
@@ -245,10 +245,12 @@ test("coincident Repeaters keep the outer loop and the inner loop on every edit"
     }
 });
 
-test("a control between templates stays between their rows", async () => {
-    const display = open([repeater("r", 0, []), label("a", 5, 5, "a$(ID)"), label("fixed", 95, 5), label("b", 40, 5, "b$(ID)")]);
+test("a control between templates stays between them in the row that it touches", async () => {
+    const fixed = label("fixed", 10, 5);
+    fixed.style.width = 200;
+    const display = open([repeater("r", 0, []), label("a", 5, 5, "a$(ID)"), fixed, label("b", 40, 5, "b$(ID)")]);
     await display.setMode(operating);
-    assert.deepEqual(display.texts(), ["a1", "a2", "fixed", "b1", "b2"]);
+    assert.deepEqual(display.texts(), ["a1", "fixed", "a2", "b1", "b2"]);
     await display.setMode(editing);
     assert.deepEqual(display.texts(), ["a$(ID)", "fixed", "b$(ID)"]);
 });
@@ -281,4 +283,39 @@ test("a dollar in a rule PV does not hide an ordinary row substitution", async (
     const rows = display.all().filter(w => w.getType() === "Label");
     const [rule] = rows[1].getRulesTdl();
     assert.deepEqual([rule.boolExpression, rule.propertyValue], ["[2:DESC$] == 1", "2 costs $5"]);
+});
+
+test("a turned template whose place in the file is inside the frame stays a template", async () => {
+    for (const transform of ["rotate(0deg)", "rotate(90deg)", "rotate(45deg)"]) {
+        const text = label("t", 20, 15);
+        Object.assign(text.style, { width: 100, height: 20, transform });
+        const frame = repeater("r", 0, ["Label_t"], 3);
+        Object.assign(frame.style, { width: 300, height: 50 });
+        const display = open([frame, text]);
+        await display.setMode(operating);
+        await display.setMode(editing);
+        display.root.getWidgetsManager().refreshRepeaters();
+        assert.deepEqual(display.get("Repeater_r").getTdlCopy(false).widgetKeys, ["Label_t"], transform);
+    }
+});
+
+test("a row is only behind a later widget that is over the template and over this row", async () => {
+    const panel = (key, left, top, width, height) => widgetTdl("Rectangle", `Rectangle_${key}`, { style: { left, top, width, height } });
+    const frame = repeater("r", 0, ["Label_t"], 4);
+    Object.assign(frame.style, { left: 0, top: 0, width: 200, height: 40 });
+    const template = label("t", 10, 10);
+    Object.assign(template.style, { width: 100, height: 20 });
+    const order = async (...later) => {
+        const display = open([frame, template, ...later]);
+        await display.setMode(operating);
+        const rows = display.all();
+        return rows.map(widget => widget.getType() === "Label" ? widget.getStyle().top : widget.getWidgetKey().split("_")[1]);
+    };
+    const [, ...tops] = await order();
+    const [first, ...others] = tops;
+    const over = panel("over", 90, -5, 50, first + 20), below = panel("below", 0, 45, 200, 300), side = panel("side", 150, -5, 40, 30);
+    assert.deepEqual(await order(below), ["r", "below", ...tops]);
+    assert.deepEqual(await order(over), ["r", first, "over", ...others]);
+    assert.deepEqual(await order(over, below), ["r", first, "over", "below", ...others], "the panel does not lie over the frame");
+    assert.deepEqual(await order(side, below), ["r", "side", "below", ...tops], "it does not touch a row");
 });

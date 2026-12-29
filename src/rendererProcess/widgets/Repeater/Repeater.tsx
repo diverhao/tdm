@@ -11,11 +11,19 @@ import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { Macros } from "../../../common/Macros";
 import { Log } from "../../../common/Log";
 import { Group } from "../Group/Group";
-import { coversRotatedWidget } from "../coversWidget";
-import { calcRotatedSize } from "../../global/PlotHelpers";
+import { coversRotatedWidget, coversWidget } from "../coversWidget";
 import { renewWidgetKeys } from "../renewWidgetKeys";
 import { setWidgetsHidden } from "../setWidgetsHidden";
 import type { type_widget } from "../WidgetCreator";
+
+/** A turned widget belongs to a Repeater if it is inside its frame as it is seen, or without its angle as in older files. */
+const containsWidget = (outer: BaseWidget, inner: BaseWidget): boolean => coversRotatedWidget(outer, inner) || coversWidget(outer, inner);
+
+/** Whether some part of a widget is on top of another one, without their angles */
+const overlaps = (widget1: BaseWidget, widget2: BaseWidget): boolean => {
+    const [a, b] = [widget1.getStyle(), widget2.getStyle()];
+    return a.left < b.left + b.width && b.left < a.left + a.width && a.top < b.top + b.height && b.top < a.top + a.height;
+};
 
 export class Repeater extends BaseWidget {
 
@@ -205,7 +213,7 @@ export class Repeater extends BaseWidget {
      * Repeaters at the same place, and none of them takes the widgets of another tab.
      */
     private getCoveredWidgets = (widgets: type_widget[]): BaseWidget[] => {
-        const insideWidgets = widgets.filter((widget): widget is BaseWidget => widget instanceof BaseWidget && coversRotatedWidget(this, widget));
+        const insideWidgets = widgets.filter((widget): widget is BaseWidget => widget instanceof BaseWidget && containsWidget(this, widget));
 
         const coveredKeys = new Set([this.getWidgetKey()]);
         const templateWidgetKeys = new Set(this.getTemplateWidgetKeys());
@@ -228,7 +236,7 @@ export class Repeater extends BaseWidget {
             }
             // For coincident frames keep the saved parent-child relationship. If both or neither claim the
             // other, the frame behind is the parent. A mutual link would reverse the stack on every mount.
-            if (widget instanceof Repeater && widget !== this && coversRotatedWidget(widget, this)) {
+            if (widget instanceof Repeater && widget !== this && containsWidget(widget, this)) {
                 const owns = templateWidgetKeys.has(widget.getWidgetKey());
                 const owned = widget.getTemplateWidgetKeys().includes(this.getWidgetKey());
                 return owns === owned ? widgets.indexOf(this) < widgets.indexOf(widget) : owns;
@@ -250,12 +258,12 @@ export class Repeater extends BaseWidget {
     private getTemplateKeysOfNeighbors = (widgets: type_widget[]): Set<string> => {
         const templateKeys = new Set<string>();
         for (const repeater of widgets) {
-            if (!(repeater instanceof Repeater) || coversRotatedWidget(repeater, this) || coversRotatedWidget(this, repeater)) {
+            if (!(repeater instanceof Repeater) || containsWidget(repeater, this) || containsWidget(this, repeater)) {
                 continue;
             }
             for (const widgetKey of repeater.getTemplateWidgetKeys()) {
                 const widget = g_widgets1.getBaseWidget(widgetKey);
-                if (widget !== undefined && coversRotatedWidget(repeater, widget)) {
+                if (widget !== undefined && containsWidget(repeater, widget)) {
                     templateKeys.add(widgetKey);
                 }
             }
@@ -369,14 +377,12 @@ export class Repeater extends BaseWidget {
         }
         const margin = this.getText()["gap"];
 
-        // A rotation keeps the center. Measure the visible edges, including ones above the canvas.
+        // Without the angles of the templates: the gaps in the files belong to this distance. A template can be above the canvas.
         let overallTop = Infinity;
         let overallBottom = -Infinity;
         for (const { style } of templateWidgetTdls) {
-            const [, height] = calcRotatedSize(style.width, style.height, style.transform);
-            const center = style.top + style.height / 2;
-            overallTop = Math.min(center - height / 2, overallTop);
-            overallBottom = Math.max(center + height / 2, overallBottom);
+            overallTop = Math.min(style.top, overallTop);
+            overallBottom = Math.max(style.top + style.height, overallBottom);
         }
         const overallHeight = overallBottom - overallTop;
         const dH = overallHeight + margin;
@@ -418,7 +424,7 @@ export class Repeater extends BaseWidget {
                 widget.setEmbeddedDisplayWidgetKey(this.getEmbeddedDisplayWidgetKey());
                 // not the key in the TDL, an ErrorBox may have its own
                 this.appendDynamicWidgetKey(widget.getWidgetKey());
-                layers.get(this.getTemplateWidgets()[index].getWidgetKey())!.push(widget);
+                (layers.get(this.getTemplateWidgets()[index].getWidgetKey())![ii] ??= []).push(widget);
             }
         }
         this.placeRows(layers);
@@ -448,11 +454,15 @@ export class Repeater extends BaseWidget {
         }));
     };
 
-    /** Adjacent templates share a layer and keep their row-by-row order. A foreground control separates layers. */
-    private templateLayers = () => {
+    /**
+     * Adjacent templates share a layer, in which the widgets of each row stay together. A foreground control separates layers.
+     *
+     * @returns for each template the rows of its layer, still empty
+     */
+    private templateLayers = (): Map<string, BaseWidget[][]> => {
         const templates = new Set(this.getTemplateWidgetKeys());
-        const layers = new Map<string, BaseWidget[]>();
-        let layer: BaseWidget[] | undefined;
+        const layers = new Map<string, BaseWidget[][]>();
+        let layer: BaseWidget[][] | undefined;
         for (const key of g_widgets1.getBaseWidgets().keys()) {
             if (templates.has(key)) {
                 layer ??= [];
@@ -464,24 +474,31 @@ export class Repeater extends BaseWidget {
         return layers;
     };
 
-    /** Move the newly appended widgets into the stack beside their templates, keeping the slots used for saving. */
-    private placeRows = (layers: Map<string, BaseWidget[]>) => {
+    /**
+     * Move the newly appended widgets into the stack, keeping the slots used for saving. A widget that is over the templates
+     * in the editor stays in front of the rows that it covers. All others are behind the rows: the editor does not show that
+     * they would cover one.
+     */
+    private placeRows = (layers: Map<string, BaseWidget[][]>) => {
         const widgets = g_widgets1.getBaseWidgets();
         for (const key of this.getDynamicWidgetKeys()) {
             widgets.delete(key);
         }
         const original = [...widgets];
         widgets.clear();
+        let waitingRows: BaseWidget[][] = [];
+        const placeRow = (row: BaseWidget[]) => row.forEach(widget => widgets.set(widget.getWidgetKey(), widget));
         for (const [key, widget] of original) {
-            widgets.set(key, widget);
-            const rows = layers.get(key);
-            if (rows !== undefined) {
-                for (const row of rows) {
-                    widgets.set(row.getWidgetKey(), row);
-                }
-                rows.length = 0;
+            if (widget !== undefined && widget !== this && !widget.isHidden() && overlaps(this, widget)) {
+                const isCovered = (row: BaseWidget[]) => row.some(rowWidget => overlaps(rowWidget, widget));
+                waitingRows.filter(isCovered).forEach(placeRow);
+                waitingRows = waitingRows.filter(row => !isCovered(row));
             }
+            widgets.set(key, widget);
+            // the numbers of rows without macros are missing
+            waitingRows.push(...(layers.get(key)?.splice(0) ?? []).filter(row => row !== undefined));
         }
+        waitingRows.forEach(placeRow);
     };
 
     /**

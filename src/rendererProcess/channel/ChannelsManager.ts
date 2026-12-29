@@ -510,9 +510,10 @@ export class ChannelsManager {
      * name of the field. A CA string ends after 39 characters, but not every CA server knows another way.
      *
      * @param recordName name of a CA record with its prefix
+     * @param timeout in seconds. Without an answer until then the IOC counts as one that does not know them.
      */
-    async hasFullTextFields(recordName: string, widgetKey: string): Promise<boolean> {
-        return Array.isArray(await this.readChannel(`${recordName}.NAME$`, widgetKey));
+    async hasFullTextFields(recordName: string, widgetKey: string, timeout?: number): Promise<boolean> {
+        return Array.isArray(await this.readChannel(`${recordName}.NAME$`, widgetKey, timeout));
     }
 
     /**

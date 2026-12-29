@@ -190,6 +190,10 @@ export class PvTableRows {
                 continue;
             }
             const channelName = addProtocol(expandName(row.name));
+            if (editing && channelName.includes("$")) {
+                // the macro may only be known in the display that embeds this one, this is no PV yet
+                continue;
+            }
             row.valueName ??= channelName;
             if (!editing && addProtocol(row.valueName) !== channelName) {
                 this.setValue(row, undefined);
@@ -219,7 +223,10 @@ export class PvTableRows {
         for (const { name, value, valueTarget, selected } of this.rows) {
             if (selected && value !== undefined && Number.isFinite(value)) {
                 const channelName = names.expandName(name);
-                snapshot.set(writeKey(names.addProtocol(channelName)), { channelName, value, valueTarget });
+                const key = writeKey(names.addProtocol(channelName));
+                // the last line also has the last place
+                snapshot.delete(key);
+                snapshot.set(key, { channelName, value, valueTarget });
             }
         }
         return [...snapshot.values()];

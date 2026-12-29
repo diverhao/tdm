@@ -982,7 +982,8 @@ export class Probe extends BaseWidget {
             type = await readType();
         }
         if (isOutdated() || type === undefined) return;
-        const hasFullTextFields = await channels.hasFullTextFields(caRecordName, widgetKey);
+        // an IOC that had them before the reconnection has them most likely again, it may only be busy
+        const hasFullTextFields = await channels.hasFullTextFields(caRecordName, widgetKey, wasRecord && this._hasFullTextFields ? RECORD_TYPE_TIMEOUT : undefined);
         if (isOutdated()) return;
         this._hasFullTextFields = hasFullTextFields;
         this.getBasicInfoData()["Type"] = type;

@@ -128,12 +128,25 @@ export class PvTable extends BaseWidget {
                 ref={this._scrollAreaRef}
                 style={{ ...this.getElementBodyRawStyle(), overflow: "scroll", }}
                 onScroll={this.updateVisibleLines}
+                onMouseDown={(event) => { if (this.isBesideArea(event)) this._handleMouseDown(event); }}
+                onDoubleClick={(event) => { if (this.isBesideArea(event)) this._handleMouseDoubleClick(event); }}
             >
                 <this._ElementArea></this._ElementArea>
                 {this.showResizers() ? <this._ElementResizer /> : null}
             </div>
         );
     };
+
+    /**
+     * In the editor the content takes no clicks, and the area around it is only as large as the widget. It moves away when
+     * the table is scrolled.
+     */
+    private isBesideArea = (event: React.MouseEvent<HTMLElement>): boolean => {
+        const { currentTarget, target, nativeEvent } = event;
+        // not on a scroll bar
+        return g_widgets1.isEditing() && target === currentTarget
+            && nativeEvent.offsetX < currentTarget.clientWidth && nativeEvent.offsetY < currentTarget.clientHeight;
+    }
 
     _ElementAreaRaw = (): React.JSX.Element => {
         return (
@@ -799,11 +812,12 @@ export class PvTable extends BaseWidget {
         this.forceUpdateTable();
     }
 
-    /** The PVA requests for POWER and POWER/value may both write the same value field of POWER. */
+    /** The PVA requests for POWER and POWER/value may both write the same value field of POWER, as POWER.VAL does. */
     private restoreKey = (name: string): string => {
         const channel = g_widgets1.getChannelsManager().findChannel(name);
+        if (channel?.protocol === ChannelProtocol.CA) return name.replace(/\.VAL$/, "");
         if (channel?.protocol !== ChannelProtocol.PVA) return name;
-        const pv = channel.getChannelName().split("/")[0];
+        const pv = channel.getChannelName().split("/")[0].replace(/\.VAL$/, "");
         const field = [channel.getPvRequest(), channel.getValuePvRequest()].filter(Boolean).join(".");
         return `pva://${pv}/${field}`;
     }

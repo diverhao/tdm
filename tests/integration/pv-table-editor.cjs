@@ -25,6 +25,17 @@ runWithElectron("PV Table keeps operator controls inactive while editing", async
         assert.deepEqual((await d.tdl()).PvTable_1.channelValues, [111, 222]);
         assert.deepEqual(d.ioc.writes, []);
 
+        // the table can also be selected and moved after it was scrolled
+        const rows = Array.from({ length: 60 }, (_, i) => "ca://ROW" + i);
+        for (const [deltaX, deltaY] of [[0, 200], [305, 0], [300, 300]]) {
+            await d.load([widget("PvTable", "PvTable_1", { place: [20, 20, 410, 290], pvs: rows, fieldNames: ["value"] })], { mode: "editing", canvas: { width: 1020, height: 850 } });
+            await d.wheel(200, 150, deltaY, { deltaX });
+            await d.settle();
+            await d.drag([[200, 150], [260, 190]]);
+            const { left, top } = (await d.tdl()).PvTable_1.style;
+            assert.deepEqual([left, top], [80, 60], `scrolled by ${deltaX}, ${deltaY}`);
+        }
+
         await editTable();
         for (let i = 0; i < 24; i++) {
             await d.key("Tab");

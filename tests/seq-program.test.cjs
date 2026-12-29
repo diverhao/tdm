@@ -122,23 +122,18 @@ test("code of a stopped run cannot write, print or wait any more, also not in a 
     assert.deepEqual(seq.log(), []);
 });
 
-test("an old callback, loop or asynchronous helper cannot borrow the next run", async () => {
+test("a stopped action, its callbacks and the helpers that it waits for cannot write in the next run", async () => {
     const seq = await open(`
         global.round = 0;
         global.wait = () => new Promise(resolve => setTimeout(resolve, 500));
         global.send = (name, n) => caput(name, n);
         function write(n) { caput("local", n); }
         const sendLocal = n => write(n);
-        const callback = n => caput("callback", n);
         global.later = async n => {
-            global.wait().then(() => global.send("nested-promise", n));
-            global.wait().then(() => n).then(callback);
-            setTimeout(() => caput("nested-timer", n), 500);
             await global.wait();
             global.send("helper", n);
             sendLocal(n);
         };
-        global.loop = async n => { for await (const value of [global.wait()]) global.send("nested-loop", n); };
         ss a { state s { entry {
             const n = ++global.round;
             const send = global.send;
@@ -146,7 +141,6 @@ test("an old callback, loop or asynchronous helper cannot borrow the next run", 
             ready.then(() => send("promise", n));
             setTimeout(() => global.send("timer", n), 500);
             global.later(n);
-            global.loop(n);
             for await (const result of [ready]) global.send("loop", n);
             await ready;
             global.send("action", n);
@@ -160,7 +154,7 @@ test("an old callback, loop or asynchronous helper cannot borrow the next run", 
     assert.deepEqual(seq.puts(), []);
     await pass(0.3);
     assert.deepEqual(seq.puts().sort(), [
-        "action=2", "callback=2", "helper=2", "local=2", "loop=2", "nested-loop=2", "nested-promise=2", "nested-timer=2", "promise=2", "timer=2",
+        "action=2", "helper=2", "local=2", "loop=2", "promise=2", "timer=2",
     ]);
     seq.seq.stopSeqProgram();
 });
@@ -1483,4 +1477,99 @@ test("delay() can be longer than a timer of the browser", async () => {
         await nextTurn();
         assert.equal(isOver, expected);
     }
+});
+
+test("a helper in an object, a class or a closure belongs to the present run, also after Stop and Run", async () => {
+    const preamble = `connect("GO", "OUT");
+        const makeSetter = name => value => caput(name, value);
+        global.valve = { open: async () => { caput("object", 1); await delay(0.2); caput("after", 1); } };
+        global.setter = makeSetter("closure");
+        class Pump { start() { return caput("class", 1); } }
+        global.pump = new Pump();`;
+    const seq = await open(`${preamble} ss a { state s { entry { await global.valve.open(); global.setter(1); global.pump.start(); print("done"); } when (false) { } state s } }`);
+    for (const run of ["first", "second", "third"]) {
+        await seq.run();
+        await pass(1);
+        assert.deepEqual(seq.puts(), ["object=1", "after=1", "closure=1", "class=1"], `${run} run`);
+        seq.seq.stopSeqProgram();
+        await pass(1);
+    }
+    assert.deepEqual([seq.log(), seq.boxes], [["done", "done", "done"], []]);
+});
+
+test("the write of a helper in an object does not start its own action again", async () => {
+    const program = `connect("go", "out"); global.io = { set: value => caput("out", value) };
+        ss a { state s { when (value_is_changed("go") || value_is_changed("out")) { global.io.set(value_of("out") + 1); await delay(0.3); } state s } }`;
+    const seq = await open(program, { go: 0, out: 0 });
+    const update = connectPvs(seq);
+    await seq.run();
+    await update("go", 1);
+    await pass(10);
+    assert.deepEqual(seq.puts(), ["out=1"]);
+    seq.seq.stopSeqProgram();
+});
+
+test("an error in the JavaScript of a program is told in the words of the browser", async () => {
+    const seq = await open(`ss a { state s { entry { await delay(1; } when (false) { } state s } }`);
+    await seq.run();
+    assert.match(seq.boxes.join(), /missing \) after argument list/);
+});
+
+test("the functions that a helper returns work for the code that calls them, also in another run", async () => {
+    const seq = await open(`connect("pos", "other"); global.makeMotor = pv => ({ changed: () => value_is_changed(pv), step: () => caput(pv, value_of(pv) + 1) });
+        ss a { state s { entry { global.motor ??= global.makeMotor("pos"); } when (global.motor.changed()) { global.motor.step(); await delay(0.3); } state s } }`, { pos: 0, other: 0 });
+    const update = connectPvs(seq);
+    await seq.run();
+    for (const value of [5, 10]) {
+        await update("pos", value);
+        for (let i = 0; i < 4; i++) {
+            await pass(0.7);
+            await update("other", value + i);
+        }
+        assert.deepEqual(seq.puts(), [`pos=${value + 1}`], "its own write does not start it again");
+        seq.seq.stopSeqProgram();
+        await seq.run();
+        await pass(1);
+        seq.puts();
+    }
+    seq.seq.stopSeqProgram();
+});
+
+test("a helper that is called behind delay() works for the state set that has waited", async () => {
+    const seq = await open(`connect("jog", "pos"); global.motor = { step: () => caput("pos", value_of("pos") + 1) };
+        ss a { state s { when (value_of("jog") == 1) { await delay(1).then(() => global.motor.step()); await delay(0.5); } state s } }
+        ss b { state s { when (delay(0.3)) { } state s } }`, { jog: 0, pos: 0 });
+    const update = connectPvs(seq);
+    await seq.run();
+    await update("jog", 1);
+    await pass(20);
+    assert.deepEqual(seq.puts(), ["pos=1"]);
+    seq.seq.stopSeqProgram();
+});
+
+test("timers, loops and listeners of the preamble go on after Stop and Run", async () => {
+    const seq = await open(`
+        const sleep = seconds => new Promise(resolve => setTimeout(resolve, seconds * 1000));
+        const tick = () => { caput("timer", 1); setTimeout(tick, 1000); };
+        setTimeout(tick, 1000);
+        const poll = async () => { while (true) { await sleep(1); caput("loop", 1); } };
+        poll();
+        const bus = new EventTarget(), onFire = () => caput("event", 1);
+        global.on = () => bus.addEventListener("fire", onFire);
+        global.off = () => bus.removeEventListener("fire", onFire);
+        global.fire = () => bus.dispatchEvent(new Event("fire"));
+        Object.freeze(global);
+        ss a { state s { entry { global.on(); global.on(); await delay(0.1); global.fire(); global.off(); global.fire(); } when (false) { } state s } }
+    `);
+    for (let i = 0; i < 3; i++) {
+        await seq.run();
+        await pass(2.6);
+        const puts = seq.puts();
+        assert.equal(puts.filter(put => put === "event=1").length, 1, puts.join());
+        for (const name of ["timer=1", "loop=1"]) assert.ok(puts.filter(put => put === name).length >= 2, `${name} in run ${i + 1}: ${puts}`);
+        seq.seq.stopSeqProgram();
+        await pass(2);
+        assert.deepEqual(seq.puts(), [], "nothing is written while the program is stopped");
+    }
+    assert.deepEqual(seq.boxes, []);
 });

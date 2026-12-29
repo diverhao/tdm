@@ -537,3 +537,33 @@ test("the data of all lines is copied under the names of the PVs", t => {
     page.click("Copy all data");
     assert.deepEqual(page.copied.map(text => JSON.parse(text)), [{ "x:a": { value: null } }]);
 });
+
+test("A and A.VAL are one field: it is written once, with the value of the last checked line", async t => {
+    for (const protocol of ["ca", "pva"]) {
+        const names = ["A", "A.VAL", "B", "A"].map(name => `${protocol}://${name}`);
+        const pvs = Object.fromEntries([...new Set(names)].map(name => [name, { value: 0 }]));
+        const display = await openLiveDisplay(t, pvs, [widgetTdl("PvTable", "PvTable_1", { channelNames: names, channelValues: [1, 2, 3, 4], channelSelects: [true, true, true, true], fieldNames: ["value"] })]);
+        await display.get("PvTable_1").restoreSnapshot();
+        assert.deepEqual((await display.writes()).map(write => [write[0], write.at(-1)]), [[`${protocol}://B`, 3], [`${protocol}://A`, 4]]);
+    }
+});
+
+test("a saved value waits in the editor until the macro in its PV name is known", async () => {
+    const { table, root, setMode, writes } = openTable({ channelNames: ["$(P):SET"], channelValues: [12], channelSelects: [true] }, { mode: editing });
+    assert.equal(savedFile(table).channelValueNames, undefined);
+    root.getWidgetsManager().getCanvasWidget().getMacros().getArr().push(["P", "X"]);
+    setMode(operating);
+    table.restoreSnapshot();
+    await new Promise(setImmediate);
+    assert.deepEqual(writes, { "X:SET": 12 });
+});
+
+test("a name that the sidebar refuses changes nothing, also below an empty line", () => {
+    const { table } = openTable({ channelNames: ["", "A", "B"], channelValues: [undefined, 11, 22], channelSelects: [true, false, true] }, { mode: editing });
+    const { SidebarChannelNames } = require("../dist/rendererProcess/helperWidgets/SidebarComponents/SidebarChannelNames");
+    table.createSidebar();
+    const component = new SidebarChannelNames(table.getSidebar());
+    component.updateWidget(undefined, ",A.VAL,B");
+    const { channelNames, channelValues, channelSelects } = table.getTdlCopy(false);
+    assert.deepEqual([channelNames, channelValues, channelSelects], [["", "A", "B"], [undefined, 11, 22], [true, false, true]]);
+});

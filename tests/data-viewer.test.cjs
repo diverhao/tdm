@@ -1317,3 +1317,22 @@ test("a settings page is closed when the display is edited", t => {
         setMode(operating);
     }
 });
+
+test("the archived copy of the first live sample is left out, whatever the other samples look like", () => {
+    const { archiveLimit } = require("../dist/rendererProcess/widgets/DataViewer/traceData");
+    const limit = (times, values, liveValue = 5) => archiveLimit(times, values, 3000.4, liveValue, { endTime: 9999 });
+    assert.equal(limit([1000, 2000, 3000], [1, 2, 5]), 2);
+    // two rows of the archive had the same millisecond
+    assert.equal(limit([1000, 1000.0005, 3000], [1, 2, 5]), 2);
+    // a bin of a reduced archive has the same sample twice
+    assert.equal(limit([1000, 3000, 3000], [2, 5, 5]), 1);
+    // another value in this millisecond, a sample with an exact time, and another last value are kept
+    assert.equal(limit([1000, 3000, 3000], [2, 4, 5]), 3);
+    assert.equal(limit([1000, 3000.25], [2, 5]), 2);
+    assert.equal(limit([1000, 3000], [2, 4]), 2);
+    // the same on the staircase of a trace, where each sample after the first one has two points
+    const staircase = (times, values) => archiveLimit([...times, 9999], [...values, 5], 3000.4, 5, { endPoint: times.length });
+    assert.equal(staircase([1000, 3000, 3000], [2, 2, 5]), 1);
+    assert.equal(staircase([1000, 3000, 3000, 3000, 3000], [2, 2, 5, 5, 5]), 1);
+    assert.equal(staircase([1000, 3000, 3000, 3000, 3000], [2, 2, 4, 4, 5]), 5);
+});

@@ -21,17 +21,20 @@ export function archiveLimit(
     if (limit === 0) {
         return 0;
     }
-    // Only a whole-millisecond archive covering the live time can have a rounded copy of the
-    // same sample. Keep earlier changes, including a bin whose average happens to match.
-    const size = "endPoint" in end ? end.endPoint : times.length;
-    const endTime = "endPoint" in end ? times[size] : end.endTime;
-    const step = "endPoint" in end ? 2 : 1;
+    // Only an archive with whole milliseconds that covers the live time can have a rounded copy of the same sample.
+    const endTime = "endPoint" in end ? times[end.endPoint] : end.endTime;
     const previous = times[limit - 1];
-    if (endTime >= liveTime && liveTime - previous < 1 && values[limit - 1] === liveValue
-        && times[limit - 1 - step] !== previous && times.every((time, index) => index >= size || Number.isInteger(time))) {
-        return Math.max(0, limit - step);
+    if (!(endTime >= liveTime && liveTime - previous < 1 && values[limit - 1] === liveValue && Number.isInteger(previous))) {
+        return limit;
     }
-    return limit;
+    // A bin of a reduced archive can have the sample several times, but another value in this millisecond is a change to keep.
+    // On a staircase each sample has two points, its first one still has the value before.
+    const step = "endPoint" in end ? 2 : 1;
+    let first = limit - step;
+    while (first > 0 && times[first - 1] === previous && values[first - 1] === liveValue) {
+        first -= step;
+    }
+    return times[first - 1] === previous ? limit : Math.max(0, first);
 }
 
 /**

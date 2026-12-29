@@ -17,8 +17,8 @@ const embedded = (key, displays, fields = {}) =>
 const label = (key, style, text = key) => widgetTdl("Label", `Label_${key}`, { style, text: { text } });
 
 /** A display in operating mode. The test answers the requests for files itself. */
-async function openWith(widgets, windowFileName = "/a/window.tdl") {
-    const display = openDisplay(widgets, { mode: editing });
+async function openWith(widgets, windowFileName = "/a/window.tdl", options = {}) {
+    const display = openDisplay(widgets, { ...options, mode: editing });
     Object.assign(display.root.getDisplayWindowClient(), { getTdlFileName: () => windowFileName, getTdlFolder: () => "/a" });
     const manager = display.root.getWidgetsManager();
     const takeRequests = () => display.requests.splice(0).filter(({ event }) => event === "read-embedded-display-tdl").map(({ data }) => {
@@ -68,6 +68,10 @@ test("a local web page can have a # in its file name, a URL keeps its fragment",
         ["C:\\a\\sheet#2.html", "file:///C:/a/sheet%232.html"],
         ["file:///a/page%232.html#section", "file:///a/page%232.html#section"],
         ["about:blank#section", "about:blank#section"],
+        ["/a/manual.html#vacuum", "/a/manual.html#vacuum"],
+        ["/a/manual.html?page=2", "/a/manual.html?page=2"],
+        ["/a/viewer.html?file=/docs/manual.pdf", "/a/viewer.html?file=/docs/manual.pdf"],
+        ["/a/index.html#chapter/intro.html", "/a/index.html#chapter/intro.html"],
     ]) {
         const display = await openWith([embedded("e", [tab(name, { isWebpage: true })])]);
         const frame = display.get("EmbeddedDisplay_e");
@@ -224,18 +228,17 @@ test("a Group and a Repeater work inside an embedded display", async () => {
     const widget = display.get("EmbeddedDisplay_e");
     for (let cycle = 0; cycle < 3; cycle++) {
         display.reply(display.takeRequests()[0], content);
-        // Label z follows the template in the saved stack and stays above its generated rows.
-        assert.deepEqual(display.texts(), ["a", "row 1", "row 2", "z", "after"]);
+        assert.deepEqual(display.texts(), ["a", "z", "row 1", "row 2", "after"]);
 
         const group = display.children(widget).find(child => child?.getType() === "Group");
         assert.deepEqual(group.getItems().map(item => item.getWidgetKeys().length), [1, 1]);
         group.setSelectedItem(group.getItems()[1]);
         group.updateAppearance();
-        assert.deepEqual(display.texts(), ["b", "row 1", "row 2", "z", "after"]);
+        assert.deepEqual(display.texts(), ["b", "z", "row 1", "row 2", "after"]);
         widget.hide(false);
         assert.deepEqual(display.texts(), ["after"]);
         widget.unhide(false);
-        assert.deepEqual(display.texts(), ["b", "row 1", "row 2", "z", "after"], "the other tab stays hidden");
+        assert.deepEqual(display.texts(), ["b", "z", "row 1", "row 2", "after"], "the other tab stays hidden");
 
         assert.deepEqual([...display.manager.getWidgetsForSave().keys()], ["Canvas", "EmbeddedDisplay_e", "Label_after"]);
         await display.setMode(editing);
@@ -358,6 +361,26 @@ test("a repeated file can extend its prefix until the same effective value is se
     display.reply(display.takeRequests()[0], file([label("duplicate")]));
     assert.deepEqual(display.texts(), ["X", "X1", "X11"]);
     assert.deepEqual(display.takeRequests(), []);
+});
+
+test("a display that embeds itself twice with other macros each time is given up soon", async () => {
+    const twice = file(["1", "2"].map(n => embedded(n, [tab("self.tdl", { macros: [["N", `$(N)${n}`]] })])));
+    const display = await openWith([embedded("e", [tab("self.tdl", { macros: [["N", "0"]] })])]);
+    let numRequests = 0;
+    for (let requests = display.takeRequests(); requests.length > 0 && numRequests < 1000; requests = display.takeRequests()) {
+        numRequests += requests.length;
+        requests.forEach(request => display.reply(request, twice));
+    }
+    assert.ok(numRequests < 100, `${numRequests} files`);
+});
+
+test("a TDL with macros of its own stays a TDL inside a display from a .bob file", async () => {
+    const outer = embedded("e", [tab("c.tdl", { macros: [["DEV", "$(SECTOR):QF"]] })]);
+    const display = await openWith([outer], undefined, { canvas: { phoebus: true } });
+    display.reply(display.takeRequests()[0], file([label("a")], { macros: [["SECTOR", "S1"]] }));
+    const [child] = display.children(display.get("EmbeddedDisplay_e"));
+    assert.equal(child.getAllMacros().apply("$(DEV)"), "S1:QF");
+    assert.equal(child.getAllMacros().isFromPhoebus(), false);
 });
 
 test("preview and execute use the same tab aliases and leave the original definitions in the editor", async () => {

@@ -86,7 +86,7 @@ const calculatorKeyRows: type_Calculator_keySpec[][] = [
         { label: "\u2212", displayText: latex("-"), insert: "\u2212" },
     ],
     [
-        { label: "e", displayText: latex("\\mathrm{e}"), insert: "\u212F" },
+        { label: "e", displayText: latex("\\mathrm{e}"), insert: "e" },
         { label: "\u03C0", displayText: latex("\\pi"), insert: "\u03C0" },
         { label: "", hidden: true },
         { label: "0", displayText: latex("0"), insert: "0" },

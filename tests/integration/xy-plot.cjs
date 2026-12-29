@@ -319,8 +319,17 @@ async function testMouse(display) {
         place: [100, 110, 220, 180], text: { overflowVisible: false }, xAxis: { label: "Elapsed time (seconds)" },
         traces: [{ label: "Beamline temperature (thermocouple 12)" }],
     })], { canvas });
-    const label = (await display.find("#XYPlot div")).findLast(box => box.text === "Beamline temperature (thermocouple 12)");
-    assert.ok(label && label.y >= 110 && label.y + label.height <= 290, "the rotated label fits inside the plot");
+    // the frame around the curves has all four sides
+    const frame = await plotBox(display);
+    const isDark = (red, green, blue) => red < 100 && green < 100 && blue < 100;
+    const picture = await display.picture();
+    for (const [name, x, y, width, height] of [
+        ["top", frame.x + 20, frame.y - 2, 60, 4], ["bottom", frame.x + 20, frame.y + frame.height - 2, 60, 4],
+        ["left", frame.x - 2, frame.y + 20, 4, 60], ["right", frame.x + frame.width - 2, frame.y + 20, 4, 60],
+    ]) {
+        assert.ok(picture.find({ x, y, width, height }, isDark).length >= 50, `the ${name} line of the frame`);
+    }
+    assert.ok((await readTexts(display)).some(({ text }) => text === "Elapsed time (seconds)"));
     await display.click(115, 75);
     await display.settle();
     assert.equal(display.ioc.writes.length, 1);

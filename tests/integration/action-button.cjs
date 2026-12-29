@@ -60,6 +60,18 @@ runWithElectron("Action Button", async () => {
     await d.until("the confirmed write", () => d.ioc.writes.length);
     assert.deepEqual(writes(), [["ca://COUNT", 0]]);
 
+    // Space opens the menu, which then takes the key-up. What is chosen there is carried out at once.
+    await d.run(() => {
+        const select = document.querySelectorAll("select")[1];
+        select.focus();
+        select.dispatchEvent(new KeyboardEvent("keydown", { key: " ", bubbles: true }));
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set.call(select, "1");
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await d.until("the write of the menu", () => d.ioc.writes.length);
+    assert.deepEqual(writes(), [["ca://STOP", 1]]);
+    assert.deepEqual(await choices(), ["-1", "-1", "-1"]);
+
     // The originating button disappears while its question is up.
     assert.ok(!d.allowed.has("execute-command"));
     await d.load([widget("EmbeddedDisplay", "EmbeddedDisplay_1", {

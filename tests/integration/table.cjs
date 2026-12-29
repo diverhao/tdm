@@ -24,7 +24,7 @@ const read = d => d.run(() => {
 });
 const middle = ({ x, y, width, height }) => [x + width / 2, y + height / 2];
 
-runWithElectron("Table selection, alarms, wrapping and column handles", async () => {
+runWithElectron("Table selection, alarms, alignment and column handles", async () => {
     const d = await HiddenDisplay.open({
         [pv]: { type: "TABLE", labels: ["ID", "Tag"], columnTypes: { id: "DOUBLE_ARRAY", tag: "STRING_ARRAY" }, value },
     });
@@ -62,23 +62,15 @@ runWithElectron("Table selection, alarms, wrapping and column handles", async ()
         assert.ok(picture.find(alarm.grid, (r, g, b) => r < 200 && g > 200 && b > 240).length > 300);
         d.ioc.set(pv, { severity: 0 });
 
-        const wrapped = await load({ text: { wrapWord: true, horizontalAlign: "flex-end", verticalAlign: "flex-end" } });
-        const [id, tag] = wrapped.rows[0];
-        assert.ok(id.ink.x > normal.rows[0][0].ink.x && id.ink.y > normal.rows[0][0].ink.y);
-        assert.ok(tag.ink.height > normal.rows[0][1].ink.height);
-        assert.ok(tag.ink.y + tag.ink.height <= tag.y + tag.height + 1);
-        assert.ok(tag.ink.x + tag.ink.width <= tag.x + tag.width + 1);
-        const ids = Array.from({ length: 2000 }, (_, i) => i);
-        d.ioc.set(pv, { value: { id: ids, tag: ids.map(i => i % 2 ? "ON" : "RUN OFF") } });
-        await d.settle();
-        const live = await read(d);
-        assert.ok(live.rows.length < 250 && live.rows[0][0].height > live.rows[1][0].height);
-        await d.wheel(100, 100, 100000);
-        await d.until("the last wrapped row in view", async () => {
-            const { rows, grid } = await read(d);
-            const last = rows.at(-1)[0];
-            return last.text === "1999" && last.y >= grid.y && last.y + last.height <= grid.y + grid.height + 1;
-        });
+        // Old files have the setting for wrapping, which never had an effect. All rows keep one line in their middle.
+        d.ioc.set(pv, { value: { ...value, tag: ["RUN OFF AND ON", "two\nlines", "D  E", "OFF"] } });
+        const old = await load({ text: { wrapWord: true, horizontalAlign: "flex-end", verticalAlign: "flex-end" } });
+        assert.deepEqual(old.rows.map(row => row[1].height), normal.rows.map(row => row[1].height));
+        assert.deepEqual(old.rows.map(row => row[1].text).slice(1, 3), ["two lines", "D  E"]);
+        const [id] = old.rows[0], [normalId] = normal.rows[0];
+        assert.ok(id.ink.x > normalId.ink.x && id.ink.x + id.ink.width <= id.x + id.width + 1, "aligned to the right");
+        const space = ({ y, height, ink }) => [ink.y - y, y + height - ink.y - ink.height];
+        for (const cell of [id, normalId]) assert.ok(Math.abs(space(cell)[0] - space(cell)[1]) < 2, `${space(cell)}`);
 
         d.ioc.set(pv, { value });
         const rotated = await load({ place: [150, 180, 320, 180], style: { transform: "rotate(90deg)" } });

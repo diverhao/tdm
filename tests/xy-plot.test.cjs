@@ -185,7 +185,7 @@ test("the automatic range is that of the drawn points", () => {
     assert.deepEqual(range(), [1, 1e8]);
 });
 
-test("the shared range and both coordinates wait for a disconnected partner, then use the newest pair", () => {
+test("X does not move the old values of a disconnected Y, but Y goes on over the last X values", () => {
     const { plot, update, points } = openPlot([["x", "y"], ["r", "s"]], { xAxis: { autoScale: true } });
     update({ x: [10, 50, 90], y: [30, 60, 80], r: [0, 50, 100], s: [20, 20, 20] });
     const before = [points(0), points(1)];
@@ -198,7 +198,7 @@ test("the shared range and both coordinates wait for a disconnected partner, the
     assert.deepEqual(measured.xData, [25, 55, 10000]);
     update({ x: undefined });
     update({ y: [40, 50, 60] });
-    assert.deepEqual(measured.yData, [10, 20, 30]);
+    assert.deepEqual([measured.xData, measured.yData], [[25, 55, 10000], [40, 50, 60]]);
     update({ x: [15, 30, 45] });
     assert.deepEqual(measured.yData, [40, 50, 60]);
     assert.equal(reference.ticksInfo.xValMax, 100);

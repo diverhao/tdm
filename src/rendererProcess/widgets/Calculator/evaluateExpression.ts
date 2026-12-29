@@ -7,9 +7,9 @@ const toMathjsExpression = (inputLine: string): string => {
         .replaceAll("\u00D7", "*") // multiplication sign
         // the spaces keep it apart from a digit or a letter behind it, like in "\u03C0e"
         .replaceAll("\u03C0", " pi ")
-        // The keypad glyph for Euler's number leaves the exponent marker in typed numbers like 2e-3 alone.
-        .replaceAll("\u212F", " e ")
         .replaceAll("\u2212", "-") // minus sign
+        // behind a number, "e" begins an exponent only if another number follows. Otherwise it is Euler's number, as in 2e+pi.
+        .replace(/(?<![a-z_][\w.]*)(?<=[\d.])e(?![a-z_]|[+-]?\d)/gi, " e ")
         .replaceAll("arcsin", "asin")
         .replaceAll("arccos", "acos")
         .replaceAll("arctan", "atan")

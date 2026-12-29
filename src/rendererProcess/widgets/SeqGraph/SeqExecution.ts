@@ -2,51 +2,64 @@ import type { Condition } from "./Condition";
 import type { SeqRun } from "./SeqRun";
 import type { SeqStateSet } from "./SeqStateSet";
 
+/** The code that something is done for: of a state set, or of the preamble without a state set */
 export type type_seqCaller = { run: SeqRun, stateSet?: SeqStateSet, condition?: Condition };
 
-type type_seqView = { global: Record<string, unknown>, bind: (value: unknown) => unknown };
-
-/** A build keeps its preamble and global values across Stop and Run, but every invocation belongs to one run. */
+/**
+ * Finds out for which state set a function of the preamble is working. All state sets can call the same function, and they
+ * take turns whenever one of them waits.
+ *
+ * What the preamble has started itself, for example a timer, works for the present run, also after Stop and Run.
+ */
 export class SeqExecution {
-    private readonly global: Record<string, unknown> = {};
-    private caller?: type_seqCaller;
-    private readonly views = new WeakMap<type_seqCaller, type_seqView>();
+    /** The code that is running at this moment, undefined for a timer or an event */
+    private _active: type_seqCaller | undefined = undefined;
+    /** The code that was running last */
+    private _last: type_seqCaller | undefined = undefined;
 
-    /** The caller exists on this stack only while a preamble helper captures its own bindings. */
-    current = (preamble: type_seqCaller) => this.caller ?? preamble;
+    /** @param getRun the present run of the program, for the code that no state set has called */
+    constructor(private readonly getRun: () => SeqRun) { }
 
-    /** A state's global shares data across runs. A function has the same identity as a callback or a global. */
-    view = (caller: type_seqCaller) => {
-        const existing = this.views.get(caller);
-        if (existing) return existing;
-        const helpers = new WeakMap<Function, Function>();
-        const originals = new WeakMap<Function, Function>();
-        const bind = (value: unknown) => {
-            if (typeof value !== "function" || originals.has(value)) return value;
-            const cached = helpers.get(value);
-            if (cached) return cached;
-            const wrapped = new Proxy(value, {
-                apply: (helper, self, args) => caller.run.perform(() => {
-                    const previous = this.caller;
-                    this.caller = caller;
-                    try {
-                        return Reflect.apply(helper, self, args);
-                    } finally {
-                        this.caller = previous;
-                    }
-                }),
-            });
-            helpers.set(value, wrapped);
-            originals.set(wrapped, value);
-            return wrapped;
-        };
-        const global = !caller.stateSet ? this.global : new Proxy(this.global, {
-            get: (target, key, receiver) => bind(Reflect.get(target, key, receiver)),
-            // An alias such as global.save = global.send must outlive the invocation that assigned it.
-            set: (target, key, value, receiver) => Reflect.set(target, key, originals.get(value) ?? value, receiver),
+    getActive = () => this._active;
+
+    getCurrent = (): type_seqCaller => {
+        if (this._active !== undefined) {
+            return this._active;
+        }
+        const run = this.getRun();
+        return this._last?.run === run ? this._last : { run };
+    };
+
+    /** Code starts or goes on. It is active until it ends or waits, then the page carries out its microtasks. */
+    enter = (caller: type_seqCaller | undefined) => {
+        this._active = caller;
+        if (caller === undefined) {
+            return;
+        }
+        this._last = caller;
+        queueMicrotask(() => {
+            if (this._active === caller) {
+                this._active = undefined;
+            }
         });
-        const view = { global, bind };
-        this.views.set(caller, view);
-        return view;
-    }
+    };
+
+    /** A function in the code of a state set is called. If other code has called it, it works for that one. */
+    enterFunction = (caller: type_seqCaller) => {
+        if (this._active === undefined) {
+            this.enter(caller);
+        }
+    };
+
+    /**
+     * The code that waits for this promise goes on for the same caller.
+     *
+     * @param caller undefined for code that no state set has called
+     */
+    follow = <T>(promise: Promise<T>, caller: type_seqCaller | undefined): Promise<T> => {
+        const goOn = () => this.enter(caller);
+        // it is registered before the "await" or "then" in the user's code, so this code goes on right after it
+        promise.then(goOn, goOn);
+        return promise;
+    };
 }

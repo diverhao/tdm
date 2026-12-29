@@ -13,6 +13,7 @@ export const lazyKatex = () => require("./katex") as typeof import("./katex");
 export const lazyThree = () => require("./three") as typeof import("./three");
 export const lazyVisNetwork = () => require("./visNetwork") as typeof import("./visNetwork");
 export const lazyPegjs = () => require("./pegjs") as typeof import("./pegjs");
+export const lazyAcorn = () => require("./acorn") as typeof import("./acorn");
 export const lazyHls = () => require("./hls") as typeof import("./hls");
 export const lazyXterm = () => require("./xterm") as typeof import("./xterm");
 export const lazyCodeMirror = () => require("./codeMirror") as typeof import("./codeMirror");

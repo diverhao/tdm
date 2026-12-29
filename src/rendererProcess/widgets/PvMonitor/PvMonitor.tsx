@@ -642,7 +642,7 @@ export class PvMonitor extends BaseWidget {
                 void copyText(JSON.stringify(this.getSelectedLines(), null, 4));
             },
             "Copy all data": () => {
-                void copyText(JSON.stringify(this.getLog().getLines(), null, 4));
+                void copyText(JSON.stringify(this.getLog().exportLines(), null, 4));
             },
             "Save selected data": () => {
                 const lines = this.getSelectedLines();
@@ -651,7 +651,7 @@ export class PvMonitor extends BaseWidget {
                 }
             },
             "Save all data": () => {
-                this.saveLines(this.getLog().getLines());
+                this.saveLines(this.getLog().exportLines());
             },
             "Unselect data": () => {
                 this.getTable().clearSelectedLines();

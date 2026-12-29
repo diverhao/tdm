@@ -102,8 +102,16 @@ export class Group extends BaseWidget {
                     outline: outline,
                 }}
                 onMouseDown={(event: any) => {
-                    // Selecting the frame must leave shared widgets on all tabs.
-                    // A geometry edit refreshes membership as part of its history step.
+                    if (g_widgets1.isEditing()) {
+                        if (this.getItems().length === 1) {
+                            // the files of a converter do not tell the widgets of a Group. On one tab this hides nothing.
+                            this.updateCoverage();
+                        } else {
+                            // Selecting the frame must leave shared widgets on all tabs.
+                            // A geometry edit refreshes membership as part of its history step.
+                            this.shuffleWidgets();
+                        }
+                    }
                     this._handleMouseDown(event);
                     if (g_widgets1.isEditing()) {
                         g_flushWidgets();
@@ -282,6 +290,10 @@ export class Group extends BaseWidget {
         // most of the time no widget comes or goes, so these are found when the first one does
         let neighborKeys: Set<string> | undefined;
         const belongsToNeighbor = (widgetKey: string) => (neighborKeys ??= this.getWidgetKeysOfNeighbors()).has(widgetKey);
+        // A widget that a Group beside this one shows with all its tabs moves together with that Group. A copy of such a Group
+        // is pasted over the original, but none of them takes the widgets of the other one.
+        const isSharedInNeighbor = (widget: BaseWidget) => movedKeys !== undefined && this.getNeighbors().some(group => group.getItems().length > 1
+            && movedKeys.has(group.getWidgetKey()) === movedKeys.has(widget.getWidgetKey()) && coversRotatedWidget(group, widget));
         const newKeys: string[] = [];
         const oldKeys = new Set<string>();
 
@@ -296,7 +308,7 @@ export class Group extends BaseWidget {
                 && (movedKeys === undefined ? belongsToNeighbor(widgetKey) : !(frameMoved && widget.isHidden()))) {
                 // the widget belonged to this Group, but not anymore
                 oldKeys.add(widgetKey);
-                if (widget instanceof Group) {
+                if (widget instanceof Group && !widget.getMemberKeys().has(this.getWidgetKey())) {
                     // The outer tab can list the inner Group's members directly, too.
                     // Once the frames separate only the inner tabs control these widgets.
                     for (const key of widget.getMemberKeys()) {
@@ -309,7 +321,7 @@ export class Group extends BaseWidget {
             } else if (!isMember && !widget.isHidden() && coversRotatedWidget(this, widget)) {
                 // a hidden widget that does not belong to any item of this Group widget
                 // must belong to a hidden item of this Group's parent Group
-                if (!belongsToNeighbor(widgetKey)) {
+                if (!belongsToNeighbor(widgetKey) && !isSharedInNeighbor(widget)) {
                     newKeys.push(widgetKey);
                     g_widgets1.addToForceUpdateWidgets(widgetKey);
                 }
@@ -432,15 +444,37 @@ export class Group extends BaseWidget {
         return memberKeys;
     }
 
+    /** The members, and the widgets inside the frame that are shown with every tab because they belong to none. */
+    getWidgetKeysInFrame = (): Set<string> => {
+        const widgetKeys = this.getMemberKeys();
+        if (this.getItems().length === 1) {
+            return widgetKeys;
+        }
+        let neighbors: Group[] | undefined;
+        for (const widgetKey of g_widgets1.getBaseWidgets().keys()) {
+            // also a selected one
+            const widget = g_widgets1.getBaseWidget(widgetKey);
+            if (widget === undefined || widget === this || widgetKeys.has(widgetKey) || widget.isHidden() || !coversRotatedWidget(this, widget)
+                || (widget instanceof Group && widget.getMemberKeys().has(this.getWidgetKey()))) {
+                continue;
+            }
+            neighbors ??= this.getNeighbors();
+            if (!neighbors.some(group => coversRotatedWidget(group, widget))) {
+                widgetKeys.add(widgetKey);
+            }
+        }
+        return widgetKeys;
+    }
+
     /** The members of all tabs are selected and moved together with this Group widget. */
     selectChildWidgets = () => {
-        for (const widgetKey of this.getMemberKeys()) {
+        for (const widgetKey of this.getWidgetKeysInFrame()) {
             g_widgets1.getBaseWidget(widgetKey)?.simpleSelect(false);
         }
     }
 
     deselectChildWidgets = () => {
-        for (const widgetKey of this.getMemberKeys()) {
+        for (const widgetKey of this.getWidgetKeysInFrame()) {
             g_widgets1.getBaseWidget(widgetKey)?.simpleDeselect(false);
         }
     }

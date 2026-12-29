@@ -186,8 +186,9 @@ export class XYPlotPlot {
                             position: "relative",
                             width: `100%`,
                             height: xAxisLabelHeight,
-                            display: "grid",
-                            gridTemplateColumns: "1fr minmax(0, auto) 1fr",
+                            display: "inline-flex",
+                            flexFlow: "row",
+                            justifyContent: "space-between",
                             alignItems: "center",
                         }}
                     >
@@ -226,7 +227,6 @@ export class XYPlotPlot {
         const color = this.calcSelectedTraceColor();
 
         const yAxis = this.getSelectedYAxis();
-        const clipLabel = !this.getMainWidget().getText().overflowVisible;
 
         return (
             <div
@@ -244,12 +244,9 @@ export class XYPlotPlot {
                 <div
                     style={{
                         transform: "rotate(-90deg)",
-                        // Limit the unrotated width so clipping keeps the beginning of the label.
-                        maxWidth: clipLabel ? this.getPlotHeight() : undefined,
-                        flexShrink: 0,
-                        overflow: clipLabel ? "hidden" : "visible",
-                        textOverflow: "ellipsis",
+                        overflow: "visible",
                         whiteSpace: "nowrap",
+                        // it can lie over other widgets
                         pointerEvents: "none",
                     }}
                 >
@@ -373,8 +370,8 @@ export class XYPlotPlot {
         return (
             <div
                 style={{
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
+                    display: "inline-flex",
+                    // it can lie over the buttons
                     pointerEvents: "none",
                 }}
             >
@@ -492,7 +489,8 @@ export class XYPlotPlot {
                     flexFlow: "row",
                     justifyContent: "flex-start",
                     alignItems: "center",
-                    justifySelf: "start",
+                    width: 0,
+                    overflow: "visible",
                 }}
             >
                 {/* copy the data */}
@@ -613,7 +611,6 @@ export class XYPlotPlot {
                     width: 0,
                     overflow: "visible",
                     flexDirection: "row-reverse",
-                    justifySelf: "end",
                     pointerEvents: "none",
                     color: color,
                 }}
@@ -864,10 +861,10 @@ export class XYPlotPlot {
             if (!changed(xName) && !changed(yName)) {
                 return;
             }
-            // Keep the last complete pair while either PV is disconnected. On reconnect pick up
-            // any changes to the other PV too. Until the first x sample, indices are still usable.
+            // While Y is disconnected, X must not move its old values. While X is disconnected, Y goes on over the last
+            // known X values. Until the first x sample, indices are still usable.
             const y = sample(yName), x = sample(xName);
-            if (y === undefined || (x === undefined && this._xKind.has(index))) {
+            if (y === undefined) {
                 return;
             }
             if (x !== undefined) {

@@ -131,8 +131,11 @@ const snapToInteger = (value: number): number => {
 
 const cursorCoordinate = (value: number, start: number, end: number, samples: number): number => {
     // Keep the calibration when an origin or the spacing between samples is fractional.
+    const step = Math.abs(end / samples - start / samples);
     if (!Number.isInteger(start) || !Number.isInteger((end - start) / samples)) {
-        return value;
+        // one digit more than two neighboring pixels need
+        const digits = Math.ceil(-Math.log10(step)) + 1;
+        return Number(value.toFixed(Math.min(100, Math.max(0, digits))));
     }
     return start < end ? Math.floor(snapToInteger(value)) : Math.ceil(snapToInteger(value)) - 1;
 };
@@ -438,6 +441,8 @@ export class ImagePlot {
         const { zMin, zMax, colorMap } = this.getImageInfo();
         const gradientBarWidth = 15;
         const tickAreaWidth = colorbarWidth - gradientBarWidth;
+        // larger numbers do not fit beside the bar
+        const fontSize = Math.min(this.getMainWidget().getAllStyle().fontSize, 20);
 
         return (
             <div
@@ -463,10 +468,11 @@ export class ImagePlot {
                         width: tickAreaWidth,
                         height: "100%",
                         position: "relative",
+                        fontSize,
                     }}
                 >
                     <ImageScale min={zMin} max={zMax} position={"right"}
-                        length={this.getPlotHeight()} fontSize={this.getMainWidget().getAllStyle().fontSize} />
+                        length={this.getPlotHeight()} fontSize={fontSize} />
                 </div>
             </div>
         );
@@ -478,11 +484,9 @@ export class ImagePlot {
 
         return (
             <div
-                title={typeof label === "string" ? label : undefined}
                 style={{
-                    maxWidth: "100%",
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
+                    // it can be wider than the picture, the widget clips it
+                    flexShrink: 0,
                     whiteSpace: "nowrap",
                 }}
             >
@@ -625,6 +629,10 @@ export class ImagePlot {
             ].join(" ");
             // a paused image is the same after each new frame of the camera
             if (view !== this.drawnView) {
+                if (newTexture) {
+                    // Forget older errors: after a restart of the graphics driver the old texture cannot be deleted.
+                    this.renderer.getContext().getError();
+                }
                 this.renderer.render(this.scene, this.camera);
                 // A driver can refuse the allocation without throwing. Check only on creation, not per frame.
                 if (newTexture) {
@@ -1008,7 +1016,8 @@ export class ImagePlot {
     };
 
     handleWheel = (event: WheelEvent) => {
-        if (event.deltaY === 0) {
+        // two fingers on a trackpad never move exactly sideways
+        if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) {
             return;
         }
         const center = this.clientToImage(event.clientX, event.clientY);
@@ -1280,13 +1289,16 @@ export class ImagePlot {
                 if (`${attribute?.["name"]}`.toLowerCase() === "colormode") {
                     // some servers send all attributes as text
                     const mode = attribute["value"]?.["value"];
+                    if (mode === undefined || mode === null || `${mode}`.trim() === "") {
+                        // it does not tell anything
+                        continue;
+                    }
                     if (typeof mode === "string") {
                         switch (mode.trim().toLowerCase()) {
                             case "mono": return NDArray_ColorMode.mono;
                             case "rgb1": return NDArray_ColorMode.rgb1;
                             case "rgb2": return NDArray_ColorMode.rgb2;
                             case "rgb3": return NDArray_ColorMode.rgb3;
-                            case "": return NaN;
                         }
                     }
                     // An unsupported attribute is different from an absent one. Let findImageProblem reject it.

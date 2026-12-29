@@ -22,6 +22,9 @@ import { normalizeWidgetTdl } from "../WidgetTdl";
 /** Far more than any real display needs, but it ends a chain of files that embed each other. */
 const maxEmbeddedDepth = 20;
 
+/** With other macros each time, a file that embeds itself twice would load a million files until the last level. */
+const maxFileRepetitions = 5;
+
 /** Where the widgets of a file are put: at the place of the EmbeddedDisplay, and scaled if the file is fitted into it. */
 type type_contentPlace = { left: number; top: number; scalingFactor: number };
 
@@ -173,8 +176,10 @@ export class EmbeddedDisplay extends BaseWidget {
         }
 
         const link = BaseWidget.expandChannelName(selectedDisplay.tdlFileName, this.getAllMacros());
-        // Preserve web URLs (including a leading //). A desktop file selected in the sidebar is a path.
-        const local = !link.startsWith("//") && g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "desktop";
+        // Preserve web URLs (including a leading //). A desktop file selected in the sidebar is a path. A "#" or "?" is a
+        // part of its name if the name ends like one of a file, otherwise a section or a query follows, as in a.html#top.
+        const local = !link.startsWith("//") && g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "desktop"
+            && (!/[#?]/.test(link) || (/\.(x?html?|pdf|svg|png|jpe?g|gif|txt)$/i.test(link) && !/\.(x?html?|pdf|svg|png|jpe?g|gif|txt)[#?].*[/=]/i.test(link)));
         return (
             <iframe
                 src={local ? toFileAddress(link) : link}
@@ -510,10 +515,14 @@ export class EmbeddedDisplay extends BaseWidget {
             this._requestIsAutomatic && otherFileName === fullTdlFileName && effectiveMacros(otherMacros) === effectiveMacros(macros);
 
         let depth = 1;
+        let numRepetitions = 0;
         let parent = g_widgets1.getWidget(this.getEmbeddedDisplayWidgetKey());
         while (parent instanceof EmbeddedDisplay) {
             depth++;
-            if (depth > maxEmbeddedDepth || isSameFile(parent.getFullTdlFileName(), parent._loadedMacros)) {
+            if (this._requestIsAutomatic && parent.getFullTdlFileName() === fullTdlFileName) {
+                numRepetitions++;
+            }
+            if (depth > maxEmbeddedDepth || numRepetitions >= maxFileRepetitions || isSameFile(parent.getFullTdlFileName(), parent._loadedMacros)) {
                 return true;
             }
             parent = g_widgets1.getWidget(parent.getEmbeddedDisplayWidgetKey());
@@ -541,7 +550,8 @@ export class EmbeddedDisplay extends BaseWidget {
         const display = this.getDisplay(this.getSelectedTab());
         if (display && !canvasTdl.phoebus && !ownMacros.isEmpty()
             && data.macros.slice(0, display.macros.length).some(([, value]) => /\$[({]/.test(value))) {
-            outerMacros = this.resolveDisplayMacros(display, this.getAllMacros(), ownMacros);
+            // without the mark of a Phoebus display around this widget, the file itself is a TDL
+            outerMacros = new Macros(this.resolveDisplayMacros(display, this.getAllMacros(), ownMacros).getArr());
         }
         // as in Canvas.getAllMacros()
         const allMacros = canvasTdl.phoebus === true ? Macros.forPhoebusDisplay(ownMacros, outerMacros) : Macros.fromMacros(outerMacros, ownMacros);

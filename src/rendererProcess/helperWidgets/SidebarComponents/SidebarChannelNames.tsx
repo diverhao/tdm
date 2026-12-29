@@ -70,6 +70,8 @@ export class SidebarChannelNames extends SidebarComponent {
         }
 
         const channelNames = splitChannelNames(`${propertyValue}`, /,/);
+        // the new list has no empty names
+        const oldNames = oldChannelNames.filter(channelName => channelName.trim() !== "");
         // the columns of the table show the record fields, so a new name has none
         const isIgnored = (channelName: string) => stripIaDeclaration(channelName).includes(".") && !oldChannelNames.includes(channelName);
         const ignoredChannelNames = channelNames.filter(isIgnored);
@@ -79,7 +81,7 @@ export class SidebarChannelNames extends SidebarComponent {
 
         // Count occurrences: one retained A cannot account for both rows of A,A after a rejected edit.
         const missing = new Map<string, number>();
-        for (const name of oldChannelNames) missing.set(name, (missing.get(name) ?? 0) + 1);
+        for (const name of oldNames) missing.set(name, (missing.get(name) ?? 0) + 1);
         for (const name of channelNames) missing.set(name, (missing.get(name) ?? 0) - 1);
 
         // A name that is ignored does not replace the one at its place, unless that row has already moved.
@@ -87,13 +89,13 @@ export class SidebarChannelNames extends SidebarComponent {
             if (!isIgnored(channelName)) {
                 return [channelName];
             }
-            const oldChannelName = oldChannelNames[index];
+            const oldChannelName = oldNames[index];
             const count = missing.get(oldChannelName) ?? 0;
             if (count <= 0) return [];
             missing.set(oldChannelName, count - 1);
             return [oldChannelName];
         });
-        if (newChannelNames.length === oldChannelNames.length && newChannelNames.every((channelName, index) => channelName === oldChannelNames[index])) {
+        if (newChannelNames.length === oldNames.length && newChannelNames.every((channelName, index) => channelName === oldNames[index])) {
             return;
         }
         (this.getMainWidget() as PvTable).setChannelNames(newChannelNames);

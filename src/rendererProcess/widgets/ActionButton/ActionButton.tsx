@@ -127,7 +127,7 @@ export class ActionButton extends BaseWidget {
 
         const allText = this.getAllText();
 
-        const whiteSpace = allText.wrapWord ? "pre-wrap" : "pre";
+        const whiteSpace = allText.wrapWord ? "pre-line" : "pre";
         const justifyContent = allText.horizontalAlign;
         const alignItems = allText.verticalAlign;
         const outline = this.drawnDisconnected ? "none" : this._getElementAreaRawOutlineStyle();
@@ -327,7 +327,8 @@ export class ActionButton extends BaseWidget {
                     height: "100%",
                     backgroundColor: choice === "-1" ? "transparent" : "Canvas",
                     color: "CanvasText",
-                    font: "inherit",
+                    // only for the preview, the entries of the open menu keep the font of the system
+                    font: choice === "-1" ? undefined : "inherit",
                     MozAppearance: "none",
                     WebkitAppearance: "none",
                     overflow: "hidden",
@@ -350,8 +351,11 @@ export class ActionButton extends BaseWidget {
                         if (event.key === "Enter" && !event.repeat) commit(choice);
                         return;
                     }
-                    navigating.current = event.key.length === 1 || (!event.altKey && event.key.startsWith("Arrow"))
-                        || ["Home", "End", "PageUp", "PageDown"].includes(event.key);
+                    // These keys open the menu, which then takes the key-up. What is chosen there is carried out at once.
+                    const opensMenu = (event.key === " " && choice === "-1")
+                        || (event.key.startsWith("Arrow") && (event.altKey || g_widgets1.getRoot().getDisplayWindowClient().getOsType() === "darwin"));
+                    navigating.current = !opensMenu && (event.key.length === 1
+                        || ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"].includes(event.key));
                 }}
                 onKeyUp={() => { navigating.current = false; }}
                 onChange={(event) => {

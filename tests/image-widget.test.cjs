@@ -362,8 +362,10 @@ test("the cursor keeps pixel boundaries and calibrated coordinates, including X 
     };
     assert.deepEqual(at(100, 0, 100, 145), [29, 0, 29]);
     assert.deepEqual(at(100, -10050, -9950, 250), [-10000, 0, 50]);
-    assert.deepEqual(at(4, 0.5, 4.5, 31.25), [0.75, 0, 0]);
-    assert.deepEqual(at(4, 1e7, 1e7 + 1, 31.25), [1e7 + 0.0625, 0, 0]);
+    // one digit more than two neighboring pixels need, so that the value behind it has space
+    assert.deepEqual(at(4, 0.5, 4.5, 31.25), [0.8, 0, 0]);
+    assert.deepEqual(at(4, 1e7, 1e7 + 1, 31.25), [1e7 + 0.06, 0, 0]);
+    assert.deepEqual(at(1024, -1.5, 1.5, 237.5), [-0.075, 0, 486]);
     assert.deepEqual(at(4, -1e308, 1e308, 250), [0, 0, 2]);
 });
 
@@ -961,4 +963,25 @@ test("a region writes whole numbers to PVs that have no other ones, and its oppo
         assert.deepEqual(await drag("move", 19.8, 19.8), expected.move, `${protocol} ${type}`);
         assert.deepEqual(await drag("ew-resize", -2.2, 0), expected.left, `${protocol} ${type}`);
     }
+});
+
+test("an image with an empty color mode is mono, one with an unknown mode is not shown", () => {
+    const { plot, show } = openImage();
+    const modeOf = value => {
+        show(frame([2, 1], [0, 100], { attribute: [{ name: "ColorMode", value }] }));
+        return plot.extractColorMode([{ name: "ColorMode", value }]);
+    };
+    for (const value of [undefined, null, {}, { value: null }, { value: "" }, { value: " " }, { value: "Mono" }, { value: 0 }]) assert.equal(modeOf(value), NDArray_ColorMode.mono, JSON.stringify(value));
+    for (const value of [{ value: "Bayer" }, { value: 77 }]) assert.notEqual(modeOf(value), NDArray_ColorMode.mono);
+});
+
+test("moving two fingers sideways does not zoom", () => {
+    const { plot, show } = openImage();
+    show(frame([100, 100], Array(10000).fill(0)));
+    plot.mountRef = { current: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 500, height: 500 }) } };
+    plot.renderer = {};
+    const wheel = (deltaX, deltaY) => { plot.handleWheel({ deltaX, deltaY, clientX: 250, clientY: 250, preventDefault() {} }); return plot.getShownRange().xMax - plot.getShownRange().xMin; };
+    const before = wheel(0, 0);
+    for (const [deltaX, deltaY] of [[30, 0], [30, 1], [-30, -1]]) assert.equal(wheel(deltaX, deltaY), before);
+    assert.notEqual(wheel(1, 30), before);
 });

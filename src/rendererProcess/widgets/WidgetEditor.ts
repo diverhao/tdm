@@ -188,7 +188,7 @@ export class WidgetEditor {
 
     /** Keep the first and the last widget and put the others between them at equal distances. */
     distributeSelectedWidgets = (direction: type_direction, doFlush: boolean) => {
-        const widgets = this.getWidgetsToArrange();
+        const { widgets, followers } = this.getWidgetsToArrange();
         if (widgets.length < 3) {
             Log.debug("Less than 3 widgets selected, no need to distribute.");
             return;
@@ -198,13 +198,13 @@ export class WidgetEditor {
         const first = getAnchorPosition(widgets[0], anchor);
         const last = getAnchorPosition(widgets[widgets.length - 1], anchor);
         const step = (last - first) / (widgets.length - 1);
-        widgets.forEach((widget, index) => this.moveAnchorTo(widget, anchor, first + step * index));
+        widgets.forEach((widget, index) => this.moveAnchorTo(widget, anchor, first + step * index, followers.get(widget)));
         this.finishArranging(doFlush);
     };
 
     /** Align to the outermost edge, or to the average of the centers. */
     alignSelectedWidgets = (direction: type_direction, doFlush: boolean) => {
-        const widgets = this.getWidgetsToArrange();
+        const { widgets, followers } = this.getWidgetsToArrange();
         if (widgets.length < 2) {
             Log.debug("Less than 2 widgets selected, no need to align.");
             return;
@@ -217,13 +217,13 @@ export class WidgetEditor {
         } else if (anchor.fraction === 1) {
             position = Math.max(...positions);
         }
-        widgets.forEach(widget => this.moveAnchorTo(widget, anchor, position));
+        widgets.forEach(widget => this.moveAnchorTo(widget, anchor, position, followers.get(widget)));
         this.finishArranging(doFlush);
     };
 
     /** Give the widgets their average size, on the grid if there is one. */
     matchWidgetsSize = (direction: "width" | "height", doFlush: boolean) => {
-        const widgets = this.getWidgetsToArrange();
+        const { widgets } = this.getWidgetsToArrange();
         if (widgets.length < 2) {
             Log.debug("Less than 2 widgets selected, no need to match their size.");
             return;
@@ -242,30 +242,33 @@ export class WidgetEditor {
     /**
      * The selected widgets without those on the tabs of a selected Group. A Group is arranged
      * as one box: its widgets follow it, also the ones on closed tabs, and keep their layout.
+     *
+     * @returns the widgets, and the keys of those that follow a Group. They are found before anything is moved.
      */
-    private getWidgetsToArrange = (): BaseWidget[] => {
+    private getWidgetsToArrange = (): { widgets: BaseWidget[], followers: Map<BaseWidget, Set<string>> } => {
         const selectedWidgets = [...this.getWidgetsManager().getGroupSelection2Widget().getWidgets().values()];
         const memberKeys = new Set<string>();
+        const followers = new Map<BaseWidget, Set<string>>();
         for (const widget of selectedWidgets) {
             // Groups on top of each other contain each other, the first one stays
             if (widget instanceof Group && !memberKeys.has(widget.getWidgetKey())) {
-                widget.getMemberKeys().forEach(widgetKey => memberKeys.add(widgetKey));
+                const widgetKeys = widget.getWidgetKeysInFrame();
+                followers.set(widget, widgetKeys);
+                widgetKeys.forEach(widgetKey => memberKeys.add(widgetKey));
             }
         }
-        return selectedWidgets.filter(widget => !memberKeys.has(widget.getWidgetKey()));
+        return { widgets: selectedWidgets.filter(widget => !memberKeys.has(widget.getWidgetKey())), followers };
     };
 
     /** Put the anchor line of a widget (its left edge, its center ...) at a position, in whole pixels as with the mouse. */
-    private moveAnchorTo = (widget: BaseWidget, { start, size, fraction }: type_anchor, position: number) => {
+    private moveAnchorTo = (widget: BaseWidget, { start, size, fraction }: type_anchor, position: number, followerKeys: ReadonlySet<string> = new Set()) => {
         const style = widget.getStyle();
         const newStart = Math.round(position - style[size] * fraction);
         const distance = newStart - style[start];
         style[start] = newStart;
         this.getWidgetsManager().markForRedraw(widget.getWidgetKey());
-        if (widget instanceof Group) {
-            const [dx, dy] = start === "left" ? [distance, 0] : [0, distance];
-            widget.getMemberKeys().forEach(widgetKey => this.getWidgetsManager().getBaseWidget(widgetKey)?.move(dx, dy, false));
-        }
+        const [dx, dy] = start === "left" ? [distance, 0] : [0, distance];
+        followerKeys.forEach(widgetKey => this.getWidgetsManager().getBaseWidget(widgetKey)?.move(dx, dy, false));
     };
 
     private finishArranging = (doFlush: boolean) => {

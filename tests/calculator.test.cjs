@@ -120,13 +120,18 @@ function openKeys(t, readText) {
     return { input, type, press };
 }
 
-test("the keypad's e stays a constant through recall, while typed exponents keep their meaning", t => {
+test("the key e is the exponent between two numbers and Euler's number elsewhere, as if it was typed", t => {
     const { input, type, press } = openKeys(t);
     ["2", "e", "="].forEach(press);
     closeTo(Number(input.value), 2 * Math.E, "2 times e");
-    for (const [sign, number, expected] of [["+", "0", 2 * Math.E], ["+", "3", 2 * Math.E + 3], ["−", "1", 2 * Math.E - 1]]) {
-        ["AC", "2", "e", "=", "BACK", sign, number, "="].forEach(press);
-        closeTo(Number(input.value), expected, sign + number);
+    for (const [keys, expected] of [[["2", "e", "\u2212", "7"], 2e-7], [["1", "e", "3"], 1000], [["6", "e", "2", "3"], 6e23]]) {
+        ["AC", ...keys, "="].forEach(press);
+        assert.equal(Number(input.value), expected, keys.join(""));
+    }
+    for (const [expression, expected] of [["2e+pi", 2 * Math.E + Math.PI], ["2e-(3)", 2 * Math.E - 3], ["3e+e", 4 * Math.E], ["2e", 2 * Math.E], ["2exp(1)", 2 * Math.E], ["0x1e", 30], ["1.5e2", 150], ["e^2", Math.E ** 2]]) {
+        type(expression);
+        press("=");
+        closeTo(Number(input.value), expected, expression);
     }
     for (const expression of ["2e-3", "2e+3", "2E3"]) {
         type(expression);
