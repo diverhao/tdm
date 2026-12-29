@@ -1,6 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
 import { stripIaDeclaration } from "../../common/Epics";
-import type { type_phoebusFunction } from "../../common/phoebusFunctions";
 import { Log } from "../../common/Log";
 import { BobExpressionParser } from "./BobExpressionParser";
 import { bobRuleNames } from "./bobRuleNames";
@@ -75,8 +74,8 @@ export class BobRuleConverter {
         const rulesTdl: type_ruleTdl[] = [...widgetTdl["rules"]];
         const settings = this.getSettings(widgetTdl);
         const ruleNames = bobRuleNames[widgetTdl["type"]];
-        const textRule = ruleNames?.["text.ruleText"];
-        const labels = textRule && { name: textRule, off_label: [] as type_ruleTdl[], on_label: [] as type_ruleTdl[] };
+        const labelRuleNames: Record<string, string | undefined> = { off_label: ruleNames?.["text.offText"], on_label: ruleNames?.["text.onText"] };
+        const labels: Record<string, type_ruleTdl[]> = { off_label: [], on_label: [] };
         // With a rule for this property it was converted as an enabled one, see BobPropertyConverter. If the file says that
         // it is disabled, only a rule that TDM can have enables it.
         const isControl = ruleNames?.["text.disabled"] !== undefined;
@@ -88,8 +87,9 @@ export class BobRuleConverter {
                 continue;
             }
             try {
-                if (labels && (rule.property === "off_label" || rule.property === "on_label")) {
-                    labels[rule.property].push(...this.convertStateLabel(rule, labels.name));
+                const labelRuleName = labelRuleNames[rule.property];
+                if (labelRuleName !== undefined) {
+                    labels[rule.property].push(...this.convertStateLabel(rule, labelRuleName));
                 } else {
                     rulesTdl.push(...this.convertRule(rule, bobWidgetJson, widgetTdl, settings, convertWidget));
                 }
@@ -97,10 +97,13 @@ export class BobRuleConverter {
                 this.report(rule.name, bobWidgetJson, e);
             }
         }
-        if (labels) {
-            rulesTdl.push(...this.stateTextRules(widgetTdl, labels.off_label, labels.on_label));
+        const labelRules = this.addStateLabels(widgetTdl, labels["off_label"], labels["on_label"]);
+        const hasLineBreak = widgetTdl["type"] === "BooleanButton" && labelRules.some(({ propertyValue }) => propertyValue.includes("\n"));
+        if (hasLineBreak) {
+            // see BobPropertyConverter.wrapButtonTexts(), which only knows the labels in the file
+            widgetTdl["text"]["wrapWord"] = false;
         }
-        widgetTdl["rules"] = rulesTdl;
+        widgetTdl["rules"] = [...rulesTdl.filter(({ propertyName }) => !(hasLineBreak && propertyName === "Wrap Word")), ...labelRules];
         this.placesOfRules.set(widgetTdl, { left: widgetTdl["style"]["left"], top: widgetTdl["style"]["top"] });
         if (isEmbeddedDisplay) {
             this.addFileRules(rules.filter(({ property }) => property === "file"), bobWidgetJson, widgetTdl, convertWidget);
@@ -125,7 +128,9 @@ export class BobRuleConverter {
         if (rule.property === "enabled") {
             return this.convertEnabledRule(rule, bobWidgetJson, widgetTdl);
         }
-        const convertProperty = (value: unknown) => this.getChanges(settings, convertWidget({ ...bobWidgetJson, [rule.property]: [value], rules: undefined }));
+        // the color of the text on an LED depends on whether there is a rule for its label
+        const labelRules = (bobWidgetJson["rules"]?.[0]?.["rule"] ?? []).filter((ruleJson: type_bobJson) => ruleJson["$"]?.["prop_id"] === "off_label");
+        const convertProperty = (value: unknown) => this.getChanges(settings, convertWidget({ ...bobWidgetJson, [rule.property]: [value], rules: [{ rule: labelRules }] }));
         const cases = rule.cases.map((ruleCase) => ({ condition: ruleCase.condition, changes: this.getChangesOfCase(ruleCase, bobWidgetJson[rule.property]?.[0], convertProperty) }));
 
         const names = [...new Set(cases.flatMap(({ changes }) => Object.keys(changes)))];
@@ -162,37 +167,31 @@ export class BobRuleConverter {
     };
 
     /** Each state has its own first-match list. An empty label is a valid override. */
-    private static convertStateLabel = (rule: type_rule, textRule: string): type_ruleTdl[] => {
+    private static convertStateLabel = (rule: type_rule, ruleName: string): type_ruleTdl[] => {
+        // the spaces around a label count
         const asLabel = (value: unknown) => ({ label: typeof value === "string" ? value : this.textOf(value) });
+        if (rule.cases.some(({ value, calculated }) => calculated === undefined && /[[\]]/.test(asLabel(value).label))) {
+            throw new Error("TDM takes a text in brackets for a PV");
+        }
         return [...rule.cases].reverse().flatMap((item) => {
             const { label } = this.getChangesOfCase(item, undefined, asLabel);
-            return this.createRules(item.condition, textRule, String(label), rule);
+            return this.createRules(item.condition, ruleName, String(label), rule);
         });
     };
 
-    /** LEDs and Boolean buttons select the label by the whole value or a single bit, including for a calculated PV. */
-    static onOffCondition = (channelName: string, bit: number, on: boolean): string => {
-        if (bit < 0) return BobExpressionParser.parse(on ? "abs(pv0) >= 1" : "abs(pv0) < 1", [channelName]).text;
-        const value = BobExpressionParser.parse("pv0", [channelName]).text;
-        return `${"bitOf" satisfies type_phoebusFunction}(${value}, ${bit}) == ${on ? 1 : 0}`;
-    };
-
-    /** TDM has one Text override. Identical lists, e.g. two rules reading the same .DESC, need no state PV. */
-    private static stateTextRules = (tdl: type_widgetTdl, off: type_ruleTdl[], on: type_ruleTdl[]): type_ruleTdl[] => {
+    /**
+     * The widget chooses the label of its present state. This is not a part of the condition: the bit number can have a rule,
+     * and in a rule a PV name such as [1] is a number.
+     */
+    private static addStateLabels = (widgetTdl: type_widgetTdl, off: type_ruleTdl[], on: type_ruleTdl[]): type_ruleTdl[] => {
         const sameLabels = off.length === on.length && off.every(({ boolExpression, propertyValue }, i) =>
             boolExpression === on[i].boolExpression && propertyValue === on[i].propertyValue
         );
-        if (sameLabels) return off;
-        const channelName = stripIaDeclaration(tdl["channelNames"][0] ?? "");
-        if (!channelName) return off; // Without a PV the initial state is off.
-        const inState = (rules: type_ruleTdl[], isOn: boolean) => {
-            const state = this.onOffCondition(channelName, tdl["text"]["bit"], isOn);
-            return rules.map((rule) => ({
-                ...rule,
-                boolExpression: rule.boolExpression === "true" ? state : `(${state}) and (${rule.boolExpression})`,
-            }));
-        };
-        return [...inState(off, false), ...inState(on, true)];
+        // e.g. two rules that read the same .DESC. Without a PV the widget is always off.
+        if (sameLabels || !widgetTdl["channelNames"][0]) {
+            return off.map((rule) => ({ ...rule, propertyName: bobRuleNames[widgetTdl["type"]]["text.ruleText"] }));
+        }
+        return [...off, ...on];
     };
 
     /** A control has the opposite setting in TDM, "disabled". */

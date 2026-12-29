@@ -172,6 +172,8 @@ test("only loaded content supplies a background, and the legacy widget color sur
         assert.equal(backgroundOf(widget), "transparent");
         assert.equal(widget.getTdlCopy(false).style.backgroundColor, backgroundColor);
     }
+    // the rule has no effect, but it stays in the file
+    assert.deepEqual(frame.getTdlCopy(false).rules, legacy.rules);
 });
 
 test("Transparent hides only the child canvas and can change by rule without reloading", async () => {

@@ -728,13 +728,21 @@ export class ImagePlot {
 
     // ------------------ coordinates --------------------
 
+    /** Whether the axes have the limits of the settings. Limits that are equal count as no limits. */
+    private hasFixedAxes = (): boolean => {
+        const { axisMode, xMin, xMax, yMin, yMax } = this.getMainWidget().getText();
+        return axisMode === "fixed" && xMin !== xMax && yMin !== yMax;
+    };
+
     /** Axis coordinates of the four edges of the entire frame. */
     getFrameAxes = () => {
         const { axisMode, xMin, xMax, yMin, yMax } = this.getMainWidget().getText();
-        if (axisMode === "fixed" && xMin !== xMax && yMin !== yMax) {
+        if (this.hasFixedAxes()) {
             return { left: xMin, right: xMax, top: yMax, bottom: yMin };
         }
-        const { imageWidth, imageHeight, xBinning, yBinning, xOffset, yOffset, xReverse, yReverse } = this.getImageInfo();
+        const { imageWidth, imageHeight, xBinning, yBinning, ...info } = this.getImageInfo();
+        // The saved pixel window counts from the first column and row of the array, wherever this is on the detector.
+        const { xOffset, yOffset, xReverse, yReverse } = axisMode === "pv" ? info : { xOffset: 0, yOffset: 0, xReverse: false, yReverse: false };
         const xEnd = xOffset + imageWidth * xBinning;
         const yEnd = yOffset + imageHeight * yBinning;
         return {
@@ -966,7 +974,8 @@ export class ImagePlot {
         this.shownFrame = { dimensions, dataRaw };
         this.mapShownFrame();
         // Keep the operator's zoom on normal updates. A changed detector extent needs a new fit.
-        if (this.getMainWidget().getText().axisMode === "pv" && !sameGeometry) {
+        const { axisMode } = this.getMainWidget().getText();
+        if ((axisMode === "pv" || axisMode === "fixed") && !this.hasFixedAxes() && !sameGeometry) {
             this.resetAxes();
         }
     };

@@ -8,7 +8,7 @@ export const axisRange = (min: number, max: number, scale: type_scale_tdl, round
             return [min, max];
         }
         const margin = Math.abs(min) * 0.05 || 1;
-        return [min - margin, max + margin];
+        return [Math.max(-Number.MAX_VALUE, min - margin), Math.min(Number.MAX_VALUE, max + margin)];
     }
 
     [min, max] = calcLog10Limits(Number.isFinite(min) ? min : 0, Number.isFinite(max) ? max : 0);

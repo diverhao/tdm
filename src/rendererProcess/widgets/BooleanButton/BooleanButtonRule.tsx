@@ -30,6 +30,8 @@ export class BooleanButtonRule extends BaseWidgetRule {
             "On Color": "RuleBooleanButtonOnColor",
             "Off Color": "RuleBooleanButtonOffColor",
             "Text": "RuleLEDText",
+            "Off Text": "RuleLEDOffText",
+            "On Text": "RuleLEDOnText",
             "Outline Color": "RuleOutlineColor",
             "Outline Width": "RuleOutlineWidth",
             "Outline Style": "RuleOutlineStyle",
@@ -38,7 +40,8 @@ export class BooleanButtonRule extends BaseWidgetRule {
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));
-		this.removeRuleComponentTypes(["Show Unit"]);
+		// the rules for one state come from the converter of .bob files
+		this.removeRuleComponentTypes(["Show Unit", "Off Text", "On Text"]);
 		this.renewRuleComponent(false);
 	}
 }

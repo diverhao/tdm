@@ -17,6 +17,7 @@ import * as React from "react";
 import type { ImagePlot } from "./ImagePlot";
 import { Channel_ACCESS_RIGHTS, stripIaDeclaration } from "../../../common/Epics";
 import { g_widgets1 } from "../../global/GlobalVariables";
+import { hasIntegerType } from "../../channel/signedIntegerSize";
 import { undoRotationOfMovement } from "../../global/PlotHelpers";
 import { type_Image_roi } from "../../../common/types/type_widget_tdl";
 
@@ -28,8 +29,8 @@ const HANDLE_THICKNESS = 6;
  */
 type type_RoiBox = { x: number, y: number, w: number, h: number };
 
-/** Y is undefined as long as the box is at its default position, near the bottom of the image. */
-type type_ShownRoiBox = Omit<type_RoiBox, "y"> & { y: number | undefined };
+/** A number is undefined as long as neither its PV nor a drag has given it, see calcDefaultBox(). */
+type type_ShownRoiBox = { [name in keyof type_RoiBox]: number | undefined };
 
 /**
  * Changes in axis units, after mapping the screen handle to its numeric edge. The edge opposite to the dragged one does not move.
@@ -49,6 +50,34 @@ const dragHandles: Record<"move" | "top" | "right" | "bottom" | "left", (box: ty
 };
 
 const isLeftButtonDown = (event: MouseEvent) => (event.buttons & 1) !== 0;
+
+/**
+ * The position and the size to write for one direction, X or Y. A PV that only holds whole numbers gets one, and the edge
+ * opposite to the dragged one does not move.
+ *
+ * @param before position and size at the beginning of the drag
+ * @param after position and size at its end
+ * @param isWhole whether the PV of the position and the one of the size only hold whole numbers
+ * @param minSize the smallest size if this one does not need to be whole
+ */
+const roundRange = (before: [number, number], after: [number, number], isWhole: [boolean, boolean], minSize: number): [number, number] => {
+    const [start, size] = after;
+    const end = start + size;
+    const isStartDragged = start !== before[0] && size !== before[1];
+    const [isWholeStart, isWholeSize] = isWhole;
+    if (isWholeStart && isWholeSize) {
+        return [Math.round(start), Math.round(end) - Math.round(start)];
+    }
+    if (isWholeSize) {
+        const wholeSize = Math.max(1, Math.round(size));
+        return [isStartDragged ? end - wholeSize : start, wholeSize];
+    }
+    if (isWholeStart) {
+        const wholeStart = isStartDragged ? Math.min(Math.round(start), Math.floor(end - minSize)) : Math.round(start);
+        return [wholeStart, isStartDragged ? end - wholeStart : size];
+    }
+    return after;
+};
 
 export class ImageRoi {
     private readonly _plot: ImagePlot;
@@ -124,13 +153,9 @@ export class ImageRoi {
         const plot = this.getPlot();
 
         // -- state: axis coordinates --
-        // Seeded from PV values when available; otherwise use sensible defaults
-        // so the ROI box is always visible.  Each ROI is offset by its index
-        // so multiple ROIs with no PV values don't stack on top of each other.
-        const DEFAULT_WH = 50;
-        const DEFAULT_XY = 20 + index * (DEFAULT_WH + 10);
+        // What has no PV value is at a default place in the image, see calcDefaultBox().
         const [shownBox, setBox] = React.useState<type_ShownRoiBox>(() => {
-            return this.readRoiBox(roiData, { x: DEFAULT_XY, y: undefined, w: DEFAULT_WH, h: DEFAULT_WH });
+            return this.readRoiBox(roiData, { x: undefined, y: undefined, w: undefined, h: undefined });
         });
 
         // Register the state setter so updateRoisFromPvs() can push
@@ -154,7 +179,7 @@ export class ImageRoi {
             return null;
         }
 
-        const box: type_RoiBox = { ...shownBox, y: shownBox.y ?? bottom - Math.sign(yRange) * DEFAULT_XY - (yRange > 0 ? shownBox.h : 0) };
+        const box = this.calcDefaultBox(index, shownBox);
         const screenLeft = (box.x + (xRange < 0 ? box.w : 0) - left) / xRange * plotW;
         const screenTop = (box.y + (yRange < 0 ? box.h : 0) - top) / yRange * plotH;
         const screenWidth = Math.abs(box.w / xRange) * plotW;
@@ -207,7 +232,7 @@ export class ImageRoi {
                 const view = plot.getViewAxes();
                 movedX += dx / plot.getPlotWidth() * (view.right - view.left);
                 movedY += dy / plot.getPlotHeight() * (view.bottom - view.top);
-                current = dragHandles[handle](start, movedX, movedY, plot.getAxisSteps());
+                current = dragHandles[handle](start, movedX, movedY, this.getMinRoiSize(roiData));
                 setBox(current);
             };
             const stop = () => {
@@ -368,15 +393,49 @@ export class ImageRoi {
     };
 
     /** The box with the present PV values, and the values of `fallback` where a PV has none. */
-    private readRoiBox = <T extends type_ShownRoiBox>(roi: type_Image_roi, fallback: T) => {
-        const step = this.getPlot().getAxisSteps();
-        const y: number | T["y"] = this.readRoiPvValue(roi.yPv) ?? fallback.y;
+    private readRoiBox = <T extends type_RoiBox | type_ShownRoiBox>(roi: type_Image_roi, fallback: T) => {
+        const min = this.getMinRoiSize(roi);
+        const atLeast = (min: number, size: number | undefined) => size === undefined ? undefined : Math.max(min, size);
         return {
             x: this.readRoiPvValue(roi.xPv) ?? fallback.x,
-            y: y,
-            w: Math.max(step.x, this.readRoiPvValue(roi.widthPv) ?? fallback.w),
-            h: Math.max(step.y, this.readRoiPvValue(roi.heightPv) ?? fallback.h),
+            y: this.readRoiPvValue(roi.yPv) ?? fallback.y,
+            w: atLeast(min.x, this.readRoiPvValue(roi.widthPv) ?? fallback.w),
+            h: atLeast(min.y, this.readRoiPvValue(roi.heightPv) ?? fallback.h),
+        } as T;
+    };
+
+    /**
+     * Fill in what neither a PV nor a drag has given: the box is near the top left corner of the image, where the window of
+     * an old file begins. Each region has another place, so that they do not lie on top of each other.
+     */
+    private calcDefaultBox = (index: number, { x, y, w, h }: type_ShownRoiBox): type_RoiBox => {
+        const { left, right, top, bottom } = this.getPlot().getFrameAxes();
+        const { imageWidth, imageHeight, xBinning, yBinning } = this.getPlot().getImageInfo();
+        // in detector pixels
+        const size = 50;
+        const distance = 20 + index * (size + 10);
+        const [pixelX, pixelY] = [Math.abs(right - left) / (imageWidth * xBinning), Math.abs(bottom - top) / (imageHeight * yBinning)];
+        const [width, height] = [w ?? size * pixelX, h ?? size * pixelY];
+        return {
+            // the box begins at its lower numbers, also on an axis that goes the other way
+            x: x ?? (left < right ? left + distance * pixelX : left - distance * pixelX - width),
+            y: y ?? (top < bottom ? top + distance * pixelY : top - distance * pixelY - height),
+            w: width,
+            h: height,
         };
+    };
+
+    /** Whether this PV gets a whole number: always where an axis unit is not larger than a pixel, otherwise if it has no other ones. */
+    private isWholePv = (pvName: string, axisStep: number): boolean => {
+        const name = this.resolvePvName(pvName);
+        const channel = name === undefined ? undefined : g_widgets1.getChannelsManager().findChannel(name);
+        return axisStep >= 1 || (channel !== undefined && hasIntegerType(channel));
+    };
+
+    /** The smallest width and height of a region in axis units */
+    private getMinRoiSize = (roi: type_Image_roi) => {
+        const { x, y } = this.getPlot().getAxisSteps();
+        return { x: this.isWholePv(roi.widthPv, x) ? 1 : x, y: this.isWholePv(roi.heightPv, y) ? 1 : y };
     };
 
     /** Whether each PV that is configured for this region has a value. One whose name is not valid never has. */
@@ -387,8 +446,7 @@ export class ImageRoi {
     };
 
     /**
-     * Write the changed positions and sizes in axis units. For whole detector pixels round both edges
-     * so the edge opposite to the dragged one does not move.
+     * Write the changed positions and sizes in axis units, see roundRange().
      *
      * If one of these PVs cannot be written, none is: a new position with the old size is a region that nobody chose.
      */
@@ -403,12 +461,12 @@ export class ImageRoi {
             }
         };
         const step = this.getPlot().getAxisSteps();
-        const x = step.x < 1 ? after.x : Math.round(after.x);
-        const y = step.y < 1 ? after.y : Math.round(after.y);
+        const [x, w] = roundRange([before.x, before.w], [after.x, after.w], [this.isWholePv(roi.xPv, step.x), this.isWholePv(roi.widthPv, step.x)], step.x);
+        const [y, h] = roundRange([before.y, before.h], [after.y, after.h], [this.isWholePv(roi.yPv, step.y), this.isWholePv(roi.heightPv, step.y)], step.y);
         addChange(roi.xPv, before.x, after.x, x);
         addChange(roi.yPv, before.y, after.y, y);
-        addChange(roi.widthPv, before.w, after.w, step.x < 1 ? after.w : Math.round(after.x + after.w) - x);
-        addChange(roi.heightPv, before.h, after.h, step.y < 1 ? after.h : Math.round(after.y + after.h) - y);
+        addChange(roi.widthPv, before.w, after.w, w);
+        addChange(roi.heightPv, before.h, after.h, h);
 
         const canWrite = ([name, value]: [string, number]) => {
             const accessRight = channelsManager.getAccessRight(name);

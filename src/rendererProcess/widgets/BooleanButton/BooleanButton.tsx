@@ -130,7 +130,8 @@ export class BooleanButton extends BaseWidget {
         // color and text
         const itemIndex = this.calcItemIndex();
         const itemColor = this.calcRuleColor(itemIndex) || this.calcItemColor();
-        const itemText = this.getRulesText()["ruleText"] ?? this.calcItemText();
+        // without a value a button of Phoebus is off
+        const itemText = this.calcRuleItemText(itemIndex ?? (isPhoebusWidget(this) ? 0 : undefined)) ?? this.calcItemText();
         // without the LED the whole button shows the color of the item
         const buttonColor = showLED === true ? undefined : itemColor;
 

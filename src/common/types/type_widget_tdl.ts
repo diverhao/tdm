@@ -1262,6 +1262,8 @@ export const type_LED_text_tdl_schema = {
     fallbackText: "string",
     phoebus: ["boolean", "undefined"],
     ruleText: "string",
+    offText: "string",
+    onText: "string",
 } as const satisfies TypeSchema;
 
 export const type_LED_tdl_schema = {
@@ -1321,6 +1323,8 @@ export const defaultLEDTdl: type_LED_tdl = {
         fallbackText: "",
         phoebus: undefined,
         ruleText: "",
+        offText: "",
+        onText: "",
     },
     channelNames: [],
     groupNames: [],
@@ -2019,6 +2023,8 @@ export const type_BooleanButton_text_tdl_schema = {
     fallbackColor: "string",
     fallbackText: "string",
     ruleText: "string",
+    offText: "string",
+    onText: "string",
     phoebus: ["boolean", "undefined"],
     disabled: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
@@ -2086,6 +2092,8 @@ export const defaultBooleanButtonTdl: type_BooleanButton_tdl = {
         fallbackColor: "rgba(255,0,255,1)",
         fallbackText: "",
         ruleText: "",
+        offText: "",
+        onText: "",
         phoebus: undefined,
         disabled: undefined,
     },

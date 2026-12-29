@@ -328,10 +328,59 @@ test("an Action Button writes to its PV when it is pressed, and tells when it ca
 });
 
 test("a single Write PV without a readback marks a disconnected target and ignores an empty PV name", async t => {
-    const display = await openLiveDisplay(t, { "ca://GONE": { online: false } }, [actionButton([writeAction("ca://GONE", "1")])]);
-    assert.equal(display.element("ActionButton").style.outline, "dotted 1.5px rgba(200,0,200,1)");
+    const outline = () => {
+        const { outline, outlineStyle, outlineWidth, outlineColor } = display.element("ActionButton").style;
+        assert.equal(outline, undefined, "it would clear the other three when it is taken away");
+        return [outlineStyle, outlineWidth, outlineColor];
+    };
+    const button = actionButton([writeAction("ca://GONE", "1")]);
+    const display = await openLiveDisplay(t, { "ca://GONE": { online: false } }, [{ ...button, style: { ...button.style, outlineWidth: 2, outlineColor: "rgba(1,2,3,1)" } }]);
+    assert.deepEqual(outline(), ["dotted", "1.5px", "rgba(200,0,200,1)"]);
+    display.ioc.reconnect("ca://GONE");
+    await display.settle();
+    assert.deepEqual(outline(), ["none", "2px", "rgba(1,2,3,1)"], "the outline of the widget is back");
     await display.load([actionButton([writeAction("   ", "1")])]);
-    assert.equal(display.element("ActionButton").style.outline, "none");
+    assert.equal(outline()[0], "none");
+});
+
+test("the target of a single Write PV does not give its alarm to the button", async t => {
+    const colors = { backgroundColor: "rgba(1,2,3,1)", color: "rgba(4,5,6,1)" };
+    const button = (key, fields) => ({
+        ...actionButton([writeAction("ca://A", "1")]), widgetKey: key, key, ...fields, text: { ...actionButton([]).text, alarmBackground: true, alarmBorder: true },
+    });
+    const ruleOn = name => [{ boolExpression: `[${name}] == 99`, propertyName: "Text", propertyValue: "x", id: "1" }];
+    for (const [fields, expected] of [
+        [{}, colors.backgroundColor], [{ rules: ruleOn("ca://STATE") }, colors.backgroundColor],
+        // the PV of a rule or of the button itself does
+        [{ rules: ruleOn("ca://ALARM") }, "rgba(255,0,0,1)"], [{ channelNames: ["ca://ALARM"] }, "rgba(255,0,0,1)"], [{ channelNames: ["ca://STATE"] }, colors.backgroundColor],
+    ]) {
+        const display = await openLiveDisplay(t, { "ca://A": { severity: 2 }, "ca://STATE": {}, "ca://ALARM": { severity: 2 } }, [button("ActionButton", { ...fields, style: { ...actionButton([]).style, ...colors } })]);
+        const widget = display.get("ActionButton");
+        assert.equal(widget._getElementAreaRawBackgroundStyle(), expected, JSON.stringify(fields));
+        assert.equal(widget.isDisabled(), false);
+        display.ioc.disconnect("ca://A");
+        await display.settle();
+        assert.equal(widget.isDisabled(), true);
+    }
+});
+
+test("a Write PV button does not create a local PV before the widget that declares its initial value", async t => {
+    for (const name of ["loc://page", "glb://page"]) {
+        const display = await openLiveDisplay(t, {}, [
+            actionButton([writeAction(name, "2")]),
+            widgetTdl("EmbeddedDisplay", "EmbeddedDisplay_1", { style: { left: 300, top: 30 }, displays: [{ tdlFileName: "a.tdl", name: "", macros: [], isWebpage: false }] }),
+        ]);
+        assert.equal(display.get("ActionButton").isDisabled(), false);
+        const { currentTdlFolder, ...request } = display.requests.find(({ event }) => event === "read-embedded-display-tdl").data;
+        const child = widgetTdl("TextUpdate", "TextUpdate_1", { style: { left: 5, top: 5 }, channelNames: [`${name} = 7`] });
+        display.page.act(() => display.get("EmbeddedDisplay_1").loadDisplayFromTdl({ ...request, tdl: { Canvas: definitions.defaultCanvasTdl, TextUpdate_1: child }, fullTdlFileName: "/displays/a.tdl" }));
+        await display.settle();
+        const [childKey] = display.get("EmbeddedDisplay_1").getChildWidgetKeys();
+        assert.equal(display.get(childKey)._getChannelValue(true), 7, name);
+        display.get("ActionButton").executeAction(0);
+        await display.settle();
+        assert.equal(display.get(childKey)._getChannelValue(true), 2, name);
+    }
 });
 
 test("a single Write PV follows its target and never replays a disconnected click", async t => {

@@ -303,6 +303,8 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
         tdl["style"]["left"] = 0;
         tdl["style"]["borderColor"] = "rgba(0, 0, 0, 1)";
         Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
+        // the ones of BOY, see upgradeBobWidget(), and those that Phoebus wrote at first
+        tdl["text"]["transparent"] = type === "embedded" && parseInt(bobWidgetJson["$"]?.["version"] ?? "2") < 2;
         const tabs = { isVertical: true, width: 100, height: 30, spacing: 2 };
         if (type === "navtabs") {
             tdl["text"]["tabSelectedColor"] = "rgba(236, 236, 236, 1)";

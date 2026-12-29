@@ -59,8 +59,11 @@ export class ActionButton extends BaseWidget {
         const actions = this.getActions();
         const action = actions[0];
         const name = actions.length === 1 && action.type === "WritePV" ? (action as type_action_writepv_tdl).channelName : undefined;
-        super.processChannelNames(true, name ? [name] : []);
-        this.writeTarget = name === undefined || g_widgets1.isEditing() ? undefined : this.expandMacros(name).trim();
+        const target = name === undefined || g_widgets1.isEditing() ? undefined : this.expandMacros(name).trim();
+        // An internal PV is always connected. Its first user creates it, and only a widget with a declaration such as
+        // loc://a = 3 gives it its initial value.
+        this.writeTarget = target !== undefined && /^(loc|glb):\/\//.test(target) ? undefined : target;
+        super.processChannelNames(true, name && this.writeTarget ? [name] : []);
     }
 
     private isWriteDisconnected(): boolean {
@@ -95,7 +98,9 @@ export class ActionButton extends BaseWidget {
             // Dim the face, keeping the disconnect outline at full opacity.
             bodyStyle.backgroundColor = "transparent";
             bodyStyle.opacity = 1;
-            bodyStyle.outline = this._getElementAreaRawOutlineStyle(ChannelSeverity.NOT_CONNECTED, this.writeTarget);
+            // React would clear these three properties of the widget if it had to remove "outline" after the reconnection
+            const [outlineStyle, outlineWidth, outlineColor] = this._getElementAreaRawOutlineStyle(ChannelSeverity.NOT_CONNECTED, this.writeTarget).split(" ");
+            Object.assign(bodyStyle, { outlineStyle, outlineWidth, outlineColor });
         }
 
         // in contemporary style, the button has round corners

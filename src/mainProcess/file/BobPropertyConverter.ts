@@ -1108,14 +1108,6 @@ export class BobPropertyConverter {
         return [{ id: uuidv4(), boolExpression: isOn.text, propertyName, propertyValue }];
     };
 
-    /**
-     * Without a bit number, a button in Phoebus is on for every value but 0. In TDM only 1 is on, any other
-     * number gives the fallback color.
-     */
-    static convertBobWholeValue = (tdl: { channelNames: string[], itemColors: string[], text: { bit: number } }) => {
-        return tdl["text"]["bit"] < 0 ? this.changeWhenOn(tdl, "Fallback Color", tdl["itemColors"][1]) : [];
-    };
-
     // ------------------------- actions -------------------------
 
     /**

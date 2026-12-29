@@ -666,11 +666,16 @@ test("a drag of an edge writes nothing if one of the two values cannot be writte
 test("a region of interest follows its PVs, its Y counts from the first row of the image", t => {
     const image = openImage({ regionsOfInterest: [roi] });
     const { shown } = mountRoi(t, image);
-    // without values it is near the bottom left corner, with and without an image
-    assert.deepEqual(shown(), [20, 30, 50, 50]);
+    // without values it is near the top left corner of the image, with and without an image
+    assert.deepEqual(shown(), [20, 20, 50, 50]);
     const pixels = (width, height) => Array(width * height).fill(0);
     image.show(frame([100, 100], pixels(100, 100)));
-    assert.deepEqual(shown(), [20, 30, 50, 50]);
+    assert.deepEqual(shown(), [20, 20, 50, 50]);
+    // it moves together with the image
+    image.plot.showRange(10, 110, 10, 110);
+    image.update({});
+    assert.deepEqual(shown(), [10, 10, 50, 50]);
+    image.plot.showRange(0, 100, 0, 100);
     image.update({ "ca://R:X": 30, "ca://R:Y": 40, "ca://R:W": 10, "ca://R:H": 8 });
     assert.deepEqual(shown(), [30, 40, 10, 8]);
     image.update({ "ca://R:X": NaN });
@@ -807,4 +812,101 @@ test("a calibrated image keeps fractional ROI coordinates when an axis unit span
     assert.deepEqual(shown(), [25, 25, 50, 50]);
     press("move"); moveBy(125, -125); release();
     assert.deepEqual(image.writes, [["ca://R:X", 0.5], ["ca://R:Y", 0]]);
+});
+
+test("a saved pixel window counts from the first pixel of the frame, wherever the camera reads it", t => {
+    const image = openImage({ regionsOfInterest: [roi] }), { plot, show, update } = image;
+    const data = frame([100, 100], Array(10000).fill(0));
+    Object.assign(data.dimension[0], { offset: 200, reverse: true });
+    Object.assign(data.dimension[1], { offset: 300, reverse: true });
+    show(data);
+    // an old file does not have the setting
+    for (const axisMode of ["pixels", undefined]) {
+        plot.getMainWidget().getText().axisMode = axisMode;
+        assert.deepEqual(plot.getFrameAxes(), { left: 0, right: 100, top: 0, bottom: 100 });
+        assert.deepEqual(plot.getViewAxes(), plot.getFrameAxes(), "the image fills the plot");
+    }
+    const { shown } = mountRoi(t, image);
+    update({ "ca://R:X": 30, "ca://R:Y": 40, "ca://R:W": 10, "ca://R:H": 8 });
+    assert.deepEqual(shown(), [30, 40, 10, 8]);
+});
+
+test("a region without values is in the image, whatever its axes are", t => {
+    for (const [text, expected] of [
+        [{ axisMode: "fixed", xMin: 0, xMax: 1, yMin: 1, yMax: 0 }, [20, 20, 50, 50]],
+        [{ axisMode: "fixed", xMin: 1, xMax: 0, yMin: 0, yMax: 1 }, [20, 20, 50, 50]],
+        [{ axisMode: "fixed", xMin: 1000, xMax: 1200, yMin: 0, yMax: 200 }, [20, 20, 50, 50]],
+        [{ axisMode: "fixed", xMin: 0, xMax: 20000, yMin: 20000, yMax: 0 }, [20, 20, 50, 50]],
+    ]) {
+        const image = openImage({ text, regionsOfInterest: [roi] });
+        image.show(frame([100, 100], Array(10000).fill(0)));
+        assert.deepEqual(mountRoi(t, image).shown(), expected, JSON.stringify(text));
+    }
+});
+
+test("fixed axes without a range show the pixels of the whole frame", () => {
+    const { plot, show } = openImage({ text: { axisMode: "fixed", xMin: 0, xMax: 100, yMin: 0, yMax: 0 } });
+    for (const [width, height] of [[100, 80], [40, 90]]) {
+        show(frame([width, height], Array(width * height).fill(0)));
+        assert.deepEqual(plot.getViewAxes(), { left: 0, right: width, top: 0, bottom: height });
+    }
+});
+
+test("only the PV with an integer type rounds its part of a region", async t => {
+    // 500 x 500 screen pixels show 10 axis units and 1000 pixels of the image
+    for (const [types, values, shownWidth, drags] of [
+        [{ X: "LONG", W: "DOUBLE" }, { X: 2, W: 0.5 }, 25, { right: [15, { W: 0.8 }], left: [-20, { X: 2, W: 0.5 }], move: [40, { X: 3 }] }],
+        [{ X: "DOUBLE", W: "LONG" }, { X: 2.3, W: 2 }, 100, { right: [40, { W: 3 }], left: [-40, { X: 1.3, W: 3 }], move: [5, { X: 2.4 }] }],
+        [{ X: "LONG", W: "LONG" }, { X: 2, W: 2 }, 100, { right: [40, { W: 3 }], left: [-40, { X: 1, W: 3 }], move: [40, { X: 3 }] }],
+        [{ X: "DOUBLE", W: "DOUBLE" }, { X: 2.3, W: 0.5 }, 25, { right: [15, { W: 0.8 }], left: [-20, { X: 1.9, W: 0.9 }], move: [5, { X: 2.4 }] }],
+    ]) {
+        const pvs = Object.fromEntries(Object.entries(types).map(([key, type]) => ["ca://" + key, { type, value: values[key] }]));
+        const display = await openLiveDisplay(t, { "pva://IMG": { structure: frame([1000, 1000], Array(1000000).fill(0)) }, ...pvs }, [widgetTdl("Image", "Image_1", {
+            style: { width: 616, height: 596 }, text: { axisMode: "fixed", xMin: 0, xMax: 10, yMin: 10, yMax: 0 }, channelNames: ["pva://IMG"],
+            regionsOfInterest: [{ color: "red", xPv: "ca://X", yPv: "", widthPv: "ca://W", heightPv: "" }],
+        })]);
+        const find = matches => display.page.all("div", display.element("Image_1")).filter(({ style }) => matches(style));
+        const [frameOfBox] = find(({ border }) => border?.endsWith(" red"));
+        assert.equal((frameOfBox.style.width?.endsWith("px") ? frameOfBox : frameOfBox.parentNode).style.width, `${shownWidth}px`);
+        for (const [name, [dx, expected]] of Object.entries(drags)) {
+            const handles = find(({ cursor }) => cursor === (name === "move" ? "move" : "ew-resize"));
+            display.page.send(handles[name === "right" ? 1 : 0], "mousedown", { button: 0, buttons: 1, clientX: 200, clientY: 200 });
+            display.page.act(() => fire("mousemove", { clientX: 200 + dx, clientY: 200, buttons: 1 }));
+            display.page.act(() => fire("mouseup", { button: 0, buttons: 0 }));
+            const written = Object.fromEntries((await display.writes()).map(write => [write[0].slice(5), Math.round(write.at(-1) * 1000) / 1000]));
+            // what already has this value is not written
+            const changes = Object.fromEntries(Object.entries(expected).filter(([key, value]) => value !== values[key]));
+            assert.deepEqual(written, changes, `${JSON.stringify(types)} ${name}`);
+            for (const [key, value] of Object.entries(values)) display.ioc.set("ca://" + key, { value });
+            await display.settle();
+        }
+    }
+});
+
+test("a region writes whole numbers to PVs that have no other ones, and its opposite edge does not move", async t => {
+    const names = ["X", "Y", "W", "H"];
+    for (const [protocol, type, expected] of [
+        ["pva", "INT64", { move: [["X", 120], ["Y", 120]], left: [["X", 98], ["W", 52]] }], ["pva", "UINT", { move: [["X", 120], ["Y", 120]], left: [["X", 98], ["W", 52]] }],
+        ["ca", "LONG", { move: [["X", 120], ["Y", 120]], left: [["X", 98], ["W", 52]] }], ["ca", "DOUBLE", { move: [["X", 119.8], ["Y", 119.8]], left: [["X", 97.8], ["W", 52.2]] }],
+    ]) {
+        const name = key => `${protocol}://${key}`;
+        const pvs = Object.fromEntries([["X", 100], ["Y", 100], ["W", 50], ["H", 50]].map(([key, value]) => [name(key), { type, value }]));
+        const display = await openLiveDisplay(t, { "pva://IMG": { structure: frame([1000, 1000], Array(1000000).fill(0)) }, ...pvs }, [widgetTdl("Image", "Image_1", {
+            style: { width: 616, height: 596 }, text: { axisMode: "fixed", xMin: 0, xMax: 500, yMin: 500, yMax: 0 }, channelNames: ["pva://IMG"],
+            regionsOfInterest: [{ color: "red", ...Object.fromEntries([["xPv", "X"], ["yPv", "Y"], ["widthPv", "W"], ["heightPv", "H"]].map(([field, key]) => [field, name(key)])) }],
+        })]);
+        // 500 x 500 screen pixels show 500 axis units and 1000 pixels of the image
+        const drag = async (cursor, dx, dy) => {
+            const [handle] = display.page.all("div", display.element("Image_1")).filter(({ style }) => style.cursor === cursor);
+            display.page.send(handle, "mousedown", { button: 0, buttons: 1, clientX: 200, clientY: 200 });
+            display.page.act(() => fire("mousemove", { clientX: 200 + dx, clientY: 200 + dy, buttons: 1 }));
+            display.page.act(() => fire("mouseup", { button: 0, buttons: 0 }));
+            const written = (await display.writes()).map(write => [write[0].slice(name("").length), Math.round(write.at(-1) * 1000) / 1000]);
+            names.forEach((key, index) => display.ioc.set(name(key), { value: [100, 100, 50, 50][index] }));
+            await display.settle();
+            return written;
+        };
+        assert.deepEqual(await drag("move", 19.8, 19.8), expected.move, `${protocol} ${type}`);
+        assert.deepEqual(await drag("ew-resize", -2.2, 0), expected.left, `${protocol} ${type}`);
+    }
 });

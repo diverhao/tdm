@@ -6,7 +6,7 @@ const { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE } = built("common/Epics");
 const { Channel_STATES, ChannelMonitor_MASKS, ChannelMonitor_STATES, TCPTransport_STATES } = epicsTca();
 
 const pvaTypes = {
-    BOOLEAN: "0x00", FLOAT: "0x42", DOUBLE: "0x43", LONG: "0x22", INT: "0x21", STRING: "0x60", INT64: "0x23", INT64_ARRAY: "0x2b", DOUBLE_ARRAY: "0x4b", STRING_ARRAY: "0x68",
+    BOOLEAN: "0x00", FLOAT: "0x42", DOUBLE: "0x43", LONG: "0x22", INT: "0x21", STRING: "0x60", INT64: "0x23", UINT: "0x26", INT64_ARRAY: "0x2b", DOUBLE_ARRAY: "0x4b", STRING_ARRAY: "0x68",
 };
 
 class Pv {
@@ -14,7 +14,7 @@ class Pv {
     channel = undefined;
     waiting = [];
 
-    /** @param key name with the protocol; fields: type is DOUBLE, FLOAT, LONG, INT, CHAR, STRING or ENUM, for PVA also BOOLEAN, INT64 and TABLE with labels, a value like { column: [1, 2] } and columnTypes like { column: "DOUBLE_ARRAY" }, count is for CA only */
+    /** @param key name with the protocol; fields: type is DOUBLE, FLOAT, LONG, INT, CHAR, STRING or ENUM, for PVA also BOOLEAN, INT64, UINT and TABLE with labels, a value like { column: [1, 2] } and columnTypes like { column: "DOUBLE_ARRAY" }, count is for CA only */
     constructor(ioc, key, fields) {
         Object.assign(this, {
             ioc, key, type: "DOUBLE", count: 1, value: 0, severity: 0, status: 0, units: "", precision: 2, labels: [],

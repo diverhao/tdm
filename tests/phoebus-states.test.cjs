@@ -125,6 +125,21 @@ test("a Boolean button for the whole value changes only the lowest bit", async t
     }
 });
 
+test("a widget with a bit number shows this bit of a 64-bit integer and of a waveform with one element", async t => {
+    for (const type of Object.keys(press)) {
+        for (const [bit, pv, state] of [
+            // 2 ** 60, 2 ** 60 + 1 and - 2 ** 60 - 1
+            [0, { type: "INT64", value: "1152921504606846976" }, 0], [0, { type: "INT64", value: "1152921504606846977" }, 1], [0, { type: "INT64", value: "-1152921504606846977" }, 1],
+            [3, { type: "INT64", value: "1152921504606846984" }, 1], [-1, { type: "INT64", value: "1152921504606846976" }, 1],
+            [3, { type: "DOUBLE_ARRAY", value: [3] }, 0], [1, { type: "DOUBLE_ARRAY", value: [3] }, 1], [-1, { type: "DOUBLE_ARRAY", value: [3] }, 1], [1, { type: "DOUBLE_ARRAY", value: [3, 3] }, undefined],
+        ]) {
+            const value = pv.type === "INT64" ? BigInt(pv.value) : pv.value;
+            const display = await open(t, type, { pv_name: "pva://W", bit }, { "pva://W": { ...pv, value } });
+            assert.equal(display.widget().calcItemIndex(), state, `${type}, bit ${bit} of ${pv.value}`);
+        }
+    }
+});
+
 test("bit 31 makes a number negative as in a signed 32-bit integer", async t => {
     const clicks = async (type, pv, isTdl) => {
         const { click } = await open(t, type, { pv_name: "W", bit: 31 }, { "ca://W": pv }, isTdl);

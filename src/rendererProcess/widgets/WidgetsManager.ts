@@ -9,6 +9,7 @@ import { WidgetEditor } from "./WidgetEditor";
 import { WidgetsSidebar } from "./WidgetsSidebar";
 import { rendererWindowState } from "../windows/DisplayWindow/WindowState";
 import { UtilityWindows } from "./UtilityWindows";
+import { EmbeddedDisplay } from "./EmbeddedDisplay/EmbeddedDisplay";
 import { Repeater } from "./Repeater/Repeater";
 import { Group } from "./Group/Group";
 
@@ -286,7 +287,9 @@ export class WidgetsManager {
             if (widget instanceof Group && !widget.isHidden()) groups.push(widget);
             const style = widget.getStyle();
             const previousStyle: Record<string, any> | undefined = previousTdl[key]?.style;
-            if (geometryFields.some(field => style[field] !== previousStyle?.[field])) movedKeys.add(key);
+            // an Embedded Display is never turned, but keeps the angle of an old file
+            const isWithoutAngle = widget instanceof EmbeddedDisplay;
+            if (geometryFields.some(field => style[field] !== previousStyle?.[field] && !(isWithoutAngle && field === "transform"))) movedKeys.add(key);
         }
         if (movedKeys.size === 0) {
             return;

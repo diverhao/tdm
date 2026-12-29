@@ -176,11 +176,85 @@ test("an LED label follows the selected bit, a calculated PV, or the off state w
     assert.deepEqual(shown(8), ["High", "High", "Low"]);
 });
 
+test("the label of a rule belongs to the state that the widget shows, whatever bit or PV name it has", async t => {
+    const labels = [rule("off_label", [["true", "Low"]]), rule("on_label", [["true", "High"]])];
+    const content = (name, bit) => `<x>20</x><y>10</y><pv_name>${name}</pv_name><bit>${bit}</bit><off_label>Off</off_label><on_label>On</on_label>`;
+    for (const type of ["led", "bool_button"]) {
+        /** The text and the state for the values of S, or of the PV with the name 1, and of A and B */
+        const show = async (content, rules, steps, externalMacros = []) => {
+            const [canvas, tdl] = await convert(t, widget(type, content, rules));
+            const names = ["S", "1", "A", "B"].map(name => `ca://${name}`);
+            const display = await openLiveDisplay(t, Object.fromEntries(names.map(name => [name, { type: "LONG", value: 0 }])), [tdl], { canvas, externalMacros });
+            const result = [];
+            for (const step of steps) {
+                for (const [name, value] of Object.entries(step)) {
+                    if (value === undefined) display.ioc.disconnect(`ca://${name}`);
+                    else display.ioc.set(`ca://${name}`, { value });
+                }
+                await display.settle();
+                result.push([display.text(tdl.widgetKey), display.get(tdl.widgetKey).calcItemIndex()]);
+            }
+            return result;
+        };
+        // a rule selects bit 3 instead of bit 0
+        assert.deepEqual(await show(content("S", 0), [...labels, rule("bit", [["pv0==1", "3"]], ["B"])], [{ S: 8, B: 1 }, { S: 1 }, { B: 0 }, { S: 8 }]),
+            [["High", 1], ["Low", 0], ["High", 1], ["Low", 0]], type);
+        // in a rule [1] is a number, but here it is a PV. A disconnected button of Phoebus is off, an LED has no label then.
+        for (const bit of [-1, 0]) {
+            assert.deepEqual(await show(content("$(N)", bit), labels, [{ 1: 0 }, { 1: 1 }, { 1: undefined }], [["N", "1"]]),
+                [["Low", 0], ["High", 1], [type === "led" ? "" : "Low", undefined]], `${type}, bit ${bit}`);
+        }
+        // the label can have macros, as the one in the file
+        assert.deepEqual((await show(content("S", 0), [rule("off_label", [["pv0==1", "$(M) stopped"]])], [{ A: 1 }, { A: 0 }], [["M", "Pump"]])).map(([text]) => text), ["Pump stopped", "Off"], type);
+    }
+});
+
+test("a label with brackets is reported, one with a line break keeps it", async t => {
+    const messages = [];
+    t.mock.method(Log, "warn", (...args) => messages.push(args.join(" ")));
+    const content = "<pv_name>S</pv_name><off_label>Off</off_label>";
+    const tdls = await convert(t, widget("led", content, [rule("off_label", [["pv0==1", "[idle]"]])]) + widget("bool_button", content, [rule("on_label", [["pv0==1", "Line 1\nLine 2"]])])
+        + widget("led", content, [rule("off_label", [["true", '"[" + pvStr0 + "]"']], ["A"], { isCalculated: true })]));
+    assert.deepEqual(tdls[1].rules.filter(({ propertyName }) => / ?Text$/.test(propertyName) && propertyName !== "Text Color"), []);
+    assert.ok(messages.some(text => /led "led": TDM takes a text in brackets for a PV/.test(text)), messages.join());
+    assert.equal(tdls[2].text.wrapWord, false);
+});
+
+test("a label from a rule has the name of a state, and its spaces and line breaks", async t => {
+    const content = "<x>20</x><y>10</y><height>30</height><pv_name>S</pv_name><off_label>Off</off_label><on_label>On</on_label>";
+    for (const type of ["led", "bool_button"]) {
+        const show = async rules => {
+            const [canvas, tdl] = await convert(t, widget(type, content, rules));
+            const display = await openLiveDisplay(t, { "ca://S": { type: "LONG", value: 0 }, "ca://A": { type: "ENUM", value: 1, labels: ["Idle", "Running"] } }, [tdl], { canvas });
+            return display.text(tdl.widgetKey);
+        };
+        for (const [expression, expected] of [["pvStr0", "Running"], ['"On: " + pvStr0', "On: Running"]]) {
+            assert.equal(await show([rule("off_label", [["true", expression]], ["A"], { isCalculated: true })]), expected, `${type} ${expression}`);
+        }
+        const [, spaced] = await convert(t, widget(type, content, [rule("off_label", [["pv0==1", "   Open"]])]));
+        assert.equal(spaced.rules.find(({ propertyName }) => propertyName === "Off Text").propertyValue, "   Open", type);
+    }
+    // a higher button has space for a text in two lines, but this label has its own ones
+    const [, button] = await convert(t, widget("bool_button", content, [rule("off_label", [["pv0==1", "Line1\nLine2"]]), rule("height", [["pv0==1", "80"]])]));
+    assert.deepEqual([button.text.wrapWord, button.rules.map(({ propertyName }) => propertyName)], [false, ["Height", "Off Text"]]);
+});
+
+test("an LED without a PV gets no text color from rules for other properties", async t => {
+    const messages = [];
+    t.mock.method(Log, "warn", (...args) => messages.push(args.join(" ")));
+    const colors = `<off_color>${color(0, 0, 0)}</off_color><on_color>${color(255, 255, 255)}</on_color>`;
+    const others = [rule("width", [["pv0==1", "100"]]), rule("tooltip", [["pv0==1", "a"]])];
+    const [, led] = await convert(t, widget("led", colors, [rule("off_label", [["true", "Low"]]), ...others]));
+    assert.deepEqual(led.rules.map(({ propertyName }) => propertyName), ["Width", "Text"]);
+    assert.equal(led.style.color, "rgba(255, 255, 255, 1)");
+    assert.deepEqual(messages.map(text => /does not have the property "tooltip"/.test(text)), [true]);
+});
+
 test("an LED with only a rule for the off label still adjusts its text color", async t => {
     const off = rule("off_label", [["true", '"Idle " + pvStr0']], ["DEVICE"], { isCalculated: true });
     const look = await open(t, widget("led", "<pv_name>STATE</pv_name>", [off]));
     const [idle] = look({ STATE: 0, DEVICE: "pump" });
-    assert.equal(idle.text.ruleText, "Idle pump");
+    assert.equal(idle.text.offText, "Idle pump");
     assert.equal(idle.style.color, "rgba(255, 255, 255, 1)");
     assert.equal(look({ STATE: 1, DEVICE: "pump" })[0].style.color, "rgba(0,0,0,1)");
 });
@@ -340,6 +414,14 @@ test("a rule finds each bit, also with a mask that is calculated", async t => {
         assert.deepEqual(expressions.filter((_, index) => results({ A, B: 31 })[index] !== expected[index]), [], `${A}`);
     }
     for (const values of [{ A: 1 }, { B: 31 }]) assert.ok(!results(values).includes(true), JSON.stringify(values));
+});
+
+test("an embedded display of an old version is transparent, as in Phoebus", async t => {
+    const embedded = (attributes, content = "") => `<widget ${attributes}><name>a</name><file>a.bob</file>${content}</widget>`;
+    const boy = 'typeId="org.csstudio.opibuilder.widgets.linkingContainer" version="1.0.0"';
+    const tdls = await convert(t, embedded('type="embedded" version="1.0.0"') + embedded('type="embedded" version="2.0.0"') + embedded('type="embedded"')
+        + embedded('type="embedded" version="2.0.0"', "<transparent>true</transparent>") + embedded(boy) + embedded(boy, "<border_style>14</border_style>"));
+    assert.deepEqual(tdls.slice(1).map(({ text }) => text.transparent), [true, false, false, true, true, false]);
 });
 
 test("an embedded display can switch its canvas transparency in either direction", async t => {
@@ -644,14 +726,26 @@ test("a numeric PV name in an LED macro cannot turn a disconnected LED on", asyn
     }
 });
 
-test("a button keeps its fallback color while its PV has no value", async t => {
+test("a rule for the color of off also changes the color without a value, where TDM has such a rule", async t => {
     const colors = `<off_color>${color(1, 1, 1)}</off_color><on_color>${color(2, 2, 2)}</on_color>`;
-    for (const type of ["bool_button", "slide_button"]) {
-        const look = await open(t, widget(type, `<pv_name>PV</pv_name><bit>-1</bit>${colors}`));
-        const colorOf = PV => look({ PV })[0].text.fallbackColor;
-        const [normal, on] = [colorOf(undefined), "rgba(2, 2, 2, 1)"];
-        assert.notEqual(normal, on, type);
-        assert.deepEqual([0, 0.5, 3, -2].map(colorOf), [normal, normal, on, on], type);
+    const offColor = rule("off_color", [["pv0==1", color(3, 3, 3)]]);
+    for (const bit of [-1, 0]) {
+        const messages = [];
+        const mock = t.mock.method(Log, "warn", (...args) => messages.push(args.join(" ")));
+        const content = `<pv_name>S</pv_name><bit>${bit}</bit>${colors}`;
+        const [canvas, button, slide] = await convert(t, widget("bool_button", content, [offColor]) + widget("slide_button", content, [offColor]));
+        assert.deepEqual(messages.map(text => /slide_button .*TDM has no rule for "off_color"/.test(text)), [true]);
+        mock.mock.restore();
+        assert.deepEqual(slide.rules, []);
+        const shown = values => {
+            const widget = openDisplay([structuredClone(button)], { canvas, values }).get(button.widgetKey);
+            widget.updateAllStyleAndText();
+            const { offColor, fallbackColor } = widget.getAllText();
+            return [widget.calcItemIndex(), offColor, fallbackColor];
+        };
+        assert.deepEqual(shown({ S: 0, A: 1 }), [0, "rgba(3, 3, 3, 1)", "rgba(3,3,3,0.4)"]);
+        assert.deepEqual(shown({ A: 1 }), [undefined, "rgba(3, 3, 3, 1)", "rgba(3,3,3,0.4)"]);
+        assert.deepEqual([shown({ S: 3 })[0], shown({})[2]], [1, "rgba(1,1,1,0.4)"]);
     }
 });
 

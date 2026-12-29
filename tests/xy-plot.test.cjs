@@ -815,3 +815,13 @@ test("a plot that gets no WebGL is drawn again each second, until it gets one or
     t.mock.timers.tick(5000);
     assert.equal(numRedraws, 31);
 });
+
+test("the range around a constant ends at the largest number", () => {
+    const { axisRange } = require("../dist/rendererProcess/widgets/XYPlot/XYPlotAxis");
+    for (const scale of ["Linear", "Log10"]) {
+        const [min, max] = axisRange(Number.MAX_VALUE, Number.MAX_VALUE, scale);
+        assert.ok(min < max && Number.isFinite(max), scale);
+    }
+    const [min, max] = axisRange(-Number.MAX_VALUE, -Number.MAX_VALUE, "Linear");
+    assert.ok(min < max && Number.isFinite(min));
+});

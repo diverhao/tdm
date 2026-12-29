@@ -42,7 +42,9 @@ export class ImageHelper extends BaseWidgetHelper {
             "color_bar", // not in tdm
             "x_axis",
             "y_axis",
-            // Axis bounds, limits_from_pv and the fallback data size are converted together below.
+            // The limits of the axes and limits_from_pv are converted together below.
+            "data_width", // not in tdm, an NTNDArray knows its size
+            "data_height", // not in tdm
             "interpolation", // not in tdm
             "color_mode", // not in tdm
             "unsigned", // not in tdm
@@ -148,15 +150,15 @@ export class ImageHelper extends BaseWidgetHelper {
         const x = bobWidgetJson["x_axis"]?.[0];
         const y = bobWidgetJson["y_axis"]?.[0];
         const number = BobPropertyConverter.convertBobNum;
-        const width = number(bobWidgetJson["data_width"], 100);
-        const height = number(bobWidgetJson["data_height"], 100);
-        const hasLimits = x?.minimum || x?.maximum || y?.minimum || y?.maximum || bobWidgetJson.data_width || bobWidgetJson.data_height;
+        const hasLimits = x?.minimum || x?.maximum || y?.minimum || y?.maximum;
         tdl.text.axisMode = "pv";
-        if (hasLimits && !BobPropertyConverter.convertBobBoolean(bobWidgetJson["limits_from_pv"], false)) {
+        // Phoebus leaves out a limit with its default, which is 0 or 100 for both axes, whatever the size of the data is.
+        // The PVs of the regions have the units of these axes. Without limits and regions the pixels of the image tell more.
+        if ((hasLimits || tdl.regionsOfInterest.length > 0) && !BobPropertyConverter.convertBobBoolean(bobWidgetJson["limits_from_pv"], false)) {
             const xMin = number(x?.minimum, 0);
-            const xMax = number(x?.maximum, width);
-            const yMin = number(y?.minimum, y?.maximum && number(y.maximum) !== 0 ? 0 : height);
-            const yMax = number(y?.maximum, y?.minimum && number(y.minimum) === 0 ? height : 0);
+            const xMax = number(x?.maximum, 100);
+            const yMin = number(y?.minimum, 0);
+            const yMax = number(y?.maximum, 100);
             if (xMin !== xMax && yMin !== yMax && Number.isFinite(xMax - xMin) && Number.isFinite(yMax - yMin)) {
                 Object.assign(tdl.text, { axisMode: "fixed", xMin, xMax, yMin, yMax });
             }

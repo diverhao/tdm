@@ -27,10 +27,13 @@ export class LEDRule extends BaseWidgetRule {
 			"Fallback Color": "RuleLEDFallbackColor",
 			"Invisible in Operation": "RuleInvisibleInOperation",
             "Text": "RuleLEDText",
+            "Off Text": "RuleLEDOffText",
+            "On Text": "RuleLEDOnText",
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));
-		this.removeRuleComponentTypes(["Show Unit"]);
+		// the rules for one state come from the converter of .bob files
+		this.removeRuleComponentTypes(["Show Unit", "Off Text", "On Text"]);
 
 		this.renewRuleComponent(false);
 	}

@@ -383,3 +383,17 @@ test("a click on a large Group goes over its lists only a few times", () => {
     assert.ok(calls < 20, `${calls} times`);
     assert.deepEqual(display.tabs("Group_g"), [keys.join(" "), "x"]);
 });
+
+test("an Embedded Display with an angle from an old file stays in its Group when another widget is moved", () => {
+    const frame = (left, transform) => widgetTdl("EmbeddedDisplay", "EmbeddedDisplay_e", { style: { left, top: 0, width: 100, height: 100, transform } });
+    for (const transform of ["rotate(0deg)", "rotate(90deg)"]) {
+        // it sticks out of its Group, or lies in one without being a member
+        for (const [left, members] of [[250, ["EmbeddedDisplay_e"]], [20, []]]) {
+            const display = open([group("g", [0, 0, 300, 300], [members]), frame(left, transform), label("l", 500, 500)]);
+            const previousTdl = Object.fromEntries([...display.manager.getBaseWidgets().keys()].map(key => [key, display.get(key).getTdlCopy(false)]));
+            display.get("Label_l").getStyle().left += 10;
+            display.manager.refreshGroups(previousTdl);
+            assert.deepEqual(display.get("Group_g").getTdlCopy(false).items.map(({ widgetKeys }) => widgetKeys), [members], `${transform} ${left}`);
+        }
+    }
+});

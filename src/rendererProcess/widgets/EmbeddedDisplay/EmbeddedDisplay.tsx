@@ -34,8 +34,9 @@ export class EmbeddedDisplay extends BaseWidget {
     _rules: BaseWidgetRules;
 
     private _displays: type_EmbeddedDisplay_display_tdl[];
-    // it has no effect, but saving the display must not drop it
+    // they have no effect, but saving the display must not drop them
     private readonly _transformInFile: string;
+    private readonly _backgroundRulesInFile: type_EmbeddedDisplay_tdl["rules"];
     private _fullTdlFileName: string = "";
     // the macros that the present file was loaded with
     private _loadedMacros: Macros = new Macros([]);
@@ -74,7 +75,9 @@ export class EmbeddedDisplay extends BaseWidget {
         this._displays = structuredClone(widgetTdl.displays);
 
         // A legacy background rule must not add a sidebar row or subscribe to its PVs.
-        const rules = widgetTdl.rules.filter(rule => rule.propertyName !== "Background Color");
+        const isBackgroundRule = (rule: type_EmbeddedDisplay_tdl["rules"][number]) => rule.propertyName === "Background Color";
+        this._backgroundRulesInFile = widgetTdl.rules.filter(isBackgroundRule);
+        const rules = widgetTdl.rules.filter(rule => !isBackgroundRule(rule));
         this._rules = new BaseWidgetRules(this, { ...widgetTdl, rules }, EmbeddedDisplayRule);
         this.addCleanup(this.clearLoadingTextTimer);
     }
@@ -789,6 +792,7 @@ export class EmbeddedDisplay extends BaseWidget {
         const result = super.getTdlCopy(newKey);
         result["displays"] = structuredClone(this.getDisplays());
         result.style.transform = this._transformInFile;
+        result.rules.push(...this._backgroundRulesInFile.map(rule => ({ ...rule })));
         return result;
     }
 

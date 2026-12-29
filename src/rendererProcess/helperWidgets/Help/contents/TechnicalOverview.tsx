@@ -980,6 +980,7 @@ const treeStr = `
 │   │   ├── WidgetTdl.ts
 │   │   └── XYPlot
 │   │       ├── XYPlot.tsx
+│   │       ├── XYPlotAxis.ts
 │   │       ├── XYPlotPlot.tsx
 │   │       ├── XYPlotPlotLegend.tsx
 │   │       ├── XYPlotPlotSettings.tsx
@@ -1573,6 +1574,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/widgets/WidgetsSidebar.ts": "sidebar that is shown in a display",
                 "/rendererProcess/widgets/WidgetTdl.ts": "supply missing properties of a widget",
                 "/rendererProcess/widgets/XYPlot": "plots an array against another array",
+                "/rendererProcess/widgets/XYPlot/XYPlotAxis.ts": "ranges and scales of the axes",
                 "/rendererProcess/widgets/XYPlot/XYPlotPlot.tsx": "the plot",
                 "/rendererProcess/widgets/XYPlot/XYPlotPlotSettings.tsx": "settings page",
                 "/rendererProcess/widgets/XYPlot/XYPlotPlotWebGl.tsx": "draw the curves with WebGL",

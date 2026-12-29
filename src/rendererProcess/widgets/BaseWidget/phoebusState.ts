@@ -17,6 +17,9 @@ export const expandCaption = (widget: BaseWidget, text: string): string => {
 /** With these values an item is the state of a bit, 0 for off and 1 for on. */
 export const isBitValue = (itemValue: number | string) => itemValue === 0 || itemValue === 1;
 
+/** A 64-bit integer that does not fit in a number arrives as text, too. Its other bits would be lost. */
+export const isLongInteger = (text: string): boolean => /^-?\d+$/.test(text) && !Number.isSafeInteger(Number(text));
+
 /** Which one of its symbols a Symbol or TextSymbol shows: a number without its decimals, or a text that is an integer */
 export const calcSymbolIndex = (pvValue: unknown): number | undefined => {
     const number = typeof pvValue === "string" && /^[+-]?\d+$/.test(pvValue) ? Number(pvValue) : pvValue;
@@ -34,20 +37,21 @@ export const calcStateValue = (widget: BaseWidget, pvValue: unknown, itemValues:
         // the first and the last text also stand for the numbers beyond them
         return index !== undefined && isNumbered ? Math.min(Math.max(index, 0), itemValues.length - 1) : index;
     }
-    // The former LED fallback rule accepted numeric text (including 64-bit integers) and
-    // single-element waveforms. Convert the sample here, where the PV name is never an operand.
-    if (isPhoebusWidget(widget) && widget.getType() === "LED" && itemValues.every(isBitValue)) {
+    // a waveform with one element, and the text of a number. For a control only a 64-bit integer is a number, see findTwoStateItem()
+    if (isPhoebusOnOffWidget(widget) && itemValues.every(isBitValue)) {
         if (Array.isArray(pvValue) && pvValue.length === 1) {
             pvValue = pvValue[0];
         }
-        if (typeof pvValue === "string" && pvValue.trim() !== "" && Number.isFinite(Number(pvValue))) {
+        const isNumber = (text: string) => widget.getType() === "LED" ? text.trim() !== "" && Number.isFinite(Number(text)) : isLongInteger(text);
+        if (typeof pvValue === "string" && isNumber(pvValue)) {
             pvValue = Number(pvValue);
         }
     }
-    if (typeof pvValue !== "number" || !Number.isFinite(pvValue)) {
+    if (typeof pvValue !== "number" || Number.isNaN(pvValue)) {
         return pvValue;
     }
     if (isPhoebusOnOffWidget(widget)) {
+        // also Infinity is on
         const integer = Math.trunc(pvValue);
         return itemValues.every(isBitValue) && integer !== 0 ? 1 : integer;
     }

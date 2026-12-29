@@ -7,6 +7,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { Log } = require("../dist/common/Log");
+const { openDisplay } = require("./support/renderer.cjs");
 const { openLiveDisplay, widgetTdl } = require("./support/live-display.cjs");
 
 const xml = properties => Object.entries(properties).map(([name, value]) => `<${name}>${value}</${name}>`).join("");
@@ -305,10 +306,18 @@ test("a button can show the value of its PV", async t => {
 
 test("a button without a bit number is on for every value but 0", async t => {
     for (const type of ["bool_button", "slide_button"]) {
-        const on = `<on_color>${color(1, 2, 3)}</on_color>`;
-        assert.deepEqual(rulesOf(await convert(t, type, { pv_name: "SR:X", bit: -1 }, on)), [["abs([SR:X]) >= 1", "Fallback Color", "rgba(1, 2, 3, 1)"]], type);
-        assert.deepEqual(rulesOf(await convert(t, type, { pv_name: "SR:X", bit: 2 }, on)), [], type);
-        assert.deepEqual(rulesOf(await convert(t, type, { bit: -1 }, on)), [], type);
+        const tdl = await convert(t, type, { pv_name: "SR:X", bit: -1, off_label: "Off", on_label: "On" }, `<off_color>${color(4, 5, 6)}</off_color><on_color>${color(1, 2, 3)}</on_color>`);
+        assert.deepEqual(rulesOf(tdl), [], type);
+        const [off, on, none] = ["rgba(4, 5, 6, 1)", "rgba(1, 2, 3, 1)", "rgba(4,5,6,0.4)"];
+        for (const [value, expected] of [
+            [0, off], [0.9, off], [1, on], [-2, on], [1e20, on], [Infinity, on], [-Infinity, on], [[3], on], [[0], off],
+            // a 64-bit integer that is no exact number. Any other text is neither on nor off.
+            ["1152921504606846976", on], ["-9223372036854775808", on], ["5", none], ["abc", none], [NaN, none], [[1, 2], none], [undefined, none],
+        ]) {
+            const button = openDisplay([structuredClone(tdl)], { values: { "SR:X": value } }).get(tdl.widgetKey);
+            assert.equal(button.calcItemColor(), expected, `${type} ${value}`);
+            if (type === "bool_button") assert.equal(button.calcItemText(), expected === on ? "On" : "Off", `${value}`);
+        }
     }
 });
 
@@ -558,5 +567,17 @@ test("images keep their axis limits, direction and interactive regions", async t
     const reversed = await convert(t, "image", {}, '<x_axis><minimum>5</minimum><maximum>-3</maximum></x_axis><y_axis><minimum>-7</minimum><maximum>8</maximum></y_axis><rois>' + roi() + '</rois>');
     assert.deepEqual(bounds(reversed), ["fixed", 5, -3, -7, 8]);
     assert.deepEqual(reversed.regionsOfInterest, [region]);
+    // Phoebus leaves out a limit with its default, 0 to 100 with Y upwards. The size of the data has no influence.
+    const size = { data_width: 640, data_height: 480 }, y = "<y_axis><minimum>100</minimum><maximum>0</maximum></y_axis>";
+    for (const [properties, content, expected] of [
+        [{}, `<rois>${roi()}</rois>`, ["fixed", 0, 100, 0, 100]], [size, `<rois>${roi()}</rois>`, ["fixed", 0, 100, 0, 100]],
+        [size, `${y}<rois>${roi()}</rois>`, ["fixed", 0, 100, 100, 0]], [size, "<x_axis><maximum>50</maximum></x_axis>", ["fixed", 0, 50, 0, 100]],
+    ]) {
+        const tdl = await convert(t, "image", properties, content);
+        assert.deepEqual(bounds(tdl), expected, content);
+        assert.equal(tdl.regionsOfInterest.length, content.includes("<roi>") ? 1 : 0);
+    }
+    // nothing tells the units, then the pixels are shown
+    assert.equal((await convert(t, "image", size)).text.axisMode, "pv");
     assert.equal((await convert(t, "image", {}, "<x_axis><visible>false</visible><title>X</title></x_axis>")).text.xLabel, "");
 });

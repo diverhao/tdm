@@ -305,6 +305,7 @@ export const upgradeBobWidget = (bobWidgetJson: type_bobJson): type_bobJson => {
         bobJson["file"] = bobJson["opi_file"];
         // content, widget, crop, scroll bars
         bobJson["resize"] = [["1", "2", "4"][numberOf(bobJson, "resize_behaviour")] ?? "0"];
+        bobJson["transparent"] = ["true"];
         upgradeBorder(bobJson);
     } else if (newType === "xyplot") {
         upgradePlot(bobJson);

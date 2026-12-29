@@ -4,7 +4,7 @@ import type { RendererChannel } from "../../channel/ChannelsManager";
 import { signedIntegerSize } from "../../channel/signedIntegerSize";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import type { BaseWidget } from "./BaseWidget";
-import { calcStateValue, isBitValue, isPhoebusWidget } from "./phoebusState";
+import { calcStateValue, isBitValue, isLongInteger, isPhoebusWidget } from "./phoebusState";
 
 // The writes of the widgets with two states: BooleanButton, CheckBox and SlideButton. Item 0 is off, item 1 is on.
 // With a bit number and the item values 0 and 1 such a widget owns one bit of its PV, not the whole value. The widgets
@@ -48,8 +48,13 @@ export const findOwnedBit = (bit: number, itemValues: type_itemValues): number |
 export const findTwoStateItem = (widget: BaseWidget, bit: number | undefined, itemValues: type_itemValues, rawValue: unknown): number | undefined => {
     const values: unknown[] = itemValues;
     let index: number;
+    if (bit !== undefined && isPhoebusWidget(widget) && Array.isArray(rawValue) && rawValue.length === 1) {
+        rawValue = rawValue[0];
+    }
     if (typeof rawValue === "number" && bit !== undefined) {
         index = values.indexOf(getBit(rawValue, bit));
+    } else if (typeof rawValue === "string" && bit !== undefined && isPhoebusWidget(widget) && isLongInteger(rawValue)) {
+        index = values.indexOf(Number(BigInt.asUintN(1, BigInt(rawValue) >> BigInt(bit))));
     } else if (typeof rawValue === "string" && !isPhoebusWidget(widget)) {
         // a PV with a text gets a number as text. In Phoebus a text is neither on nor off.
         index = itemValues.findIndex((itemValue) => `${itemValue}` === rawValue);
@@ -230,9 +235,6 @@ const changeBit = (widget: BaseWidget, channel: RendererChannel, channelName: st
     const numStates = channels.getNumerOfStringsUsed(channelName) ?? 0;
     return numStates > 0 && result >= numStates ? { problem: `it has no state ${result}` } : { value: result, bitChange };
 };
-
-/** A 64-bit integer that does not fit in a number arrives as text, too. Its other bits would be lost. */
-const isLongInteger = (text: string): boolean => /^-?\d+$/.test(text) && !Number.isSafeInteger(Number(text));
 
 /**
  * How the main process changes a bit in the newest number that it knows, undefined for a boolean, which has no other bits.

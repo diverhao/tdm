@@ -149,6 +149,8 @@ export abstract class BaseWidget {
      * rules come first. These are only read, the widget must never write to them.
      */
     private _hasOwnPv: boolean = false;
+    // see processChannelNames()
+    private _hasOnlyAdditionalNames: boolean = false;
 
     // a widget does not have dedicated macros
     // this variable contains the macros from special purposes, 
@@ -971,6 +973,7 @@ export abstract class BaseWidget {
         this._isFormulaWithoutPv = false;
         this._isPartOfArray = false;
         this._hasOwnPv = false;
+        this._hasOnlyAdditionalNames = false;
         this._channelNamesLevel1 = [];
         this._channelNamesLevel3 = [];
         this._channelNamesLevel4 = [];
@@ -1018,14 +1021,15 @@ export abstract class BaseWidget {
             resultLevel1 = [...this.getChannelNamesLevel0()];
         }
         this._hasOwnPv = !!resultLevel1[0];
-        // A write target can need a monitor without being the widget's value or a formula.
-        resultLevel1.push(...additionalNames);
         // (2) rules channel name
         const rules = this.getRules();
         if (rules !== undefined) {
             // the .SEVR channel becomes its original channel name
             resultLevel1 = [...resultLevel1, ...rules.getRawChannelNames().filter(isPvName)];
         }
+        // (3) a write target can need a monitor without being the widget's value, and its alarm is not the one of the widget
+        this._hasOnlyAdditionalNames = resultLevel1.length === 0;
+        resultLevel1.push(...additionalNames);
 
         this._channelNamesLevel1 = removeDuplicated ? [...new Set(resultLevel1)] : resultLevel1;
 
@@ -1209,7 +1213,7 @@ export abstract class BaseWidget {
      */
     _getFirstChannelSeverity = (): ChannelSeverity => {
         const channelName = this.getChannelNames()[0];
-        if (channelName === undefined || this._isFormulaWithoutPv) {
+        if (channelName === undefined || this._isFormulaWithoutPv || this._hasOnlyAdditionalNames) {
             return ChannelSeverity.NO_ALARM;
         }
         const formulaPvNames = this.getFormulaPvNames() ?? [];
@@ -1719,6 +1723,15 @@ export abstract class BaseWidget {
             }
         }
         return expandCaption(this, fallbackText);
+    };
+
+    /**
+     * The label that a rule gives to a state of a widget with the two states off and on, undefined if there is no such rule
+     */
+    protected calcRuleItemText = (itemIndex: number | undefined): string | undefined => {
+        const { ruleText, offText, onText } = this.getRulesText();
+        const text = (itemIndex === 0 ? offText : itemIndex === 1 ? onText : undefined) ?? ruleText;
+        return text === undefined ? undefined : expandCaption(this, text);
     };
 
     // ---------------------------- elements ----------------------------

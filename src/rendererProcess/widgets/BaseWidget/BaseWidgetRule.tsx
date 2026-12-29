@@ -20,7 +20,7 @@ export type type_rule_tdl = {
 };
 
 /** Rules with these names set a text */
-const textProperties = ["Text", "Label", "Fallback Text", "Default File Name"];
+const textProperties = ["Text", "Off Text", "On Text", "Label", "Fallback Text", "Default File Name"];
 
 export abstract class BaseWidgetRule {
     _rules: BaseWidgetRules;
