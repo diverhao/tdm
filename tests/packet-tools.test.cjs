@@ -102,13 +102,21 @@ for (const type of Object.keys(tools)) {
     });
 
     test(`${type} writes the packet rate only to its own local channel, also when the plot shows another PV first`, t => {
+        let now = 0;
+        t.mock.method(performance, "now", () => now);
         const { puts, receive, get, tick } = openTool(t, type);
         get("DataViewer_1").getChannelNamesLevel0()[0] = "ca://SR:C03:SETPOINT";
         get("DataViewer_1").getChannelNames = () => ["ca://SR:C03:SETPOINT"];
         receive("a", "b");
         receive("c");
-        tick(2000);
-        assert.deepEqual(puts, [[lastSecondCountChannelName, 3], [lastSecondCountChannelName, 0]]);
+        now += 1000;
+        tick(1000);
+        now += 1000;
+        tick(1000);
+        receive("d", "e", "f");
+        now += 1500;
+        tick(1500);
+        assert.deepEqual(puts, [[lastSecondCountChannelName, 3], [lastSecondCountChannelName, 0], [lastSecondCountChannelName, 2]]);
     });
 
     test(`${type} keeps the counts of the last seconds up to date without new packets`, t => {
@@ -183,6 +191,23 @@ for (const type of Object.keys(tools)) {
         assert.equal(tool.getPackets().getPackets().length, 0);
     });
 
+    test(`${type} accepts the displayed maximum without dropping packets and rejects partial numbers`, t => {
+        const { tool, receive, names, tick } = openTool(t, type);
+        const page = openPage(t, require("react").createElement(tool._ElementSettings));
+        const packets = Array.from({ length: 250 }, (_, i) => `p${i}`);
+        receive(...packets);
+        tick(100);
+        page.enter(page.inputOf("Number of entries:"), "100,000");
+        assert.equal(tool.bufferSize, 100000);
+        for (const invalid of ["20x", "12.5", "100,00", "20e2"]) {
+            page.enter(page.inputOf("Number of entries:"), invalid);
+            page.enter(page.inputOf("Count last N seconds:"), invalid);
+            assert.equal(page.inputOf("Number of entries:").value, "100000", invalid);
+            assert.equal(page.inputOf("Count last N seconds:").value, "10", invalid);
+        }
+        assert.deepEqual(names(), packets);
+    });
+
     test(`${type} keeps only the newest packets as soon as their number is reduced`, t => {
         const { page, tool, receive, names, act, saves } = showTool(t, type);
         receive(...Array.from({ length: 80 }, (_, i) => `p${i}`));
@@ -249,18 +274,45 @@ for (const type of Object.keys(tools)) {
     });
 
     test(`${type} plots the packets also when the profile forbids to write PVs`, t => {
+        let now = 0;
+        t.mock.method(performance, "now", () => now);
         const { load, receive, widgets, take, tick, client } = openWindow(t);
         client.setProfileContents({ "EPICS Custom Environment": { "Disable PUT": { value: "YES" } } });
         load([widgetTdl(type, `${type}_1`), widgetTdl("DataViewer", "DataViewer_1", { channelNames: [`${lastSecondCountChannelName}=0`] })]);
         const packet = { msSinceEpoch: 1, channelName: "a", ip: "10.0.0.1", port: 1 };
         receive(type === "Casw" ? "ca-sw-data" : "ca-snooper-data", { data: [packet, packet, packet] });
+        now += 1000;
         tick(1000);
         assert.equal(widgets().getChannelsManager().getWidgetValue(lastSecondCountChannelName), 3);
         assert.equal(widgets().getBaseWidget("DataViewer_1").getPlot().yAxes[0].yData.at(-1), 3);
         assert.deepEqual(take("local-channel-put"), []);
         client.setProfileContents({});
+        now += 1000;
         tick(1000);
         assert.deepEqual(take("local-channel-put").map(({ value }) => value), [0]);
+    });
+
+    test(`${type} downloads the selected or all packets as JSON in web mode`, async t => {
+        const { client, page, loadTool, get, tick, take, receive } = openWindow(t, { isDesktop: false });
+        const key = loadTool(type, { EPICS_CA_SERVER_PORT: 5064, EPICS_CA_REPEATER_PORT: 5065 });
+        const download = t.mock.method(client.getDisplayWindowFile(), "downloadData", async () => true);
+        const data = [1, 2].map(i => ({
+            msSinceEpoch: Date.now(), channelName: type === "Casw" ? "" : `SR:${i}`, ip: `192.0.2.${i}`, port: 5064,
+        }));
+        receive(type === "Casw" ? "ca-sw-data" : "ca-snooper-data", { data });
+        tick(100);
+        page.click("192.0.2.2");
+        const options = { contextMenuTexts: Object.keys(get(key).mouseRightButtonDownContextMenuActions) };
+        for (const [action, expected] of [["Save selected data", [data[1]]], ["Save all data", data]]) {
+            page.act(() => client.getContextMenu().show(key, [25, 40], options));
+            page.click(action);
+            assert.deepEqual(take("save-data-to-file"), []);
+            const [blob, name] = download.mock.calls.at(-1).arguments;
+            assert.match(name, /.+\.json$/);
+            assert.equal(blob.type, "application/json");
+            assert.deepEqual(JSON.parse(await blob.text()), expected);
+        }
+        assert.equal(download.mock.callCount(), 2);
     });
 
     test(`each ${type} of a display gets the packets, until the last one is removed`, t => {
@@ -321,7 +373,7 @@ test("the CA Snooper lists the packets, and the filters are used after the Enter
 for (const [type, views] of Object.entries({
     CaSnooper: [["Channel name counts", "Channel Name", [["a", "2"], ["b.VAL", "1"]]], ["Source IP counts", "Source IP", [["10.0.0.1", "3"]]],
         ["UDP client counts", "Source UDP IP and port", [["10.0.0.1:5000", "2"], ["10.0.0.1:5001", "1"]]]],
-    Casw: [["Source IP counts", "Source IP", [["a", "2"], ["b.VAL", "1"]]], ["TCP client counts", "Source IP and TCP port", [["a:5000", "2"], ["b.VAL:5001", "1"]]]],
+    Casw: [["Source IP counts", "Source IP", [["a", "2"], ["b.VAL", "1"]]], ["TCP server counts", "Server IP and TCP port", [["a:5000", "2"], ["b.VAL:5001", "1"]]]],
 })) {
     test(`${type} counts the packets of the last seconds in several ways`, t => {
         const { page, receive, counts, titles, tick, tool } = showTool(t, type);

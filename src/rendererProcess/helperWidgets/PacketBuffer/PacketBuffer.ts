@@ -82,8 +82,12 @@ export class PacketBuffer<Packet extends { msSinceEpoch: number }> {
      */
     takeRate = (): number => {
         const now = performance.now();
-        const seconds = Math.max(1, Math.round((now - this._rateTime) / 1000));
-        const rate = this._newCount / seconds;
+        const elapsedMs = now - this._rateTime;
+        if (elapsedMs <= 0) {
+            // Keep the packets for the next sample if the clock has not advanced.
+            return 0;
+        }
+        const rate = this._newCount * 1000 / elapsedMs;
         this._newCount = 0;
         this._rateTime = now;
         return rate;
@@ -120,11 +124,16 @@ export class PacketBuffer<Packet extends { msSinceEpoch: number }> {
         });
     }
 
+    isShown = (index: number): boolean => {
+        const packet = this._packets[index];
+        return packet !== undefined && this._filter(packet);
+    }
+
     /**
      * The packets at these positions, without the ones that the filter hides
      */
     getShownPacketsAt = (indices: number[]): Packet[] => {
-        return indices.map(index => this._packets[index]).filter(packet => packet !== undefined && this._filter(packet));
+        return indices.filter(this.isShown).map(index => this._packets[index]);
     }
 
     /**

@@ -8,7 +8,7 @@ import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { PacketBuffer } from "../../helperWidgets/PacketBuffer/PacketBuffer";
 import { Table } from "../../helperWidgets/Table/Table";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
-import { drawInputLine, drawPlotArea, drawViewButtons, getCountTitle, movePlotIntoTool, plotTraffic, resizePlot } from "./packetTool";
+import { drawInputLine, drawPlotArea, drawViewButtons, getCountTitle, movePlotIntoTool, parsePacketSetting, plotTraffic, resizePlot, savePacketData } from "./packetTool";
 import { defaultCaSnooperTdl, type_CaSnooper_tdl } from "../../../common/types/type_widget_tdl";
 import { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 import { EpicsDate } from "../../../common/EpicsDate";
@@ -68,6 +68,7 @@ export class CaSnooper extends BaseWidget {
 
         // columns: index, ms since epoch, channel name, ip, port
         this._table = new Table([defaultFontSize * 4, defaultFontSize * 16, defaultFontSize * 20, defaultFontSize * 11, defaultFontSize * 8], this);
+        this._table.isLineShown = this._packets.isShown;
         this._ElementTableCell = this.getTable().getElementTableCell();
         this._ElementTableLine = this.getTable().getElementTableLine();
         this._ElementTableHeaderResizer = this.getTable().getElementTableHeaderResizer();
@@ -203,8 +204,8 @@ export class CaSnooper extends BaseWidget {
                     value: bufferSize,
                     setValue: setBufferSize,
                     applyValue: () => {
-                        const bufferSizeInt = parseInt(bufferSize);
-                        if (!isNaN(bufferSizeInt) && bufferSizeInt > 10 && bufferSizeInt <= this.maxBufferSize) {
+                        const bufferSizeInt = parsePacketSetting(bufferSize);
+                        if (bufferSizeInt !== undefined && bufferSizeInt > 10 && bufferSizeInt <= this.maxBufferSize) {
                             this.bufferSize = bufferSizeInt;
                             this.showNewPackets();
                         }
@@ -217,8 +218,8 @@ export class CaSnooper extends BaseWidget {
                     value: statsNsec,
                     setValue: setStatsNsec,
                     applyValue: () => {
-                        const statsNsecInt = parseInt(statsNsec);
-                        if (!isNaN(statsNsecInt) && statsNsecInt > 1) {
+                        const statsNsecInt = parsePacketSetting(statsNsec);
+                        if (statsNsecInt !== undefined && statsNsecInt > 1) {
                             this.statsNsec = statsNsecInt;
                         }
                         setStatsNsec(`${this.statsNsec}`);
@@ -305,6 +306,9 @@ export class CaSnooper extends BaseWidget {
             <table
                 style={{
                     width: "100%",
+                    tableLayout: "fixed",
+                    whiteSpace: "normal",
+                    overflowWrap: "anywhere",
                 }}
             >
                 <colgroup>
@@ -358,7 +362,8 @@ export class CaSnooper extends BaseWidget {
                     ref={elementRef}
                     style={{
                         cursor: "pointer",
-                        display: "inline-flex",
+                        display: "inline-block",
+                        maxWidth: "100%",
                     }}
                     onMouseEnter={() => {
                         if (elementRef.current !== null) {
@@ -624,15 +629,7 @@ export class CaSnooper extends BaseWidget {
     }
 
     saveData = (data: type_CaProtoSearchData[]) => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        displayWindowClient.getIpcManager().sendFromRendererProcess("save-data-to-file",
-            {
-                displayWindowId: displayWindowClient.getWindowId(),
-                data: data,
-                preferredFileTypes: ["json"],
-                fileName: "",
-            }
-        )
+        savePacketData("CaSnooper", data);
     }
 
     clearCaProtoSearchData = () => {

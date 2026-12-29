@@ -14,11 +14,14 @@ const { DisplayWindowAgent } = built("mainProcess/windows/DisplayWindow/DisplayW
 const VERSION = 0, SEARCH = 6, BEACON = 13, REPEATER_CONFIRM = 17, REPEATER_REGISTER = 24;
 const host = "127.0.0.1";
 
-function message(command, { count = 0, parameter2 = 0, payload = "", payloadSize = Math.ceil(payload.length / 8) * 8 } = {}) {
-    const data = Buffer.alloc(16 + Math.ceil(payload.length / 8) * 8);
+function message(command, { dataType = 0, count = 0, parameter1 = 0, parameter2 = 0, payload = "", payloadSize } = {}) {
+    const paddedSize = Math.ceil(Buffer.byteLength(payload) / 8) * 8;
+    const data = Buffer.alloc(16 + paddedSize);
     data.writeUInt16BE(command, 0);
-    data.writeUInt16BE(payloadSize, 2);
+    data.writeUInt16BE(payloadSize ?? paddedSize, 2);
+    data.writeUInt16BE(dataType, 4);
     data.writeUInt16BE(count, 6);
+    data.writeUInt32BE(parameter1, 8);
     data.writeUInt32BE(parameter2, 12);
     data.write(payload, 16);
     return data;
@@ -67,6 +70,28 @@ test("search requests and beacons are decoded", () => {
     const casw = createTool(CaswServer, { EPICS_CA_REPEATER_PORT: 0, EPICS_CA_SERVER_PORT: 6064 }).server;
     const beacons = casw.decodeCaUdpMessage(Buffer.concat([beacon(5064, 0x0a000002), search("A"), beacon(0, 0xc0a80101)]));
     assert.deepEqual(beacons.map(({ ip, port }) => `${ip}:${port}`), ["10.0.0.2:5064", "192.168.1.1:6064"], "an old server does not tell its port");
+});
+
+test("CA Snooper reads only search request names and ignores bytes after their terminator", () => {
+    const { server } = createTool(CaSnooperServer, { EPICS_CA_SERVER_PORT: 0 });
+    const request = (id, payload) => message(SEARCH, { dataType: 5, count: 13, parameter1: id, parameter2: id, payload });
+    const packet = Buffer.concat([
+        request(50, "PV:ONE"),
+        // Search replies share the command. Their payload is the server version.
+        message(SEARCH, { dataType: 5064, parameter1: 0xffffffff, parameter2: 50, payload: "\0\r" }),
+        request(51, "PV:ONE\0Q"),
+        message(SEARCH, { dataType: 5064, parameter1: 0x0a000007, parameter2: 51, payload: "\0\r" }),
+        // A version with a nonzero high byte must be rejected from the header alone.
+        message(SEARCH, { dataType: 5064, parameter1: 0xffffffff, parameter2: 51, payload: "\x01\x02" }),
+        message(SEARCH),
+        request(52, "\0unused"),
+        request(53, "12345678"),
+        // Older clients may leave the protocol version at zero.
+        message(SEARCH, { dataType: 5, parameter1: 54, parameter2: 54, payload: "PV:OLD" }),
+        request(55, "PV:µA\0X"),
+    ]);
+    const rows = server.decodeCaUdpMessage(packet, { address: "10.0.0.7", port: 1234 });
+    assert.deepEqual(rows.map(row => row.channelName), ["PV:ONE", "PV:ONE", "12345678", "PV:OLD", "PV:µA"]);
 });
 
 test("many packets are sent to each window together, empty ones not at all", async t => {

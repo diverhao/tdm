@@ -32,6 +32,8 @@ export class Table {
     // the lines that a table with _ElementTableLineMemo draws again, normally the ones in view
     toBeUpdatedLineIndices: number[] = [];
     selectedLines: number[] = [];
+    // A filtered table keeps the original line indices, so a range can have gaps.
+    isLineShown?: (line: number) => boolean;
     // number of lines dropped at the front, for a table whose stripes move together with the lines
     dataOffset: number = 0;
     _mainWidget: BaseWidget;
@@ -85,7 +87,8 @@ export class Table {
             const last = previouslySelectedLines.reduce((a, b) => Math.max(a, b));
             const start = Math.min(lineIndex, first);
             const end = lineIndex < first ? last : lineIndex;
-            this.setSelectedLines(Array.from({ length: end - start + 1 }, (_, ii) => start + ii));
+            const range = Array.from({ length: end - start + 1 }, (_, ii) => start + ii);
+            this.setSelectedLines(this.isLineShown ? range.filter(this.isLineShown) : range);
         } else if (event.button === 2 && isSelected) {
             // the context menu works on all selected lines
             return;

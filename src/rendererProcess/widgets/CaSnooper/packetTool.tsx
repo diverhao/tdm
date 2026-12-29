@@ -1,12 +1,37 @@
 import * as React from "react";
 import { defaultFontSize } from "../../../common/GlobalVariables";
 import { EpicsDate } from "../../../common/EpicsDate";
+import type { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 import { g_widgets1, lastSecondCountChannelName } from "../../global/GlobalVariables";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor } from "../../helperWidgets/SharedElements/RectangleButton";
 import { DataViewer } from "../DataViewer/DataViewer";
 
-// What the CA Snooper and the Casw windows have in common: the inputs, the buttons for the views and the plot.
+/** Accept whole numbers with optional thousands separators, as in the displayed maximum of 100,000. */
+export const parsePacketSetting = (text: string): number | undefined => {
+    const value = text.trim();
+    if (!/^(?:\d+|[1-9]\d{0,2}(?:,\d{3})+)$/.test(value)) {
+        return undefined;
+    }
+    const number = Number(value.replaceAll(",", ""));
+    return Number.isSafeInteger(number) ? number : undefined;
+};
+
+export const savePacketData = (tool: "Casw" | "CaSnooper", data: IpcMainProcToDispWin["ca-sw-data" | "ca-snooper-data"]["data"]): void => {
+    const client = g_widgets1.getRoot().getDisplayWindowClient();
+    if (client.getMainProcessMode() === "web") {
+        const blob = new Blob([JSON.stringify(data, null, 4)], { type: "application/json" });
+        const name = `${tool}-data-${EpicsDate.fromNow().toStringAsFileName()}.json`;
+        void client.getDisplayWindowFile().downloadData(blob, name, `${tool} data`, "application/json", [".json"]);
+        return;
+    }
+    client.getIpcManager().sendFromRendererProcess("save-data-to-file", {
+        displayWindowId: client.getWindowId(),
+        data,
+        preferredFileTypes: ["json"],
+        fileName: "",
+    });
+};
 
 /** A label with a text input. The text is only used after the Enter key. */
 export const drawInputLine = ({ label, value, setValue, applyValue, note }: {

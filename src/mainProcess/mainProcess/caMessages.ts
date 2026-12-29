@@ -9,6 +9,7 @@ export const CA_PROTO_REPEATER_REGISTER = 0x18;
 export type type_caMessage = {
     command: number,
     dataCount: number,
+    parameter1: number,
     parameter2: number,
     payload: Buffer,
 };
@@ -30,6 +31,7 @@ export const decodeCaMessages = (packet: Buffer): type_caMessage[] => {
         messages.push({
             command: packet.readUInt16BE(offset),
             dataCount: packet.readUInt16BE(offset + 6),
+            parameter1: packet.readUInt32BE(offset + 8),
             parameter2: packet.readUInt32BE(offset + 12),
             payload: packet.subarray(payloadOffset, payloadOffset + payloadSize),
         });

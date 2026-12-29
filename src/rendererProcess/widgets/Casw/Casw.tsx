@@ -8,7 +8,7 @@ import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { PacketBuffer } from "../../helperWidgets/PacketBuffer/PacketBuffer";
 import { Table } from "../../helperWidgets/Table/Table";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
-import { drawInputLine, drawPlotArea, drawViewButtons, getCountTitle, movePlotIntoTool, plotTraffic, resizePlot } from "../CaSnooper/packetTool";
+import { drawInputLine, drawPlotArea, drawViewButtons, getCountTitle, movePlotIntoTool, parsePacketSetting, plotTraffic, resizePlot, savePacketData } from "../CaSnooper/packetTool";
 import { defaultCaswTdl, type_Casw_tdl } from "../../../common/types/type_widget_tdl";
 import { IpcMainProcToDispWin } from "../../../common/types/IpcEventArgType";
 import { EpicsDate } from "../../../common/EpicsDate";
@@ -20,14 +20,14 @@ type type_CaProtoRsrvIsUpData = {
     port: number, // source port
 }
 
-type type_Casw_view = "raw-data" | "stats" | "counts-src-ip" | "counts-tcp-client";
+type type_Casw_view = "raw-data" | "stats" | "counts-src-ip" | "counts-tcp-server";
 
 /** The views below the settings and the titles of their buttons. */
 const views: [type_Casw_view, string][] = [
     ["raw-data", "Data"],
     ["stats", "Plot"],
     ["counts-src-ip", "Source IP counts"],
-    ["counts-tcp-client", "TCP client counts"],
+    ["counts-tcp-server", "TCP server counts"],
 ];
 
 export class Casw extends BaseWidget {
@@ -66,6 +66,7 @@ export class Casw extends BaseWidget {
 
         // columns: index, ms since epoch, ip, port
         this._table = new Table([defaultFontSize * 4, defaultFontSize * 16, defaultFontSize * 20, defaultFontSize * 10], this);
+        this._table.isLineShown = this._packets.isShown;
         this._ElementTableCell = this.getTable().getElementTableCell();
         this._ElementTableLine = this.getTable().getElementTableLine();
         this._ElementTableHeaderResizer = this.getTable().getElementTableHeaderResizer();
@@ -219,8 +220,8 @@ export class Casw extends BaseWidget {
                     value: bufferSize,
                     setValue: setBufferSize,
                     applyValue: () => {
-                        const bufferSizeInt = parseInt(bufferSize);
-                        if (!isNaN(bufferSizeInt) && bufferSizeInt > 10 && bufferSizeInt <= this.maxBufferSize) {
+                        const bufferSizeInt = parsePacketSetting(bufferSize);
+                        if (bufferSizeInt !== undefined && bufferSizeInt > 10 && bufferSizeInt <= this.maxBufferSize) {
                             this.bufferSize = bufferSizeInt;
                             this.showNewPackets();
                         }
@@ -233,8 +234,8 @@ export class Casw extends BaseWidget {
                     value: statsNsec,
                     setValue: setStatsNsec,
                     applyValue: () => {
-                        const statsNsecInt = parseInt(statsNsec);
-                        if (!isNaN(statsNsecInt) && statsNsecInt > 1) {
+                        const statsNsecInt = parsePacketSetting(statsNsec);
+                        if (statsNsecInt !== undefined && statsNsecInt > 1) {
                             this.statsNsec = statsNsecInt;
                         }
                         setStatsNsec(`${this.statsNsec}`);
@@ -323,7 +324,7 @@ export class Casw extends BaseWidget {
                         }}
                     >
                         <th style={{ textAlign: "left" }}>
-                            {this.bottomView === "counts-src-ip" ? "Source IP" : "Source IP and TCP port"}
+                            {this.bottomView === "counts-src-ip" ? "Source IP" : "Server IP and TCP port"}
                         </th>
                         <th style={{ textAlign: "left" }}>
                             {getCountTitle(this.getPackets().getCompleteSeconds(), this.statsNsec)}
@@ -577,15 +578,7 @@ export class Casw extends BaseWidget {
     }
 
     saveData = (data: type_CaProtoRsrvIsUpData[]) => {
-        const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        displayWindowClient.getIpcManager().sendFromRendererProcess("save-data-to-file",
-            {
-                displayWindowId: displayWindowClient.getWindowId(),
-                data: data,
-                preferredFileTypes: ["json"],
-                fileName: "",
-            }
-        )
+        savePacketData("Casw", data);
     }
 
     clearCaProtoRsrvIsUpData = () => {

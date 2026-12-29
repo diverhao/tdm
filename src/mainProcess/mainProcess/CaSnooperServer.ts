@@ -133,14 +133,25 @@ export class CaSnooperServer {
      * We should see one or more CA_PROTO_SEARCH messages. They may be packaged in one UDP frame.
      */
     decodeCaUdpMessage = (message: Buffer, rinfo: dgram.RemoteInfo): type_CaProtoSearchData[] => {
-        return decodeCaMessages(message)
-            .filter(({ command }) => command === CA_PROTO_SEARCH)
-            .map(({ payload }) => ({
+        const searches: type_CaProtoSearchData[] = [];
+        for (const { command, parameter1, parameter2, payload } of decodeCaMessages(message)) {
+            // Requests repeat the search ID. Replies put the server address or SID in its first slot.
+            if (command !== CA_PROTO_SEARCH || parameter1 !== parameter2) {
+                continue;
+            }
+            // A channel name ends at the first NUL. The remaining padding need not be zero.
+            const end = payload.indexOf(0);
+            if (payload.length === 0 || end === 0) {
+                continue;
+            }
+            searches.push({
                 msSinceEpoch: Date.now(),
                 ip: rinfo.address,
                 port: rinfo.port,
-                channelName: payload.toString("utf-8").replace(/\x00+$/, ''),
-            }));
+                channelName: payload.toString("utf-8", 0, end === -1 ? payload.length : end),
+            });
+        }
+        return searches;
     }
 
     private sendNewData = () => {
