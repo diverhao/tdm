@@ -15,6 +15,7 @@ import { EpicsDate } from "../../../common/EpicsDate";
 
 export class LogViewer extends BaseWidget {
     private readonly _table: Table;
+    private readonly _tableRef = React.createRef<HTMLDivElement>();
     _ElementTableCell: ({ children, columnIndex, additionalStyle }: any) => React.JSX.Element;
     _ElementTableLine: ({ children, additionalStyle, lineIndex }: any) => React.JSX.Element;
     _ElementTableHeaderResizer: ({ columnIndex }: any) => React.JSX.Element;
@@ -173,13 +174,11 @@ export class LogViewer extends BaseWidget {
     }
 
     _ElementTable = () => {
-        const tableRef = React.useRef<HTMLDivElement>(null);
-
         const [, forceUpdate] = React.useState({});
         this.getTable().updateForceUpdateTableFunc(() => { forceUpdate({}) });
 
         return (<div
-            ref={tableRef}
+            ref={this._tableRef}
             style={{
                 width: "100%",
                 height: "100%",
@@ -200,8 +199,8 @@ export class LogViewer extends BaseWidget {
                 cursor: "default",
             }}>
             {/* header */}
-            <this._ElementTableLine key={`table-header`} additionalStyle={{ width: tableRef.current === null ? "100%" : tableRef.current.scrollWidth }}>
-                <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between", minWidth: this.getAllStyle()["fontSize"] * 15 }}>
+            <this._ElementTableLine key={`table-header`}>
+                <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between" }}>
                     Time
                     {/* resizer */}
                     <this._ElementTableHeaderResizer columnIndex={0}></this._ElementTableHeaderResizer>
@@ -225,7 +224,7 @@ export class LogViewer extends BaseWidget {
 
             {/* data lines */}
             <this._ElementLinesInView
-                scrollRef={tableRef}
+                scrollRef={this._tableRef}
                 lineCount={this.getLogData().length}
                 drawLine={this.drawLine}
             ></this._ElementLinesInView>
@@ -251,7 +250,7 @@ export class LogViewer extends BaseWidget {
                     overflowX: "visible",
                 }}
             >
-                <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between", minWidth: this.getAllStyle()["fontSize"] * 15 }}>
+                <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between" }}>
                     {EpicsDate.fromUnixTimeMs(data["timeMsSinceEpoch"]).toString()}
                 </this._ElementTableCell>
                 <this._ElementTableCell columnIndex={1} additionalStyle={{ justifyContent: "space-between", width: this.getAllStyle()["fontSize"] * 10 }}>
@@ -363,6 +362,9 @@ export class LogViewer extends BaseWidget {
         this._logData.length = 0;
         this.getTable().clearSelectedLines();
         this.getTable().dataOffset = 0;
+        if (this._tableRef.current !== null) {
+            this._tableRef.current.scrollLeft = 0;
+        }
     }
 
     private getSelectedLogData = () => {
