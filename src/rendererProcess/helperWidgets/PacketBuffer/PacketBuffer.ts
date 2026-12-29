@@ -82,15 +82,18 @@ export class PacketBuffer<Packet extends { msSinceEpoch: number }> {
      */
     takeRate = (): number => {
         const now = performance.now();
-        const elapsedMs = now - this._rateTime;
-        if (elapsedMs <= 0) {
+        const seconds = (now - this._rateTime) / 1000;
+        if (seconds <= 0) {
             // Keep the packets for the next sample if the clock has not advanced.
             return 0;
         }
-        const rate = this._newCount * 1000 / elapsedMs;
+        // The timer is always a few ms early or late. This must not show 10 packets per second as 9.98.
+        const wholeSeconds = Math.round(seconds);
+        const isOnTime = wholeSeconds > 0 && Math.abs(seconds - wholeSeconds) < 0.05;
+        const rate = this._newCount / (isOnTime ? wholeSeconds : seconds);
         this._newCount = 0;
         this._rateTime = now;
-        return rate;
+        return Math.round(rate * 1000) / 1000;
     }
 
     /**

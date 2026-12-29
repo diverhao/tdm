@@ -661,7 +661,8 @@ export class FileBrowser extends BaseWidget {
             const top = viewport.getBoundingClientRect().top;
             const bottom = top + viewport.clientHeight;
             if (row.top < top) {
-                viewport.scrollTop -= top - row.top;
+                // the column titles are above the first row
+                viewport.scrollTop = elementRef.current.previousElementSibling === null ? 0 : viewport.scrollTop - (top - row.top);
             } else if (row.bottom > bottom) {
                 viewport.scrollTop += row.bottom - bottom;
             }

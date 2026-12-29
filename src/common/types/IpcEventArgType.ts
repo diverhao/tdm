@@ -414,8 +414,6 @@ const IpcDispWinToMainProcSchema = {
         displayWindowId: ipcString(),
         widgetKey: ipcString(),
         folderPath: ipcString(),
-        // only the type of a bookmark in this folder is wanted, so the user gets no message if the folder cannot be read
-        isForBookmark: ipcOptional(ipcBoolean()),
     }),
     "file-browser-command": ipcObject(ipcFileBrowserCommand),
     "fetch-thumbnail": ipcObject({

@@ -44,7 +44,7 @@ export class DisplayWindowFileBrowser {
     // ------------------- folder content ------------------
 
     /** Two folders are read at the same time if the user does not wait. Only the last request of a widget gets a reply. */
-    readFolder = async ({ widgetKey, folderPath, isForBookmark }: IpcDispWinToMainProc["fetch-folder-content"]): Promise<void> => {
+    readFolder = async ({ widgetKey, folderPath }: IpcDispWinToMainProc["fetch-folder-content"]): Promise<void> => {
         const displayWindowAgent = this.getDisplayWindowAgent();
         const request = Symbol();
         this._lastFolderReads.set(widgetKey, request);
@@ -54,7 +54,7 @@ export class DisplayWindowFileBrowser {
             }
         };
         const showFailure = (message: string) => {
-            if (!isForBookmark) displayWindowAgent.showError([message]);
+            displayWindowAgent.showError([message]);
             reply({ folderContent: [], success: false });
         };
 

@@ -174,14 +174,15 @@ export class DisplayWindowClient {
         const windowName = canvas.getWindowName();
         const windowTitleType = this.getWindowTitleType();
         const textModified = this.getDisplayWindowFile().getModifiedTextEditors().length > 0;
-        const mark = this.getActionHistory().getModified() || textModified ? " [Modified]" : "";
+        const displayModified = this.getActionHistory().getModified();
+        const mark = displayModified || textModified ? " [Modified]" : "";
         let titleContents = "";
 
         if (windowTitleType === "window-name") {
             if (windowName === "") {
                 titleContents = `[Empty window name]${mark}`
             } else {
-                // The Text Editor includes the mark in its own window name. The IPC status still needs it.
+                // The Text Editor includes the mark in its own window name.
                 titleContents = this.getIsUtilityWindow() && textModified ? windowName : `${windowName}${mark}`;
             }
             // replace with macros
@@ -207,7 +208,9 @@ export class DisplayWindowClient {
             {
                 windowId: this.getWindowId(),
                 newTitle: titleContents,
-                modified: mark
+                // When TDM quits, the main process discards the windows that it knows to be modified, after one question for
+                // all of them. The window of a Text Editor asks by itself, and offers to save the text.
+                modified: displayModified || !this.getIsUtilityWindow() ? mark : ""
             }
         );
         if (this.getMainProcessMode() !== "desktop") {

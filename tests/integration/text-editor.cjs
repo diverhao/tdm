@@ -13,7 +13,7 @@ runWithElectron("Text Editor undo, redo and saved contents", async () => {
     });
     await display.settle();
     const lines = () => display.run(() => [...document.querySelectorAll(".cm-line")].map(line => line.textContent));
-    const modified = () => last("set-window-title").modified;
+    const modified = () => last("set-window-title").newTitle.match(/ \[Modified\]$/)?.[0] ?? "";
     const [line] = await display.find(".cm-line");
     await display.click(line.x + 3, line.y + line.height / 2);
     await display.key("Home");

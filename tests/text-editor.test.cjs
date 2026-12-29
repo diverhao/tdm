@@ -273,7 +273,8 @@ test("switching window titles keeps the edited document name and one unsaved mar
     const title = () => take("set-window-title").at(-1);
     const toggle = () => { client.toggleWindowTitle(); return title(); };
     const expectModified = (status, expected) => {
-        assert.deepEqual([status.newTitle, status.modified], [expected + " [Modified]", " [Modified]"]);
+        // the main process would discard a window that it knows to be modified when TDM quits, this one asks by itself
+        assert.deepEqual([status.newTitle, status.modified], [expected + " [Modified]", ""]);
     };
     expectModified(title(), "TDM Text Editor -- /notes.txt");
     expectModified(toggle(), "/notes.txt");

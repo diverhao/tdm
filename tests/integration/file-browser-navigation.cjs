@@ -65,6 +65,7 @@ runWithElectron("File Browser navigation and renaming", async () => {
 
     await display.key("ArrowUp", { times: 35 });
     assert.ok(await isVisible("tbody tr:first-child"));
+    assert.ok(await isVisible("thead tr"), "the column titles are in view again");
     await clickText(display, "Rename");
     assert.ok(await isVisible("table input"));
     assert.equal((await display.find("table input"))[0].value, "A000.db");

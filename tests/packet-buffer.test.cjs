@@ -92,7 +92,7 @@ test("the rate is the number of packets per second, also when nobody has asked f
     const { buffer, receive, wait } = openBuffer(t);
     receive(...packets(1, 5));
     wait(1.004);
-    assert.equal(buffer.takeRate(), 5 / 1.004);
+    assert.equal(buffer.takeRate(), 5);
     wait(1);
     assert.equal(buffer.takeRate(), 0);
     for (let i = 0; i < 5; i++) {
@@ -111,6 +111,15 @@ test("uneven sample intervals give the same rate for steady traffic", t => {
         receive(...packets(1, count));
         wait(count / 100);
         assert.equal(buffer.takeRate(), 100);
+    }
+});
+
+test("a timer that is a little early or late does not change the rate, any other rate has few digits", t => {
+    const { buffer, receive, wait } = openBuffer(t);
+    for (const [seconds, count, rate] of [[0.98, 10, 10], [1.03, 10, 10], [2.01, 20, 10], [1.4, 9, 6.429], [61, 1, 0.016]]) {
+        receive(...packets(1, count));
+        wait(seconds);
+        assert.equal(buffer.takeRate(), rate, `${count} packets in ${seconds} s`);
     }
 });
 
