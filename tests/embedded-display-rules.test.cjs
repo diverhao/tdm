@@ -183,6 +183,26 @@ test("tabs at the right and at the bottom stay at the edge of a resized widget",
     assert.equal(display.frame.calcTabsTop(), 158);
 });
 
+test("fitting a file scales the nested display's tab sizes and offsets on all four sides", async () => {
+    const inner = embedded([], { widgetKey: "EmbeddedDisplay_i", key: "EmbeddedDisplay_i", text: { tabWidth: 88, tabHeight: 40 } });
+    const values = { w: 200 };
+    const display = await open(embedded([rule("Width", "w")], { text: { resize: "fit" } }), file([inner]), values);
+    const [, child] = display.all("EmbeddedDisplay");
+    for (const w of [200, 100, 200]) {
+        values.w = w;
+        display.drawAll();
+        const scale = w / 400;
+        for (const [side, x, y] of [["top", 0, -48], ["left", -96, 0], ["right", 208, 0], ["bottom", 0, 108]]) {
+            child.getText().tabPosition = side;
+            const bar = child._ElementTabs().props;
+            const tab = bar.children[0].props.style;
+            assert.deepEqual([bar.style.left, bar.style.top, tab.height, tab.padding, tab.margin],
+                [x, y, 40, 4, 3].map(value => value * scale), side);
+            assert.equal(side === "top" || side === "bottom" ? tab.width : bar.style.width, 88 * scale);
+        }
+    }
+});
+
 test("a tab index that is a quoted text loads the file once", async () => {
     for (const [propertyValue, tab] of [['"1"', 1], ["1", 1], ['"0"', 0], ['"x"', 0], ["7", 0]]) {
         const tabRule = { id: "1", boolExpression: "true", propertyName: "Select Tab Index", propertyValue };

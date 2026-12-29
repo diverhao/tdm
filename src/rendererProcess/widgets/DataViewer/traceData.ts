@@ -9,6 +9,32 @@
 // While the PV is not connected, or its archive has no usable value, the value is NaN, which is drawn as a gap.
 
 /**
+ * Where the archive gives way to the first live sample. A reply has a requested end time. On an
+ * existing staircase the point extending the line to that time can be followed by a synthetic gap.
+ */
+export function archiveLimit(
+    times: number[], values: number[], liveTime: number, liveValue: number | string | undefined,
+    end: { endTime: number } | { endPoint: number },
+): number {
+    const overlap = times.findIndex(time => time >= liveTime);
+    const limit = overlap < 0 ? times.length : overlap;
+    if (limit === 0) {
+        return 0;
+    }
+    // Only a whole-millisecond archive covering the live time can have a rounded copy of the
+    // same sample. Keep earlier changes, including a bin whose average happens to match.
+    const size = "endPoint" in end ? end.endPoint : times.length;
+    const endTime = "endPoint" in end ? times[size] : end.endTime;
+    const step = "endPoint" in end ? 2 : 1;
+    const previous = times[limit - 1];
+    if (endTime >= liveTime && liveTime - previous < 1 && values[limit - 1] === liveValue
+        && times[limit - 1 - step] !== previous && times.every((time, index) => index >= size || Number.isInteger(time))) {
+        return Math.max(0, limit - step);
+    }
+    return limit;
+}
+
+/**
  * Put archived samples into a trace. They replace the points in the time range that they cover. All other
  * points keep their time and value.
  *

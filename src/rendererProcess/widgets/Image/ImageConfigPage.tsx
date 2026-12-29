@@ -3,6 +3,7 @@ import type { ImagePlot } from "./ImagePlot";
 import { toolbarHeight } from "./Image";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
 import { colorMapNames } from "./ImageColorMapData";
+import { parseImageLimit } from "./ImageIntensity";
 
 const oppositeLimits = {
     imageShownXmin: "imageShownXmax",
@@ -10,6 +11,8 @@ const oppositeLimits = {
     imageShownYmin: "imageShownYmax",
     imageShownYmax: "imageShownYmin",
 } as const;
+
+type CursorValues = [number, number, number | string] | undefined;
 
 /**
  * The bottom config bar (toolbar) and the config page overlay
@@ -23,11 +26,25 @@ export class ImageConfigPage {
     showConfigPage: boolean = false;
 
     setHintText: React.Dispatch<React.SetStateAction<string>> = () => { };
-    setXyzCursorValues: React.Dispatch<React.SetStateAction<[number | string, number | string, number | string]>> = () => { };
+    setXyzCursorValues: React.Dispatch<React.SetStateAction<CursorValues>> = () => { };
 
     constructor(plot: ImagePlot) {
         this._plot = plot;
     }
+
+    /** Leave at least half of a narrow toolbar for the two inputs and the checkbox. */
+    private iconWidth = () => Math.min(toolbarHeight, this.getPlot().getMainWidget().getStyle().width / 8);
+
+    /** With no room next to the buttons, show the current hint or readout above them. */
+    private statusStyle = (): React.CSSProperties => ({
+        whiteSpace: "nowrap",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        pointerEvents: "none",
+        ...(this.getPlot().getMainWidget().getStyle().width < 400
+            ? { position: "absolute", right: 0, bottom: toolbarHeight, maxWidth: "100%", backgroundColor: "white" }
+            : {}),
+    });
 
     ElementConfigBar = () => {
 
@@ -48,6 +65,8 @@ export class ImageConfigPage {
                 <div
                     style={{
                         display: display,
+                        maxWidth: "100%",
+                        flexShrink: 0,
                         flexDirection: "row",
                         justifyContent: "flex-start",
                         alignItems: "center",
@@ -55,7 +74,7 @@ export class ImageConfigPage {
                 >
                     {/* gear icon */}
                     <img
-                        width={toolbarHeight}
+                        width={this.iconWidth()}
                         src={`${getBasePath()}/webpack/resources/webpages/settings.svg`}
                         onMouseDown={(event) => {
                             if (event.button !== 0) {
@@ -76,10 +95,9 @@ export class ImageConfigPage {
                     <this._ElementResetViewButton />
                     {/* play / pause */}
                     <this._ElementPlayPauseButton />
-                    {/* hint text */}
-                    <this._ElementHintText />
                 </div>
-                {/* cursor readout */}
+                {/* Keep hover text out of the row of buttons so they stay under the pointer. */}
+                {display !== "none" && <this._ElementHintText />}
                 <this._ElementCursorReadout />
             </div>
         );
@@ -97,6 +115,8 @@ export class ImageConfigPage {
                     position: "absolute",
                     top: 5,
                     left: 5,
+                    maxWidth: "calc(100% - 10px)",
+                    maxHeight: "calc(100% - 10px)",
                     padding: 20,
                     boxSizing: "border-box",
                     textShadow: `-0.5px -0.5px 0 white, 0.5px -0.5px 0 white, -0.5px 0.5px 0 white, 0.5px 0.5px 0 white`,
@@ -106,7 +126,7 @@ export class ImageConfigPage {
                     border: "1px solid rgba(255, 255, 255, 0.8)",
                     borderRadius: "2rem",
                     boxShadow: "0 8px 32px rgba(31, 38, 135, 0.2), inset 0 4px 20px rgba(255, 255, 255, 0.3)",
-                    overflow: "hidden",
+                    overflow: "auto",
                 }}
                 onMouseDown={(event) => event.stopPropagation()}
             >
@@ -187,6 +207,7 @@ export class ImageConfigPage {
                 style={{
                     display: "inline-flex",
                     flexDirection: "row",
+                    minWidth: 0,
                     alignItems: "center"
                 }}
             >
@@ -196,6 +217,7 @@ export class ImageConfigPage {
                         display: "inline-flex",
                         alignItems: "center",
                         marginRight: 5,
+                        minWidth: 0,
                     }}
 
                     onMouseOver={() => {
@@ -208,8 +230,8 @@ export class ImageConfigPage {
 
                     onSubmit={(e: React.FormEvent<HTMLFormElement>) => {
                         e.preventDefault();
-                        const value = parseFloat(zMin);
-                        if (!Number.isFinite(value)) {
+                        const value = parseImageLimit(zMin);
+                        if (value === undefined) {
                             setZmin(`${plot.getImageInfo().zMin}`);
                             return;
                         }
@@ -223,6 +245,7 @@ export class ImageConfigPage {
                     <input
                         style={{
                             width: "3em",
+                            minWidth: 0,
                             outline: "none",
                             border: "solid 1px black",
                             color: autoZ ? "rgba(180,180,180,1)" : "black",
@@ -246,6 +269,7 @@ export class ImageConfigPage {
 
                 {/* z max input box */}
                 <form
+                    style={{ display: "inline-flex", minWidth: 0 }}
                     onMouseOver={() => {
                         this.setHintText("Color map highest value" + (autoZ ? " (auto)" : ""))
                     }}
@@ -256,8 +280,8 @@ export class ImageConfigPage {
 
                     onSubmit={(e) => {
                         e.preventDefault();
-                        const value = parseFloat(zMax);
-                        if (!Number.isFinite(value)) {
+                        const value = parseImageLimit(zMax);
+                        if (value === undefined) {
                             setZmax(`${plot.getImageInfo().zMax}`);
                             return;
                         }
@@ -272,6 +296,7 @@ export class ImageConfigPage {
                     <input
                         style={{
                             width: "3em",
+                            minWidth: 0,
                             outline: "none",
                             border: "solid 1px black",
                             color: autoZ ? "rgba(180,180,180,1)" : "black",
@@ -354,7 +379,7 @@ export class ImageConfigPage {
             >
                 <img
                     src={`${getBasePath()}/webpack/resources/webpages/scale-y.svg`}
-                    width={toolbarHeight}
+                    width={this.iconWidth()}
                 />
             </div>
         );
@@ -382,7 +407,7 @@ export class ImageConfigPage {
             >
                 <img
                     src={`${getBasePath()}/webpack/resources/webpages/scale-2y.svg`}
-                    width={toolbarHeight}
+                    width={this.iconWidth()}
                 />
             </div>
         );
@@ -408,7 +433,7 @@ export class ImageConfigPage {
             >
                 <img
                     src={playing ? `${getBasePath()}/webpack/resources/webpages/pause.svg` : `${getBasePath()}/webpack/resources/webpages/play.svg`}
-                    width={toolbarHeight}
+                    width={this.iconWidth()}
                 />
             </div>
         );
@@ -420,7 +445,9 @@ export class ImageConfigPage {
         return (
             <div
                 style={{
-                    color: "rgba(150,150,150,1)"
+                    ...this.statusStyle(),
+                    color: "rgba(150,150,150,1)",
+                    marginRight: "auto",
                 }}
             >
                 {hintText}
@@ -429,20 +456,16 @@ export class ImageConfigPage {
     };
 
     private _ElementCursorReadout = () => {
-        const [values, setValues] = React.useState<[number | string, number | string, number | string]>([-10000, -10000, -10000]);
+        const [values, setValues] = React.useState<CursorValues>(undefined);
         this.setXyzCursorValues = setValues;
 
         // Mouse is outside the image data area → show nothing
-        if (values[0] === -10000) {
+        if (values === undefined) {
             return null;
         }
 
         return (
-            <div
-                style={{
-                    whiteSpace: "nowrap"
-                }}
-            >
+            <div style={this.statusStyle()}>
                 ({values[0]}, {values[1]}, {values[2]})
             </div>
         );

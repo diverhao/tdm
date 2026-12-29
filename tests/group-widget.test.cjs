@@ -273,12 +273,31 @@ test("a Group that is put over a widget outside of a smaller frame takes it from
     assert.deepEqual(display.tabs("Group_g", display.history.popTdl().Group_g), before);
 });
 
-test("a click on a tab leaves a widget that is on all tabs in the file as it is", () => {
+test("clicking a tab or the frame leaves a widget shared by all tabs as it is", () => {
     const display = open([group("g", [0, 0, 100, 100], [["Label_a"], []]), label("a", 10, 10), label("everywhere", 50, 50)]);
     for (const index of [1, 0]) {
         display.clickTab("Group_g", index);
+        display.click("Group_g");
         assert.deepEqual([display.tabs("Group_g"), display.visible()], [["a", ""], index === 0 ? ["g", "a", "everywhere"] : ["g", "everywhere"]]);
     }
+});
+
+test("a Group that no longer fits inside another one keeps its own tabs and their widgets", () => {
+    const display = open([
+        group("outer", [0, 0, 300, 300], [["Group_inner", "Label_x", "Label_y", "Label_z"], ["Label_b"]]),
+        group("inner", [100, 10, 150, 100], [["Label_x"], ["Label_y"]]),
+        label("x", 110, 20), label("y", 110, 40), label("z", 40, 40), label("b", 50, 200),
+    ]);
+    display.change("Group_outer", { width: 180 });
+    assert.deepEqual(display.tabs("Group_outer"), ["z", "b"]);
+    assert.deepEqual(display.tabs("Group_inner"), ["x", "y"]);
+    display.clickTab("Group_inner", 1);
+    display.clickTab("Group_outer", 1);
+    display.clickTab("Group_outer", 0);
+    assert.deepEqual(display.visible(), ["outer", "inner", "y", "z"]);
+    display.get("Group_outer").removeItem(0);
+    assert.deepEqual(display.keys(), ["outer", "inner", "x", "y", "b"]);
+    assert.deepEqual(display.visible(), ["outer", "inner", "y", "b"]);
 });
 
 test("a widget that was on a closed tab is visible in the steps in which it is in no Group", () => {

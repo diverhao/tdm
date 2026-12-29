@@ -9,6 +9,7 @@ import { copyText } from "../../global/copyText";
 import { PvaChannel } from "../../channel/PvaChannel";
 import { Table as Tab } from "../../helperWidgets/Table/Table"
 import { defaultTableTdl, type_Table_tdl } from "../../../common/types/type_widget_tdl";
+import { WrappedTableRows } from "./WrappedTableRows";
 
 export class Table extends BaseWidget {
 
@@ -16,7 +17,6 @@ export class Table extends BaseWidget {
 
     _ElementTableCell: ({ children, columnIndex, additionalStyle }: any) => React.JSX.Element;
     _ElementTableLine: ({ children, additionalStyle, lineIndex }: any) => React.JSX.Element;
-    _ElementTableHeaderResizer: ({ columnIndex }: any) => React.JSX.Element;
     _ElementLinesInView: Tab["_ElementLinesInView"];
 
     constructor(widgetTdl: type_Table_tdl) {
@@ -28,7 +28,6 @@ export class Table extends BaseWidget {
         this._tab = new Tab([50, 50, 50], this);
         this._ElementTableCell = this.getTab().getElementTableCell();
         this._ElementTableLine = this.getTab().getElementTableLine();
-        this._ElementTableHeaderResizer = this.getTab().getElementTableHeaderResizer();
         this._ElementLinesInView = this.getTab().getElementLinesInView();
     }
 
@@ -143,15 +142,57 @@ export class Table extends BaseWidget {
         );
     };
 
+    /** The drag follows the table's column axis, including when the table is turned. */
+    private _ElementTableHeaderResizer = ({ columnIndex }: { columnIndex: number }) => {
+        const drag = React.useRef<{ x: number, y: number, width: number } | undefined>(undefined);
+        const angle = GlobalMethods.parseCSSAngle(this.getAllStyle().transform);
+        const radians = angle * Math.PI / 180;
+        const cursor = ["ew-resize", "nwse-resize", "ns-resize", "nesw-resize"][(Math.round(angle / 45) % 4 + 4) % 4];
+        return (
+            <div
+                style={{ position: "absolute", top: 0, right: 0, height: "100%", width: 3, borderLeft: "1px solid grey", cursor, touchAction: "none" }}
+                onPointerDown={event => {
+                    const cell = event.currentTarget.parentElement;
+                    if (event.button !== 0 || !cell || g_widgets1.isEditing()) return;
+                    event.preventDefault();
+                    drag.current = { x: event.clientX, y: event.clientY, width: cell.offsetWidth };
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                }}
+                onPointerMove={event => {
+                    const start = drag.current;
+                    if (!start || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
+                    const change = (event.clientX - start.x) * Math.cos(radians) + (event.clientY - start.y) * Math.sin(radians);
+                    const width = Math.max(defaultFontSize, Math.round(start.width + change));
+                    const tab = this.getTab();
+                    if (width !== tab.columnWidths[columnIndex]) {
+                        tab.columnWidths[columnIndex] = width;
+                        tab.forceUpdateTable?.();
+                    }
+                }}
+                onLostPointerCapture={() => { drag.current = undefined; }}
+            />
+        );
+    };
+
+    /** A removed line must stop anchoring a shift-click even if a later sample reuses its index. */
+    private pruneSelection = (rowCount: number) => {
+        const tab = this.getTab();
+        if (tab.selectedLines.some(line => line > rowCount)) {
+            tab.selectedLines = tab.selectedLines.filter(line => line <= rowCount);
+        }
+    };
+
     _ElementTable = () => {
         const [, forceUpdate] = React.useState({});
-        this.getTab().updateForceUpdateTableFunc(() => { forceUpdate({}) });
+        const tab = this.getTab();
+        tab.updateForceUpdateTableFunc(() => { forceUpdate({}) });
 
         // the lines are higher for a large font
-        this.getTab().lineHeight = 1.5 * Math.max(defaultFontSize, this.getAllStyle()["fontSize"]);
+        tab.lineHeight = 1.5 * Math.max(defaultFontSize, this.getAllStyle()["fontSize"]);
 
         const scrollRef = React.useRef<HTMLDivElement>(null);
         const data = this.readData();
+        React.useLayoutEffect(() => this.pruneSelection(data?.rowCount ?? 0), [data?.rowCount]);
         if (data === undefined) {
             return (
                 <div>
@@ -159,6 +200,36 @@ export class Table extends BaseWidget {
                 </div>
             )
         }
+
+        const { wrapWord, horizontalAlign, verticalAlign, alarmBackground } = this.getAllText();
+        const cellStyle: React.CSSProperties = {
+            whiteSpace: wrapWord ? "pre-wrap" : "pre",
+            overflowWrap: "anywhere",
+            justifyContent: `safe ${horizontalAlign}`,
+            alignItems: `safe ${verticalAlign}`,
+            textAlign: horizontalAlign === "flex-end" ? "right" : horizontalAlign === "center" ? "center" : "left",
+            paddingRight: horizontalAlign === "flex-end" ? 5 : 0,
+            ...(wrapWord ? { height: "auto", alignSelf: "stretch" } : {}),
+        };
+        const headerStyle: React.CSSProperties = { ...cellStyle, position: "relative", paddingRight: horizontalAlign === "flex-end" ? 8 : 4 };
+        // Keep the alarm visible through both the alternating stripes and a selected row.
+        const hasAlarm = this.calcAlarmColor(alarmBackground, "") !== "";
+        const lineStyle = (line: number): React.CSSProperties => ({
+            ...(wrapWord ? { height: "auto", maxHeight: "none" } : {}),
+            ...(hasAlarm ? {
+                backgroundColor: "transparent",
+                boxShadow: tab.selectedLines.includes(line) ? `inset 0 0 0 2px ${tab.highlightColor}` : undefined,
+            } : {}),
+        });
+        const drawLine = (row: number) => (
+            <this._ElementTableLine key={row + 1} selectable={true} lineIndex={row + 1} additionalStyle={lineStyle(row + 1)}>
+                {data.columns.map((column, index) => (
+                    <this._ElementTableCell key={index} columnIndex={index} additionalStyle={cellStyle}>
+                        {`${column?.[row] ?? ""}`}
+                    </this._ElementTableCell>
+                ))}
+            </this._ElementTableLine>
+        );
 
         return (
             <div
@@ -169,12 +240,15 @@ export class Table extends BaseWidget {
                     display: "grid",
                     // all lines are as wide as the widest one, so that their color goes to the last column
                     gridTemplateColumns: "minmax(max-content, 1fr)",
+                    // Never shrink wrapped rows down to the one-line minimum to fit the viewport.
+                    gridAutoRows: wrapWord ? "max-content" : undefined,
                     alignContent: "start",
                     overflow: "auto",
+                    overflowAnchor: wrapWord ? "none" : undefined,
                 }}
             >
                 {/* header row */}
-                <this._ElementTableLine selectable={false} lineIndex={0}>
+                <this._ElementTableLine selectable={false} lineIndex={0} additionalStyle={lineStyle(0)}>
                     <div style={{
                         width: 3,
                         height: "100%",
@@ -184,7 +258,7 @@ export class Table extends BaseWidget {
 
                     {data.labels.map((label: string | undefined, index: number) => {
                         return (
-                            <this._ElementTableCell key={index} columnIndex={index} additionalStyle={{ justifyContent: "space-between" }}>
+                            <this._ElementTableCell key={index} columnIndex={index} additionalStyle={headerStyle}>
                                 {/* content */}
                                 {`${label ?? ""}`}
                                 {/* resizer */}
@@ -195,22 +269,9 @@ export class Table extends BaseWidget {
                     })}
                 </this._ElementTableLine>
                 {/* data rows, the first one is the line below the header */}
-                <this._ElementLinesInView
-                    scrollRef={scrollRef}
-                    lineCount={data.rowCount}
-                    followsEnd={false}
-                    drawLine={row => (
-                        <this._ElementTableLine key={row + 1} selectable={true} lineIndex={row + 1}>
-                            {data.columns.map((column, index) => {
-                                return (
-                                    <this._ElementTableCell key={index} columnIndex={index} additionalStyle={{ justifyContent: "space-between" }}>
-                                        {`${column?.[row] ?? ""}`}
-                                    </this._ElementTableCell>
-                                )
-                            })}
-                        </this._ElementTableLine>
-                    )}
-                ></this._ElementLinesInView>
+                {wrapWord
+                    ? <WrappedTableRows rowCount={data.rowCount} minHeight={tab.lineHeight} drawLine={drawLine} />
+                    : <this._ElementLinesInView scrollRef={scrollRef} lineCount={data.rowCount} followsEnd={false} drawLine={drawLine} />}
             </div>
         )
     }
@@ -286,6 +347,7 @@ export class Table extends BaseWidget {
                 const result: string[] = [];
                 const allData = this.processData();
                 if (allData !== undefined) {
+                    this.pruneSelection(allData.length - 1);
                     for (const index of this.getTab().selectedLines) {
                         // the table may have become shorter since the selection
                         const rowData = allData[index];

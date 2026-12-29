@@ -1,4 +1,4 @@
-import type { DataSet } from "vis-network/standalone";
+import type { DataSet, Network, Position } from "vis-network/standalone";
 import { ChannelSeverity } from "../../../common/Epics";
 import { lazyVisNetwork } from "../../lazy/lazyLibraries";
 
@@ -115,13 +115,51 @@ export class ChannelNetworkData {
     }
 
     /** Show the type of a record, the node is created if a link did not do it before. */
-    expandNode = (name: string, typeText: string, source: type_recordSource) => {
+    expandNode = (name: string, typeText: string, source: type_recordSource, network?: Network) => {
         const node = this.getNode(name);
         if (node === undefined) {
-            this.addNode({ name, typeText, source, isPv: true, shape: "box" });
+            const position = this.rootPosition(network, Math.max(name.length, typeText.length));
+            this.addNode({ name, typeText, source, isPv: true, shape: "box", ...position });
         } else {
-            this.nodes.update({ id: node.id, shape: "box", ...this.appearance({ ...node, typeText, source }) });
+            const pvValue = node.source === source ? node.pvValue : undefined;
+            this.nodes.update({ id: node.id, shape: "box", ...this.appearance({ name, typeText, source, pvValue }) });
         }
+    }
+
+    /** New independent records stay where they are added. Use the current view and the actual dragged positions. */
+    private rootPosition = (network: Network | undefined, labelLength: number): Position => {
+        const height = 80; // three lines and space around the box, in canvas units
+        if (!network) return { x: 0, y: height * this.nodes.length };
+        const center = network.getViewPosition();
+        if (this.nodes.length === 0) return center;
+        const width = Math.max(140, labelLength * 8 + 24);
+        const positions = Object.entries(network.getPositions()).map(([id, position]) => {
+            const box = network.getBoundingBox(id);
+            return { ...position, spacing: Math.max(width, (width + box.right - box.left) / 2) };
+        });
+        const corner = network.DOMtoCanvas({ x: 0, y: 0 });
+        const dx = Math.max(0, center.x - corner.x - width / 2);
+        const dy = Math.max(0, center.y - corner.y - height / 2);
+        const top = Math.min(center.y + dy, network.DOMtoCanvas({ x: 0, y: 80 }).y + height / 2); // below the channel input
+        // Search from the middle out. Use a finer grid as it fills up and keep the best gap if space is tight.
+        const divisions = Math.max(2, Math.ceil(Math.sqrt(positions.length)));
+        const offsets = [0];
+        for (let i = 1; i <= divisions; i++) offsets.push(i / divisions, -i / divisions);
+        let best = center, room = -1;
+        for (const col of offsets) {
+            for (const row of offsets) {
+                const x = center.x + col * dx, y = center.y + row * dy;
+                if (y < top) continue;
+                const distance = positions.reduce((nearest, p) =>
+                    Math.min(nearest, Math.max(Math.abs(p.x - x) / p.spacing, Math.abs(p.y - y) / height)), Infinity);
+                if (distance >= 1) return { x, y };
+                if (distance > room) {
+                    room = distance;
+                    best = { x, y };
+                }
+            }
+        }
+        return best;
     }
 
     /**
@@ -158,31 +196,27 @@ export class ChannelNetworkData {
         });
     }
 
-    /**
-     * Forget the type and the links of a record, before it is expanded again.
-     *
-     * @returns the ids of the nodes that these links lead to
-     */
-    collapseNode = (name: string): number[] => {
+    /** Forget the type and links of a record before it is expanded again. */
+    collapseNode = (name: string) => {
         const node = this.getNode(name);
         if (node === undefined) {
-            return [];
+            return;
         }
         const links = this.edges.get({ filter: edge => edge.recordId === node.id });
         this.edges.remove(links);
         this.nodes.update({ id: node.id, ...this.appearance({ ...node, typeText: undefined }) });
-        return links.map(({ from, to }) => from === node.id ? to : from);
     }
 
-    /** Remove those of the nodes that have no link any more and are not expanded. */
-    removeUnusedNodes = (ids: number[]) => {
-        for (const id of new Set(ids)) {
-            const node = this.nodes.get(id);
-            if (node !== null && node.typeText === undefined && this.edges.get({ filter: ({ from, to }) => from === id || to === id }).length === 0) {
-                this.nodes.remove(id);
-                this._nodeIds.delete(node.name);
-            }
-        }
+    /** Include orphaned targets from earlier refreshes that are still waiting for their replies. */
+    removeUnusedNodes = (isExpanded: (name: string) => boolean) => {
+        const linked = new Set<number>();
+        this.edges.forEach(({ from, to }) => {
+            linked.add(from);
+            linked.add(to);
+        });
+        const unused = this.nodes.get({ filter: node => !linked.has(node.id) && !isExpanded(node.name) });
+        for (const node of unused) this._nodeIds.delete(node.name);
+        this.nodes.remove(unused);
     }
 
     /** Show the present values of PVs. A node gets no alarm border before the PV has connected once. */

@@ -8,6 +8,9 @@ import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { defaultBinaryImageTdl, type_BinaryImage_tdl } from "../../../common/types/type_widget_tdl";
 
+// Alignment rules use flex values. The picture is positioned inside the full-size image element.
+const imagePosition = (align: string) => align === "flex-start" ? "0%" : align === "flex-end" ? "100%" : "50%";
+
 export class BinaryImage extends BaseWidget {
 
     _rules: BaseWidgetRules;
@@ -77,9 +80,6 @@ export class BinaryImage extends BaseWidget {
 
     _ElementImage = () => {
         const allText = this.getAllText();
-        const allStyle = this.getAllStyle();
-        const width = allStyle["width"];
-        const height = allStyle["height"];
         const fit = allText["stretchToFit"] ? "fill" : "contain";
         const opacity = allText["opacity"];
 
@@ -97,10 +97,11 @@ export class BinaryImage extends BaseWidget {
 
         return (
             <img
-                width={width}
-                height={height}
                 style={{
+                    width: "100%",
+                    height: "100%",
                     objectFit: fit,
+                    objectPosition: `${imagePosition(allText.horizontalAlign)} ${imagePosition(allText.verticalAlign)}`,
                     opacity: opacity,
                 }}
                 src={src}

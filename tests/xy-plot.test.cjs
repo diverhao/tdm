@@ -42,8 +42,9 @@ function mount(t, component, props) {
     t.mock.method(React, "useRef", initial => hook(() => ({ current: initial })));
     t.mock.method(React, "useEffect", (run, dependencies) => {
         const effect = hook(() => ({}));
-        if (effect.mounted && dependencies) return;
-        effect.mounted = true;
+        if (dependencies && effect.dependencies && dependencies.every((value, i) => Object.is(value, effect.dependencies[i]))) return;
+        effect.cleanup?.();
+        effect.dependencies = dependencies;
         effects.push(() => effect.cleanup = run());
     });
     return {
@@ -161,7 +162,10 @@ test("a plot of an embedded display starts with the present waveforms of channel
 test("a 64-bit integer that does not fit into a number does not hide its waveform", () => {
     const { root, update, points } = openPlot([["", "y"]]);
     let typeIndex = "0x2b";
-    root.getChannelsManager().findChannel = () => Object.assign(Object.create(PvaChannel.prototype), { getValuePvRequest: () => "value", getPvaFieldType: () => ({ typeIndex }) });
+    root.getChannelsManager().findChannel = () => Object.assign(Object.create(PvaChannel.prototype), {
+        isConnected: () => true, hasNoSample: () => false,
+        getValuePvRequest: () => "value", getPvaFieldType: () => ({ typeIndex }),
+    });
     update({ y: ["50", "9007199254740993", "100"] });
     const drawn = points(0);
     assert.deepEqual([drawn[1], drawn.at(-2), drawn.at(-3)], [0, 1, Math.fround(-0.96)]);
@@ -179,6 +183,40 @@ test("the automatic range is that of the drawn points", () => {
     assert.deepEqual(range(), [1, 2]);
     update({ x: [2, 4, 6] });
     assert.deepEqual(range(), [1, 1e8]);
+});
+
+test("the shared range and both coordinates wait for a disconnected partner, then use the newest pair", () => {
+    const { plot, update, points } = openPlot([["x", "y"], ["r", "s"]], { xAxis: { autoScale: true } });
+    update({ x: [10, 50, 90], y: [30, 60, 80], r: [0, 50, 100], s: [20, 20, 20] });
+    const before = [points(0), points(1)];
+    update({ y: undefined });
+    update({ x: [25, 55, 10000] });
+    assert.deepEqual([points(0), points(1)], before);
+    update({ y: [10, 20, 30] });
+    const [measured, reference] = plot.yAxes;
+    assert.equal(reference.ticksInfo.xValMax, 10000);
+    assert.deepEqual(measured.xData, [25, 55, 10000]);
+    update({ x: undefined });
+    update({ y: [40, 50, 60] });
+    assert.deepEqual(measured.yData, [10, 20, 30]);
+    update({ x: [15, 30, 45] });
+    assert.deepEqual(measured.yData, [40, 50, 60]);
+    assert.equal(reference.ticksInfo.xValMax, 100);
+});
+
+test("CA and PVA enum coordinates use state numbers even with labels", async t => {
+    const state = { type: "ENUM", labels: ["idle", "run"], value: 1 };
+    const { get, ioc, settle } = await openLiveDisplay(t, { "ca://X": { ...state }, "pva://Y": { ...state } }, [
+        widgetTdl("XYPlot", "XYPlot_1", {
+            channelNames: ["ca://X", "pva://Y"], xAxis: { ...definitions.defaultXYPlotTdl.xAxis, valMax: 2 },
+            yAxes: [trace("y", { valMax: 2, lineStyle: "none", pointType: "none" })],
+        }),
+    ]);
+    const plot = get("XYPlot_1").getPlot();
+    assert.deepEqual([...plot.mapXYsToPointsWebGl(0)], [0, 0, 0]);
+    ioc.set("ca://X", { value: 0 });
+    await settle();
+    assert.deepEqual([...plot.mapXYsToPointsWebGl(0)], [-1, 0, 0]);
 });
 
 test("one automatic X range follows all traces, also when only one of them changes", t => {
@@ -397,6 +435,23 @@ test("manual log axes keep reversed, narrow, fractional and extreme ranges in sy
     }
 });
 
+test("linear axes preserve finite points, segments, ticks and cursor when the span or its reciprocal overflows", () => {
+    for (const samples of [[-1e308, 0, 1e308], [0, 1e-309, 2e-309], [Number.MAX_VALUE, 0, -Number.MAX_VALUE]]) {
+        const [valMin, middle, valMax] = samples;
+        const axis = { valMin, valMax };
+        const { widget, plot, update, points } = openPlot([["x", "y", axis]], { xAxis: axis });
+        update({ x: samples, y: samples });
+        // The subnormal sample can differ from the exact midpoint by a few ulps.
+        const coordinates = data => Array.from(data, value => Math.abs(value) < 1e-12 ? 0 : value);
+        assert.deepEqual(coordinates(points(0)), [-1, -1, 0, 0, 0, 0, 1, 1, 0]);
+        assert.deepEqual(coordinates(plot.mapXYsToSegmentsWebGl(0)), [-1, -1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0]);
+        const { xTickPositions, yTickPositions } = plot.yAxes[0].ticksInfo;
+        assert.deepEqual(xTickPositions, [0, 500]);
+        assert.deepEqual(yTickPositions, [200, 0]);
+        assert.equal(cursorAt(widget, plot, 0.5, 0.5), `(${middle.toPrecision(4)}, ${middle.toPrecision(4)})`);
+    }
+});
+
 test("empty, invalid and constant log domains always have positive, finite, distinct limits", () => {
     const axis = { displayScale: "Log10", autoScale: true, valMin: -1, valMax: 0 };
     const { plot, update, points } = openPlot([["x", "y", axis]], { xAxis: axis });
@@ -584,6 +639,15 @@ test("each trace can be removed with its own channels and settings", () => {
     }
 });
 
+test("removing an earlier trace keeps the selected middle axis", () => {
+    const { widget, plot, setMode } = openPlot([["", "a"], ["", "b"], ["", "c"]]);
+    plot.selectedTraceIndex = 1;
+    setMode(editing);
+    widget.getSidebar().getYAxes()[0].removeTrace();
+    setMode(operating);
+    assert.equal(plot.getSelectedYAxis().label, "b");
+});
+
 test("the channels of each trace stay with it in a file that has more or less than two for each trace", () => {
     const open = channelNames => {
         const display = openDisplay([widgetTdl("XYPlot", "XYPlot_1", { channelNames, yAxes: [trace("a")] })], { mode: editing });
@@ -695,12 +759,22 @@ test("a redraw releases the curves of the previous one and unmounting releases t
     const live = new Set();
     const log = [];
     class Resource {
+        attributes = {};
         constructor(options) { live.add(this); Object.assign(this, options); }
         dispose() { live.delete(this); log.push("dispose"); }
-        setAttribute() {}
+        setAttribute(name, attribute) { this.attributes[name] = attribute; }
+        getAttribute(name) { return this.attributes[name]; }
         setPositions(positions) { this.positions = positions; }
     }
-    class Curve { scale = { set() {} }; constructor(geometry, material) { Object.assign(this, { geometry, material }); } computeLineDistances() { log.push("distances"); } }
+    class Curve {
+        constructor(geometry, material) { Object.assign(this, { geometry, material }); }
+        computeLineDistances() {
+            for (const name of ["instanceDistanceStart", "instanceDistanceEnd"]) {
+                this.geometry.setAttribute(name, new three.BufferAttribute(new Float32Array(this.geometry.positions.length / 6), 1));
+            }
+            log.push("distances");
+        }
+    }
     class Renderer {
         ratio = 1;
         domElement = { remove: () => log.push("remove"), addEventListener: (name, listener) => this.restored = listener };
@@ -727,7 +801,8 @@ test("a redraw releases the curves of the previous one and unmounting releases t
     const { plot, update } = openPlot([["", "y1"], ["", "y2", { pointType: "circle", lineStyle: "dashed" }]]);
     plot.updatePlotWidthHeight();
     const canvas = mount(t, plot._webgl._ElementLinesWebGl);
-    const render = () => { log.length = 0; canvas.render((element, [mountRef]) => mountRef.current = { appendChild() {} }); return [...log]; };
+    const parent = Object.assign(new EventTarget(), { appendChild() {} });
+    const render = () => { log.length = 0; canvas.render(element => element.props.ref.current = parent); return [...log]; };
 
     // no context before there is something to draw
     assert.deepEqual(render(), []);
@@ -750,9 +825,9 @@ test("a redraw releases the curves of the previous one and unmounting releases t
     assert.deepEqual(render(), ["distances", "render 3"]);
 
     update({ y1: [], y2: [] });
-    assert.deepEqual(render(), ["render 0", ...Array(6).fill("dispose")]);
+    assert.deepEqual(render(), [...Array(6).fill("dispose"), "dispose renderer", "release context", "remove"]);
     update({ y1: [1, 2] });
-    render();
+    assert.equal(render()[0], "context");
     // without space for the plot, another one can use the context
     plot.setPlotWidth(0);
     const released = ["dispose", "dispose", "dispose renderer", "release context", "remove"];

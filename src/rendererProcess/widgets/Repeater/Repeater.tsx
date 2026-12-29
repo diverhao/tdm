@@ -11,7 +11,8 @@ import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
 import { Macros } from "../../../common/Macros";
 import { Log } from "../../../common/Log";
 import { Group } from "../Group/Group";
-import { coversWidget } from "../coversWidget";
+import { coversRotatedWidget } from "../coversWidget";
+import { calcRotatedSize } from "../../global/PlotHelpers";
 import { renewWidgetKeys } from "../renewWidgetKeys";
 import { setWidgetsHidden } from "../setWidgetsHidden";
 import type { type_widget } from "../WidgetCreator";
@@ -184,7 +185,17 @@ export class Repeater extends BaseWidget {
      */
     refreshTemplateWidgetKeys = () => {
         const coveredWidgets = this.getCoveredWidgets([...g_widgets1.getWidgets2().values()]);
-        this._templateWidgetKeys = coveredWidgets.filter(widget => widget !== this).map(widget => widget.getWidgetKey());
+        const keys = new Set(coveredWidgets.filter(widget => widget !== this).map(widget => widget.getWidgetKey()));
+        // A template can leave by itself. Release its old selection group immediately, without grouping the
+        // widget being edited with a new frame just because the display saved a step of the undo history.
+        for (const key of this.getTemplateWidgetKeys()) {
+            if (keys.has(key)) continue;
+            const names = g_widgets1.getBaseWidget(key)?.getGroupNames();
+            if (names === undefined) continue;
+            const index = names.indexOf(this.getGroupName());
+            if (index >= 0) names.splice(index, 1);
+        }
+        this._templateWidgetKeys = [...keys];
     }
 
     /**
@@ -194,7 +205,7 @@ export class Repeater extends BaseWidget {
      * Repeaters at the same place, and none of them takes the widgets of another tab.
      */
     private getCoveredWidgets = (widgets: type_widget[]): BaseWidget[] => {
-        const insideWidgets = widgets.filter((widget): widget is BaseWidget => widget instanceof BaseWidget && coversWidget(this, widget));
+        const insideWidgets = widgets.filter((widget): widget is BaseWidget => widget instanceof BaseWidget && coversRotatedWidget(this, widget));
 
         const coveredKeys = new Set([this.getWidgetKey()]);
         const templateWidgetKeys = new Set(this.getTemplateWidgetKeys());
@@ -211,7 +222,19 @@ export class Repeater extends BaseWidget {
             }
         }
         otherTabKeys.forEach(widgetKey => coveredKeys.delete(widgetKey));
-        return insideWidgets.filter(widget => coveredKeys.has(widget.getWidgetKey()));
+        return insideWidgets.filter(widget => {
+            if (!coveredKeys.has(widget.getWidgetKey())) {
+                return false;
+            }
+            // For coincident frames keep the saved parent-child relationship. If both or neither claim the
+            // other, the frame behind is the parent. A mutual link would reverse the stack on every mount.
+            if (widget instanceof Repeater && widget !== this && coversRotatedWidget(widget, this)) {
+                const owns = templateWidgetKeys.has(widget.getWidgetKey());
+                const owned = widget.getTemplateWidgetKeys().includes(this.getWidgetKey());
+                return owns === owned ? widgets.indexOf(this) < widgets.indexOf(widget) : owns;
+            }
+            return true;
+        });
     };
 
     /** A widget inside this Repeater becomes a template if it is visible and if it is not the Group around this Repeater. */
@@ -227,12 +250,12 @@ export class Repeater extends BaseWidget {
     private getTemplateKeysOfNeighbors = (widgets: type_widget[]): Set<string> => {
         const templateKeys = new Set<string>();
         for (const repeater of widgets) {
-            if (!(repeater instanceof Repeater) || coversWidget(repeater, this) || coversWidget(this, repeater)) {
+            if (!(repeater instanceof Repeater) || coversRotatedWidget(repeater, this) || coversRotatedWidget(this, repeater)) {
                 continue;
             }
             for (const widgetKey of repeater.getTemplateWidgetKeys()) {
                 const widget = g_widgets1.getBaseWidget(widgetKey);
-                if (widget !== undefined && coversWidget(repeater, widget)) {
+                if (widget !== undefined && coversRotatedWidget(repeater, widget)) {
                     templateKeys.add(widgetKey);
                 }
             }
@@ -341,20 +364,27 @@ export class Repeater extends BaseWidget {
             }
         }
 
+        if (templateWidgetTdls.length === 0) {
+            return;
+        }
         const margin = this.getText()["gap"];
 
-        // find the range of all template widgets
-        let overallTop = 100000000;
-        let overallBottom = -1;
+        // A rotation keeps the center. Measure the visible edges, including ones above the canvas.
+        let overallTop = Infinity;
+        let overallBottom = -Infinity;
         for (const { style } of templateWidgetTdls) {
-            overallTop = Math.min(style["top"], overallTop);
-            overallBottom = Math.max(style["top"] + style["height"], overallBottom);
+            const [, height] = calcRotatedSize(style.width, style.height, style.transform);
+            const center = style.top + style.height / 2;
+            overallTop = Math.min(center - height / 2, overallTop);
+            overallBottom = Math.max(center + height / 2, overallBottom);
         }
         const overallHeight = overallBottom - overallTop;
         const dH = overallHeight + margin;
 
         // (2)
+        const layers = this.templateLayers();
         const outerMacros = this.getAllMacros();
+        const inherited = new Map(outerMacros.getArr().toReversed());
         // the rows of a Repeater inside this one have macros of their own, it fills them in for its templates
         const innerTemplateKeys = new Set(templateWidgetTdls.flatMap(({ type, widgetKeys }) => (type === "Repeater" ? widgetKeys : [])));
         for (const [ii, rowMacros] of this.getWidgetsMacros().entries()) {
@@ -362,9 +392,13 @@ export class Repeater extends BaseWidget {
                 continue;
             }
             // "P = $(P)1" adds the 1 only once, not again in a display that the row opens
-            const expandedRowMacros = rowMacros.expandValues(outerMacros);
-            // as in EmbeddedDisplay.resolveDisplayFile()
-            const macros = Macros.fromMacros(outerMacros.isFromPhoebus() ? expandedRowMacros : rowMacros, outerMacros);
+            const expandedRowMacros = this.expandRowMacros(rowMacros, outerMacros);
+            const macros = Macros.fromMacros(expandedRowMacros, outerMacros);
+            // BaseWidget.getAllMacros adds the Canvas itself. Carry only the local layers and avoid forwarding
+            // the same literal row value again on every Open Display. Keep distinct same-name definitions in order.
+            const overrides = expandedRowMacros.getArr().filter(([key, value], _, row) =>
+                value.includes("$") || inherited.get(key) !== value || row.some(([k, v]) => k === key && v !== value));
+            const localMacros = Macros.fromMacros(new Macros(overrides), this.getMacros());
 
             const rowTop = this.getStyle()["top"] + margin + dH * ii;
             const widgetTdls = structuredClone(templateWidgetTdls);
@@ -378,13 +412,16 @@ export class Repeater extends BaseWidget {
                 }
 
                 const widget = g_widgets1.createBaseWidget(widgetTdl as type_base_widget_tdl, false);
-                // a PvTable or SeqGraph has macros of its own
-                widget.setMacros(Macros.fromMacros(macros, widget.getMacros()));
+                // A PvTable or SeqGraph also uses its own macro list directly.
+                const context = widgetTdl.type === "PvTable" || widgetTdl.type === "SeqGraph" ? macros : localMacros;
+                widget.setMacros(Macros.fromMacros(context, widget.getMacros()));
                 widget.setEmbeddedDisplayWidgetKey(this.getEmbeddedDisplayWidgetKey());
                 // not the key in the TDL, an ErrorBox may have its own
                 this.appendDynamicWidgetKey(widget.getWidgetKey());
+                layers.get(this.getTemplateWidgets()[index].getWidgetKey())!.push(widget);
             }
         }
+        this.placeRows(layers);
 
         // (3)
         for (const dynamicWidgetKey of this.getDynamicWidgetKeys()) {
@@ -398,6 +435,55 @@ export class Repeater extends BaseWidget {
         }
     }
 
+    /** Resolve a native alias chain in the row first. Only then supply outer values such as the P in P=$(P)1. */
+    private expandRowMacros = (row: Macros, outer: Macros): Macros => {
+        if (outer.isFromPhoebus()) {
+            return row.expandValues(outer);
+        }
+        const entries = row.getArr();
+        return new Macros(entries.map(([name, value], index) => {
+            if (!value.includes("$")) return [name, value];
+            const others = new Macros(entries.filter((_, i) => i !== index));
+            return [name, outer.apply(others.apply(value))];
+        }));
+    };
+
+    /** Adjacent templates share a layer and keep their row-by-row order. A foreground control separates layers. */
+    private templateLayers = () => {
+        const templates = new Set(this.getTemplateWidgetKeys());
+        const layers = new Map<string, BaseWidget[]>();
+        let layer: BaseWidget[] | undefined;
+        for (const key of g_widgets1.getBaseWidgets().keys()) {
+            if (templates.has(key)) {
+                layer ??= [];
+                layers.set(key, layer);
+            } else {
+                layer = undefined;
+            }
+        }
+        return layers;
+    };
+
+    /** Move the newly appended widgets into the stack beside their templates, keeping the slots used for saving. */
+    private placeRows = (layers: Map<string, BaseWidget[]>) => {
+        const widgets = g_widgets1.getBaseWidgets();
+        for (const key of this.getDynamicWidgetKeys()) {
+            widgets.delete(key);
+        }
+        const original = [...widgets];
+        widgets.clear();
+        for (const [key, widget] of original) {
+            widgets.set(key, widget);
+            const rows = layers.get(key);
+            if (rows !== undefined) {
+                for (const row of rows) {
+                    widgets.set(row.getWidgetKey(), row);
+                }
+                rows.length = 0;
+            }
+        }
+    };
+
     /**
      * Replace the macros in the properties that a widget does not expand itself.
      *
@@ -405,7 +491,15 @@ export class Repeater extends BaseWidget {
      */
     private expandWidgetTdl = (widgetTdl: Record<string, any>, rowMacros: Macros, macros: Macros) => {
         // a property may be missing or a number, for example the value of a rule
-        const expandValue = (value: unknown) => typeof value === "string" ? BaseWidget.expandChannelName(value, macros) : value;
+        const expandValue = (value: unknown, context = macros) => {
+            if (typeof value !== "string") {
+                return value;
+            }
+            const expanded = BaseWidget.expandChannelName(value, context);
+            // The widget will expand these fields at use time. Leave a literal dollar expression in its original
+            // form so that an escaped macro, for example "\$(P)", cannot be interpreted a second time.
+            return /\$[({]/.test(expanded) ? value : expanded;
+        };
         const expand = (object: Record<string, any>, name: string) => {
             object[name] = expandValue(object[name]);
         };
@@ -425,8 +519,9 @@ export class Repeater extends BaseWidget {
                 if (action["type"] === "OpenDisplay") {
                     // the macros of the action come first, as for a button outside of a Repeater
                     const actionMacros = new Macros(action["externalMacros"] ?? []).expandValues(macros);
-                    action["fileName"] = BaseWidget.expandChannelName(action["fileName"] ?? "", Macros.fromMacros(actionMacros, macros));
-                    action["externalMacros"] = Macros.fromMacros(actionMacros, rowMacros).getArr();
+                    action["fileName"] = expandValue(action["fileName"] ?? "", Macros.fromMacros(actionMacros, macros));
+                    // With inheritance, ActionButton already passes the row as part of its parent macros.
+                    action["externalMacros"] = (action["useParentMacros"] ? actionMacros : Macros.fromMacros(actionMacros, rowMacros)).getArr();
                 } else if (action["type"] === "WritePV") {
                     expand(action, "channelName");
                     expand(action, "channelValue");
@@ -440,7 +535,7 @@ export class Repeater extends BaseWidget {
             }
         }
 
-        widgetTdl["channelNames"] = (widgetTdl["channelNames"] ?? []).map(expandValue);
+        widgetTdl["channelNames"] = (widgetTdl["channelNames"] ?? []).map((name: string) => expandValue(name));
     }
 
     /**

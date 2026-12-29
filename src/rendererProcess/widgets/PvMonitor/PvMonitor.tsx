@@ -3,7 +3,7 @@ import { g_widgets1 } from "../../global/GlobalVariables";
 import { copyText } from "../../global/copyText";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { PvMonitorSidebar } from "./PvMonitorSidebar";
-import { parseMaxLineNum, PvMonitorLog, type type_PvMonitorLine } from "./PvMonitorLog";
+import { compareSampleTimes, parseMaxLineNum, PvMonitorLog, type type_PvMonitorLine, type type_PvMonitorSample } from "./PvMonitorLog";
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { useChannelNameHint } from "../../helperWidgets/ChannelNameHint/useChannelNameHint";
@@ -14,13 +14,26 @@ import { Log } from "../../../common/Log";
 import { defaultPvMonitorTdl, type_PvMonitor_tdl } from "../../../common/types/type_widget_tdl";
 import { EpicsDate } from "../../../common/EpicsDate";
 import { ChannelProtocol } from "../../../common/Epics";
+import { defaultFontSize } from "../../../common/GlobalVariables";
+import type { RendererChannel } from "../../channel/ChannelsManager";
+
+/** Read while this channel still holds the sample, including the merged time stamp of a partial PVA update. */
+function readSample(channelName: string, channel: RendererChannel | undefined): type_PvMonitorSample | undefined {
+    if (!channel?.isConnected()
+        || (channel.protocol === ChannelProtocol.CA && !channel.hasMonitorData())
+        || (channel.protocol === ChannelProtocol.PVA && channel.hasNoSample())) {
+        return undefined;
+    }
+    const ns = channel.protocol === ChannelProtocol.CA ? channel.getDbrData().nanoSeconds
+        : channel.protocol === ChannelProtocol.PVA ? channel.getPvaFieldData("timeStamp.nanoseconds") : 0;
+    return { channelName, time: channel.getTimeStamp(), subMillisecond: typeof ns === "number" ? ns % 1_000_000 : undefined };
+}
 
 /** A sample of one of several PVs, until those of the other ones have arrived. */
 type type_formulaSample = {
-    channelName: string;
-    time: EpicsDate;
+    sample: type_PvMonitorSample;
     /** The log follows the time stamps, but the samples of one PV never change places, whatever its clock does. */
-    order: number;
+    order: type_PvMonitorSample;
     /** What the formula gets from this PV. It can have several names in it, for example "A", "ca://A" and "A.SEVR". */
     values: [string, unknown][];
     isAfterGap: boolean;
@@ -82,22 +95,24 @@ export class PvMonitor extends BaseWidget {
         return this.getFormulaPvNames() ?? this.getChannelNames().slice(0, 1);
     }
 
-    /**
-     * The last sample of a PV as a line of the log, undefined if there is none. For a formula the line has its result
-     * and the time of the sample.
-     */
-    private createLine = (channelName: string): type_PvMonitorLine | undefined => {
+    /** A cached formula result first became possible when the last of its operands arrived. */
+    private logValue = (channelName: string, initial = false) => {
         const channels = g_widgets1.getChannelsManager();
         const channel = channels.findChannel(channelName);
-        if (!channel?.isConnected()
-            || (channel.protocol === ChannelProtocol.CA && !channel.hasMonitorData())
-            || (channel.protocol === ChannelProtocol.PVA && channel.hasNoSample())) {
-            return undefined;
+        if (!channel) return;
+        let sample = readSample(channelName, channel);
+        const formula = this.getFormulaPvNames();
+        if (initial && formula) {
+            for (const name of formula.slice(1)) {
+                const other = readSample(name, channels.findChannel(name));
+                if (other && (!sample || compareSampleTimes(other, sample) > 0)) sample = other;
+            }
         }
-        const value = this.getFormulaPvNames() === undefined
+        if (!sample) return;
+        const value = formula === undefined
             ? (channels.isSeverityView(channelName, channel) ? channel.getSeverityStr() : channels.getWidgetValue(channelName))
             : (this._hasFirstChannelValue() ? this._getFirstChannelValue() : undefined);
-        return value === undefined ? undefined : { time: `${channel.getTimeStamp()}`, contents: `${value}` };
+        if (value !== undefined) this.getLog().record(sample, value, initial);
     }
 
     /** The logged names of a PV, a formula can have several for the same one. The PVs of the rules have none. */
@@ -132,10 +147,7 @@ export class PvMonitor extends BaseWidget {
                 this.keepSample(channelNames);
                 return;
             }
-            const line = this.createLine(channelNames[0]);
-            if (line !== undefined) {
-                this.getLog().append(line);
-            }
+            this.logValue(channelNames[0]);
         } catch (e) {
             Log.error(e);
         }
@@ -145,15 +157,12 @@ export class PvMonitor extends BaseWidget {
     private keepSample = (channelNames: string[]) => {
         const channels = g_widgets1.getChannelsManager();
         const [channelName] = channelNames;
-        const time = channels.findChannel(channelName)?.getTimeStamp();
-        if (time === undefined) {
-            return;
-        }
-        const previousSample = this._formulaSamples.findLast(sample => sample.channelName === channelName);
+        const sample = readSample(channelName, channels.findChannel(channelName));
+        if (!sample) return;
+        const previous = this._formulaSamples.findLast(item => item.sample.channelName === channelName)?.order;
         this._formulaSamples.push({
-            channelName,
-            time,
-            order: Math.max(time.getEpicsTimeMs(), previousSample?.order ?? -Infinity),
+            sample,
+            order: previous && compareSampleTimes(previous, sample) > 0 ? previous : sample,
             values: channelNames.map(name => [name, channels.getWidgetValue(name, true)]),
             isAfterGap: this._incompleteNames.delete(channelName),
         });
@@ -164,14 +173,14 @@ export class PvMonitor extends BaseWidget {
         // the other PVs can have got a value without a sample, with their metadata
         const newNames = new Set(this._formulaSamples.flatMap(({ values }) => values.map(([name]) => name)));
         this.readOperands(this.getLoggedNames().filter(name => !newNames.has(name)));
-        for (const { channelName, time, values, isAfterGap } of this._formulaSamples.splice(0).sort((a, b) => a.order - b.order)) {
+        for (const { sample, values, isAfterGap } of this._formulaSamples.splice(0).sort((a, b) => compareSampleTimes(a.order, b.order))) {
             if (isAfterGap) {
-                this.getLog().addNote(`Some values of ${channelName} are missing here.`);
+                this.getLog().addNote(`Some values of ${sample.channelName} are missing here.`);
             }
             values.forEach(([name, value]) => this._operands.set(name, value));
             const result = this.calculateFormulaWith(name => this._operands.get(name));
             if (result !== undefined) {
-                this.getLog().append({ time: `${time}`, contents: `${result}` });
+                this.getLog().record(sample, result);
             }
         }
     }
@@ -201,10 +210,7 @@ export class PvMonitor extends BaseWidget {
         try {
             const [channelName] = this.getLoggedNames();
             const isAtStart = this.getLog().getLines().length === 0 && !this._isWaitingForSample;
-            const line = isAtStart && channelName !== undefined ? this.createLine(channelName) : undefined;
-            if (line !== undefined) {
-                this.getLog().start(line);
-            }
+            if (isAtStart && channelName !== undefined) this.logValue(channelName, true);
         } catch (e) {
             Log.error(e);
         }
@@ -293,7 +299,7 @@ export class PvMonitor extends BaseWidget {
                 onDoubleClick={this._handleMouseDoubleClick}
             >
                 <this._ElementPvMonitor></this._ElementPvMonitor>
-                {this.showSettings ? <this._ElementSettings></this._ElementSettings> : null}
+                {this.showSettings && !g_widgets1.isEditing() ? <this._ElementSettings></this._ElementSettings> : null}
                 {g_widgets1.isEditing() === true ? <this._ElementMask></this._ElementMask> : null}
             </div>
         );
@@ -318,6 +324,7 @@ export class PvMonitor extends BaseWidget {
         this.getTable().updateForceUpdateTableFunc(() => {
             forceUpdate({});
         });
+        this.getTable().lineHeight = 1.5 * Math.max(defaultFontSize, this.getAllStyle()["fontSize"]);
         this.logPresentValue();
 
         // when the widget is drawn anew, for example because it was selected, show the last lines if they almost fit
@@ -331,6 +338,7 @@ export class PvMonitor extends BaseWidget {
         return (
             <div
                 ref={tableRef}
+                inert={this.showSettings || g_widgets1.isEditing()}
                 style={{
                     width: "100%",
                     height: "100%",
@@ -342,10 +350,9 @@ export class PvMonitor extends BaseWidget {
                     flexDirection: "column",
                     flexWrap: "nowrap",
                     justifyContent: "flex-start",
-                    alignItems: 'center',
-                    // scroll bar is here
+                    alignItems: "flex-start",
                     overflowY: "scroll",
-                    overflowX: "hidden",
+                    overflowX: "auto",
                     boxSizing: "border-box",
                     paddingLeft: 10,
                     paddingRight: 10,
@@ -353,6 +360,7 @@ export class PvMonitor extends BaseWidget {
                 }}>
                 <div style={{
                     width: "100%",
+                    minWidth: this.tableWidth(),
                     position: "sticky",
                     top: 0,
                     backgroundColor: "rgba(255, 255, 255,1)",
@@ -396,12 +404,16 @@ export class PvMonitor extends BaseWidget {
         )
     }
 
+    /** Keep the header and row backgrounds over both columns while scrolling horizontally. */
+    private tableWidth = () => this.getTable().columnWidths[0] + this.getTable().columnWidths[1];
+
     private drawLine = (lineIndex: number) => {
         const { time, contents } = this.getLog().getLines()[lineIndex];
         return (
             <this._ElementTableLine
                 key={lineIndex + this.getTable().dataOffset}
                 lineIndex={lineIndex}
+                additionalStyle={{ minWidth: this.tableWidth() }}
             >
                 {/* Time Stamp */}
                 <this._ElementTableCell columnIndex={0} additionalStyle={{ justifyContent: "space-between" }}>
@@ -421,6 +433,7 @@ export class PvMonitor extends BaseWidget {
         const [channelName, setChannelName] = React.useState(this.getChannelNamesLevel0()[0] ?? "");
 
         const submit = (newChannelName: string) => {
+            if (this.showSettings || g_widgets1.isEditing()) return;
             channelNameHint.hide();
             setChannelName(newChannelName);
             this.setChannel(newChannelName);

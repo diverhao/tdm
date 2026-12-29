@@ -67,6 +67,24 @@ test("the automatic range works for a mono image of any size and skips bad pixel
     assert.equal(plot.getImageInfo().zMax, 2);
 });
 
+test("the automatic color range distinguishes adjacent 64-bit counts and spans large finite intensities", () => {
+    const { plot, show, levels } = openImage({ text: { autoZ: true } });
+    for (const base of [-9223372036854775808n, 18446744073709551612n]) {
+        const data = [0n, 1n, 2n, 3n].map(i => String(base + i));
+        show(frame([4, 1], data));
+        assert.deepEqual([plot.getImageInfo().zMin, plot.getImageInfo().zMax], [data[0], data[3]]);
+        assert.deepEqual(levels(), [0, 85, 170, 255]);
+        assert.equal(plot.readPixel(2, 0), data[2]);
+    }
+    for (const magnitude of [1e308, 1e-309]) {
+        show(frame([3, 1], [-magnitude, 0, magnitude]));
+        assert.deepEqual(levels(), [0, 128, 255]);
+    }
+    show(frame([2, 1], [false, true]));
+    assert.deepEqual(levels(), [0, 255]);
+    assert.deepEqual([plot.readPixel(0, 0), plot.readPixel(1, 0)], ["false", "true"]);
+});
+
 test("pixels outside the range have the color of the nearest end, in each color mode", () => {
     const { show, levels, colors } = openImage();
     show(frame([4, 1], [-5, 0, 100, 120]));
@@ -197,7 +215,9 @@ test("a new channel does not get the paused image of the previous one", t => {
     assert.equal(plot.playing, false);
     assert.match(picture(), /play\.svg/);
     show(frame([2, 1], [50, 50]));
+    plot.getConfigPage().showConfigPage = true;
     setMode(editing);
+    assert.equal(plot.getConfigPage().showConfigPage, false);
     setMode(operating);
     show(frame([2, 1], [100, 0]));
     assert.deepEqual(levels(), [255, 0]);
@@ -227,7 +247,7 @@ test("an image whose format is not known is not shown as a mono image", t => {
     show(good);
     const compressed = { ...frame([2, 1], [192, 1, 0, 2]), codec: { name: "lz4" } };
     for (const bad of [compressed, frame([-2, 1], [1, 2]), frame([-2, -1], [1, 2]), frame([3, 2, 1], [1, 2, 3, 4, 5, 6], mode(99)),
-        frame([4, 2, 1], Array(8).fill(1), mode(NDArray_ColorMode.rgb1))]) {
+        frame([3, 2, 1], [1, 2, 3, 4, 5, 6], mode("Unknown")), frame([4, 2, 1], Array(8).fill(1), mode(NDArray_ColorMode.rgb1))]) {
         const before = mock.callCount();
         show(bad);
         assert.equal(mock.callCount(), before + 1, JSON.stringify(bad));
@@ -239,6 +259,8 @@ test("an image whose format is not known is not shown as a mono image", t => {
     assert.deepEqual(levels(), [255, 0]);
     show(frame([3, 1, 1], [10, 20, 30], mode("2")));
     assert.equal(plot.readPixel(0, 0), "10,20,30", "a server that sends its attributes as text");
+    show(frame([3, 1, 1], [30, 20, 10], mode("RGB1")));
+    assert.equal(plot.readPixel(0, 0), "30,20,10");
     show(frame([2, 1], [0, 100], mode("Mono")));
     assert.deepEqual(levels(), [0, 255]);
 });
@@ -317,14 +339,32 @@ test("the readout shows the pixel below the mouse, the first data row is at the 
     assert.deepEqual(at(5, 1), [5, 1, 1]);
     assert.deepEqual(at(15, 19), [15, 19, 2]);
     assert.deepEqual(at(5, 59), [5, 59, 5]);
-    assert.deepEqual(at(5, 60), [-10000, -10000, -10000]);
-    assert.deepEqual(at(25, 1), [-10000, -10000, -10000]);
+    assert.equal(at(5, 60), undefined);
+    assert.equal(at(25, 1), undefined);
     const { rgb1, rgb2, rgb3 } = NDArray_ColorMode;
     // 1 x 2 pixels: 1,2,3 above 4,5,6
     for (const [sizes, value, colorMode] of [[[3, 1, 2], [1, 2, 3, 4, 5, 6], rgb1], [[1, 3, 2], [1, 2, 3, 4, 5, 6], rgb2], [[1, 2, 3], [1, 4, 2, 5, 3, 6], rgb3]]) {
         show(frame(sizes, value, { colorMode }));
         assert.deepEqual([plot.readPixel(0, 0), plot.readPixel(0, 1), plot.readPixel(0, 2)], ["1,2,3", "4,5,6", "–"]);
     }
+});
+
+test("the cursor keeps pixel boundaries and calibrated coordinates, including X = -10000", () => {
+    const at = (width, xMin, xMax, position) => {
+        const { plot, show } = openImage({ text: { axisMode: "fixed", xMin, xMax, yMin: 1, yMax: 0 } });
+        show(frame([width, 1], Array.from({ length: width }, (_, i) => i)));
+        plot.mountRef = { current: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 500, height: 500 }) } };
+        plot.renderer = {};
+        let readout;
+        plot.getConfigPage().setXyzCursorValues = values => { readout = values; };
+        plot.handleMouseMoveOnImage(position, 250);
+        return readout;
+    };
+    assert.deepEqual(at(100, 0, 100, 145), [29, 0, 29]);
+    assert.deepEqual(at(100, -10050, -9950, 250), [-10000, 0, 50]);
+    assert.deepEqual(at(4, 0.5, 4.5, 31.25), [0.75, 0, 0]);
+    assert.deepEqual(at(4, 1e7, 1e7 + 1, 31.25), [1e7 + 0.0625, 0, 0]);
+    assert.deepEqual(at(4, -1e308, 1e308, 250), [0, 0, 2]);
 });
 
 test("zoom keeps the point below the mouse and pan follows it", () => {
@@ -800,6 +840,10 @@ test("limits from the PV follow offsets, binning and reversal and retain zoom on
     plot.zoomImage(2, 45, 39);
     show(structuredClone(data));
     assert.deepEqual(plot.getViewAxes(), { left: 35, right: 55, top: 43, bottom: 35 });
+    const rgb = frame([10, 8, 3], Array(240).fill(0), { colorMode: NDArray_ColorMode.rgb3 });
+    rgb.dimension.splice(0, 2, ...data.dimension);
+    show(rgb);
+    assert.deepEqual(plot.getViewAxes(), { left: 35, right: 55, top: 43, bottom: 35 });
     show(frame([3, 2], [1,2,3,4,5,6]));
     assert.deepEqual(plot.getViewAxes(), { left: 0, right: 3, top: 0, bottom: 2 });
 });
@@ -841,6 +885,14 @@ test("a region without values is in the image, whatever its axes are", t => {
         const image = openImage({ text, regionsOfInterest: [roi] });
         image.show(frame([100, 100], Array(10000).fill(0)));
         assert.deepEqual(mountRoi(t, image).shown(), expected, JSON.stringify(text));
+    }
+});
+
+test("an empty saved pixel window uses the frame extent on the affected axis", () => {
+    const { plot, show } = openImage({ text: { axisMode: "pixels", xMin: 7, xMax: 7, yMin: 20, yMax: 40 } });
+    for (const width of [100, 50]) {
+        show(frame([width, 80], Array(width * 80).fill(0)));
+        assert.deepEqual(plot.getViewAxes(), { left: 0, right: width, top: 20, bottom: 40 });
     }
 });
 

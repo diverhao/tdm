@@ -246,8 +246,25 @@ async function testRegions(display) {
     display.ioc.reconnect("ca://Y");
     await display.settle();
 
+    // Losing even one of the PVs cancels the old drag, also if the IOC is back before release.
+    await display.move(...at(10, 30));
+    await display.press(...at(10, 30));
+    await display.move(...at(5, 30), { button: "left", buttons: 1 });
+    await display.settle();
+    assert.deepEqual(await region(), [5, 20, 35, 25]);
+    display.ioc.disconnect("ca://X");
+    await display.settle();
+    display.ioc.reconnect("ca://X", { value: 1 });
+    set("W", 3);
+    await display.settle();
+    await display.release(...at(5, 30));
+    await display.settle();
+    assert.deepEqual(writes(), []);
+    assert.deepEqual(await region(), [1, 20, 3, 25]);
+
     // PVs that refuse the new values: the region goes back to them, also without a new image
     reset();
+    await display.settle();
     display.ioc.acceptsWrites = false;
     await display.drag([at(25, 30), at(30, 35)]);
     assert.deepEqual(writes(), [["X", 15], ["Y", 25]]);
@@ -265,10 +282,23 @@ async function testRegions(display) {
 
 runWithElectron("Image regions", async () => {
     const region = Object.fromEntries(["X", "Y", "W", "H"].map(name => ["ca://" + name, { type: "LONG", value: 10 }]));
-    const display = await HiddenDisplay.open({ "pva://CAM": { typeName: "epics:nt/NTNDArray:1.0", structure: frame(10, 8, x => x) }, ...region });
+    const display = await HiddenDisplay.open({
+        "pva://CAM": { typeName: "epics:nt/NTNDArray:1.0", structure: frame(10, 8, x => x) }, ...region,
+        "ca://POS": { value: 0.1 }, "ca://SIZE": { value: 0.2 },
+    });
     await testPixels(display);
     await testReadout(display);
     await testRegions(display);
+
+    // Moving along an edge must not write a position changed only by floating-point rounding.
+    await display.load([image({ text: { axisMode: "fixed", xMax: 1, yMin: 0.8, yMax: 0 },
+        regionsOfInterest: [{ xPv: "POS", yPv: "POS", widthPv: "SIZE", heightPv: "SIZE", color: "red" }] })], { canvas });
+    for (const [from, to, handle] of [[[116, 70], [116, 110], "ew-resize"], [[136, 50], [176, 50], "ns-resize"]]) {
+        await display.move(...from);
+        assert.equal(await display.cursor(...from), handle);
+        await display.drag([from, to]);
+        assert.deepEqual(display.ioc.writes, [], handle);
+    }
 
     // A smaller frame fills a fixed coordinate system without stretching its ROI PV values.
     display.ioc.set("pva://CAM", { structure: frame(160, 120, (x, y) => y * 160 + x) });

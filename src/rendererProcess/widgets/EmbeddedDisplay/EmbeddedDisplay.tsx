@@ -12,6 +12,7 @@ import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { Log } from "../../../common/Log";
 import { defaultEmbeddedDisplayTdl, type_base_widget_tdl, type_EmbeddedDisplay_display_tdl, type_EmbeddedDisplay_tdl } from "../../../common/types/type_widget_tdl";
 import { Macros } from "../../../common/Macros";
+import { toFileAddress } from "../../../common/filePath";
 import { Group } from "../Group/Group";
 import { Repeater } from "../Repeater/Repeater";
 import { renewWidgetKeys } from "../renewWidgetKeys";
@@ -98,6 +99,10 @@ export class EmbeddedDisplay extends BaseWidget {
         this.updateAllStyleAndText();
 
         const bodyStyle = this.getElementBodyRawStyle();
+        // Even rotate(0deg) traps the progress label behind the widgets of the previous file.
+        if (this._isWaitingForFile && this._loadingText !== "") {
+            bodyStyle.transform = "none";
+        }
         // Only the loaded content supplies a background. Keep the widget's saved color untouched.
         const childColor = this.getDisplay(this.getSelectedTab())?.isWebpage
             ? "rgba(255,255,255,1)" : this._content?.canvasStyle.backgroundColor;
@@ -142,7 +147,10 @@ export class EmbeddedDisplay extends BaseWidget {
             >
 
                 <this._ElementTabs></this._ElementTabs>
-                {this.getLoadingText()}
+                {this._isWaitingForFile && this._loadingText !== "" ?
+                    <span role="status" style={{ position: "relative", zIndex: 1, pointerEvents: "none", backgroundColor: "white", color: "black" }}>
+                        {this._loadingText}
+                    </span> : this.getLoadingText()}
                 <this._ElementWebpage />
             </div>
         );
@@ -165,9 +173,11 @@ export class EmbeddedDisplay extends BaseWidget {
         }
 
         const link = BaseWidget.expandChannelName(selectedDisplay.tdlFileName, this.getAllMacros());
+        // Preserve web URLs (including a leading //). A desktop file selected in the sidebar is a path.
+        const local = !link.startsWith("//") && g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "desktop";
         return (
             <iframe
-                src={link}
+                src={local ? toFileAddress(link) : link}
                 id="embedded-display"
                 width="100%"
                 height="100%"
@@ -184,7 +194,7 @@ export class EmbeddedDisplay extends BaseWidget {
         const text = this.getText();
         const macros = this.getAllMacros();
         // the widgets of the old tab can still be operated until the file of the new one arrives
-        const shownTab = this._isWaitingForFile ? this._tabBeforeRequest : this.getSelectedTab();
+        const shownTab = this._isWaitingForFile && this._content !== undefined ? this._tabBeforeRequest : this.getSelectedTab();
 
         if (displays.length <= 1) {
             return null;
@@ -194,11 +204,13 @@ export class EmbeddedDisplay extends BaseWidget {
             return null;
         }
 
-        const width = this.getText()["tabPosition"] === "top" || this.getText()["tabPosition"] === "bottom" ? "100%" : this.getText()["tabWidth"];
-        const height = this.getText()["tabPosition"] === "top" || this.getText()["tabPosition"] === "bottom" ? this.getText()["tabHeight"] : "100%";
-        const left = this.calcTabsLeft();
-        const top = this.calcTabsTop();
-        const flexDirection = this.getText()["tabPosition"] === "top" || this.getText()["tabPosition"] === "bottom" ? "row" : "column";
+        const scale = this.getOuterScale();
+        const horizontal = text.tabPosition === "top" || text.tabPosition === "bottom";
+        const width = horizontal ? "100%" : text.tabWidth * scale;
+        const height = horizontal ? text.tabHeight * scale : "100%";
+        const left = this.calcTabsLeft(scale);
+        const top = this.calcTabsTop(scale);
+        const flexDirection = horizontal ? "row" : "column";
 
         return (
             <div
@@ -218,10 +230,8 @@ export class EmbeddedDisplay extends BaseWidget {
                     const key = `${display.name}-${index}-${display.tdlFileName}`;
 
                     const justifyContent = this.getText()["horizontalAlign"];
-                    const width = text["tabPosition"] === "top" || this.getText()["tabPosition"] === "bottom"
-                        ? this.getText()["tabWidth"]
-                        : "100%";
-                    const height = this.getText()["tabHeight"];
+                    const width = horizontal ? text.tabWidth * scale : "100%";
+                    const height = text.tabHeight * scale;
                     const backgroundColor = shownTab === index ? this.getText()["tabSelectedColor"] : this.getText()["tabDefaultColor"];
                     const fontWeight = shownTab === index ? "bold" : "normal";
 
@@ -238,9 +248,9 @@ export class EmbeddedDisplay extends BaseWidget {
                                 fontWeight: fontWeight,
                                 overflow: "hidden",
                                 whiteSpace: "nowrap",
-                                padding: 4,
-                                borderRadius: 4,
-                                margin: 3,
+                                padding: 4 * scale,
+                                borderRadius: 4 * scale,
+                                margin: 3 * scale,
                             }}
                             onMouseDown={(event) => {
                                 event.preventDefault();
@@ -268,29 +278,29 @@ export class EmbeddedDisplay extends BaseWidget {
 
     // -------------------- tabs ----------------
 
-    calcTabsLeft = () => {
+    calcTabsLeft = (scale = this.getOuterScale()) => {
         switch (this.getText()["tabPosition"]) {
             case "top":
                 return 0;
             case "left":
-                return -1 * this.getText()["tabWidth"] - 8 - this.getStyle()["borderWidth"];
+                return -(this.getText()["tabWidth"] + 8) * scale - this.getStyle()["borderWidth"];
             case "bottom":
                 return 0;
             case "right":
-                return this.getShownPlace()["width"] + 8 + this.getStyle()["borderWidth"];
+                return this.getShownPlace()["width"] + 8 * scale + this.getStyle()["borderWidth"];
             default:
                 Log.error("Error in tab calculation");
         }
     };
 
-    calcTabsTop = () => {
+    calcTabsTop = (scale = this.getOuterScale()) => {
         switch (this.getText()["tabPosition"]) {
             case "top":
-                return -1 * this.getText()["tabHeight"] - 8 - this.getStyle()["borderWidth"];
+                return -(this.getText()["tabHeight"] + 8) * scale - this.getStyle()["borderWidth"];
             case "left":
                 return 0;
             case "bottom":
-                return this.getShownPlace()["height"] + 8 + this.getStyle()["borderWidth"];
+                return this.getShownPlace()["height"] + 8 * scale + this.getStyle()["borderWidth"];
             case "right":
                 return 0;
             default:
@@ -315,6 +325,12 @@ export class EmbeddedDisplay extends BaseWidget {
             return;
         }
 
+        // A click cannot override an active selector. Starting the request would reload the current
+        // file when the rule runs again, losing any edits and nested tab selections.
+        const { selectedTab } = this.getRulesText();
+        if (clicked && selectedTab !== undefined && selectedTab !== index) {
+            return;
+        }
         if (index === this.getSelectedTab() && forceSelect === false) {
             return;
         }
@@ -401,15 +417,36 @@ export class EmbeddedDisplay extends BaseWidget {
      */
     private resolveDisplayFile = (display: type_EmbeddedDisplay_display_tdl) => {
         const allMacros = this.getAllMacros();
-        const displayMacros = new Macros(display.macros);
 
         return {
             tdlFileName: BaseWidget.expandChannelName(display.tdlFileName, allMacros),
-            // in a display from a .bob file "P = $(P):1" and "P = $(P=IOC1)" mean the P around this widget
-            macros: Macros.fromMacros(allMacros.isFromPhoebus() ? displayMacros.expandValues(allMacros) : displayMacros, allMacros).getArr(),
+            macros: this.resolveDisplayMacros(display, allMacros).getArr(),
             currentTdlFolder: getCurrentTdlFolder(this),
         };
     }
+
+    private resolveDisplayMacros = (display: type_EmbeddedDisplay_display_tdl, allMacros: Macros, defaults?: Macros) => {
+        const rows = new Macros(display.macros);
+        // Resolve native aliases in the tab first, then fill in parent references. In P = $(P)1 the
+        // reference means the parent's P. Merging first would append the suffix twice through an alias.
+        // Phoebus tab values already have their local references filled in.
+        const displayMacros = allMacros.isFromPhoebus() ? rows.expandValues(allMacros) : new Macros(
+            rows.getArr().map(([name, value], index, entries) => {
+                if (!value.includes("$")) {
+                    return [name, value];
+                }
+                const others = new Macros(entries.filter((_, other) => other !== index));
+                const resolved = allMacros.apply(others.apply(value));
+                // Keep unresolved references intact until the file supplies its Canvas defaults.
+                if (defaults !== undefined) {
+                    return [name, defaults.apply(resolved)];
+                }
+                return [name, /\$[({]/.test(resolved) ? value : resolved];
+            })
+        );
+
+        return Macros.fromMacros(displayMacros, allMacros);
+    };
 
     // -------------------- load a display file ----------------
 
@@ -459,8 +496,16 @@ export class EmbeddedDisplay extends BaseWidget {
      * A file may be embedded in itself with other macros, or on a tab that only opens after a click.
      */
     private isEndlessLoad = (fullTdlFileName: string, macros: Macros): boolean => {
-        // the first macro with a name wins
-        const effectiveMacros = (macros: Macros) => JSON.stringify([...new Map([...macros.getArr()].reverse())].sort());
+        // The first value wins, but it can reference later values of the same name.
+        const effectiveMacros = (macros: Macros) => {
+            const values = new Map([...macros.getArr()].reverse());
+            for (const [name, value] of values) {
+                if (value.includes("$")) {
+                    values.set(name, macros.apply(`$(${name})`));
+                }
+            }
+            return JSON.stringify([...values].sort());
+        };
         const isSameFile = (otherFileName: string, otherMacros: Macros) =>
             this._requestIsAutomatic && otherFileName === fullTdlFileName && effectiveMacros(otherMacros) === effectiveMacros(macros);
 
@@ -491,7 +536,13 @@ export class EmbeddedDisplay extends BaseWidget {
      */
     private createChildWidgets = (data: IpcMainProcToDispWin["read-embedded-display-tdl-reply"], tdl: NonNullable<typeof data.tdl>) => {
         const canvasTdl = tdl["Canvas"];
-        const [outerMacros, ownMacros] = [new Macros(data.macros), new Macros(canvasTdl.macros ?? [])];
+        const ownMacros = new Macros(canvasTdl.macros ?? []);
+        let outerMacros = new Macros(data.macros);
+        const display = this.getDisplay(this.getSelectedTab());
+        if (display && !canvasTdl.phoebus && !ownMacros.isEmpty()
+            && data.macros.slice(0, display.macros.length).some(([, value]) => /\$[({]/.test(value))) {
+            outerMacros = this.resolveDisplayMacros(display, this.getAllMacros(), ownMacros);
+        }
         // as in Canvas.getAllMacros()
         const allMacros = canvasTdl.phoebus === true ? Macros.forPhoebusDisplay(ownMacros, outerMacros) : Macros.fromMacros(outerMacros, ownMacros);
 
@@ -535,9 +586,10 @@ export class EmbeddedDisplay extends BaseWidget {
             setWidgetsHidden(this.getChildWidgetKeys(), true);
         }
 
-        // (4) the rows of a Repeater are in front, as in a display that is opened directly
-        const widgetKeys = this.getContentKeys();
+        // (4) keep the order established by the file and its Repeaters.
         const widgets = g_widgets1.getBaseWidgets();
+        const contentKeys = new Set(this.getContentKeys());
+        const widgetKeys = [...widgets.keys()].filter(key => contentKeys.has(key));
         const children = widgetKeys.map((key): [string, BaseWidget | undefined] => [key, widgets.get(key)]);
         for (const widgetKey of widgetKeys) {
             widgets.delete(widgetKey);
@@ -615,12 +667,17 @@ export class EmbeddedDisplay extends BaseWidget {
         return { ...this.getStyle(), ...this.getRulesStyle() };
     }
 
+    // The enclosing file scales this widget's tabs as well as its frame.
+    private getOuterScale = () => {
+        const key = this.getEmbeddedDisplayWidgetKey();
+        const parent = key === "" ? undefined : g_widgets1.getWidget(key);
+        return parent instanceof EmbeddedDisplay ? parent._content?.place.scalingFactor ?? 1 : 1;
+    };
+
     private calcContentPlace = (canvasStyle: Record<string, any>): type_contentPlace => {
         const { left, top, width, height } = this.getShownPlace();
         const { width: fileWidth, height: fileHeight } = canvasStyle;
-        // if the display around this widget is scaled, everything in it is
-        const outerDisplay = g_widgets1.getWidget(this.getEmbeddedDisplayWidgetKey());
-        let scalingFactor = outerDisplay instanceof EmbeddedDisplay ? outerDisplay._content?.place.scalingFactor ?? 1 : 1;
+        let scalingFactor = this.getOuterScale();
         if (this.getText()["resize"] === "fit" && typeof fileWidth === "number" && typeof fileHeight === "number" && fileWidth > 0 && fileHeight > 0) {
             // never 0, the sizes in the file are calculated back from the scaled ones
             scalingFactor = Math.max(Math.min(width / fileWidth, height / fileHeight), 1e-6);
@@ -665,7 +722,14 @@ export class EmbeddedDisplay extends BaseWidget {
 
     /** A rule has moved this widget to where nobody sees it, so the keyboard must not reach its content either. */
     private isContentOutOfSight = (): boolean => {
-        return this._content !== undefined && this._content.place.left < outOfSight;
+        if (this._content === undefined) {
+            return false;
+        }
+        const { place: { left, top, scalingFactor }, canvasStyle: { width, height } } = this._content;
+        // An unfitted file can extend beyond the frame. Only hide it once the entire file is off canvas.
+        return left < outOfSight || top < outOfSight
+            || (width > 0 && left + width * scalingFactor <= 0)
+            || (height > 0 && top + height * scalingFactor <= 0);
     }
 
     private showContent = (isShown: boolean) => {

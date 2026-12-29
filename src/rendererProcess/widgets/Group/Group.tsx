@@ -102,10 +102,8 @@ export class Group extends BaseWidget {
                     outline: outline,
                 }}
                 onMouseDown={(event: any) => {
-                    if (g_widgets1.isEditing()) {
-                        this.updateCoverage();
-                    }
-                    this.updateAppearance();
+                    // Selecting the frame must leave shared widgets on all tabs.
+                    // A geometry edit refreshes membership as part of its history step.
                     this._handleMouseDown(event);
                     if (g_widgets1.isEditing()) {
                         g_flushWidgets();
@@ -168,6 +166,7 @@ export class Group extends BaseWidget {
                         alignItems: "center",
                         height: labelHeight,
                         width: "100%",
+                        overflowX: "clip",
                         lineHeight: `${labelHeight}px`
                     }}
                 >
@@ -199,8 +198,8 @@ export class Group extends BaseWidget {
                                         height: labelHeight,
                                         lineHeight: `${labelHeight}px`, // must be a string
                                         margin: 0,
-                                        paddingLeft: 5,
-                                        paddingRight: 5,
+                                        // All tabs must fit inside the strip, including their padding.
+                                        paddingInline: `min(5px, ${25 / this.getItems().length}%)`,
                                         whiteSpace: "nowrap",
                                         // if there is not enough space for all names, their ends are cut off
                                         minWidth: 0,
@@ -273,7 +272,7 @@ export class Group extends BaseWidget {
      *
      * @param movedKeys The widgets that an edit has moved, resized or added. Then only widgets that were moved relative
      *                  to this Group are looked at. When the frame alone was changed the closed tabs keep their widgets:
-     *                  it can be made smaller and larger again. Without an edit, for example upon a click on the frame,
+     *                  it can be made smaller and larger again. Without a geometry edit,
      *                  a widget leaves only if a Group beside this one has it, too.
      */
     updateCoverage = (movedKeys?: ReadonlySet<string>) => {
@@ -297,6 +296,15 @@ export class Group extends BaseWidget {
                 && (movedKeys === undefined ? belongsToNeighbor(widgetKey) : !(frameMoved && widget.isHidden()))) {
                 // the widget belonged to this Group, but not anymore
                 oldKeys.add(widgetKey);
+                if (widget instanceof Group) {
+                    // The outer tab can list the inner Group's members directly, too.
+                    // Once the frames separate only the inner tabs control these widgets.
+                    for (const key of widget.getMemberKeys()) {
+                        if (itemsByKey.has(key)) {
+                            oldKeys.add(key);
+                        }
+                    }
+                }
                 g_widgets1.addToForceUpdateWidgets(widgetKey);
             } else if (!isMember && !widget.isHidden() && coversRotatedWidget(this, widget)) {
                 // a hidden widget that does not belong to any item of this Group widget

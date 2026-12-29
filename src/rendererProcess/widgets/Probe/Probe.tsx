@@ -1,13 +1,13 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
-import { Channel_ACCESS_RIGHTS, Channel_DBR_TYPE, channelPrefixes, ChannelProtocol } from "../../../common/Epics";
+import { CA_STRING_BYTES, Channel_ACCESS_RIGHTS, Channel_DBR_TYPE, channelPrefixes, ChannelProtocol } from "../../../common/Epics";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { copyText } from "../../global/copyText";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { BaseWidget, textWithoutValue } from "../BaseWidget/BaseWidget";
 import { isPvLink } from "../ChannelGraph/channelLinks";
 import { ProbeSidebar } from "./ProbeSidebar";
-import { canEditDraft, editDraft, findShownValue, startDraft, submitDraft, type type_valueDraft, useDraft } from "../valueDraft";
+import { canEditDraft, describeTarget, editDraft, findShownValue, otherPvProblem, startDraft, submitDraft, type type_valueDraft, useDraft } from "../valueDraft";
 import { useChannelNameHint } from "../../helperWidgets/ChannelNameHint/useChannelNameHint";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor, ElementRectangleButtonDefaultTextColor } from "../../helperWidgets/SharedElements/RectangleButton";
@@ -27,6 +27,11 @@ const RECORD_TYPE_TIMEOUT = 10;
 
 /** Seconds until a PV that did not connect, or a record that did not tell its type, is asked again. */
 const CONNECTION_RETRY_DELAY = 5;
+
+// Leave space for Copy in the default 500 px window. The action rows can wrap their links.
+const valueCellStyle: React.CSSProperties = { minWidth: 120, flex: 1 };
+const actionCellStyle: React.CSSProperties = { ...valueCellStyle, whiteSpace: "normal" };
+const actionLineStyle: React.CSSProperties = { height: "auto", maxHeight: "none" };
 
 /** A field of the probed record that can be read. */
 type type_recordField = {
@@ -115,8 +120,7 @@ export class Probe extends BaseWidget {
                     userSelect: "none",
                     flexDirection: "column",
                     paddingBottom: 0,
-                    overflowX: "hidden",
-                    overflowY: "auto",
+                    overflow: "auto",
                     padding: padding,
                     boxSizing: "border-box",
                 }}
@@ -327,7 +331,7 @@ export class Probe extends BaseWidget {
                     <this._Cell columnIndex={0}>
                         <b>Property</b>
                     </this._Cell>
-                    <this._Cell columnIndex={1}>
+                    <this._Cell columnIndex={1} additionalStyle={valueCellStyle}>
                         <b>Value</b>
                     </this._Cell>
                     <this._Cell columnIndex={2}>
@@ -341,7 +345,7 @@ export class Probe extends BaseWidget {
                             <this._Cell columnIndex={0}>
                                 {key}
                             </this._Cell>
-                            <this._Cell columnIndex={1}>
+                            <this._Cell columnIndex={1} additionalStyle={valueCellStyle}>
                                 {key === "Value" ?
                                     <this._ElementValueInputForm currentText={value} />
                                     : value
@@ -459,20 +463,14 @@ export class Probe extends BaseWidget {
      */
     _ElementLineProcess = () => {
         return (
-            <this._Line lineIndex={-1} selectable={false}>
+            <this._Line lineIndex={-1} selectable={false} additionalStyle={actionLineStyle}>
                 <this._Cell columnIndex={0}>
                     Process
                 </this._Cell>
-                <this._Cell columnIndex={1}>
-                    <div
-                        style={{
-                            display: "inline-flex",
-                        }}
-                    >
+                <this._Cell columnIndex={1} additionalStyle={actionCellStyle}>
+                    <div>
                         Click<this._ElementHereLink onClick={() => { void this.processRecord(); }} />to process this channel
                     </div>
-                </this._Cell>
-                <this._Cell columnIndex={2}>
                 </this._Cell>
             </this._Line>
         );
@@ -492,22 +490,16 @@ export class Probe extends BaseWidget {
      */
     _ElementLineRecordGeneration = () => {
         return (
-            <this._Line lineIndex={-1} selectable={false}>
+            <this._Line lineIndex={-1} selectable={false} additionalStyle={actionLineStyle}>
                 <this._Cell columnIndex={0}>
                     Record definition
                 </this._Cell>
-                <this._Cell columnIndex={1}>
-                    <div
-                        style={{
-                            display: "inline-flex",
-                        }}
-                    >
+                <this._Cell columnIndex={1} additionalStyle={actionCellStyle}>
+                    <div>
                         Click<this._ElementHereLink onClick={() => { this.showRecordDefinition(false); }} />to show the full record,
                         <this._ElementHereLink onClick={() => { this.showRecordDefinition(true); }} />
                         for short version.
                     </div>
-                </this._Cell>
-                <this._Cell columnIndex={2}>
                 </this._Cell>
             </this._Line>
         );
@@ -678,7 +670,7 @@ export class Probe extends BaseWidget {
                     }
                     return (
                         <this._ElementTableLineFieldMemo
-                            key={field.name}
+                            key={field.channelName}
                             field={field}
                             value={value}
                             isDefault={this.isDefaultValue(field, value)}
@@ -707,9 +699,10 @@ export class Probe extends BaseWidget {
         const menu: string[] = JSON.parse(choices);
         const valueElementRef = React.useRef<HTMLInputElement>(null);
         const canWrite = accessRight === Channel_ACCESS_RIGHTS.READ_WRITE;
-        const [draft, setDraft] = useDraft<{ text: string, isEdited: boolean }>(valueElementRef, canWrite);
+        const [draft, setDraft] = useDraft<type_valueDraft>(valueElementRef, canWrite);
         const valueText = `${value}`;
         const text = draft?.text ?? valueText;
+        const startFieldDraft = () => startDraft(this, valueText, g_widgets1.getChannelsManager().getWidgetValue(channelName, true), channelName);
 
         const isMenu = menu.length > 0;
         const fieldNameColor = isMenu ? "rgba(46, 180, 64, 1.0)" : isLink ? "rgba(0,0,255,1)" : "rgba(0,0,0,1)";
@@ -724,23 +717,30 @@ export class Probe extends BaseWidget {
                     <div
                         onClick={() => {
                             if (isLink && typeof value === "string") {
-                                this.probeLink(value);
+                                this.probeLink(value, isFullText);
                             }
                         }}
                     >
                         {name}
                     </div>
                 </this._Cell>
-                <this._Cell columnIndex={1}>
+                <this._Cell columnIndex={1} additionalStyle={valueCellStyle}>
                     {!isMenu ? (
                         // input value
                         <form
                             onSubmit={(event) => {
                                 event.preventDefault();
-                                if (draft !== undefined && isFullText) {
+                                if (!draft) return;
+                                if (this.getFieldAccessRight(field) !== Channel_ACCESS_RIGHTS.READ_WRITE) {
+                                    this.showWriteProblem(channelName, "the PV is read-only");
+                                } else if (draft.target !== describeTarget(channelName)) {
+                                    this.showWriteProblem(channelName, otherPvProblem);
+                                } else if (isFullText) {
                                     void this.putText(channelName, text);
-                                } else if (draft !== undefined) {
-                                    this.putInput(channelName, text);
+                                } else {
+                                    // Several states can have the same label. Preserve the index behind the original text.
+                                    const input = text === draft.shown.text ? draft.shown.value ?? text : text;
+                                    this.putInput(channelName, input);
                                 }
                                 // show the value of the record again, it changes when the IOC has accepted the text
                                 setDraft(undefined);
@@ -772,11 +772,11 @@ export class Probe extends BaseWidget {
                                 type="text"
                                 onFocus={() => {
                                     if (canWrite) {
-                                        setDraft({ text: valueText, isEdited: false });
+                                        setDraft(startFieldDraft());
                                     }
                                 }}
                                 onChange={(event) => {
-                                    setDraft({ text: event.target.value, isEdited: true });
+                                    setDraft(editDraft(this, draft ?? startFieldDraft(), event.target.value, channelName));
                                 }}
                                 onBlur={() => {
                                     // text that was not sent is dropped
@@ -813,10 +813,10 @@ export class Probe extends BaseWidget {
                             value={valueText}
                         >
                             {menu.map((item: string, menuIndex: number) => {
-                                return <option key={`${menuIndex}-${item}`}>{item}</option>;
+                                return <option key={`${menuIndex}-${item}`} value={item}>{item}</option>;
                             })}
                             {/* without an option for the value the first choice would be shown, e.g. for an SSCN of 65535 */}
-                            {menu.includes(valueText) ? null : <option key="value" hidden={true}>{valueText}</option>}
+                            {menu.includes(valueText) ? null : <option key="value" value={valueText} hidden={true}>{valueText}</option>}
                         </select>
                     )}
                 </this._Cell>
@@ -897,10 +897,8 @@ export class Probe extends BaseWidget {
 
     /** Probe the channel that is in the TDL. Its name keeps the macros, because it is saved again. */
     private probePresentChannel = () => {
-        const channelName = this.getChannelNamesLevel0()[0];
-        if (channelName !== undefined && channelName.trim() !== "") {
-            void this.newProbe(channelName);
-        }
+        // The channel may have been removed in the sidebar. Reset the old readings in that case, too.
+        void this.newProbe();
     }
 
     /**
@@ -909,14 +907,15 @@ export class Probe extends BaseWidget {
      * The base channel is connected even when it has no CA record fields. The fields follow when the
      * record type is known, which may be much later if the IOC is not running yet.
      */
-    newProbe = async (newChannelName: string) => {
+    newProbe = async (newChannelName?: string) => {
         this.probeGeneration++;
+        this.waitsForPv = false;
         const channels = g_widgets1.getChannelsManager();
         const widgetKey = this.getWidgetKey();
 
         try {
             for (const key of Object.keys(this.getBasicInfoData())) delete this.getBasicInfoData()[key];
-            this.getChannelNamesLevel0().splice(0, Infinity, newChannelName);
+            if (newChannelName !== undefined) this.getChannelNamesLevel0().splice(0, Infinity, newChannelName);
             this.processChannelNames();
             const name = this.getChannelNamesLevel3()[0];
 
@@ -929,7 +928,7 @@ export class Probe extends BaseWidget {
             this.redraw();
             if (channel) await this.readRecordType(channel);
         } catch (error) {
-            Log.error(`Failed to probe ${newChannelName}:`, error);
+            Log.error(`Failed to probe ${this.getChannelNamesLevel0()[0]}:`, error);
         }
     };
 
@@ -955,6 +954,13 @@ export class Probe extends BaseWidget {
         // the channel is released when this widget is removed, for example with the tab of an Embedded Display
         const isOutdated = () => generation !== this.probeGeneration || channels !== g_widgets1.getChannelsManager()
             || g_widgets1.isEditing() || !channel.getWidgetKeys().has(widgetKey);
+        // Field monitors may reconnect before RTYP. Hide the old definition until both the type
+        // and the new server's support for long strings are known. Keep the subscriptions for reuse.
+        const wasRecord = this.getBasicInfoData()["Type"] !== undefined;
+        if (wasRecord) {
+            this.getBasicInfoData()["Type"] = "";
+            this._recordFields = [];
+        }
         this.waitsForPv = true;
         while (!channel.isConnected()) {
             // the request has no time limit, but it fails when the window loses its connection to the main process
@@ -969,18 +975,13 @@ export class Probe extends BaseWidget {
             const answer = await channels.readChannel(`${caRecordName}.RTYP`, widgetKey, RECORD_TYPE_TIMEOUT);
             return typeof answer === "string" && answer !== "" ? answer : undefined;
         };
-        const wasRecord = this.getBasicInfoData()["Type"] !== undefined;
         let type = await readType();
         while (wasRecord && type === undefined && !isOutdated()) {
-            // it can be another type of record now, so the old one must not stay beside the new values
-            this.getBasicInfoData()["Type"] = "";
-            this.processChannelNames();
-            this.redraw();
             await new Promise(resolve => setTimeout(resolve, CONNECTION_RETRY_DELAY * 1000));
             if (isOutdated()) return;
             type = await readType();
         }
-        if (isOutdated() || type === undefined || type === this.getRtyp()) return;
+        if (isOutdated() || type === undefined) return;
         const hasFullTextFields = await channels.hasFullTextFields(caRecordName, widgetKey);
         if (isOutdated()) return;
         this._hasFullTextFields = hasFullTextFields;
@@ -1101,34 +1102,38 @@ export class Probe extends BaseWidget {
 
     /** Ask the record to process. The user is told if this is not possible. */
     private processRecord = async () => {
-        const name = this.getChannelNames()[0];
-        if (!name) {
-            return;
-        }
         const channels = g_widgets1.getChannelsManager();
-        const protocol = channels.getProtocol(name);
-        const prefix = /^\w+:\/\//.exec(name)?.[0] ?? "";
-        let recordName = name.slice(prefix.length);
-        if (protocol === ChannelProtocol.LOC || protocol === ChannelProtocol.GLB) {
-            // an internal PV has no fields, a dot belongs to its name
-            recordName = recordName.replace(/\.PROC$/, "");
-        } else {
-            recordName = recordName.split(".")[0];
-        }
-        if (protocol === ChannelProtocol.PVA) {
-            // the way to a part of the PVA structure, as in pva://abc/display/units
-            recordName = recordName.split("/")[0];
-        }
-        const channelName = `${prefix}${recordName}.PROC`;
+        // Use the same normalized name and protocol as the monitor, including for pasted names.
+        const channel = channels.findChannel(this.getChannelNames()[0]);
+        if (!channel) return;
+        const { protocol } = channel;
+        let recordName = channel.getChannelName();
+        // A slash starts a PVA field path. Dots in internal PV names belong to the name.
+        if (protocol === ChannelProtocol.PVA) recordName = recordName.split("/")[0];
+        if (protocol === ChannelProtocol.CA || protocol === ChannelProtocol.PVA) recordName = recordName.split(".")[0];
+        if (!recordName) return;
+        const channelName = `${channelPrefixes[protocol]}${recordName}.PROC`;
         await this.reportWrite(channelName, channels.writeOnce(channelName, 1, this.getWidgetKey()));
     }
 
     /** Open another Probe for the PV of a link field. Constants and hardware addresses have none. */
-    private probeLink = (link: string) => {
+    private probeLink = (link: string, isFullText: boolean) => {
         if (!isPvLink(link)) {
             return;
         }
-        const name = link.trim().split(" ")[0];
+        const target = link.trimStart();
+        const name = target.split(/\s+/)[0];
+        // A separator proves the PV name is complete even when CA cut off the link options.
+        if (!isFullText && name === target && new TextEncoder().encode(link).length >= CA_STRING_BYTES) {
+            g_widgets1.getRoot().getDisplayWindowClient().getIpcManager().handleDialogShowMessageBox({
+                info: {
+                    messageType: "error",
+                    humanReadableMessages: [`Cannot open ${name}. Channel Access may have truncated the PV name at ${CA_STRING_BYTES} bytes.`],
+                    rawMessages: [],
+                },
+            });
+            return;
+        }
         // the fields come over CA, and so do the links of the record, whatever the default protocol is
         const isCa = name.includes("://") || g_widgets1.getChannelsManager().getProtocol(name) === ChannelProtocol.CA;
         g_widgets1.getUtilityWindows().openProbeWindow([], isCa ? name : channelPrefixes[ChannelProtocol.CA] + name);

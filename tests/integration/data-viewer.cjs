@@ -71,6 +71,21 @@ async function testArchive(display) {
     assertNear(readHeight(picture, axes, box, -7), axes.y.positionOf(8), 2, "the value before the gap");
     assert.equal(readHeight(picture, axes, box, -4.5), undefined, "no line in the gap");
     assertNear(readHeight(picture, axes, box, -2), axes.y.positionOf(5), 2, "the value after the gap");
+
+    // The hint for this button is longer than the space left in a default-sized plot.
+    const { width, height } = definitions.defaultDataViewerTdl.style;
+    await display.load([viewer(["NOWHERE"], [{}], { place: [20, 20, width, height] })], { canvas });
+    const cloud = async () => (await display.find('[id=DataViewer] img[src$="/download-from-cloud-symbol.svg"]'))[0];
+    const button = await cloud(), center = [button.x + button.width / 2, button.y + button.height / 2];
+    await display.move(...center);
+    for (let frame = 0; frame < 5; frame++) {
+        await display.settle(1);
+        assert.equal((await cloud()).x, button.x, "the button stays under the pointer");
+    }
+    await display.press(...center);
+    await display.release(...center);
+    await display.settle();
+    assert.deepEqual(display.requests.filter(({ event }) => event === "request-archive-data").map(({ data }) => data.channelName), ["NOWHERE"]);
     assert.deepEqual(display.problems, []);
 }
 

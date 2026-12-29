@@ -53,6 +53,9 @@ export class SeqState {
         }
 
         for (const condition of this.getConditions()) {
+            if (this.getStateSet().skipOwnTrigger(condition)) {
+                continue;
+            }
             const isMet = await this.evaluate(condition, run);
             if (isMet === undefined) {
                 return undefined;
@@ -64,16 +67,16 @@ export class SeqState {
                 return undefined;
             }
 
-            await condition.getExecFunc()(run);
+            await condition.getExecFunc()(run, condition);
             run.check();
-
-            this.getStateSet().takeTransition(condition);
-            run.check(); // too many state switches stop the program
 
             if (condition.getNextState() !== this) {
                 await this.getExitFunc()(run);
                 run.check();
             }
+            // Until exit succeeds, errors and the green node still belong to the source.
+            this.getStateSet().takeTransition(condition);
+            run.check(); // too many state switches stop the program
             return condition;
         }
         return undefined;
@@ -99,7 +102,7 @@ export class SeqState {
     private evaluate = async (condition: Condition, run: SeqRun): Promise<boolean | undefined> => {
         let result: unknown;
         try {
-            result = await condition.getBooleanFunc()(run);
+            result = await condition.getBooleanFunc()(run, condition);
         } catch (error) {
             run.check();
             this.getStateSet().reportConditionError(error);

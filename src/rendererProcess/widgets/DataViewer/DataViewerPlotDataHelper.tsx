@@ -1,4 +1,4 @@
-import { ChannelBatch, ChannelSample } from "../../../common/Epics";
+import { ChannelBatch, ChannelSample, verifyDbrData } from "../../../common/Epics";
 import { PvaChannel } from "../../channel/PvaChannel";
 import type { RendererChannel } from "../../channel/ChannelsManager";
 import { g_widgets1 } from "../../global/GlobalVariables";
@@ -6,7 +6,7 @@ import { Log } from "../../../common/Log";
 import { DataViewerPlot } from "./DataViewerPlot";
 import { defaultDataViewerYAxis, type_DataViewer_yAxis } from "../../../common/types/type_widget_tdl";
 import { calcTimeMs, EpicsDate, epicsUnixDt } from "../../../common/EpicsDate";
-import { findArchivedSamples, mergeArchiveData } from "./traceData";
+import { archiveLimit, findArchivedSamples, mergeArchiveData } from "./traceData";
 
 /** The lines get a gap when nothing was added to them for this time [ms], for example while the computer was asleep. */
 const minPause = 3 * 60 * 1000;
@@ -16,6 +16,23 @@ const oldSamplesTime = 2000;
 
 const isSameTime = (request: type_archiveRequest, startTime: number, endTime: number) => {
     return request.startTime === startTime && request.endTime === endTime;
+};
+
+/** Compare the server's full timestamps. Even the microseconds kept by the plot can coincide. */
+const sameAcquisition = (channel: RendererChannel, read: ChannelSample, sample: ChannelSample): boolean => {
+    if (channel instanceof PvaChannel) {
+        const first = channel.getPvaFieldData("timeStamp", read);
+        const next = channel.getPvaFieldData("timeStamp", sample);
+        const alarm = channel.getPvaFieldData("alarm", read);
+        const nextAlarm = channel.getPvaFieldData("alarm", sample);
+        return typeof first?.secondsPastEpoch === "number" && first.secondsPastEpoch !== 0 && typeof first.nanoseconds === "number"
+            && first.secondsPastEpoch === next?.secondsPastEpoch && first.nanoseconds === next.nanoseconds && first.userTag === next.userTag
+            && alarm?.severity === nextAlarm?.severity && alarm?.status === nextAlarm?.status;
+    }
+    return verifyDbrData(read) && verifyDbrData(sample)
+        && typeof read.secondsSinceEpoch === "number" && read.secondsSinceEpoch !== 0 && typeof read.nanoSeconds === "number"
+        && read.secondsSinceEpoch === sample.secondsSinceEpoch && read.nanoSeconds === sample.nanoSeconds
+        && read.severity === sample.severity && read.status === sample.status && Object.is(read.value, sample.value);
 };
 
 /** A time range that a trace was asked for from the archive, in ms since the UNIX epoch. */
@@ -50,6 +67,13 @@ export class DataViewerPlotDataHelper {
     // and a 64-bit integer that does not fit into a number is a text here.
     private readonly _lastSamples = new WeakMap<type_DataViewer_yAxis, [number, number | string]>();
 
+    // Only traces with large integers need this sparse array. It follows the live samples (including
+    // gaps), so inserting archived points never moves the exact values relative to the live data.
+    private readonly _exactValues = new WeakMap<type_DataViewer_yAxis, string[]>();
+
+    // A GET that arrived before the first monitor notification for this trace.
+    private readonly _initialReads = new WeakMap<type_DataViewer_yAxis, ChannelSample>();
+
     // The time stamp of the newest sample of each PVA trace.
     private readonly _pvaTimeStamps = new WeakMap<type_DataViewer_yAxis, Record<string, unknown>>();
 
@@ -81,6 +105,8 @@ export class DataViewerPlotDataHelper {
         this._missingSamples.delete(yAxis);
         this._pvaTimeStamps.delete(yAxis);
         this._lastSamples.delete(yAxis);
+        this._exactValues.delete(yAxis);
+        this._initialReads.delete(yAxis);
     };
 
     /**
@@ -156,11 +182,16 @@ export class DataViewerPlotDataHelper {
         if (xData.length < 2 || this._gaps.has(yAxis)) {
             return;
         }
+        // An archive that ends in a reported gap needs no extra marker at the request end.
+        if (!this._liveBegins.has(yAxis) && Number.isNaN(yData[yData.length - 1])) {
+            return;
+        }
         // the last point stays at its time as the end of the line
         const time = xData[xData.length - 1];
         xData.push(time, time);
         yData.push(NaN, NaN);
         this._gaps.add(yAxis);
+        this._initialReads.delete(yAxis);
     };
 
     /** Invoked when a PV of the plot was disconnected. Its value was known until now. */
@@ -260,9 +291,9 @@ export class DataViewerPlotDataHelper {
     private addArchivedSamples = (yAxis: type_DataViewer_yAxis, startTime: number, endTime: number, [times, values]: [number[], number[]]) => {
         // live samples are exact, archived ones may be averages, so they never replace live samples
         const firstLiveTime = this.findFirstLiveTime(yAxis);
-        // an archive can have the first live sample with a time in whole milliseconds
-        const index = times.findIndex(time => time >= Math.floor(firstLiveTime));
-        const size = index === -1 ? times.length : index;
+        const begin = this._liveBegins.get(yAxis);
+        const firstValue = begin === undefined ? undefined : this._exactValues.get(yAxis)?.[0] ?? yAxis.yData[begin === 0 ? 0 : begin + 1];
+        const size = archiveLimit(times, values, firstLiveTime, firstValue, { endTime });
         const requests = this._archiveRequests.get(yAxis) ?? [];
         const requestIndex = requests.findIndex(request => isSameTime(request, startTime, endTime));
         const newerRequests = requests.slice(requestIndex + 1).filter(({ answered }) => answered.length > 0);
@@ -303,6 +334,10 @@ export class DataViewerPlotDataHelper {
         yAxis["xData"] = xData;
         yAxis["yData"] = yData;
         const liveBegin = this._liveBegins.get(yAxis);
+        if (liveBegin === undefined && xData[xData.length - 2] === times[times.length - 1] && Number.isNaN(values[values.length - 1])) {
+            // A real NaN has replaced the trailing synthetic gap. The legend must show this sample.
+            this._gaps.delete(yAxis);
+        }
         if (liveBegin !== undefined && xData.length !== oldSize) {
             // the live points are still the last ones, and the end of the archived line comes before the first one
             this._liveBegins.set(yAxis, xData.length - oldSize + liveBegin - (liveBegin === 0 ? 1 : 0));
@@ -344,15 +379,21 @@ export class DataViewerPlotDataHelper {
      * Live samples are exact, archived ones may be averages, so those from this time on give way to the first live sample.
      * addArchivedSamples() does the same when the live sample arrives first.
      */
-    private removeArchivedSamplesFrom = ({ xData, yData }: type_DataViewer_yAxis, firstLiveTime: number) => {
-        const index = xData.findIndex(time => time >= Math.floor(firstLiveTime));
-        if (index === -1) {
+    private removeArchivedSamplesFrom = (yAxis: type_DataViewer_yAxis, firstLiveTime: number, firstValue: number | string) => {
+        const { xData, yData } = yAxis;
+        const endPoint = xData.length - (this._gaps.has(yAxis) ? 3 : 1);
+        const index = archiveLimit(xData, yData, firstLiveTime, firstValue, { endPoint });
+        if (index === xData.length) {
             return;
         }
         // the first of these points is the end of the line before them, but the very first point of the trace is a sample
         const size = index === 0 ? 0 : index + 1;
         xData.splice(size);
         yData.splice(size);
+        if (size > 0) {
+            // The last point is the end of the previous value, including when the archive rounded the time.
+            xData[size - 1] = firstLiveTime;
+        }
     };
 
     // ---------------------- live data -------------------------------
@@ -410,8 +451,12 @@ export class DataViewerPlotDataHelper {
         // the network can be slow when the computer has just woken up
         const sample = await channel.get(30);
         // meanwhile the trace can have a live sample, or another PV
-        if (sample !== undefined && hasNoValue() && findChannelName() === channelName) {
+        if (sample !== undefined && channel.isConnected() && hasNoValue() && findChannelName() === channelName) {
+            const first = !this._liveBegins.has(yAxis);
             this.addSamples(yAxis, channelName, channel, [sample]);
+            if (first && this._liveBegins.has(yAxis)) {
+                this._initialReads.set(yAxis, sample);
+            }
         }
     };
 
@@ -425,6 +470,15 @@ export class DataViewerPlotDataHelper {
                 ? this.calcPvaTimeStamp(yAxis, channel, sample)
                 : value === undefined ? undefined : this.calcTimeStamp(sample);
             if (value !== undefined && timeStamp !== undefined) {
+                const read = this._initialReads.get(yAxis);
+                if (read !== undefined) {
+                    // Only this first event can be the copy of the GET. Keep every subsequent event,
+                    // even when the PV reports the very same value and timestamp again.
+                    this._initialReads.delete(yAxis);
+                    if (Object.is(value, this._lastSamples.get(yAxis)?.[1]) && sameAcquisition(channel, read, sample)) {
+                        continue;
+                    }
+                }
                 // The PV can have got this value before it was disconnected. The new line still starts after the gap. When
                 // the clock of the server is behind, the next samples are older than that, too: they count from their
                 // arrival until the time stamps have passed the line, which must not go back over the gap.
@@ -439,7 +493,7 @@ export class DataViewerPlotDataHelper {
                 } else {
                     this._lateClocks.delete(yAxis);
                 }
-                this.addSample(yAxis, isLate ? Date.now() : timeStamp, Number(value));
+                this.addSample(yAxis, isLate ? Date.now() : timeStamp, value);
                 this._gaps.delete(yAxis);
                 this._lastSamples.set(yAxis, [timeStamp, value]);
             }
@@ -460,6 +514,7 @@ export class DataViewerPlotDataHelper {
         if (!(overSize > 0)) {
             return;
         }
+        this._exactValues.get(yAxis)?.splice(0, overSize / 2);
         if (begin === 0) {
             xData.splice(0, overSize);
             yData.splice(0, overSize);
@@ -562,14 +617,13 @@ export class DataViewerPlotDataHelper {
      *
      * (4) add new patch point Z', this point has current time stamp, and new value
      */
-    private addSample = (yAxis: type_DataViewer_yAxis, timeStamp: number, value: number) => {
+    private addSample = (yAxis: type_DataViewer_yAxis, timeStamp: number, value: number | string) => {
         const xData = yAxis["xData"];
         const yData = yAxis["yData"];
         if (!this._liveBegins.has(yAxis)) {
-            this.removeArchivedSamplesFrom(yAxis, timeStamp);
-            if (Math.floor(timeStamp) > xData[xData.length - 1] && !Number.isNaN(yData[yData.length - 1])) {
-                // Nobody knows the value from the end of the archived line until now. An archive can have the same sample with
-                // a time in whole milliseconds, then nothing is missing.
+            this.removeArchivedSamplesFrom(yAxis, timeStamp, value);
+            if (timeStamp > xData[xData.length - 1] && !Number.isNaN(yData[yData.length - 1])) {
+                // Nobody knows the value from the end of the archived line until now.
                 this.beginGap(yAxis);
             }
             // instead of the last point, which only extends the line
@@ -587,12 +641,18 @@ export class DataViewerPlotDataHelper {
         }
 
         // (3)
+        if (typeof value === "string") {
+            const exact = this._exactValues.get(yAxis) ?? [];
+            exact[Math.floor((xData.length - (this._liveBegins.get(yAxis) ?? 0)) / 2)] = value;
+            this._exactValues.set(yAxis, exact);
+        }
+        const plotted = Number(value);
         xData.push(timeStamp);
-        yData.push(value);
+        yData.push(plotted);
 
         // (4)
         xData.push(Date.now());
-        yData.push(value);
+        yData.push(plotted);
     };
 
     // ---------------------- export -------------------------------
@@ -622,29 +682,24 @@ export class DataViewerPlotDataHelper {
 
     prepareExportData = () => {
         const plot = this.getPlot();
-        const result: Record<string, { Time: string[], Data: (number | null)[] }> = {};
+        const result: Record<string, { Time: string[], Data: (number | string | null)[] }> = {};
         const channelNames = plot.getChannelNames();
         plot.yAxes.forEach((yAxis, index) => {
             const x = yAxis["xData"];
             const y = yAxis["yData"];
             const processedX: string[] = [];
-            const processedY: (number | null)[] = [];
+            const processedY: (number | string | null)[] = [];
             const liveBegin = this._liveBegins.get(yAxis) ?? x.length;
-            // The first point of a pair is the end of the previous value. Live samples are found by their place in the pairs,
-            // because two of them can have the same time. In the archived part all points with the same time belong to one
-            // sample, for example to the average of a time bin.
-            const isSample = (index: number) => index < liveBegin
-                ? x[index] !== x[index + 1] || index === x.length - 2
-                : (index - liveBegin) % 2 === (liveBegin === 0 ? 0 : 1);
-            // last data point is a patch, skip
-            for (let jj = 0; jj < x.length - 1; jj++) {
-                const xVal = x[jj];
-                const yVal = y[jj];
-                if (isSample(jj)) {
-                    processedX.push(EpicsDate.fromUnixTimeMs(xVal).toString());
-                    // no value, for example since the PV was disconnected
-                    processedY.push(Number.isNaN(yVal) ? null : yVal);
+            const exact = this._exactValues.get(yAxis);
+            // Every second point extends the previous value. An archive bin ends with its average.
+            // A gap at that same time is separate, as are all live samples with equal times.
+            for (let jj = 0; jj < x.length - 1; jj += 2) {
+                if (jj + 2 < liveBegin && x[jj] === x[jj + 2] && !Number.isNaN(y[jj + 2])) {
+                    continue;
                 }
+                processedX.push(EpicsDate.fromUnixTimeMs(x[jj]).toString());
+                const original = jj < liveBegin ? undefined : exact?.[Math.floor((jj - liveBegin) / 2)];
+                processedY.push(original ?? (Number.isNaN(y[jj]) ? null : y[jj]));
             }
             // a PV can be plotted more than once, its traces need not have the same samples
             let name = channelNames[index];

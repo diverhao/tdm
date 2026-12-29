@@ -1,7 +1,21 @@
+import type { EpicsDate } from "../../../common/EpicsDate";
+
 export type type_PvMonitorLine = {
     time: string;
     contents: string;
 };
+
+/** The date used for display has millisecond precision. Keep the finer part of a sample's time for comparisons. */
+export type type_PvMonitorSample = {
+    channelName: string;
+    time: EpicsDate;
+    /** Nanoseconds within the millisecond, or undefined for a PV without a time stamp. */
+    subMillisecond: number | undefined;
+};
+
+export function compareSampleTimes(a: type_PvMonitorSample, b: type_PvMonitorSample): number {
+    return a.time.getUnixTimeMs() - b.time.getUnixTimeMs() || (a.subMillisecond ?? 0) - (b.subMillisecond ?? 0);
+}
 
 /** The number of characters in all lines. 5000 lines of a waveform with 20,000 points would need 2 GB. */
 const maxTextLength = 50_000_000;
@@ -10,14 +24,14 @@ const maxTextLength = 50_000_000;
 export class PvMonitorLog {
     private readonly lines: type_PvMonitorLine[] = [];
     private textLength = 0;
-    /** The line from start(), until the first sample arrives. */
-    private firstLine: type_PvMonitorLine | undefined = undefined;
+    /** A cached sample may still be on its way as the first monitor update. */
+    private firstSample?: type_PvMonitorSample;
 
     constructor(lines: type_PvMonitorLine[]) {
-        lines.forEach(line => this.add(line));
+        lines.forEach(this.append);
     }
 
-    private add = (line: type_PvMonitorLine) => {
+    append = (line: type_PvMonitorLine) => {
         this.lines.push(line);
         this.textLength += line.contents.length;
     };
@@ -26,24 +40,23 @@ export class PvMonitorLog {
         return this.lines;
     };
 
-    /** Begin the empty log with the value that the PV has now. */
-    start = (line: type_PvMonitorLine) => {
-        this.add(line);
-        this.firstLine = line;
-    };
-
-    /** Add a sample, unless it is the one with which the log began: it can still arrive after that. */
-    append = (line: type_PvMonitorLine) => {
-        const isRepeated = this.firstLine?.time === line.time && this.firstLine.contents === line.contents;
-        this.firstLine = undefined;
-        if (!isRepeated) {
-            this.add(line);
+    /** Retain the source and precise time only until we can rule out a replay. Exports keep the two visible fields. */
+    record = (sample: type_PvMonitorSample, value: unknown, initial = false) => {
+        // Two different string arrays can have the same comma-separated text.
+        const contents = Array.isArray(value) && value.every(item => typeof item === "string") ? JSON.stringify(value) : `${value}`;
+        const first = this.firstSample;
+        this.firstSample = initial && sample.subMillisecond !== undefined ? sample : undefined;
+        if (first && first.channelName === sample.channelName && sample.subMillisecond !== undefined
+            && compareSampleTimes(first, sample) === 0 && this.lines[0]?.contents === contents) {
+            return;
         }
+        this.append({ time: `${sample.time}`, contents });
     };
 
     /** Add a line without a time stamp, for the reader. */
     addNote = (contents: string) => {
-        this.add({ time: "", contents });
+        this.firstSample = undefined;
+        this.append({ time: "", contents });
     };
 
     /**
@@ -66,7 +79,7 @@ export class PvMonitorLog {
     clear = () => {
         this.lines.length = 0;
         this.textLength = 0;
-        this.firstLine = undefined;
+        this.firstSample = undefined;
     };
 
     /** The lines with these numbers. Numbers without a line are left out. */

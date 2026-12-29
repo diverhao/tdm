@@ -5,17 +5,14 @@ import { ElementRectangleButton } from "../../helperWidgets/SharedElements/Recta
 import { Log } from "../../../common/Log";
 import { findInCode } from "./findInCode";
 import type { SeqGraph } from "./SeqGraph";
+import type { type_seqRange } from "./SeqJavaScript";
 
 /** The page of a Seq Graph with the emulation mode, the macros and the code of the program. */
 export class SeqGraphConfigPage {
     private readonly mainWidget: SeqGraph;
 
-    /**
-     * Select the next place in the code that fits, and scroll to it. Defined while the page is on the screen.
-     *
-     * @returns whether there is such a place
-     */
-    scrollToString: (searchPattern: string | RegExp) => boolean = () => false;
+    /** A graph link opens the editor first so that the selection can receive keyboard focus. */
+    showDeclaration: (range: type_seqRange) => void = () => { };
 
     constructor(mainWidget: SeqGraph) {
         this.mainWidget = mainWidget;
@@ -27,17 +24,9 @@ export class SeqGraphConfigPage {
         const textareaRef = React.useRef<HTMLTextAreaElement>(null);
         const [searchStr, setSearchStr] = React.useState("");
 
-        this.scrollToString = (searchPattern: string | RegExp) => {
-            const textarea = textareaRef.current;
-            if (!textarea) {
-                Log.error("Textarea reference is not set.");
-                return false;
-            }
-            const match = findInCode(textarea.value, searchPattern, textarea.selectionEnd);
-            if (match === undefined) {
-                Log.error("No match found for the given pattern.");
-                return false;
-            }
+        const pending = React.useRef<type_seqRange | undefined>(undefined);
+
+        const select = (textarea: HTMLTextAreaElement, match: type_seqRange) => {
             textarea.selectionStart = match.start;
             textarea.selectionEnd = match.end;
             textarea.focus();
@@ -45,11 +34,21 @@ export class SeqGraphConfigPage {
             const lineHeight = parseInt(window.getComputedStyle(textarea).lineHeight || "20", 10);
             const linesBefore = textarea.value.slice(0, match.start).split("\n").length - 1;
             textarea.scrollTop = linesBefore * lineHeight;
-            return true;
         };
 
+        this.showDeclaration = range => {
+            pending.current = range;
+            setShowConfigPage(true);
+        };
+        React.useLayoutEffect(() => {
+            if (showConfigPage && pending.current && textareaRef.current) {
+                select(textareaRef.current, pending.current);
+                pending.current = undefined;
+            }
+        }, [showConfigPage]);
+
         return (
-            <div style={{
+            <div inert={!showConfigPage} style={{
                 position: "absolute",
                 left: 0,
                 top: 0,
@@ -58,7 +57,7 @@ export class SeqGraphConfigPage {
                 border: "solid 0px black",
                 boxSizing: "border-box",
                 backgroundColor: "white",
-                overflow: "hidden",
+                overflow: "auto",
                 zIndex: 10001, // higher than peek page
             }}
                 onMouseDown={(event) => {
@@ -105,6 +104,9 @@ export class SeqGraphConfigPage {
                             width: "80%",
                             display: "inline-flex",
                             flexDirection: "column",
+                            maxHeight: "35%",
+                            overflowY: "auto",
+                            flexShrink: 0,
                             justifyContent: "flex-start",
                             alignItems: "center",
                         }}
@@ -167,9 +169,11 @@ export class SeqGraphConfigPage {
                                 <ElementRectangleButton
                                     marginLeft={10}
                                     handleClick={() => {
-                                        if (searchStr !== "") {
-                                            this.scrollToString(searchStr);
-                                        }
+                                        const textarea = textareaRef.current;
+                                        if (!textarea || searchStr === "") return;
+                                        const match = findInCode(textarea.value, searchStr, textarea.selectionEnd);
+                                        if (match) select(textarea, match);
+                                        else Log.error("No match found for the given pattern.");
                                     }}
                                 >
                                     Search

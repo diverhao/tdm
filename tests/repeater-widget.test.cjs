@@ -213,3 +213,72 @@ test("selecting a Repeater keeps its place in the display unless it covers its t
     mount(drawn.get("Repeater_r"));
     assert.deepEqual(drawn.keys(), ["Repeater_r", "Rectangle_b"]);
 });
+
+test("a rotated template above the canvas keeps the visible height and the gap", async () => {
+    const frame = repeater("r", 0, [], 3);
+    Object.assign(frame.style, { top: -180, height: 390 });
+    frame.text.gap = 10;
+    // The unrotated width would not fit. The visible rectangle is 25 wide and ends above y=0.
+    const text = label("t", 0, 0);
+    Object.assign(text.style, { left: -5, top: -120, width: 110, height: 25, transform: "rotate(90deg)" });
+    const display = open([frame, text]);
+    await display.setMode(operating);
+    const rows = display.all().filter(w => w.getType() === "Label");
+    assert.deepEqual(rows.map(w => w.getStyle().top + (25 - 110) / 2), [-170, -50, 70]);
+    await display.setMode(editing);
+    assert.equal(display.get("Label_t").getStyle().top, -120);
+});
+
+test("coincident Repeaters keep the outer loop and the inner loop on every edit", async () => {
+    const outer = repeater("outer", 0, ["Repeater_inner", "Label_t"]);
+    outer.widgetsMacros = [[["P", "A"]], [["P", "B"]]];
+    const inner = repeater("inner", 0, ["Label_t"]);
+    for (const frames of [[outer, inner], [inner, outer]]) {
+        const display = open([...frames, label("t", 10, 10, "$(P)$(ID)")]);
+        for (let i = 0; i < 3; i++) {
+            for (const frame of frames) mount(display.get(frame.widgetKey));
+            assert.deepEqual(display.get("Repeater_inner").getTemplateWidgetKeys(), ["Label_t"]);
+            await display.setMode(operating);
+            assert.deepEqual(display.texts(), ["A1", "A2", "B1", "B2"]);
+            await display.setMode(editing);
+        }
+    }
+});
+
+test("a control between templates stays between their rows", async () => {
+    const display = open([repeater("r", 0, []), label("a", 5, 5, "a$(ID)"), label("fixed", 95, 5), label("b", 40, 5, "b$(ID)")]);
+    await display.setMode(operating);
+    assert.deepEqual(display.texts(), ["a1", "a2", "fixed", "b1", "b2"]);
+    await display.setMode(editing);
+    assert.deepEqual(display.texts(), ["a$(ID)", "fixed", "b$(ID)"]);
+});
+
+test("row aliases extend the parent once and navigation does not accumulate inherited macros", async () => {
+    const frame = repeater("r", 0, ["ActionButton_b"]);
+    const chain = [["DEVICE", "$(ALIAS)"], ["ALIAS", "${P}"], ["P", "$(P)1"]];
+    frame.widgetsMacros = [chain, chain.toReversed(), [chain[1], chain[2], chain[0]]];
+    const button = widgetTdl("ActionButton", "ActionButton_b", {
+        channelNames: ["$(DEVICE)"], style: { left: 10, top: 10, width: 20, height: 20 },
+        actions: [{ type: "OpenDisplay", label: "", fileName: "$(DEVICE).tdl", externalMacros: [], useParentMacros: true, openInSameWindow: false }],
+    });
+    const display = openDisplay([frame, button], { mode: editing, externalMacros: [["P", "SYS"], ["AREA", "A"]] });
+    await display.root.getWindowModeController().setMode(operating, false, true);
+    const buttons = [...display.root.getWidgetsManager().getBaseWidgets().values()].filter(w => w?.getType() === "ActionButton");
+    assert.equal(buttons.length, 3);
+    for (const b of buttons) {
+        assert.deepEqual(b.getChannelNames(), ["SYS1"]);
+        const { tdlFileName, macros } = b.resolveDisplayFile(b.getActions()[0]);
+        assert.equal(tdlFileName, "SYS1.tdl");
+        for (const name of ["DEVICE", "ALIAS", "AREA"]) assert.equal(macros.filter(([key]) => key === name).length, 1);
+    }
+});
+
+test("a dollar in a rule PV does not hide an ordinary row substitution", async () => {
+    const text = label("t", 10, 10);
+    text.rules = [{ id: "1", boolExpression: "[$(ID):DESC$] == 1", propertyName: "Text", propertyValue: "$(ID) costs $5" }];
+    const display = open([repeater("r", 0, ["Label_t"]), text]);
+    await display.setMode(operating);
+    const rows = display.all().filter(w => w.getType() === "Label");
+    const [rule] = rows[1].getRulesTdl();
+    assert.deepEqual([rule.boolExpression, rule.propertyValue], ["[2:DESC$] == 1", "2 costs $5"]);
+});

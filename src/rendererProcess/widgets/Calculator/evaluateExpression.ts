@@ -7,6 +7,8 @@ const toMathjsExpression = (inputLine: string): string => {
         .replaceAll("\u00D7", "*") // multiplication sign
         // the spaces keep it apart from a digit or a letter behind it, like in "\u03C0e"
         .replaceAll("\u03C0", " pi ")
+        // The keypad glyph for Euler's number leaves the exponent marker in typed numbers like 2e-3 alone.
+        .replaceAll("\u212F", " e ")
         .replaceAll("\u2212", "-") // minus sign
         .replaceAll("arcsin", "asin")
         .replaceAll("arccos", "acos")
@@ -19,7 +21,7 @@ const toMathjsExpression = (inputLine: string): string => {
 /** Calculate what was typed into the calculator. It throws if the result is not a real number. */
 export const evaluateExpression = (inputLine: string): number => {
     const result = lazyMathjs().evaluate(toMathjsExpression(inputLine));
-    if (typeof result !== "number") {
+    if (typeof result !== "number" || !Number.isFinite(result)) {
         throw new Error(`Parse error: ${inputLine}`);
     }
     return result;

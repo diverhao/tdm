@@ -74,6 +74,28 @@ test("only a state set ends the preamble", () => {
     assert.deepEqual(sameLine.stateSets.map(({ name }) => name), ["a"]);
 });
 
+test("state declaration ranges address the unexpanded source, skipping comments, literals and other sets", () => {
+    const code = [
+        '// state idle {',
+        'connect("{P}:x"); print(`PV ${value_of(`ca://${global.area}:LEVEL`)}`);',
+        'ss first { state idle { entry { if (true) /[}]/.test("}"); } } }',
+        'ss second { state /* header */ {STATE} {// a comment',
+        ' } }',
+    ].join("\n");
+    const { preamble, stateSets } = parseSeq(code, false, [["P", "PREFIX"], ["STATE", "idle"]]);
+    assert.ok(preamble.includes('connect("PREFIX:x")'));
+    assert.ok(preamble.includes('`ca://${global.area}:LEVEL`'));
+    assert.equal(stateSets[0].states[0].entryBlocks[0].action.trim(), 'if (true) /[}]/.test("}");');
+    const { name, declaration } = stateSets[1].states[0];
+    assert.equal(name, "idle");
+    assert.equal(code.slice(declaration.start, declaration.end), "state /* header */ {STATE} {");
+});
+
+test("emulation still accepts a non-JavaScript preprocessor directive", () => {
+    const parsed = parseSeq('#include "x.h"\nss sample { state idle { when () { pvPut(x); } exit } }', true);
+    assert.equal(parsed.stateSets[0].states[0].conditions[0].nextState, null);
+});
+
 test("the emulation mode skips SNL statements, also when a name contains a keyword", () => {
     const code = `program valve("P=x")
         ss a {

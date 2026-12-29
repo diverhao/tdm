@@ -320,24 +320,69 @@ test("the preview shows only the picture of the selected file", () => {
 
 test("a bookmarked folder may have a dot in its path", () => {
     const bookmarks = [["/Users/john.smith/displays-v1.2", "yes"], ["/a/main.tdl", "no"], ["C:\\displays", "no"], "/b/flat.tdl", null];
-    const { browser, names, take } = openFileBrowser({ profile: { "File Browser Bookmarks": bookmarks } });
+    const { browser, names, take, reply } = openFileBrowser({ profile: { "File Browser Bookmarks": bookmarks } });
     browser.openStartFolder();
     assert.deepEqual(browser.getFolderContent().map(item => item.type), ["folder", "file", "folder", "file"]);
     assert.deepEqual(names().slice(3), ["/b/flat.tdl"], "only the path is written in this row");
     browser.openItem(browser.getFolderContent()[1]);
+    assert.deepEqual(take(), [readRequest("/a")]);
+    reply("/a", [file("main.tdl")]);
     assert.deepEqual(take()[0].tdlFileNames, ["/a/main.tdl"]);
     browser.openItem(browser.getFolderContent()[2]);
     assert.deepEqual(take(), [readRequest("C:\\displays")]);
 });
 
 test("a display that was saved as .json can be opened, but not every .json file is listed as a display", () => {
-    const { browser, take } = openFileBrowser({ profile: { "File Browser Bookmarks": [["/a/main.json", "yes"]] } });
+    const { browser, take, reply } = openFileBrowser({ profile: { "File Browser Bookmarks": [["/a/main.json", "yes"]] } });
     browser.openStartFolder();
     const [bookmark] = browser.getFolderContent();
     assert.deepEqual([bookmark.type, browser.isRowVisible(bookmark)], ["file", true]);
     browser.openItem(bookmark);
+    assert.deepEqual(take(), [readRequest("/a")]);
+    reply("/a", [file("main.json")]);
     assert.deepEqual(take()[0].tdlFileNames, ["/a/main.json"]);
     assert.deepEqual([isDisplayFile("data.json"), getFileKind("data.json", "file"), isDisplayFile("MAIN.TDL")], [false, "File", true]);
+});
+
+test("a bookmark uses the entry's type before opening or previewing it", () => {
+    const profile = { "File Browser Bookmarks": [["/a/archive.tdl", "no"], ["/a/records.db", "no"]] };
+    const { browser, take, reply } = openFileBrowser({ profile });
+    browser.openStartFolder();
+    assert.deepEqual(take(), []);
+    const archive = browser.getFolderContent()[0];
+    browser.selectItem(archive);
+    browser.openItem(archive);
+    assert.deepEqual(take(), [readRequest("/a")], "share the lookup with the preview");
+    reply("/a", [folder("archive.tdl"), file("records.db")]);
+    assert.deepEqual(take(), [readRequest("/a/archive.tdl")], "no preview for a folder");
+    browser.goToBookmarks();
+    browser.openItem(browser.getFolderContent()[1]);
+    assert.deepEqual(take()[0].tdlFileNames, ["/a/records.db"]);
+});
+
+test("the case of a Windows bookmark may differ from the listing", () => {
+    const profile = { "File Browser Bookmarks": [["C:/ops/archive.db", "no"]] };
+    const { browser, take, reply } = openFileBrowser({ profile });
+    browser.openStartFolder();
+    browser.openItem(browser.getFolderContent()[0]);
+    assert.deepEqual(take(), [readRequest("C:\\ops")]);
+    reply("C:\\ops", [folder("Archive.DB")]);
+    assert.deepEqual(take(), [readRequest("C:/ops/archive.db")]);
+});
+
+test("a pending bookmark check cannot open a file after navigation, and a web file grant needs no parent read", () => {
+    const profile = { "File Browser Bookmarks": [["/a/records.db", "no"]] };
+    const { browser, take, reply, root } = openFileBrowser({ profile, modal: true });
+    browser.openStartFolder();
+    browser.openItem(browser.getFolderContent()[0]);
+    assert.deepEqual(take(), [readRequest("/a")]);
+    browser.goToFolder("/b");
+    reply("/a", [file("records.db")]);
+    assert.deepEqual(take(), [readRequest("/b")]);
+    root.getDisplayWindowClient().getMainProcessMode = () => "web";
+    browser.goToBookmarks();
+    browser.openItem(browser.getFolderContent()[0]);
+    assert.deepEqual(take().map(r => r.event), ["open-tdl-file", "close-window"]);
 });
 
 test("a file is opened as the profile says for files opened by hand", () => {
@@ -438,6 +483,53 @@ test("the filter and the check box choose the rows, a folder that is opened show
     assert.deepEqual(take(), [readRequest("/a/mainframe")]);
     reply("/a/mainframe", [file("x.tdl")]);
     assert.deepEqual([rows(), filterBox().value], [["x.tdl"], ""]);
+});
+
+test("a remounted filter shows the text still applied to the rows", t => {
+    const { root, browser } = openFolder("/a", [file("unit.tdl"), file("other.tdl")]);
+    browser.filterText = "unit";
+    const page = openPage(t, root.getElement());
+    assert.equal(page.inputOf("Filter:").value, "unit");
+    assert.ok(page.has("unit.tdl") && !page.has("other.tdl"));
+});
+
+test("renaming waits for a consistent path and ends when the display is edited", t => {
+    const { page, browser, pathBox, take, reply, setMode } = showFolder(t, "/a", [file("unit.db")]);
+    page.enter(pathBox(), "/a/sub");
+    page.click("unit.db");
+    page.click("Rename");
+    assert.equal(browser.getItemNameBeingEdited(), false);
+    reply("/a/sub", [], { success: false });
+    page.click("Rename");
+    assert.deepEqual([pathBox().value, browser.getItemNameBeingEdited()], ["/a", true]);
+    page.type(pathBox(), "/b");
+    assert.equal(browser.getItemNameBeingEdited(), false, "the address can be edited using only the keyboard");
+    page.click("Rename");
+    assert.deepEqual([pathBox().value, browser.getItemNameBeingEdited()], ["/a", true]);
+    take();
+    setMode(editing);
+    assert.equal(browser.getItemNameBeingEdited(), false);
+    assert.deepEqual(take(), []);
+});
+
+test("a rename immediately clears hidden selections and obsolete previews", t => {
+    const { page, browser, take, filterBox, reply } = showFolder(t, "/a", [file("day.tdl")], { modal: true });
+    const rename = (oldName, newName) => page.act(() => browser.handleFileBrowserCommand({
+        command: "change-item-name", folder: "/a", oldName, newName, success: true,
+    }));
+    const preview = () => page.act(() => browser.updateThumbnail({ tdlFileName: "/a/day.tdl", image: "data:old" }));
+    page.click("day.tdl");
+    preview();
+    rename("day.tdl", "day.db");
+    reply("/a", [file("day.db")]);
+    preview();
+    assert.match(page.all("img").at(-1).attributes.src, /blank\.svg$/);
+    page.type(filterBox(), "day");
+    rename("day.db", "night.db");
+    take();
+    page.click("Open");
+    assert.deepEqual(take(), [], "the new listing has not arrived yet");
+    assert.equal(browser.getSelectedItem().name, "");
 });
 
 test("a file is renamed after the Enter key, and a click beside the box ends the renaming", t => {

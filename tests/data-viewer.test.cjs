@@ -227,7 +227,27 @@ test("the legend shows the newest sample as the PV has sent it", t => {
         viewer.mapDbrDataWitNewData({ [key]: [{ value, timeStamp: { secondsPastEpoch: now / 1000, nanoseconds: 0 } }] });
         assert.deepEqual(legend(index), shown(value, 0));
         assert.equal(plot.yAxes[index].yData.at(-1), Number(value));
+        assert.deepEqual(plot.prepareExportData()[key].Data, [value]);
     }
+});
+
+test("an export keeps exact 64-bit counters with their samples across archive insertion and eviction", t => {
+    const key = "pva://L", a = "9007199254740995", b = "9007199254740996";
+    const { plot, channels, viewer, now, request, receive } = open(t, [key], [axis(key, { bufferSize: 2 })]);
+    channels.getChannel(key).handlePvaGetMetaResult({ fields: { value: { typeIndex: "0x23" } } }, "");
+    const send = (value, offset) => viewer.mapDbrDataWitNewData({ [key]: [{ value, timeStamp: { secondsPastEpoch: now / 1000 + offset, nanoseconds: 0 } }] });
+    const saved = () => JSON.parse(JSON.stringify(plot.prepareExportData()))[key].Data;
+    send(a, -4);
+    send(b, -3);
+    request(-10000, 0)([-9000], [1]);
+    assert.deepEqual(saved(), [1, a, b]);
+    send(3, -2);
+    assert.deepEqual(saved(), [1, null, b, 3]);
+    send(a, -1);
+    assert.deepEqual(saved(), [1, null, 3, a]);
+    plot.renameTrace(0, "A");
+    receive("ca://A", 8, now);
+    assert.deepEqual(plot.prepareExportData().A.Data, [8]);
 });
 
 test("the line has a gap where samples got lost, and new samples alone do not draw the window", t => {
@@ -344,6 +364,26 @@ test("the first live sample replaces the archived ones from its time on, whichev
     }
 });
 
+test("earlier archived samples in the first live millisecond stay in both arrival orders", t => {
+    for (const [end, times, values, expected] of [
+        [0, [-5001, -5000, -4999.875, -4999.625, -4999.25], [1, 2, 3, 4, 5], [1, 2, 3, 4, 5]],
+        [-4999.25, [-5001, -5000], [1, 2], [1, 2, 5]],
+        [-4999.25, [-5001, -5000], [1, 5], [1, 5]], // only the requested end has a fraction
+        [-5000, [-5001, -5000], [1, 5], [1, 5, null, 5]], // an actual gap
+    ]) {
+        for (const archiveFirst of [true, false]) {
+            const { plot, channels, request, receive, now } = open(t, ["A"], []);
+            channels.getChannel("ca://A").handleGetMetaResult({ value: 1 }, "server", 6, 1, Channel_ACCESS_RIGHTS.READ_WRITE);
+            const reply = request(-10000, end);
+            const archive = () => reply(times, values);
+            const live = () => receive("ca://A", 5, now - 5000, { nanoSeconds: 750000 });
+            (archiveFirst ? [archive, live] : [live, archive]).forEach(arrive => arrive());
+            assert.deepEqual(plot.prepareExportData().A.Data, expected);
+            t.mock.timers.reset();
+        }
+    }
+});
+
 test("the time from the end of the archived data to the first live sample is a gap, whichever arrives first", async t => {
     const expected = [[1000, 11], [5000, 11], [5000, 15], [10000, 15], [10000, NaN], [90000, NaN], [90000, 42], [90000, 42]];
     for (const archiveFirst of [true, false]) {
@@ -387,6 +427,25 @@ test("the export has no gap between the archived data and the first live sample 
         receive("ca://A", 2, now - 5000, { nanoSeconds: 220000 });
         assert.deepEqual(plot.prepareExportData().A.Data, expected);
         t.mock.timers.reset();
+    }
+});
+
+test("a disconnected trace keeps both an inclusive archive endpoint and its following gap", t => {
+    const { plot, request, now } = open(t, ["A"], []);
+    request(-10000, -1000)([-9000, -1000], [1, 9]);
+    const { Data, Time } = plot.prepareExportData().A;
+    assert.deepEqual(Data, [1, 9, null]);
+    assert.equal(Time[1], Time[2]);
+    assert.deepEqual(plot.getPlotDataHelper().findLastSample(plot.yAxes[0]), [now - 1000, 9]);
+});
+
+test("a real missing sample stays last in the legend when the archive is fetched again", t => {
+    const { plot, request, now } = open(t, ["A"], []);
+    request(-10000, -2000)([-9000, -5000], [1, 9]); // previously the only gap was synthetic
+    for (const end of [-1000, 0]) {
+        request(-10000, end)([-9000, -5000], [1, NaN]);
+        assert.deepEqual(plot.prepareExportData().A.Data, [1, null]);
+        assert.deepEqual(plot.getPlotDataHelper().findLastSample(plot.yAxes[0]), [now - 5000, NaN]);
     }
 });
 
@@ -941,6 +1000,41 @@ test("a trace of a PV that is already in use starts with the present value", asy
     plot.renameTrace(3, "C");
     await replies();
     assert.deepEqual(points(3), []);
+});
+
+test("only the first monitor event of a new trace can duplicate its initial read", async t => {
+    const { plot, channels, receive, now } = open(t, ["A", "B", "C", "D"], []);
+    const sample = { value: 5, severity: 0, secondsSinceEpoch: now / 1000 - EPICS_EPOCH, nanoSeconds: 1 };
+    for (const [index, name] of plot.getChannelNames().entries()) {
+        const channel = channels.getChannel("ca://" + name);
+        channel.handleMonitorResult(sample); // another widget already uses this PV
+        channel.get = async () => sample;
+        await plot.getPlotDataHelper().addPresentSample(plot.yAxes[index]);
+    }
+    receive("ca://A", 5, now, { nanoSeconds: 1 });
+    assert.deepEqual(plot.prepareExportData().A.Data, [5]);
+    receive("ca://A", 5, now, { nanoSeconds: 1 });
+    receive("ca://B", 6, now, { nanoSeconds: 1 });
+    receive("ca://C", 5, now, { nanoSeconds: 2 });
+    receive("ca://D", 5, now, { nanoSeconds: 1, severity: 1 });
+    const { A, B, C, D } = plot.prepareExportData();
+    assert.deepEqual([A.Data, B.Data, C.Data, D.Data], [[5, 5], [5, 6], [5, 5], [5, 5]]);
+});
+
+test("a PVA trace compares the exact counters before skipping a copy of the initial read", async t => {
+    const key = "pva://L", a = "9007199254740995", b = "9007199254740996";
+    const { plot, viewer, channels, now } = open(t, [key], []);
+    const channel = channels.getChannel(key);
+    channel.handlePvaGetMetaResult({ fields: { value: { typeIndex: "0x23" } } }, "");
+    const sample = { value: a, timeStamp: { secondsPastEpoch: now / 1000, nanoseconds: 1 } };
+    channel.get = async () => sample;
+    for (const [event, expected] of [[sample, [a]], [{ ...sample, value: b }, [a, b]]]) {
+        const helper = plot.getPlotDataHelper();
+        helper.clearData(plot.yAxes[0]);
+        await helper.addPresentSample(plot.yAxes[0]);
+        viewer.mapDbrDataWitNewData({ [key]: [event] });
+        assert.deepEqual(plot.prepareExportData()[key].Data, expected);
+    }
 });
 
 test("auto scale fits negative and constant values and changes the axis in place", t => {

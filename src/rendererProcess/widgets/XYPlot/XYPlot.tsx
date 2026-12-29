@@ -60,6 +60,7 @@ export class XYPlot extends BaseWidget {
         return (
             <div
                 style={{
+                    position: "relative",
                     display: "inline-flex",
                     top: 0,
                     left: 0,

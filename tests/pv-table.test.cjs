@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { openDisplay, widgetTdl, editing, operating } = require("./support/renderer.cjs");
+const { openDisplay, widgetTdl, definitions, editing, operating } = require("./support/renderer.cjs");
 const { openLiveDisplay } = require("./support/live-display.cjs");
 const { openPage } = require("./support/browser-page.cjs");
 const globals = require("../dist/rendererProcess/global/GlobalVariables");
@@ -28,6 +28,13 @@ function openTable(fields, options) {
 }
 
 const abc = { channelNames: ["a", "b", "c"], channelValues: [1, 2, 3], channelSelects: [true, true, false] };
+
+/** Serialize the table and perform the checks that run when opening a display. */
+function savedFile(table) {
+    const tdl = normalizeWidgetTdl(JSON.parse(JSON.stringify(table.getTdlCopy(false))));
+    definitions.verifyWidgetTdl(tdl);
+    return tdl;
+}
 
 test("a moved row keeps its saved value and check mark", () => {
     const { table, menu, restore } = openTable(abc);
@@ -128,7 +135,6 @@ test("Restore checks the macros again", () => {
 test("a file keeps the PVs of its saved values, so that it does not write them to those of other macros", () => {
     const names = { channelNames: ["$(P)a", "$(P)off", "b"], channelSelects: [true, true, true] };
     const openFile = (fields, P) => openTable({ ...names, ...fields }, { externalMacros: [["P", P]], values: { "x:a": 1, b: 2 } });
-    const savedFile = table => normalizeWidgetTdl(JSON.parse(JSON.stringify(table.getTdlCopy(false))));
 
     const { table } = openFile({}, "x:");
     assert.equal("channelValueNames" in table.getTdlCopy(), false, "nothing is saved yet");
@@ -145,7 +151,9 @@ test("a file keeps the PVs of its saved values, so that it does not write them t
     for (const P of ["x:", "y:"]) {
         const old = openFile({ channelValues }, P);
         assert.deepEqual(old.restore(), { [`${P}a`]: 1, b: 2 });
-        assert.equal("channelValueNames" in old.table.getTdlCopy(), false);
+        const file = savedFile(old.table);
+        assert.equal("channelValueNames" in file, false);
+        assert.equal("channelValueTargets" in file, false);
         old.table.setMacros(new Macros([["P", "z:"]]));
         assert.deepEqual(old.restore(), { b: 2 });
     }
@@ -166,9 +174,14 @@ test("undo and redo do not take the values of an old file to the PVs of another 
     await setMode(editing);
     macros()[0][1] = "Y";
     history.registerAction();
-    for (const step of [undo, redo, undo, redo]) page.act(step);
-    // the file stays as it was
-    assert.equal("channelValueNames" in display.get("PvTable").getTdlCopy(false), false);
+    for (const step of [undo, redo, undo, redo]) {
+        page.act(step);
+        const file = savedFile(display.get("PvTable"));
+        assert.deepEqual(file.channelValues, [11]);
+        assert.deepEqual(macros(), [["P", step === undo ? "X" : "Y"]]);
+        // A saved copy of a redirected undo step must remember the original PV without relying on the history.
+        if (step === redo) assert.deepEqual(file.channelValueNames, ["ca://X:SET"]);
+    }
     await setMode(operating);
     assert.deepEqual([macros(), await restore()], [[["P", "Y"]], []]);
     // the value was not dropped in the entry of the history that belongs to it
@@ -176,6 +189,57 @@ test("undo and redo do not take the values of an old file to the PVs of another 
     page.act(undo);
     await setMode(operating);
     assert.deepEqual([macros(), await restore()], [[["P", "X"]], [["ca://X:SET", 11]]]);
+});
+
+test("saving before OK preserves the original PVs of a legacy snapshot", t => {
+    const { page, table } = showTable(t, {
+        macros: [["P", "X"]], channelNames: ["$(P):SET", "B"], channelValues: [12, 13], channelSelects: [true, true],
+    });
+    assert.equal("channelValueNames" in table.getTdlCopy(false), false);
+    page.click("Settings");
+    page.enter(page.all("input").find(input => input.value === "X"), "Y");
+    const file = savedFile(table);
+    assert.deepEqual(file.macros, [["P", "Y"]]);
+    assert.deepEqual(file.channelValueNames, ["ca://X:SET", "ca://B"]);
+    assert.deepEqual(openTable(file).restore(), { B: 13 });
+});
+
+test("the snapshot checks the type, state names and units after reloading a saved table", async t => {
+    const pvs = {
+        "ca://STATE": { type: "ENUM", value: 0, labels: ["STOP", "RUN"] },
+        "pva://POWER": { type: "DOUBLE", value: 2, units: "W" },
+        "ca://SPEED": { type: "DOUBLE", value: 3, units: "rpm" },
+        "ca://SAME": { type: "DOUBLE", value: 4, units: "V" },
+    };
+    const display = await openLiveDisplay(t, pvs, [widgetTdl("PvTable", "PvTable", {
+        style: { left: 10, top: 10 }, channelNames: Object.keys(pvs), channelSelects: Object.keys(pvs).map(() => true), fieldNames: ["value"],
+    })]);
+    const { page, ioc, dialogs, settle, writes } = display;
+    page.click("Take value snapshot");
+    const saved = savedFile(display.get("PvTable"));
+    assert.deepEqual(saved.channelValues, [0, 2, 3, 4]);
+    for (const name of Object.keys(pvs)) ioc.disconnect(name);
+    await settle();
+    ioc.reconnect("ca://STATE", { type: "ENUM", value: 1, labels: ["RUN", "STOP"] });
+    ioc.reconnect("pva://POWER", { type: "ENUM", value: 1, labels: ["OFF", "ON", "TEST"] });
+    ioc.reconnect("ca://SPEED", { type: "DOUBLE", value: 50, units: "Hz" });
+    ioc.reconnect("ca://SAME", { type: "DOUBLE", value: 5, units: "V" });
+    await display.load([saved]);
+    page.click("Restore value snapshot");
+    assert.deepEqual(await writes(), [["ca://SAME", 4]]);
+    assert.deepEqual(dialogs.at(-1).humanReadableMessages, ["Failed to restore 3 of 4 values."]);
+    assert.deepEqual(dialogs.at(-1).rawMessages.map(line => line.split(": ")[0]), ["ca://STATE", "pva://POWER", "ca://SPEED"]);
+});
+
+test("the last checked alias of a PVA field wins and restores it exactly once", async t => {
+    const pvs = { "pva://POWER": { value: 4 }, "pva://MODE": { type: "ENUM", value: 0, labels: ["OFF", "ON"] } };
+    const { page, writes } = await openLiveDisplay(t, pvs, [widgetTdl("PvTable", "PvTable", {
+        style: { left: 10, top: 10 }, fieldNames: ["value"],
+        channelNames: ["pva://POWER", "pva://POWER/value", "pva://POWER/display/precision", "pva://MODE", "pva://MODE/value", "pva://MODE"],
+        channelValues: [7, 8, 3, 0, 1, 0], channelSelects: [true, true, true, true, true, false],
+    })]);
+    page.click("Restore value snapshot");
+    assert.deepEqual((await writes()).sort(), [["pva://MODE", "value.index", 1], ["pva://POWER", "display.precision", 3], ["pva://POWER", "value", 8]]);
 });
 
 test("a saved value goes back to a PV of the same protocol only", () => {
@@ -219,6 +283,9 @@ test("only the channels of present rows and fields stay connected", () => {
     table.setFieldNames(["value"]);
     table.setChannelNames(["d"]);
     assert.deepEqual(connected(), ["ca://d"]);
+    table.setFieldNames(["value", "RTYP"]);
+    table.setChannelNames(["loc://one = 1"]);
+    assert.deepEqual(connected(), ["loc://one"]);
 });
 
 test("an undo step does not follow later changes of the columns", () => {
@@ -238,6 +305,14 @@ test("the names can be replaced while editing without connecting them", () => {
     assert.deepEqual(table.getTdlCopy().channelValues, [2, undefined]);
     assert.deepEqual(table.getChannelNamesLevel0(), ["b", "d"]);
     assert.deepEqual(connected().filter(name => name === "ca://d"), []);
+});
+
+test("a refused dotted name in the sidebar keeps the corresponding duplicate row", () => {
+    const { table } = openTable({ channelNames: ["A", "A", "B"], channelValues: [11, 22, 33], channelSelects: [true, true, false] }, { mode: editing });
+    table.createSidebar();
+    table.getSidebar().getSidebarChannelNames().updateWidget(undefined, "A,A.VAL,B");
+    const { channelNames, channelValues, channelSelects } = table.getTdlCopy(false);
+    assert.deepEqual([channelNames, channelValues, channelSelects], [["A", "A", "B"], [11, 22, 33], [true, true, false]]);
 });
 
 test("the filter finds rows by their present name and always shows the row that is being named", () => {
@@ -364,6 +439,26 @@ test("the filter hides lines but a click still belongs to the line that is shown
     assert.deepEqual(column(1), ["volt1", "volt2"]);
 });
 
+test("a new row above a filtered one stays visible until it is named", t => {
+    const { page, column, lineMenu, nameBox } = showTable(t, { channelNames: ["A", "B"] });
+    page.type(page.inputOf("Filter:"), "B");
+    lineMenu(0, "Add new channel above");
+    assert.deepEqual(column(1), ["", "B"]);
+    page.enter(nameBox(0), "C");
+    assert.deepEqual(column(1), ["B"]);
+    page.type(page.inputOf("Filter:"), "");
+    assert.deepEqual(column(1), ["A", "C", "B"]);
+});
+
+test("dotted macro keys and field macros use the same table macros for subscriptions and cells", t => {
+    const { table, connected, column } = showTable(t, {
+        macros: [["UNIT.PV", "MOTOR "], ["FIELD", "DESC"]], channelNames: ["$(UNIT.PV)"], fieldNames: ["value", "$(FIELD)", "EGU"],
+    }, { externalMacros: [["FIELD", "EGU"]], values: { MOTOR: 27, "MOTOR.DESC": "motor", "MOTOR.EGU": "rpm" } });
+    assert.deepEqual(connected(), ["ca://MOTOR", "ca://MOTOR.DESC", "ca://MOTOR.EGU"]);
+    assert.deepEqual([column(4), column(5), column(6)], [["27"], ["motor"], ["rpm"]]);
+    assert.deepEqual(table.getTdlCopy(false).fieldNames, ["value", "$(FIELD)", "EGU"]);
+});
+
 test("columns are added, named, moved and removed in the header", t => {
     const { page, headerMenu, fieldBox, column, table } = showTable(t, { channelNames: ["a"], fieldNames: ["value"] }, { values: { a: 1, "a.DESC": "pump" } });
     const fields = () => table.getTdlCopy().fieldNames;
@@ -420,6 +515,20 @@ test("OK in the settings page changes nothing if nothing was typed", t => {
     page.click("OK");
     const { channelNames, channelValues, channelSelects } = table.getTdlCopy();
     assert.deepEqual({ channelNames, channelValues, channelSelects }, names);
+});
+
+test("appending a PV in settings keeps values and check marks despite whitespace normalization", t => {
+    const { page, table } = showTable(t, {
+        channelNames: ["A ", "loc://one  = 1"], channelValues: [11, 22], channelSelects: [false, false],
+    });
+    page.click("Settings");
+    const channels = page.all("textarea")[1];
+    page.type(channels, channels.value + "\nC");
+    page.click("OK");
+    const { channelNames, channelValues, channelSelects } = table.getTdlCopy(false);
+    assert.deepEqual(channelNames, ["A", "loc://one = 1", "C"]);
+    assert.deepEqual(channelValues, [11, 22, undefined]);
+    assert.deepEqual(channelSelects, [false, false, true]);
 });
 
 test("the data of all lines is copied under the names of the PVs", t => {

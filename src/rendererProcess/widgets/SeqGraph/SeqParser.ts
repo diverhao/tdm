@@ -1,11 +1,13 @@
 import type { Parser } from "pegjs";
 import { lazyPegjs } from "../../lazy/lazyLibraries";
+import { seqLiteralsAndComments, type type_seqRange } from "./SeqJavaScript";
 
 type type_seqBlock = { action: string };
 /** nextState is null if the program ends, only in emulation mode */
 type type_seqCondition = { booleanCondition: string, action: string, nextState: string | null };
 export type type_seqStateData = {
     name: string,
+    declaration: type_seqRange,
     entryBlocks: type_seqBlock[],
     conditions: type_seqCondition[],
     exitBlocks: type_seqBlock[],
@@ -45,16 +47,22 @@ state_set
 // -------------- state ------------------------
 
 state
-    = "state" __ name:variable_name _ "{" entries:(_ entry:state_entry { return entry; })* _ "}" {
+    = header:state_header entries:(_ entry:state_entry { return entry; })* _ "}" {
         return {
             type: "state",
             value: {
-                name: name,
+                name: header.name,
+                declaration: header.declaration,
                 entryBlocks: pick(entries, "entry_block"),
                 conditions: pick(entries, "condition"),
                 exitBlocks: pick(entries, "exit_block"),
             },
         };
+    }
+
+state_header
+    = "state" __ name:variable_name _ "{" {
+        return { name, declaration: options.declaration(location().start.offset, location().end.offset) };
     }
 
 state_entry
@@ -140,36 +148,80 @@ const getParser = (emulationMode: boolean): Parser => {
     return parser;
 };
 
-/**
- * Strings, comments and regular expressions. A slash begins a regular expression only where an operand is
- * expected, after a value it is a division.
- */
-const literalOrComment = /"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|`(?:\\[^]|[^`\\])*`|\/\*[^]*?\*\/|\/\/.*|(?<=(?:[(\[{=,:;!&|?]|=>|\breturn)\s*)\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\//g;
+/** SNL can contain preprocessor directives and other text that a JavaScript tokenizer rejects. */
+const snlLiteralOrComment = /"(?:\\[^]|[^"\\\n])*"|'(?:\\[^]|[^'\\\n])*'|`(?:\\[^]|[^`\\])*`|\/\*[^]*?\*\/|\/\/.*|(?<=(?:[(\[{=,:;!&|?]|=>|\breturn)\s*)\/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n[])+\//g;
+
+type type_replacement = type_seqRange & { text: string };
+type type_macros = readonly (readonly [string, string])[];
+
+/** Map a declaration back to the editor, even after substituting macros and removing comments and literals. */
+const substitute = (input: string, replacements: type_replacement[]) => {
+    let text = "";
+    let last = 0;
+    const shifts = [{ at: 0, delta: 0 }];
+    for (const { start, end, text: replacement } of replacements) {
+        text += input.slice(last, start) + replacement;
+        last = end;
+        shifts.push({ at: text.length, delta: end - text.length });
+    }
+    const originalPosition = (position: number) => {
+        let low = 0;
+        let high = shifts.length;
+        while (low + 1 < high) {
+            const mid = Math.floor((low + high) / 2);
+            if (shifts[mid].at <= position) low = mid;
+            else high = mid;
+        }
+        return position + shifts[low].delta;
+    };
+    return { text: text + input.slice(last), originalPosition };
+};
+
+/** Expand the sequencer's {NAME} syntax. Leave JavaScript template interpolations untouched. */
+export const replaceSeqMacros = (code: string, macros: type_macros) => {
+    const replacements: type_replacement[] = [];
+    if (macros.length > 0) {
+        for (const match of code.matchAll(/(?<!\$)\{([^{}]+)\}/g)) {
+            const macro = macros.find(([name]) => name === match[1]);
+            if (macro) replacements.push({ start: match.index, end: match.index + match[0].length, text: macro[1] });
+        }
+    }
+    return substitute(code, replacements);
+};
 
 /** Remove the comments, and replace each literal by a number: its text can look like code or like a comment. */
 export const takeOutLiterals = (code: string) => {
+    let ranges: type_seqRange[];
+    try {
+        ranges = seqLiteralsAndComments(code);
+    } catch {
+        ranges = Array.from(code.matchAll(snlLiteralOrComment), match => ({ start: match.index, end: match.index + match[0].length }));
+    }
     const literals: string[] = [];
-    const takeOut = (match: string) => {
-        if (match.startsWith("//")) {
-            return "";
-        }
-        // the words around such a comment stay separate
-        return match.startsWith("/*") ? " " : `\0${literals.push(match) - 1}\0`;
-    };
+    const replacements = ranges.map(({ start, end }) => {
+        const match = code.slice(start, end);
+        const text = match.startsWith("//") ? "" : match.startsWith("/*") ? " " : `\0${literals.push(match) - 1}\0`;
+        return { start, end, text };
+    });
+    const { text, originalPosition } = substitute(code, replacements);
     return {
-        structure: code.replace(literalOrComment, takeOut),
+        structure: text,
+        originalPosition,
         restore: (text: string) => text.replace(/\0(\d+)\0/g, (_, index) => literals[Number(index)]),
     };
 };
 
 /** @throws if the state sets have a syntax error */
-export const parseSeq = (input: string, emulationMode: boolean): { preamble: string, stateSets: type_seqStateSetData[] } => {
-    const { structure, restore } = takeOutLiterals(input);
+export const parseSeq = (input: string, emulationMode: boolean, macros: type_macros = []): { preamble: string, stateSets: type_seqStateSetData[] } => {
+    const expanded = replaceSeqMacros(input, macros);
+    const { structure, restore, originalPosition } = takeOutLiterals(expanded.text);
     // the preamble is everything before the first state set
     const preambleLength = /\bss\s+\w+\s*\{/.exec(structure)?.index ?? structure.length;
     const stateSetsCode = structure.slice(preambleLength);
+    const position = (at: number) => expanded.originalPosition(originalPosition(preambleLength + at));
+    const declaration = (start: number, end: number) => ({ start: position(start), end: position(end - 1) + 1 });
     return {
         preamble: restore(structure.slice(0, preambleLength)),
-        stateSets: stateSetsCode === "" ? [] : getParser(emulationMode).parse(stateSetsCode, { restore }),
+        stateSets: stateSetsCode === "" ? [] : getParser(emulationMode).parse(stateSetsCode, { restore, declaration }),
     };
 }

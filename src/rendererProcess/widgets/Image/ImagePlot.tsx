@@ -9,7 +9,8 @@ import { Log } from "../../../common/Log";
 import { colorMapGradient, colorMapTable } from "./ImageColorMapData";
 import { ImageConfigPage } from "./ImageConfigPage";
 import { ImageRoi } from "./ImageRoi";
-import { calcMousePosition, minMax, undoRotationOfMovement } from "../../global/PlotHelpers";
+import { calcMousePosition, undoRotationOfMovement } from "../../global/PlotHelpers";
+import { imageLevel, imageLimits, type ImageLimit, type ImageSample } from "./ImageIntensity";
 import { WebGlStarter } from "../../global/WebGlStarter";
 
 /** Size and format of one frame, read from the NTNDArray. */
@@ -50,9 +51,9 @@ type type_Image_info = type_Image_dimensions & {
     /** Height of the plot/axis box in screen (CSS) pixels. */
     plotRegionHeight: number,
     /** Lower bound of the Z (intensity) range used for color mapping. */
-    zMin: number,
+    zMin: ImageLimit,
     /** Upper bound of the Z (intensity) range used for color mapping. */
-    zMax: number,
+    zMax: ImageLimit,
     /** When `true`, `zMin`/`zMax` are auto-computed from the image data
      *  on every frame; when `false`, they are user-specified. */
     autoZ: boolean,
@@ -110,10 +111,70 @@ const rgbLayout = (colorMode: NDArray_ColorMode, imageWidth: number, imageHeight
     }
 };
 
-/** Position of a value in the Z range as a level from 0 to 255. Values outside of the range get the nearest end, NaN gets 0. */
-const toLevel = (value: number, minValue: number, range: number): number => {
-    const level = Math.round((value - minValue) / range * 255);
-    return level > 0 ? Math.min(level, 255) : 0;
+/** The endpoints can both be finite while the span, for example 1e308 - (-1e308), overflows. */
+const axisFraction = (value: number, start: number, end: number): number => {
+    const span = end - start;
+    const offset = value - start;
+    return Number.isFinite(span) && Number.isFinite(offset) ? offset / span : (value / 2 - start / 2) / (end / 2 - start / 2);
+};
+
+const axisValue = (fraction: number, start: number, end: number): number => {
+    const span = end - start;
+    return Number.isFinite(span) ? start + fraction * span : (1 - fraction) * start + fraction * end;
+};
+
+/** A pixel boundary can be a few floating point steps off an integer after scaling. */
+const snapToInteger = (value: number): number => {
+    const nearest = Math.round(value);
+    return Math.abs(value - nearest) <= 8 * Number.EPSILON * Math.max(1, Math.abs(value)) ? nearest : value;
+};
+
+const cursorCoordinate = (value: number, start: number, end: number, samples: number): number => {
+    // Keep the calibration when an origin or the spacing between samples is fractional.
+    if (!Number.isInteger(start) || !Number.isInteger((end - start) / samples)) {
+        return value;
+    }
+    return start < end ? Math.floor(snapToInteger(value)) : Math.ceil(snapToInteger(value)) - 1;
+};
+
+/** The usual scale expects a finite numeric span. For wider ranges use normalized ticks and exact end labels. */
+const ImageScale = ({ min, max, length, position, fontSize }: {
+    min: ImageLimit, max: ImageLimit, length: number, position: "bottom" | "left" | "right", fontSize: number,
+}) => {
+    const endpoints = typeof min === "string" || typeof max === "string" || !Number.isFinite(max - min);
+    const ticks = <Scale
+        min={endpoints ? 0 : Number(min)}
+        max={endpoints ? 1 : Number(max)}
+        numIntervals={5}
+        position={position}
+        show={true}
+        length={length}
+        scale={"Linear"}
+        color={"rgba(0,0,0,1)"}
+        fontSize={fontSize}
+        labelSpace={fixedLabelSpace}
+        compact={false}
+        showTicks={true}
+        showLabels={!endpoints}
+        showAxis={true}
+    />;
+    if (!endpoints) {
+        return ticks;
+    }
+    const vertical = position !== "bottom";
+    const digits = String(min).length + String(max).length;
+    return (
+        <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: position === "left" ? "row-reverse" : vertical ? "row" : "column" }}>
+            {ticks}
+            <div style={{
+                display: "flex", justifyContent: "space-between", alignItems: "center", flexGrow: 1, overflow: "hidden",
+                writingMode: vertical ? "vertical-rl" : undefined, transform: vertical ? "rotate(180deg)" : undefined,
+                fontSize: Math.min(fontSize, length / (0.7 * digits)),
+            }}>
+                <span>{min}</span><span>{max}</span>
+            </div>
+        </div>
+    );
 };
 
 /**
@@ -175,10 +236,13 @@ export class ImagePlot {
     textureData: Uint8Array | undefined = undefined;
     /** Size and binning that `textureData` was made for. */
     private textureDimensions: type_Image_dimensions | undefined = undefined;
-    /** three.js DataTexture holding the RGBA pixel data uploaded to the GPU. */
+    /** The first texture. All tiles have the same update cycle. */
     texture: DataTexture | undefined = undefined;
-    /** The rectangle that shows the texture. */
-    private plane: Mesh<PlaneGeometry, MeshBasicMaterial> | undefined = undefined;
+    /** A single plane for ordinary images, several for an image wider or taller than a GPU texture. */
+    private tiles: {
+        plane: Mesh<PlaneGeometry, MeshBasicMaterial>, texture: DataTexture, data: Uint8Array,
+        x: number, y: number, width: number, height: number,
+    }[] = [];
     /** three.js Scene containing the image plane mesh. */
     scene: Scene | undefined = undefined;
     /** Orthographic camera whose frustum maps image-pixel bounds to the screen-pixel canvas. */
@@ -193,6 +257,8 @@ export class ImagePlot {
 
     /** Why the last frame could not be shown, so that a stream of such frames writes one log message. */
     private _imageProblem: string = "";
+    /** A failed texture upload must never look like valid black pixels. */
+    private drawError = "";
 
     /** Toolbar and configuration page overlay (zoom-to-full, cursor readout, color-map UI, settings). */
     private _configPage: ImageConfigPage;
@@ -211,7 +277,7 @@ export class ImagePlot {
 
     /** Raw pixels and format of the frame on the screen. The channel can already have another one: while the
      *  image is paused, or when the last frame could not be shown. */
-    private shownFrame: { dimensions: type_Image_dimensions, dataRaw: number[] } | undefined = undefined;
+    private shownFrame: { dimensions: type_Image_dimensions, dataRaw: ImageSample[] } | undefined = undefined;
 
     constructor(mainWidget: Image) {
         this._mainWidget = mainWidget;
@@ -274,6 +340,8 @@ export class ImagePlot {
                         style={{
                             display: "inline-flex",
                             flexDirection: "column",
+                            width: this.getPlotWidth(),
+                            flexShrink: 0,
                             justifyContent: "flex-start",
                             alignItems: "center",
                         }}
@@ -314,10 +382,12 @@ export class ImagePlot {
             const mount = mountRef.current;
             // React listens to the wheel passively, then the page would scroll while the image is zoomed
             mount?.addEventListener("wheel", this.handleWheel, { passive: false });
+            window.addEventListener("scroll", this.refreshReadout, true);
             // a zoomed window needs another resolution
             window.addEventListener("resize", this.drawImage);
             return () => {
                 window.removeEventListener("resize", this.drawImage);
+                window.removeEventListener("scroll", this.refreshReadout, true);
                 mount?.removeEventListener("wheel", this.handleWheel);
                 this.cancelPanImageEventListener();
                 // do not touch the canvas if the plot has been mounted at another place in the meantime
@@ -358,7 +428,8 @@ export class ImagePlot {
                     this.handleMouseLeaveImage();
                 }}
             >
-                <this._roi.ElementRois />
+                {this.drawError === "" ? <this._roi.ElementRois /> :
+                    <div role="alert" style={{ color: "red", whiteSpace: "normal" }}>{this.drawError}</div>}
             </div>
         );
     };
@@ -394,22 +465,8 @@ export class ImagePlot {
                         position: "relative",
                     }}
                 >
-                    <Scale
-                        min={zMin}
-                        max={zMax}
-                        numIntervals={5}
-                        position={"right"}
-                        show={true}
-                        length={this.getPlotHeight()}
-                        scale={"Linear"}
-                        color={"rgba(0,0,0,1)"}
-                        fontSize={this.getMainWidget().getAllStyle().fontSize}
-                        labelSpace={fixedLabelSpace}
-                        compact={false}
-                        showTicks={true}
-                        showLabels={true}
-                        showAxis={true}
-                    />
+                    <ImageScale min={zMin} max={zMax} position={"right"}
+                        length={this.getPlotHeight()} fontSize={this.getMainWidget().getAllStyle().fontSize} />
                 </div>
             </div>
         );
@@ -417,17 +474,19 @@ export class ImagePlot {
 
     _ElementXLabel = () => {
 
-        const rawLabel = this.getMainWidget().getText()["xLabel"];
+        const label = this.getMainWidget().expandText(this.getMainWidget().getText()["xLabel"]);
 
         return (
             <div
+                title={typeof label === "string" ? label : undefined}
                 style={{
-                    display: "inline-flex",
-                    justifyContent: "center",
-                    alignItems: "center",
+                    maxWidth: "100%",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
                 }}
             >
-                {this.getMainWidget().expandText(rawLabel)}
+                {label}
             </div>
         );
     };
@@ -447,30 +506,15 @@ export class ImagePlot {
                     flexShrink: 0,
                 }}
             >
-                <Scale
-                    min={left}
-                    max={right}
-                    numIntervals={5}
-                    position={"bottom"}
-                    show={true}
-                    length={this.getPlotWidth()}
-                    scale={"Linear"}
-                    color={"rgba(0,0,0,1)"}
-                    fontSize={this.getMainWidget().getAllStyle().fontSize}
-                    labelSpace={fixedLabelSpace}
-                    compact={false}
-                    showTicks={true}
-                    showLabels={true}
-                    showAxis={true}
-                >
-                </Scale>
+                <ImageScale min={left} max={right} position={"bottom"}
+                    length={this.getPlotWidth()} fontSize={this.getMainWidget().getAllStyle().fontSize} />
             </div>
         )
     };
 
     _ElementYLabel = () => {
 
-        const rawLabel = this.getMainWidget().getText()["yLabel"];
+        const label = this.getMainWidget().expandText(this.getMainWidget().getText()["yLabel"]);
 
         return (
             <div
@@ -479,17 +523,23 @@ export class ImagePlot {
                     justifyContent: "center",
                     alignItems: "center",
                     width: yAxisLabelWidth,
-                    height: "100%",
+                    height: this.getPlotHeight(),
+                    flexShrink: 0,
+                    overflow: "hidden",
                 }}
             >
                 <div
+                    title={typeof label === "string" ? label : undefined}
                     style={{
-                        transform: "rotate(-90deg)",
-                        overflow: "visible",
+                        writingMode: "vertical-rl",
+                        transform: "rotate(180deg)",
+                        maxHeight: "100%",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
                         whiteSpace: "nowrap",
                     }}
                 >
-                    {this.getMainWidget().expandText(rawLabel)}
+                    {label}
                 </div>
             </div>
         );
@@ -510,23 +560,8 @@ export class ImagePlot {
                     flexShrink: 0,
                 }}
             >
-                <Scale
-                    min={bottom}
-                    max={top}
-                    numIntervals={5}
-                    position={"left"}
-                    show={true}
-                    length={this.getPlotHeight()}
-                    scale={"Linear"}
-                    color={"rgba(0,0,0,1)"}
-                    fontSize={this.getMainWidget().getAllStyle().fontSize}
-                    labelSpace={fixedLabelSpace}
-                    compact={false}
-                    showTicks={true}
-                    showLabels={true}
-                    showAxis={true}
-                >
-                </Scale>
+                <ImageScale min={bottom} max={top} position={"left"}
+                    length={this.getPlotHeight()} fontSize={this.getMainWidget().getAllStyle().fontSize} />
             </div>
         )
     };
@@ -554,9 +589,12 @@ export class ImagePlot {
         if (!mount || this.textureData === undefined) {
             return;
         }
-        if (this.getPlotWidth() <= 0 || this.getPlotHeight() <= 0) {
-            // a small widget has no space for the image, another plot may need the WebGL context
+        if (this.getMainWidget().isOutOfSight() || this.getPlotWidth() <= 0 || this.getPlotHeight() <= 0) {
+            // A hidden Group page must not keep a WebGL context at the expense of a visible image.
             this.disposeGl();
+            return;
+        }
+        if (this.drawError !== "") {
             return;
         }
         if (this.renderer === undefined) {
@@ -568,8 +606,15 @@ export class ImagePlot {
             this.drawnView = "";
         }
         // the size of the image has changed, or this is the first image
-        if (this.texture?.image.data !== this.textureData) {
-            this.createImagePlane();
+        const newTexture = this.texture === undefined;
+        if (newTexture) {
+            try {
+                this.createImagePlane();
+            } catch (error) {
+                if (!(error instanceof RangeError)) throw error;
+                this.reportDrawError();
+                return;
+            }
         }
         this.updateCameraFrustum();
         if (this.renderer && this.scene && this.camera) {
@@ -581,10 +626,31 @@ export class ImagePlot {
             // a paused image is the same after each new frame of the camera
             if (view !== this.drawnView) {
                 this.renderer.render(this.scene, this.camera);
+                // A driver can refuse the allocation without throwing. Check only on creation, not per frame.
+                if (newTexture) {
+                    const gl = this.renderer.getContext();
+                    if (gl.getError() !== gl.NO_ERROR && !gl.isContextLost()) {
+                        this.reportDrawError();
+                        return;
+                    }
+                }
                 this.drawnView = view;
             }
         }
-        // the pixel below the mouse can have another value now
+        this.refreshReadout();
+    };
+
+    private reportDrawError = () => {
+        const { imageWidth, imageHeight } = this.getImageInfo();
+        this.disposeGl();
+        this.clearReadout();
+        this.drawError = `Cannot display the ${imageWidth} × ${imageHeight} image on this graphics device`;
+        Log.error(this.drawError);
+        this.getMainWidget().forceUpdate({});
+    };
+
+    /** Either the image or its position in the window may have changed under the cursor. */
+    private refreshReadout = () => {
         if (this.cursorPoint !== undefined) {
             this.handleMouseMoveOnImage(...this.cursorPoint);
         }
@@ -628,38 +694,67 @@ export class ImagePlot {
         });
     };
 
-    /** Create the texture on top of `textureData` and the plane that shows it, in place of the previous ones. */
+    /** Keep the full resolution for zooming, including on a detector wider than the largest texture. */
     private createImagePlane = () => {
-        this.disposeImagePlane();
-        if (this.scene === undefined || this.textureData === undefined || this.textureDimensions === undefined) {
+        if (!this.renderer || !this.scene || !this.textureData || !this.textureDimensions) {
+            return;
+        }
+        const limit = this.renderer.capabilities.maxTextureSize;
+        if (!(limit > 0)) {
+            if (!this.renderer.getContext().isContextLost()) {
+                this.reportDrawError();
+            }
             return;
         }
         const three = lazyThree();
         const { imageWidth, imageHeight, xBinning, yBinning } = this.textureDimensions;
 
-        const texture = new three.DataTexture(
-            this.textureData,
-            imageWidth,
-            imageHeight,
-            three.RGBAFormat, // always RGBA
-            three.UnsignedByteType
-        );
-        texture.colorSpace = three.SRGBColorSpace;
-        // the first data point in this.textureData is plotted on top-left corner
-        texture.flipY = true;
-        texture.generateMipmaps = false;
-        texture.minFilter = three.NearestFilter;
-        texture.magFilter = three.NearestFilter;
-        texture.needsUpdate = true;
+        for (let y = 0; y < imageHeight; y += limit) {
+            const height = Math.min(imageHeight - y, limit);
+            for (let x = 0; x < imageWidth; x += limit) {
+                const width = Math.min(imageWidth - x, limit);
+                // Full rows, including the usual single texture, can share the RGBA buffer.
+                const data = width === imageWidth
+                    ? this.textureData.subarray(y * width * 4, (y + height) * width * 4)
+                    : new Uint8Array(width * height * 4);
+                const texture = new three.DataTexture(data, width, height, three.RGBAFormat, three.UnsignedByteType);
+                texture.colorSpace = three.SRGBColorSpace;
+                texture.flipY = true;
+                texture.generateMipmaps = false;
+                texture.minFilter = three.NearestFilter;
+                texture.magFilter = three.NearestFilter;
 
-        const geometry = new three.PlaneGeometry(imageWidth * xBinning, imageHeight * yBinning);
-        const material = new three.MeshBasicMaterial({ map: texture, color: 0xffffff });
-        material.transparent = true;
-        material.premultipliedAlpha = true;  // if your data has alpha
+                const geometry = new three.PlaneGeometry(width * xBinning, height * yBinning);
+                const material = new three.MeshBasicMaterial({ map: texture, color: 0xffffff });
+                material.transparent = true;
+                material.premultipliedAlpha = true;
+                const plane = new three.Mesh(geometry, material);
+                // Image row zero is at the top. The center of the full frame stays at the origin.
+                plane.position.x = (x + (width - imageWidth) / 2) * xBinning;
+                plane.position.y = ((imageHeight - height) / 2 - y) * yBinning;
+                this.scene.add(plane);
+                this.tiles.push({ plane, texture, data, x, y, width, height });
+            }
+        }
+        this.texture = this.tiles[0].texture;
+        this.updateTextures();
+    };
 
-        this.texture = texture;
-        this.plane = new three.Mesh(geometry, material);
-        this.scene.add(this.plane);
+    private updateTextures = () => {
+        if (!this.textureData || !this.textureDimensions) {
+            return;
+        }
+        const { imageWidth } = this.textureDimensions;
+        for (const { texture, data, x, y, width, height } of this.tiles) {
+            if (width < imageWidth) {
+                // Pack the columns of this tile into consecutive rows for three.js.
+                for (let row = 0; row < height; row++) {
+                    const start = ((y + row) * imageWidth + x) * 4;
+                    data.set(this.textureData.subarray(start, start + width * 4), row * width * 4);
+                }
+            }
+            texture.needsUpdate = true;
+        }
     };
 
     /**
@@ -677,8 +772,8 @@ export class ImagePlot {
         const view = this.getViewAxes();
         // Array row zero stays at the top of the texture. Reversing the labels
         // changes the coordinates of that row, never the order of the samples.
-        const sceneX = (x: number) => ((x - frame.left) / (frame.right - frame.left) - 0.5) * fullWidth;
-        const sceneY = (y: number) => (0.5 - (y - frame.top) / (frame.bottom - frame.top)) * fullHeight;
+        const sceneX = (x: number) => (axisFraction(x, frame.left, frame.right) - 0.5) * fullWidth;
+        const sceneY = (y: number) => (0.5 - axisFraction(y, frame.top, frame.bottom)) * fullHeight;
         this.camera.left = sceneX(view.left);
         this.camera.right = sceneX(view.right);
         this.camera.bottom = sceneY(view.bottom);
@@ -687,18 +782,20 @@ export class ImagePlot {
     };
 
     private disposeImagePlane = () => {
-        if (this.plane !== undefined) {
-            this.scene?.remove(this.plane);
-            this.plane.geometry.dispose();
-            this.plane.material.dispose();
+        for (const { plane, texture } of this.tiles) {
+            this.scene?.remove(plane);
+            plane.geometry.dispose();
+            plane.material.dispose();
+            texture.dispose();
         }
-        this.texture?.dispose();
-        this.plane = undefined;
+        this.tiles = [];
         this.texture = undefined;
+        this.drawnView = "";
     };
 
     /** Release everything on the GPU. The pixels are kept, so the image can be drawn again. */
     private disposeGl = () => {
+        this.drawError = "";
         this.webGlStarter.stop();
         this.disposeImagePlane();
         if (this.renderer !== undefined) {
@@ -721,6 +818,7 @@ export class ImagePlot {
         this.textureDimensions = undefined;
         this.shownFrame = undefined;
         this.playing = true;
+        this._configPage.showConfigPage = false;
         this._imageProblem = "";
         this.mountRef = undefined;
         this.handleMouseLeaveImage();
@@ -785,7 +883,12 @@ export class ImagePlot {
 
     private showRange = (xMin: number, xMax: number, yMin: number, yMax: number) => {
         // zoomed so far in or out that the numbers have no more digits for the range
-        if (!(xMax > xMin && yMax > yMin && Number.isFinite(xMax - xMin) && Number.isFinite(yMax - yMin))) {
+        if (!(xMax > xMin && yMax > yMin && [xMin, xMax, yMin, yMax].every(Number.isFinite))) {
+            return;
+        }
+        const { left, right, top, bottom } = this.getFrameAxes();
+        if ((!Number.isFinite(xMax - xMin) && Number.isFinite(right - left))
+            || (!Number.isFinite(yMax - yMin) && Number.isFinite(bottom - top))) {
             return;
         }
         this.setImageInfo({
@@ -799,7 +902,7 @@ export class ImagePlot {
     };
 
     /** Axis coordinates at a point of the window, `undefined` as long as there is no image. */
-    private clientToImage = (clientX: number, clientY: number): [number, number] | undefined => {
+    private clientToImage = (clientX: number, clientY: number) => {
         const mount = this.mountRef?.current;
         if (!mount || this.renderer === undefined) {
             return undefined;
@@ -807,7 +910,8 @@ export class ImagePlot {
         const [width, height] = [this.getPlotWidth(), this.getPlotHeight()];
         const [x, y] = calcMousePosition({ clientX, clientY }, mount, width, height, this.getMainWidget().getStyle().transform);
         const { left, right, top, bottom } = this.getViewAxes();
-        return [left + x / width * (right - left), top + y / height * (bottom - top)];
+        const fx = x / width, fy = y / height;
+        return { fx, fy, x: axisValue(fx, left, right), y: axisValue(fy, top, bottom) };
     };
 
     // ------------------ cursor readout --------------------
@@ -824,15 +928,20 @@ export class ImagePlot {
         }
         const { imageWidth, imageHeight } = this.getImageInfo();
         const { left, right, top, bottom } = this.getFrameAxes();
-        const column = Math.floor((point[0] - left) / (right - left) * imageWidth);
-        const row = Math.floor((point[1] - top) / (bottom - top) * imageHeight);
-        if (column < 0 || column >= imageWidth || row < 0 || row >= imageHeight) {
+        // Locate the sample independently of the rounded coordinate shown to the user. This also avoids
+        // losing the smaller digits of the pixel position on a calibrated axis with a large offset.
+        const view = this.getViewAxes();
+        const column = Math.floor(snapToInteger(imageWidth * axisValue(point.fx,
+            axisFraction(view.left, left, right), axisFraction(view.right, left, right))));
+        const row = Math.floor(snapToInteger(imageHeight * axisValue(point.fy,
+            axisFraction(view.top, top, bottom), axisFraction(view.bottom, top, bottom))));
+        if (!(point.fx >= 0 && point.fx < 1 && point.fy >= 0 && point.fy < 1
+            && column >= 0 && column < imageWidth && row >= 0 && row < imageHeight)) {
             this.clearReadout();
             return;
         }
-        const step = this.getAxisSteps();
-        const x = step.x < 1 ? Number(point[0].toPrecision(7)) : left < right ? Math.floor(point[0]) : Math.ceil(point[0]) - 1;
-        const y = step.y < 1 ? Number(point[1].toPrecision(7)) : top < bottom ? Math.floor(point[1]) : Math.ceil(point[1]) - 1;
+        const x = cursorCoordinate(point.x, left, right, imageWidth);
+        const y = cursorCoordinate(point.y, top, bottom, imageHeight);
         this.getConfigPage().setXyzCursorValues([x, y, this.readPixel(column, row)]);
     };
 
@@ -844,7 +953,8 @@ export class ImagePlot {
         }
         const { dataRaw, dimensions: { colorMode, imageWidth, imageHeight } } = this.shownFrame;
         if (colorMode === NDArray_ColorMode.mono) {
-            return dataRaw[row * imageWidth + column] ?? noValue;
+            const value = dataRaw[row * imageWidth + column];
+            return typeof value === "boolean" ? String(value) : value ?? noValue;
         }
         const { rowStep, columnStep, colorStep } = rgbLayout(colorMode, imageWidth, imageHeight);
         const red = row * rowStep + column * columnStep;
@@ -860,7 +970,7 @@ export class ImagePlot {
     };
 
     private clearReadout = () => {
-        this.getConfigPage().setXyzCursorValues([-10000, -10000, -10000]);
+        this.getConfigPage().setXyzCursorValues(undefined);
     };
 
     // ------------------ pan and zoom image --------------------
@@ -876,8 +986,8 @@ export class ImagePlot {
         }
         const { xMin, xMax, yMin, yMax } = this.getShownRange();
         const { left, right, top, bottom } = this.getViewAxes();
-        const panX = dx / plotWidth * (right - left);
-        const panY = dy / plotHeight * (bottom - top);
+        const panX = dx / plotWidth * (right / 2 - left / 2) * 2;
+        const panY = dy / plotHeight * (bottom / 2 - top / 2) * 2;
         this.showRange(xMin - panX, xMax - panX, yMin - panY, yMax - panY);
     };
 
@@ -898,12 +1008,15 @@ export class ImagePlot {
     };
 
     handleWheel = (event: WheelEvent) => {
+        if (event.deltaY === 0) {
+            return;
+        }
         const center = this.clientToImage(event.clientX, event.clientY);
         if (center === undefined) {
             return;
         }
         event.preventDefault();
-        this.zoomImage(event.deltaY < 0 ? 1.1 : 1 / 1.1, center[0], center[1]);
+        this.zoomImage(event.deltaY < 0 ? 1.1 : 1 / 1.1, center.x, center.y);
     };
 
     /**
@@ -916,10 +1029,10 @@ export class ImagePlot {
     zoomImage = (zoomFactor: number, centerX: number, centerY: number) => {
         const { xMin, xMax, yMin, yMax } = this.getShownRange();
         this.showRange(
-            centerX - (centerX - xMin) / zoomFactor,
-            centerX - (centerX - xMax) / zoomFactor,
-            centerY - (centerY - yMin) / zoomFactor,
-            centerY - (centerY - yMax) / zoomFactor,
+            axisValue(1 / zoomFactor, centerX, xMin),
+            axisValue(1 / zoomFactor, centerX, xMax),
+            axisValue(1 / zoomFactor, centerY, yMin),
+            axisValue(1 / zoomFactor, centerY, yMax),
         );
     };
 
@@ -928,7 +1041,7 @@ export class ImagePlot {
     /**
      * Get 1-D waveform data of the last frame in the channel
      */
-    getImageValue = (): number[] | undefined => {
+    getImageValue = (): ImageSample[] | undefined => {
         // a union: {index: number, value: number[]}
         return g_widgets1.getChannelsManager().getPvaFieldData(this.getMainWidget().getChannelNames()[0], "value")?.["value"];
     }
@@ -956,7 +1069,15 @@ export class ImagePlot {
     mapDbrDataWitNewData = () => {
         const dimensions = this.extractImageInfo();
         const dataRaw = this.getImageValue();
-        const problem = this.findImageProblem(dimensions, dataRaw);
+        let problem = this.findImageProblem(dimensions, dataRaw);
+        if (problem === "" && dimensions) {
+            try {
+                this.prepareTextureData(dimensions);
+            } catch (error) {
+                if (!(error instanceof RangeError)) throw error;
+                problem = "Not enough memory for the image pixel buffer";
+            }
+        }
         if (problem !== this._imageProblem) {
             this._imageProblem = problem;
             if (problem !== "") {
@@ -967,15 +1088,18 @@ export class ImagePlot {
             return;
         }
         // an update without pixels, for example of the alarm, leaves the array of the last frame in the channel
-        const sameGeometry = JSON.stringify(dimensions) === JSON.stringify(this.shownFrame?.dimensions);
-        if (dataRaw === this.shownFrame?.dataRaw && sameGeometry) {
+        if (dataRaw === this.shownFrame?.dataRaw && JSON.stringify(dimensions) === JSON.stringify(this.shownFrame.dimensions)) {
             return;
         }
+        const previousAxes = this.getFrameAxes();
         this.shownFrame = { dimensions, dataRaw };
         this.mapShownFrame();
-        // Keep the operator's zoom on normal updates. A changed detector extent needs a new fit.
-        const { axisMode } = this.getMainWidget().getText();
-        if ((axisMode === "pv" || axisMode === "fixed") && !this.hasFixedAxes() && !sameGeometry) {
+        // A change of color layout or binning alone does not change the view.
+        const { left, right, top, bottom } = this.getFrameAxes();
+        const extentChanged = left !== previousAxes.left || right !== previousAxes.right
+            || top !== previousAxes.top || bottom !== previousAxes.bottom;
+        const { axisMode, xMin, xMax, yMin, yMax } = this.getMainWidget().getText();
+        if (extentChanged && (axisMode === "pv" || xMin === xMax || yMin === yMax)) {
             this.resetAxes();
         }
     };
@@ -988,19 +1112,18 @@ export class ImagePlot {
         const { dimensions, dataRaw } = this.shownFrame;
         const { zMin, zMax, autoZ } = this.getImageInfo();
         const size = dimensions.imageWidth * dimensions.imageHeight;
-        let zRange: [number, number] = [zMin, zMax];
+        let zRange: [ImageLimit, ImageLimit] = [zMin, zMax];
         if (autoZ === true) {
             // the colors of an RGB image are shown as they are
-            zRange = dimensions.colorMode === NDArray_ColorMode.mono ? minMax(dataRaw, size) ?? zRange : [0, 255];
+            zRange = dimensions.colorMode === NDArray_ColorMode.mono ? imageLimits(dataRaw, size) ?? zRange : [0, 255];
         }
         this.setImageInfo({ ...this.getImageInfo(), ...dimensions, zMin: zRange[0], zMax: zRange[1] });
 
-        this.prepareTextureData(dimensions);
         this.generateTextureData(dataRaw);
     };
 
     /** Why this frame cannot be shown, an empty text if it can. */
-    private findImageProblem = (dimensions: type_Image_dimensions | undefined, dataRaw: number[] | undefined): string => {
+    private findImageProblem = (dimensions: type_Image_dimensions | undefined, dataRaw: ImageSample[] | undefined): string => {
         if (dimensions === undefined) {
             return "Image data should have at least two dimensions, a color image three with one of size 3";
         }
@@ -1012,8 +1135,8 @@ export class ImagePlot {
         if (colorMode !== NDArray_ColorMode.mono && colorMode !== NDArray_ColorMode.rgb1 && colorMode !== NDArray_ColorMode.rgb2 && colorMode !== NDArray_ColorMode.rgb3) {
             return "We only support MONO, RGB1, RGB2, and RGB3 format data in Image widget";
         }
-        if (!(imageWidth > 0 && imageHeight > 0)) {
-            return "Image size is not above 0";
+        if (!(Number.isSafeInteger(imageWidth) && Number.isSafeInteger(imageHeight) && imageWidth > 0 && imageHeight > 0)) {
+            return "Image dimensions must be positive integers";
         }
         const size = imageWidth * imageHeight;
         if (!Array.isArray(dataRaw)) {
@@ -1039,6 +1162,8 @@ export class ImagePlot {
             // we always plot 8-bit RGBA
             this.textureData = new Uint8Array(imageWidth * imageHeight * 4);
             this.textureDimensions = dimensions;
+            this.drawError = "";
+            this.disposeImagePlane();
         }
     };
 
@@ -1074,19 +1199,18 @@ export class ImagePlot {
      * For RGB modes the three channels are normalized directly.
      * The output is always 8-bit RGBA (4 bytes per pixel).
      */
-    private generateTextureData = (dataRaw: number[]) => {
+    private generateTextureData = (dataRaw: ImageSample[]) => {
         if (this.textureData === undefined) {
             return;
         }
         const { colorMode, imageWidth, imageHeight, zMin, zMax, colorMap } = this.getImageInfo();
-        // all pixels of a uniform image are at the lower end of the color map
-        const zRange = zMax === zMin ? 1 : zMax - zMin;
+        const toLevel = imageLevel(zMin, zMax);
 
         if (colorMode === NDArray_ColorMode.mono) {
             const colors = colorMapTable(colorMap);
             const pixels = new Uint32Array(this.textureData.buffer);
             for (let ii = 0; ii < pixels.length; ii++) {
-                pixels[ii] = colors[toLevel(dataRaw[ii], zMin, zRange)];
+                pixels[ii] = colors[toLevel(dataRaw[ii])];
             }
         } else {
             const bytes = this.textureData;
@@ -1095,9 +1219,9 @@ export class ImagePlot {
             for (let row = 0; row < imageHeight; row++) {
                 let red = row * rowStep;
                 for (let column = 0; column < imageWidth; column++) {
-                    bytes[idx] = toLevel(dataRaw[red], zMin, zRange);
-                    bytes[idx + 1] = toLevel(dataRaw[red + colorStep], zMin, zRange);
-                    bytes[idx + 2] = toLevel(dataRaw[red + 2 * colorStep], zMin, zRange);
+                    bytes[idx] = toLevel(dataRaw[red]);
+                    bytes[idx + 1] = toLevel(dataRaw[red + colorStep]);
+                    bytes[idx + 2] = toLevel(dataRaw[red + 2 * colorStep]);
                     bytes[idx + 3] = 255; // opaque
                     idx += 4;
                     red += columnStep;
@@ -1105,9 +1229,7 @@ export class ImagePlot {
             }
         }
 
-        if (this.texture !== undefined) {
-            this.texture.needsUpdate = true;
-        }
+        this.updateTextures();
     };
 
     // ---------------------- image info ---------------------
@@ -1157,10 +1279,18 @@ export class ImagePlot {
             for (const attribute of attributes) {
                 if (`${attribute?.["name"]}`.toLowerCase() === "colormode") {
                     // some servers send all attributes as text
-                    const colorMode = Number(attribute["value"]?.["value"]);
-                    if (!Number.isNaN(colorMode)) {
-                        return colorMode;
+                    const mode = attribute["value"]?.["value"];
+                    if (typeof mode === "string") {
+                        switch (mode.trim().toLowerCase()) {
+                            case "mono": return NDArray_ColorMode.mono;
+                            case "rgb1": return NDArray_ColorMode.rgb1;
+                            case "rgb2": return NDArray_ColorMode.rgb2;
+                            case "rgb3": return NDArray_ColorMode.rgb3;
+                            case "": return NaN;
+                        }
                     }
+                    // An unsupported attribute is different from an absent one. Let findImageProblem reject it.
+                    return typeof mode === "number" || typeof mode === "string" ? Number(mode) : NaN;
                 }
             }
         }
@@ -1171,12 +1301,15 @@ export class ImagePlot {
         const text = this.getMainWidget().getText();
         const { left, right, top, bottom } = this.getFrameAxes();
         const full = text.axisMode === "pv" || text.axisMode === "fixed";
+        // A saved pixel window with equal limits cannot be drawn. Fit that axis to the detector.
+        const fullX = full || text.xMin === text.xMax;
+        const fullY = full || text.yMin === text.yMax;
         this.setImageInfo({
             ...this.getImageInfo(),
-            imageShownXmin: full ? Math.min(left, right) : text.xMin,
-            imageShownXmax: full ? Math.max(left, right) : text.xMax,
-            imageShownYmin: full ? Math.min(top, bottom) : text.yMin,
-            imageShownYmax: full ? Math.max(top, bottom) : text.yMax,
+            imageShownXmin: fullX ? Math.min(left, right) : text.xMin,
+            imageShownXmax: fullX ? Math.max(left, right) : text.xMax,
+            imageShownYmin: fullY ? Math.min(top, bottom) : text.yMin,
+            imageShownYmax: fullY ? Math.max(top, bottom) : text.yMax,
         });
     };
 

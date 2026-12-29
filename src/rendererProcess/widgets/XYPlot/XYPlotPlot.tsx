@@ -11,8 +11,8 @@ import { XYPlotPlotWebGl } from "./XYPlotPlotWebGl";
 import { GridLines } from "../../helperWidgets/SharedElements/GridLines";
 import { fixedLabelSpace, Scale } from "../../helperWidgets/SharedElements/Scale";
 import { type_XYPlot_yAxis as type_yAxis, type_XYPlot_xAxis as type_xAxis, defaultXYPlotYAxis } from "../../../common/types/type_widget_tdl";
-import { axisRange, axisValue, projectAxis } from "./XYPlotAxis";
-import { calcTickPositions, calcTicks, mapXYsToPointsWebGl, mapXYsToSegmentsWebGl, minMaxOnScale, undoRotation } from "../../global/PlotHelpers";
+import { axisRange, axisTicks, axisValue, projectAxis } from "./XYPlotAxis";
+import { estimateNumberWidth, formatTickValue, mapXYsToPointsWebGl, mapXYsToSegmentsWebGl, minMaxOnScale, undoRotation } from "../../global/PlotHelpers";
 
 // the colors of new traces repeat after this number
 const numTraceColors = 8;
@@ -20,6 +20,26 @@ const yAxisLabelWidth = 30;
 const yAxisTickWidth = 30;
 const xAxisLabelHeight = 30;
 const xAxisTickHeight = 30;
+
+const PlotScale = (props: Pick<React.ComponentProps<typeof Scale>, "min" | "max" | "scale" | "numIntervals" | "position" | "length" | "color" | "fontSize">) => {
+    const { min, max, scale, position, length, color, fontSize } = props;
+    if (scale === "Linear" && !Number.isFinite(max - min)) {
+        // The two endpoint labels of axisTicks cannot be placed by their fraction of an infinite span.
+        const vertical = position === "left";
+        const first = formatTickValue(min), last = formatTickValue(max);
+        const fits = estimateNumberWidth(first + last, fontSize) + fontSize / 4 <= length;
+        return (
+            <div style={{
+                display: "flex", justifyContent: "space-between", alignItems: "center", color,
+                width: vertical ? fixedLabelSpace : "100%", height: vertical ? "100%" : fixedLabelSpace,
+                writingMode: vertical ? "vertical-rl" : undefined, transform: vertical ? "rotate(180deg)" : undefined,
+            }}>
+                <span>{fits ? first : ""}</span><span>{last}</span>
+            </div>
+        );
+    }
+    return <Scale {...props} show labelSpace={fixedLabelSpace} compact={false} fillDecade showTicks={false} showLabels showAxis={false} />;
+};
 
 /**
  * -------------------------------------------------------------------------
@@ -84,12 +104,8 @@ export class XYPlotPlot {
 
     selectedTraceIndex: number = 0;
 
-    // positions in the channel list that have got a waveform since the operating mode began,
-    // 2n is the x and 2n + 1 is the y channel of trace n
-    private readonly _channelsWithData: Set<number> = new Set();
-
-    // the traces whose x channel has a single value and not a waveform
-    private readonly _tracesWithOneX: Set<number> = new Set();
+    // Absent until the trace has received x data. A scalar can apply to a whole y waveform.
+    private readonly _xKind = new Map<number, "scalar" | "waveform">();
 
     // 0, 1, 2, ..., as long as the longest waveform that is drawn against its index
     private readonly _indices: number[] = [];
@@ -170,9 +186,8 @@ export class XYPlotPlot {
                             position: "relative",
                             width: `100%`,
                             height: xAxisLabelHeight,
-                            display: "inline-flex",
-                            flexFlow: "row",
-                            justifyContent: "space-between",
+                            display: "grid",
+                            gridTemplateColumns: "1fr minmax(0, auto) 1fr",
                             alignItems: "center",
                         }}
                     >
@@ -211,6 +226,7 @@ export class XYPlotPlot {
         const color = this.calcSelectedTraceColor();
 
         const yAxis = this.getSelectedYAxis();
+        const clipLabel = !this.getMainWidget().getText().overflowVisible;
 
         return (
             <div
@@ -228,8 +244,13 @@ export class XYPlotPlot {
                 <div
                     style={{
                         transform: "rotate(-90deg)",
-                        overflow: "visible",
+                        // Limit the unrotated width so clipping keeps the beginning of the label.
+                        maxWidth: clipLabel ? this.getPlotHeight() : undefined,
+                        flexShrink: 0,
+                        overflow: clipLabel ? "hidden" : "visible",
+                        textOverflow: "ellipsis",
                         whiteSpace: "nowrap",
+                        pointerEvents: "none",
                     }}
                 >
                     {yAxis === undefined ? "" : this.getMainWidget().expandText(yAxis.label)}
@@ -272,24 +293,16 @@ export class XYPlotPlot {
                     flexShrink: 0,
                 }}
             >
-                <Scale
+                <PlotScale
                     min={yValMin}
                     max={yValMax}
                     numIntervals={numYgrid}
                     position={"left"}
-                    show={true}
                     length={this.getPlotHeight()}
                     scale={scale}
                     color={color}
                     fontSize={this.getMainWidget().getAllStyle().fontSize}
-                    labelSpace={fixedLabelSpace}
-                    compact={false}
-                    fillDecade={true}
-                    showTicks={false}
-                    showLabels={true}
-                    showAxis={false}
-                >
-                </Scale>
+                />
             </div>
         )
     };
@@ -329,24 +342,16 @@ export class XYPlotPlot {
                 }}
             >
 
-                <Scale
+                <PlotScale
                     min={xValMin}
                     max={xValMax}
                     numIntervals={numXgrid}
                     position={"bottom"}
-                    show={true}
                     length={this.getPlotWidth()}
                     scale={this.xAxis.displayScale}
-                    fillDecade={true}
                     color={color}
                     fontSize={this.getMainWidget().getAllStyle().fontSize}
-                    labelSpace={fixedLabelSpace}
-                    compact={false}
-                    showTicks={false}
-                    showLabels={true}
-                    showAxis={false}
-                >
-                </Scale>
+                />
             </div>
         )
     };
@@ -368,7 +373,9 @@ export class XYPlotPlot {
         return (
             <div
                 style={{
-                    display: "inline-flex",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    pointerEvents: "none",
                 }}
             >
                 {this.getMainWidget().expandText(this.xAxis.label)}
@@ -485,8 +492,7 @@ export class XYPlotPlot {
                     flexFlow: "row",
                     justifyContent: "flex-start",
                     alignItems: "center",
-                    width: 0,
-                    overflow: "visible",
+                    justifySelf: "start",
                 }}
             >
                 {/* copy the data */}
@@ -607,6 +613,8 @@ export class XYPlotPlot {
                     width: 0,
                     overflow: "visible",
                     flexDirection: "row-reverse",
+                    justifySelf: "end",
+                    pointerEvents: "none",
                     color: color,
                 }}
             >
@@ -656,7 +664,8 @@ export class XYPlotPlot {
      */
     private getXData = (index: number): number[] => {
         const { xData, yData } = this.yAxes[index];
-        if (this._channelsWithData.has(2 * index) && !(this._tracesWithOneX.has(index) && yData.length > 1)) {
+        const kind = this._xKind.get(index);
+        if (kind === "waveform" || (kind === "scalar" && yData.length <= 1)) {
             return xData;
         }
         for (let ii = this._indices.length; ii < yData.length; ii++) {
@@ -709,8 +718,7 @@ export class XYPlotPlot {
         const xLength = this.getPlotWidth();
         const numXgrid = this.xAxis.numGrids;
         const scale = this.xAxis.displayScale;
-        const xTickValues = calcTicks(xValMin, xValMax, numXgrid + 1, { scale, fillDecade: true });
-        const xTickPositions = calcTickPositions(xTickValues, xValMin, xValMax, xLength, { scale }, "horizontal");
+        const { values: xTickValues, positions: xTickPositions } = axisTicks(xValMin, xValMax, scale, numXgrid, xLength, "horizontal");
         return { xValMin, xValMax, xLength, numXgrid, xTickValues, xTickPositions };
     };
 
@@ -739,8 +747,7 @@ export class XYPlotPlot {
             : axisRange(yAxis.valMin, yAxis.valMax, scale);
         const yLength = this.getPlotHeight();
         const numYgrid = yAxis.numGrids;
-        const yTickValues = calcTicks(yValMin, yValMax, numYgrid + 1, { scale, fillDecade: true });
-        const yTickPositions = calcTickPositions(yTickValues, yValMin, yValMax, yLength, { scale }, "vertical");
+        const { values: yTickValues, positions: yTickPositions } = axisTicks(yValMin, yValMax, scale, numYgrid, yLength, "vertical");
         yAxis.ticksInfo = { ...xTicks, scale, yValMin, yValMax, yLength, numYgrid, yTickValues, yTickPositions };
     };
 
@@ -825,8 +832,7 @@ export class XYPlotPlot {
             yAxis["xData"] = [];
             yAxis["yData"] = [];
         }
-        this._channelsWithData.clear();
-        this._tracesWithOneX.clear();
+        this._xKind.clear();
         this._indices.length = 0;
         this._cursorPoint = undefined;
         // the axes are drawn also before the first data arrives
@@ -848,27 +854,27 @@ export class XYPlotPlot {
         const channelsManager = g_widgets1.getChannelsManager();
         const updatedTraces: Set<number> = new Set();
 
-        this.getMainWidget().getChannelNames().forEach((channelName, ii) => {
-            const index = Math.floor(ii / 2);
-            const yAxis = this.yAxes[index];
-            // a file that was written by hand may have more channels than axes
-            if (yAxis === undefined || !newChannelNames.includes(channelsManager.keyFor(channelName) ?? "")) {
+        const names = this.getMainWidget().getChannelNames();
+        const changed = (name: string) => name && newChannelNames.includes(channelsManager.keyFor(name) ?? "");
+        // An enum's coordinate is its numeric state, even when the PV also has labels.
+        const sample = (name: string) => !name || channelsManager.isWaitingForSample(name)
+            ? undefined : channelsManager.getWidgetValue(name, true);
+        this.yAxes.forEach((yAxis, index) => {
+            const xName = names[2 * index], yName = names[2 * index + 1];
+            if (!changed(xName) && !changed(yName)) {
                 return;
             }
-            const value = channelsManager.getWidgetValue(channelName);
-            if (value === undefined) {
+            // Keep the last complete pair while either PV is disconnected. On reconnect pick up
+            // any changes to the other PV too. Until the first x sample, indices are still usable.
+            const y = sample(yName), x = sample(xName);
+            if (y === undefined || (x === undefined && this._xKind.has(index))) {
                 return;
             }
-            const newData = this.toWaveform(channelName, value);
-            if (ii % 2 === 1) {
-                yAxis["yData"] = newData;
-            } else {
-                yAxis["xData"] = newData;
-                // text has no value at all
-                const hasOneValue = !Array.isArray(value) && newData.length === 1;
-                this._tracesWithOneX[hasOneValue ? "add" : "delete"](index);
+            if (x !== undefined) {
+                yAxis.xData = this.toWaveform(xName, x);
+                this._xKind.set(index, !Array.isArray(x) && yAxis.xData.length === 1 ? "scalar" : "waveform");
             }
-            this._channelsWithData.add(ii);
+            yAxis.yData = this.toWaveform(yName, y);
             updatedTraces.add(index);
         });
 

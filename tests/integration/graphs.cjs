@@ -109,6 +109,38 @@ async function testChannelGraph(display) {
     assert.deepEqual(display.problems, []);
 }
 
+/** A manual macro and an explicit PV name belong to the same live node. */
+async function testManualRecord(display) {
+    const area = { x: 20, y: 100, width: 700, height: 480 };
+    await display.load([widget("ChannelGraph", "ChannelGraph_1", { place: [20, 20, 700, 560], pvs: [] })],
+        { canvas, macros: [["P", "OU"]] });
+    const send = (event, data) => display.agent.sendFromMainProcess(event, { widgetKey: "ChannelGraph_1", ...data });
+    send("request-epics-dbd-reply", { menus: dbd.getMenus(), recordTypes: dbd.getRecords() });
+    const enter = async name => {
+        const [input] = await display.find('input[placeholder="channel name"]');
+        await display.click(input.x + 10, input.y + 8);
+        await display.key("Home");
+        await display.key("End", { modifiers: ["shift"] });
+        await display.type(name);
+        await display.key("Enter");
+        await display.settle();
+    };
+    await enter("$(P)T");
+    await display.until("expanded record", () => display.requests.some(r => r.event === "ca-monitor" && r.data.channelName === "OUT"));
+    display.ioc.set("ca://OUT", { value: 15, severity: 2 });
+    await display.until("alarm on the macro node", async () => (await display.picture()).find(area, isColor(colors.red)).length > 100);
+    const reads = countReads(display, "OUT");
+    assert.ok(reads > 0);
+    await enter("OUT");
+    assert.equal(countReads(display, "OUT"), reads);
+    send("widget-specific-action", { actionName: "clear-graph" });
+    await display.settle();
+    await enter("SUM");
+    await display.until("second record", () => countReads(display, "SUM") > 0);
+    await display.until("only the new search is saved", async () => (await display.tdl()).ChannelGraph_1.channelNames[0] === "SUM");
+    assert.deepEqual((await display.tdl()).ChannelGraph_1.channelNames, ["SUM"]);
+}
+
 /** The records of a database file are shown without an IOC. */
 async function testDatabaseFile(display) {
     const area = { x: 20, y: 100, width: 700, height: 480 }, fileName = "/somewhere/plant.db";
@@ -215,6 +247,14 @@ async function testProgramEditor(display) {
         assert.ok(x < 500 && y < 110, `the button "${name}" is inside the widget`);
     }
 
+    // A zero-size editor can still take Tab, Space and typing unless the controls are inert.
+    const checkClosedEditor = async () => {
+        for (let tab = 0; tab < 8; tab++) {
+            await display.key("Tab");
+            assert.equal(await display.run(() => document.activeElement.matches("input,textarea")), false);
+        }
+    };
+    await checkClosedEditor();
     await clickText(display, "Edit Program Code");
     const [search] = await display.find("input[placeholder=Search]");
     await display.click(search.x + 10, search.y + 8);
@@ -222,7 +262,13 @@ async function testProgramEditor(display) {
     await clickText(display, "Search");
     // what was found is selected, the new text replaces it
     await display.type(`state high { when (value_of("LEVEL") > 80) { } state full }\n    state full { }`);
+    for (let i = 0; i < 10; i++) {
+        const [add] = await display.find('img[src*="add-symbol"]');
+        await display.click(add.x + add.width / 2, add.y + add.height / 2);
+    }
     await clickText(display, "OK");
+    await checkClosedEditor();
+    assert.equal((await display.tdl()).SeqGraph_1.macros.length, 10);
     await clickText(display, "Re-build Program");
     await display.until("the third state", async () => await count() === 3);
     assert.match((await display.tdl()).SeqGraph_1.text.seqContent, /state low {[^]*state full \}\n    state full \{ \}\n\}/);
@@ -236,6 +282,7 @@ runWithElectron("Graphs", async () => {
     // new nodes get random places, use the same ones each time
     await display.run("{ let state = 5; Math.random = () => (state = state * 16807 % 2147483647) / 2147483647; } 0");
     await testChannelGraph(display);
+    await testManualRecord(display);
     await testDatabaseFile(display);
     await testSeqGraph(display);
     await testProgramEditor(display);

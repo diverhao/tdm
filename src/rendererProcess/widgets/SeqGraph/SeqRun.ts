@@ -1,9 +1,11 @@
+import type { Condition } from "./Condition";
+
 const maxTimeout = 2 ** 31 - 1; // ms. A longer setTimeout() would fire at once.
 
 /**
  * A piece of the user's code. The run that it belongs to decides whether it may go on.
  */
-export type type_seqCode = (run: SeqRun) => unknown;
+export type type_seqCode = (run: SeqRun, condition?: Condition) => unknown;
 
 /**
  * One run of the sequence program, it ends with Stop. <br>

@@ -75,7 +75,7 @@ export class Image extends BaseWidget {
                     width: "100%",
                     height: "100%",
                     userSelect: "none",
-                    overflow: "visible",
+                    overflow: "hidden",
                     whiteSpace: allText.wrapWord ? "normal" : "pre",
                     justifyContent: allText.horizontalAlign,
                     backgroundColor: this._getElementAreaRawBackgroundStyle(),
@@ -123,7 +123,7 @@ export class Image extends BaseWidget {
     }
 
     /** A page of a Group that is not selected, or a rule, hides the image. */
-    private isOutOfSight = () => this.isHidden() || this.isInvisible();
+    isOutOfSight = () => this.isHidden() || this.isInvisible();
 
     /** The calculation of the pixels takes long, so it waits until somebody can see the image. */
     private showNewFrame = () => {

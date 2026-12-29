@@ -92,7 +92,7 @@ test("a Probe that is removed while it waits for the PV connects no fields", asy
     assert.deepEqual(connected(), []);
 });
 
-test("after an IOC restart the type is read again, and the fields change only with it", async t => {
+test("after an IOC restart both the type and long-string support are checked, reusing the field channels", async () => {
     let type = "longout";
     const { probe, channels, reads, connect, connected, requests } = openProbe("abc", { recordType: () => type });
     // the messages of the main process go to the widget
@@ -112,7 +112,7 @@ test("after an IOC restart the type is read again, and the fields change only wi
     for (const key of longout) disconnect(key.slice(5));
     assert.equal(requests.filter(({ event }) => event === "ca-get-meta").length, 1);
     await connect("abc");
-    assert.deepEqual([reads, connected()], [["ca://abc.RTYP"], longout]);
+    assert.deepEqual([reads, connected()], [["ca://abc.RTYP", "ca://abc.NAME$"], longout]);
     assert.equal(channels.getChannel("ca://abc.HOPR"), field);
 
     // a field alone says nothing about the record
@@ -123,11 +123,42 @@ test("after an IOC restart the type is read again, and the fields change only wi
 
     disconnect("abc");
     type = "ai";
-    assert.equal(probe.getRtyp(), "longout", "until the new type is known");
+    assert.equal(probe.getRtyp(), undefined, "the previous type cannot describe the new samples");
     await connect("abc");
     assert.equal(probe.getRtyp(), "ai");
     assert.deepEqual(connected(), ["ca://abc", "ca://abc.DESC", "ca://abc.INP", "ca://abc.NAME", "ca://abc.PREC", "ca://abc.SCAN", "ca://abc.VAL"]);
     assert.deepEqual(probe._recordFields.map(({ name }) => name), ["NAME", "DESC", "SCAN", "SEVR", "INP", "PREC", "VAL"]);
+});
+
+test("no old definition while RTYP is pending, and the same type can gain long strings", async () => {
+    const link = "area:sector:long:instrument:channel:readback.VAL CP MS";
+    const values = { "ca://abc.INP": link.slice(0, 39), "ca://abc.INP$": [...Buffer.from(link), 0] };
+    const { probe, channels, connect, connected } = openProbe("abc", { values });
+    probe.processDbd(dbd);
+    await connect("abc");
+    assert.ok(connected().includes("ca://abc.INP"));
+    const pending = new Map();
+    channels.readChannel = name => new Promise(resolve => pending.set(name, resolve));
+    channels.getChannel("ca://abc").handleDisconnected();
+    probe.handleChannelDisconnected();
+    await connect("abc");
+    assert.equal(probe.generateRecord(), undefined);
+    pending.get("ca://abc.RTYP")("ai");
+    await nextTurn();
+    assert.equal(probe.generateRecord(), undefined, "the server's text support is still unknown");
+    pending.get("ca://abc.NAME$")([97, 98, 99, 0]);
+    await nextTurn();
+    assert.ok(!connected().includes("ca://abc.INP"));
+    assert.ok(connected().includes("ca://abc.INP$"));
+    assert.ok(probe.generateRecord().includes(link));
+
+    // Back to an older server that only supports the regular string fields.
+    channels.readChannel = async name => name.endsWith(".RTYP") ? "ai" : undefined;
+    channels.getChannel("ca://abc").handleDisconnected();
+    probe.handleChannelDisconnected();
+    await connect("abc");
+    assert.ok(connected().includes("ca://abc.INP"));
+    assert.ok(!connected().includes("ca://abc.INP$"));
 });
 
 test("a PV that is lost again while its type is read is waited for again", async () => {
@@ -196,12 +227,25 @@ test("a PV that is no record is asked for its type only once", async t => {
 test("Process writes to the record of the PV, and does nothing without a PV", async () => {
     const written = [];
     // a dot belongs to the name of an internal PV, in the other protocols it stands before a field
-    for (const name of ["abc.VAL", "pva://abc", "pva://abc/display/units", "loc://abc", "glb://abc.PROC", "loc://zone.rate", "glb://zone.rate.PROC", ""]) {
+    for (const name of ["abc.VAL", "abc ", " pva://abc", "pva://abc/display/units", "loc://abc", "glb://abc.PROC", "loc://zone.rate", "glb://zone.rate.PROC", ""]) {
         const { probe, channels } = openProbe(name);
         channels.writeOnce = async (...args) => { written.push(args); };
         await probe.processRecord();
     }
-    assert.deepEqual(written, ["abc", "pva://abc", "pva://abc", "loc://abc", "glb://abc", "loc://zone.rate", "glb://zone.rate"].map(name => [`${name}.PROC`, 1, "Probe_1"]));
+    assert.deepEqual(written, ["ca://abc", "ca://abc", "pva://abc", "pva://abc", "loc://abc", "glb://abc", "loc://zone.rate", "glb://zone.rate"].map(name => [`${name}.PROC`, 1, "Probe_1"]));
+});
+
+test("a channel removed in the sidebar leaves no data when operation resumes", async () => {
+    const { probe, connect, setMode } = openProbe("abc", { values: { abc: 123 } });
+    probe.processDbd(dbd);
+    await connect("abc");
+    probe.extractBasicInfo();
+    assert.equal(probe.getBasicInfoData().Value, "123");
+    setMode(editing);
+    probe.getChannelNamesLevel0()[0] = "";
+    setMode(operating);
+    assert.deepEqual(probe.getBasicInfoData(), {});
+    assert.equal(probe.generateRecord(), undefined);
 });
 
 test("another PV replaces the channels of the old one, and a late answer for the old one is ignored", async () => {
@@ -445,6 +489,30 @@ test("a field is written after the Enter key, and data that arrives does not rep
     assert.equal(writes.length, 1);
 });
 
+test("an enum field keeps its index on Enter and refuses a draft when its choices change", async t => {
+    const { page, input, writes, messages, redraw, channels } = await showProbe(t);
+    const name = "ca://abc.VAL";
+    const channel = channels.getChannel(name);
+    const otherValues = channels.getWidgetValue;
+    channels.getWidgetValue = (key, raw) => key === name ? channel.getValueForDisplay(raw) : otherValues(key, raw);
+    const states = (value, strings) => {
+        channel.handleGetMetaResult({ value, strings, number_of_string_used: strings.length }, "", Channel_DBR_TYPE.DBR_ENUM, 1, Channel_ACCESS_RIGHTS.READ_WRITE);
+        redraw();
+    };
+    states(1, ["Busy", "Busy"]);
+    page.focus(input("VAL"));
+    page.press("Enter");
+    assert.deepEqual(writes.splice(0), [[name, 1]]);
+    states(0, ["Idle", "Stop", "Run"]);
+    page.type(input("VAL"), "1");
+    states(0, ["Idle", "Run", "Stop"]);
+    page.press("Enter");
+    assert.deepEqual(writes, []);
+    assert.match(messages[0], /other states/);
+    page.enter(input("VAL"), "2");
+    assert.deepEqual(writes, [[name, "2"]]);
+});
+
 test("an untouched field shows the record while it cannot be written, and loses the focus", async t => {
     const { page, input, writes, values, redraw, channels } = await showProbe(t, { "ca://abc.DESC": "old" });
     const setAccess = accessRight => {
@@ -517,10 +585,16 @@ test("the value of the PV is written after the Enter key, and the Escape key giv
 });
 
 test("a click on a link probes the linked PV, an empty link does nothing", async t => {
-    const { page, windows, values, redraw, root } = await showProbe(t, { "ca://abc.INP": "" });
+    const { page, windows, values, redraw, root, messages } = await showProbe(t, { "ca://abc.INP": "" });
     page.click("INP");
     page.click("DESC");
-    values["ca://abc.INP"] = "area:pv.VAL CP MS";
+    values["ca://abc.INP"] = "x".repeat(39);
+    redraw();
+    page.click("INP");
+    assert.deepEqual(windows(), []);
+    assert.match(messages[0], /truncated/);
+    // Even at the length limit a separator proves that the name is complete.
+    values["ca://abc.INP"] = "area:pv.VAL CP MS".padEnd(39);
     redraw();
     page.click("INP");
     // constants and hardware addresses are no PVs

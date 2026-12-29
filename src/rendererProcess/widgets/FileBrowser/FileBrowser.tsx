@@ -9,7 +9,8 @@ import { IpcDispWinToMainProc, IpcMainProcToDispWin, type_folder_content, type_s
 import { defaultFontSize, defaultFontFamily } from "../../../common/GlobalVariables";
 import { defaultFileBrowserTdl, type_FileBrowser_tdl } from "../../../common/types/type_widget_tdl";
 import { EpicsDate } from "../../../common/EpicsDate";
-import { getParentFolder, joinFilePath } from "../../../common/filePath";
+import { getLeafName, getParentFolder, isAbsoluteFilePath, joinFilePath } from "../../../common/filePath";
+import { isPathInside } from "../../../common/isPathInside";
 import { findStartFolder } from "./findStartFolder";
 import { compareNames, getFileKind, getFreeName, isDisplayFile, isOpenableFile } from "./folderItems";
 
@@ -37,6 +38,11 @@ const hasPreview = (item: type_single_file_folder) => {
     return item["type"] === "file" && /\.(tdl|bob)$/i.test(item["name"]);
 };
 
+/** Windows may return a different spelling of the drive, separators or letter case. */
+const bookmarkKey = (path: string) => {
+    return isAbsoluteFilePath(path) && !path.startsWith("/") ? path.replaceAll("/", "\\").toLowerCase() : path;
+};
+
 export class FileBrowser extends BaseWidget {
 
     /**
@@ -46,6 +52,9 @@ export class FileBrowser extends BaseWidget {
     private _folderPath: string;
     /** The folder that the list belongs to. It stays the old one while another folder is being read. */
     private _listedFolderPath: string = "";
+    /** A bookmark may be a folder even when its name ends in a file extension. */
+    private readonly _bookmarkTypes = new Map<string, type_single_file_folder["type"]>();
+    private _pendingBookmark?: { name: string, open: boolean };
 
     _folderContent: type_folder_content = [];
 
@@ -65,7 +74,6 @@ export class FileBrowser extends BaseWidget {
     forceUpdateButtons = (_input: {}) => { };
     setThumbnail = (_image: string) => { };
     setFolderPathInput = (_folderPath: string) => { };
-    setFilterText = (_filterText: string) => { };
 
     constructor(widgetTdl: type_FileBrowser_tdl) {
         super(widgetTdl);
@@ -75,6 +83,12 @@ export class FileBrowser extends BaseWidget {
 
         this._modal = widgetTdl["text"]["modal"];
         this._folderPath = this.getText()["path"];
+    }
+
+    jobsAsEditingModeBegins() {
+        super.jobsAsEditingModeBegins();
+        this.setItemNameBeingEdited(false);
+        this._pendingBookmark = undefined;
     }
 
     // ------------------------------ elements ---------------------------------
@@ -290,6 +304,12 @@ export class FileBrowser extends BaseWidget {
                     value={folderPath === BOOKMARKS_PATH ? "bookmarks" : folderPath}
                     onChange={(event) => {
                         event.preventDefault();
+                        // The address can also be reached by Tab, without a click that ends Rename.
+                        this._pendingBookmark = undefined;
+                        if (this.getItemNameBeingEdited()) {
+                            this.setItemNameBeingEdited(false);
+                            this.forceUpdateTable({});
+                        }
                         setFolderPath(event.target.value);
                     }}
                     spellCheck={false}
@@ -321,10 +341,6 @@ export class FileBrowser extends BaseWidget {
     }
 
     _ElementFilter = () => {
-        const [filterText, setFilterText] = React.useState("");
-
-        this.setFilterText = setFilterText;
-
         return (
             <form onSubmit={(event) => { event.preventDefault() }}
                 style={{
@@ -334,9 +350,8 @@ export class FileBrowser extends BaseWidget {
                 Filter: &nbsp;
                 <input
                     type="text"
-                    value={filterText}
+                    value={this.filterText}
                     onChange={(event) => {
-                        setFilterText(event.target.value);
                         this.filterText = event.target.value;
                         this.updateSelection();
                         this.forceUpdate({});
@@ -385,7 +400,7 @@ export class FileBrowser extends BaseWidget {
     /** A button in the header. The buttons are not shown together with the bookmarks. */
     _ElementHeaderButton = ({ onMouseDown, text, id }: { onMouseDown: () => void, text: string, id: string }) => {
         const [isHovered, setIsHovered] = React.useState(false);
-        const isShown = this.getFolderPath() !== BOOKMARKS_PATH;
+        const isShown = this._listedFolderPath !== BOOKMARKS_PATH;
         return (
             <div
                 onMouseDown={(event) => {
@@ -750,6 +765,9 @@ export class FileBrowser extends BaseWidget {
                 onSubmit={(event) => {
                     event.stopPropagation();
                     event.preventDefault();
+                    if (!this.getItemNameBeingEdited() || !this.canRename(name)) {
+                        return;
+                    }
                     this.setItemNameBeingEdited(false);
                     this.forceUpdate({});
                     if (newName !== name) {
@@ -873,6 +891,7 @@ export class FileBrowser extends BaseWidget {
     private goToFolder = (folderPath: string) => {
         this.setFolderPath(folderPath);
         this.clearSelection();
+        this.forceUpdate({});
         this.fetchFolderContent();
     }
 
@@ -889,19 +908,28 @@ export class FileBrowser extends BaseWidget {
     }
 
     /** In web mode the main process allows only the bookmarks and the folders with displays. */
-    private fetchFolderContent = () => {
-        if (this.getFolderPath() === BOOKMARKS_PATH) {
+    private fetchFolderContent = (folderPath = this.getFolderPath()) => {
+        if (folderPath === BOOKMARKS_PATH) {
             return;
         }
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
         displayWindowClient.getIpcManager().sendFromRendererProcess("fetch-folder-content", {
             displayWindowId: displayWindowClient.getWindowId(),
             widgetKey: this.getWidgetKey(),
-            folderPath: this.getFolderPath(),
+            folderPath,
         });
     }
 
     handleFetchFolderContentReply = (message: IpcMainProcToDispWin["fetch-folder-content-reply"]) => {
+        const pending = this._pendingBookmark;
+        if (pending !== undefined && message.folderPath === getParentFolder(pending.name)) {
+            this._pendingBookmark = undefined;
+            if (message.success !== false) {
+                this.rememberBookmarkTypes(message.folderPath, message.folderContent);
+                this.finishBookmarkLookup(pending.name, pending.open);
+            }
+            return;
+        }
         if (message["folderPath"] !== this.getFolderPath()) {
             // the user has gone on to another folder
             return;
@@ -919,6 +947,7 @@ export class FileBrowser extends BaseWidget {
         if (resolvedFolderPath !== undefined && resolvedFolderPath !== this.getFolderPath()) {
             this.setFolderPath(resolvedFolderPath);
         }
+        this.rememberBookmarkTypes(this.getFolderPath(), message.folderContent);
         this.updateFolderContent(message["folderContent"]);
     }
 
@@ -968,13 +997,83 @@ export class FileBrowser extends BaseWidget {
                 result.push({
                     name: bookmarkPath,
                     // a folder can also have a dot in its name
-                    type: isOpenableFile(bookmarkPath) ? "file" : "folder",
+                    type: this._bookmarkTypes.get(bookmarkKey(bookmarkPath)) ?? (isOpenableFile(bookmarkPath) ? "file" : "folder"),
                     size: 0,
                     timeModified: 0,
                 });
             }
         }
         return result;
+    }
+
+    /** Only the types of configured bookmarks need to survive a listing. */
+    private rememberBookmarkTypes = (path: string, items: type_folder_content) => {
+        const parent = bookmarkKey(path);
+        const children = new Map<string, string>();
+        for (const { name } of this.getBookmarks()) {
+            const key = bookmarkKey(name);
+            if (key === parent) {
+                this._bookmarkTypes.set(key, "folder");
+            } else if (getParentFolder(key) === parent) {
+                this._bookmarkTypes.delete(key);
+                children.set(getLeafName(key), key);
+            }
+        }
+        if (children.size === 0) {
+            return;
+        }
+        const windows = isAbsoluteFilePath(path) && !path.startsWith("/");
+        for (const item of items) {
+            const key = children.get(windows ? item.name.toLowerCase() : item.name);
+            if (key !== undefined) {
+                this._bookmarkTypes.set(key, item.type);
+            }
+        }
+    }
+
+    /** Before previewing or opening an ambiguous bookmark, ask for its parent without navigating there. */
+    private waitForBookmarkType = (item: type_single_file_folder, action: "open" | "preview"): boolean => {
+        const { name } = item;
+        if (this._listedFolderPath !== BOOKMARKS_PATH || this._bookmarkTypes.has(bookmarkKey(name)) || !isAbsoluteFilePath(name)) {
+            return false;
+        }
+        if (this.getFolderPath() !== BOOKMARKS_PATH) {
+            // Do not let a preview replace the user's pending navigation.
+            if (action === "preview") {
+                return true;
+            }
+            this.setFolderPath(BOOKMARKS_PATH);
+        }
+        const parent = getParentFolder(name);
+        // On the web, a bookmark may grant access to one file alone.
+        if (g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web"
+            && !this.getFolderContent().some(bookmark => isPathInside(bookmark.name, parent))) {
+            return false;
+        }
+        if (this._pendingBookmark?.name === name) {
+            // A double click can arrive while the preview is waiting for the same information.
+            this._pendingBookmark.open ||= action === "open";
+        } else {
+            this._pendingBookmark = { name, open: action === "open" };
+            this.fetchFolderContent(parent);
+        }
+        return true;
+    }
+
+    private finishBookmarkLookup = (name: string, open: boolean) => {
+        if (!this._bookmarkTypes.has(bookmarkKey(name))) {
+            if (open) {
+                g_widgets1.getRoot().getDisplayWindowClient().getPrompt().createElement("dialog-message-box", {
+                    messageType: "error", humanReadableMessages: [`Cannot find ${name} in its folder.`], rawMessages: [],
+                });
+            }
+            return;
+        }
+        this.updateFolderContent(this.getBookmarks());
+        const item = this.getFolderContent().find(item => item.name === name);
+        if (open && item !== undefined) {
+            this.openItem(item);
+        }
     }
 
     // -------------------- rows and selection ----------------
@@ -1028,6 +1127,7 @@ export class FileBrowser extends BaseWidget {
     }
 
     private selectItem = (item: type_single_file_folder) => {
+        this._pendingBookmark = undefined;
         this.showListedFolderPath();
         this.setSelectedItem(item);
         this.forceUpdateTable({});
@@ -1045,8 +1145,10 @@ export class FileBrowser extends BaseWidget {
         const item = this.getFolderContent().find(item => item["name"] === name);
         if (item !== undefined && this.isRowVisible(item)) {
             this.setSelectedItem(item);
+            if (this._thumbnailFileName !== "" && (!hasPreview(item) || this._thumbnailFileName !== this.getFullName(item))) {
+                this.clearThumbnail();
+            }
             if (this._thumbnailFileName === "") {
-                // Refresh has removed the picture
                 this.fetchThumbnail(item);
             }
         } else {
@@ -1055,6 +1157,7 @@ export class FileBrowser extends BaseWidget {
     }
 
     private clearSelection = () => {
+        this._pendingBookmark = undefined;
         this.setSelectedItem(NO_ITEM);
         this.setItemNameBeingEdited(false);
         this.forceUpdateButtons({});
@@ -1085,10 +1188,9 @@ export class FileBrowser extends BaseWidget {
         const fullName = this.getFullName(item);
         if (item["type"] === "folder") {
             // clear filter
-            this.setFilterText("");
             this.filterText = "";
             this.goToFolder(fullName);
-        } else if (isOpenableFile(fullName)) {
+        } else if (isOpenableFile(fullName) && !this.waitForBookmarkType(item, "open")) {
             this.showListedFolderPath();
             this.openFile(fullName);
         }
@@ -1122,6 +1224,7 @@ export class FileBrowser extends BaseWidget {
     }
 
     private closeWindow = () => {
+        this._pendingBookmark = undefined;
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
         displayWindowClient.getIpcManager().sendFromRendererProcess("close-window", {
             displayWindowId: displayWindowClient.getWindowId()
@@ -1130,12 +1233,20 @@ export class FileBrowser extends BaseWidget {
 
     // -------------------- rename and create ----------------
 
+    private canRename = (name: string) => {
+        return !g_widgets1.isEditing() && name !== "" && name === this.getSelectedItem().name
+            && this._listedFolderPath !== "" && this._listedFolderPath !== BOOKMARKS_PATH
+            && this._listedFolderPath === this.getFolderPath();
+    }
+
     changeSelectedItemName = () => {
-        if (this.getSelectedItem()["name"] !== "") {
-            // show an input box in place of the name, the name is changed after the Enter key
-            this.setItemNameBeingEdited(true);
-            this.forceUpdate({});
+        if (!this.canRename(this.getSelectedItem().name)) {
+            return;
         }
+        // After a failed read, the path box still has the path the user tried.
+        this.showListedFolderPath();
+        this.setItemNameBeingEdited(true);
+        this.forceUpdate({});
     }
 
     /** A click outside of the rename box ends the renaming. */
@@ -1216,15 +1327,17 @@ export class FileBrowser extends BaseWidget {
         if (success === false || newName === undefined || folder !== this._listedFolderPath) {
             return;
         }
-        // The row is only drawn again for a new object.
-        this.setFolderContent(this.getFolderContent().map(item => item["name"] === oldName ? { ...item, name: newName } : item));
+        // A name with a path moves the item out of the current listing.
+        const moved = getLeafName(joinFilePath(folder, newName)) !== newName;
+        this.setFolderContent(moved ? this.getFolderContent().filter(item => item.name !== oldName)
+            : this.getFolderContent().map(item => item.name === oldName ? { ...item, name: newName } : item));
         const selectedItem = this.getSelectedItem();
         if (selectedItem["name"] === oldName) {
             this.setSelectedItem({ ...selectedItem, name: newName });
+            this.updateSelection();
         }
         this.forceUpdate({});
-        // The name can have a path in it, then the item is in another folder now. And a list that is on its way can still
-        // have the old name.
+        // A list that was on its way before the rename can still have the old name.
         this.fetchFolderContent();
     }
 
@@ -1232,7 +1345,7 @@ export class FileBrowser extends BaseWidget {
 
     private fetchThumbnail = (item: type_single_file_folder) => {
         const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
-        if (displayWindowClient.getMainProcessMode() === "web" || !hasPreview(item)) {
+        if (displayWindowClient.getMainProcessMode() === "web" || !hasPreview(item) || this.waitForBookmarkType(item, "preview")) {
             return;
         }
         this._thumbnailFileName = this.getFullName(item);

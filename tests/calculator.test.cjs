@@ -20,7 +20,7 @@ test("the signs on the keys are calculated", () => {
 });
 
 test("only a real number is a result", () => {
-    for (const expression of ["", "1+", "sqrt(\u22124)", "[1,2]", "1>0", "3 cm"]) {
+    for (const expression of ["", "1+", "sqrt(\u22124)", "[1,2]", "1>0", "3 cm", "0÷0", "1÷0", "logₑ(0)"]) {
         assert.throws(() => evaluateExpression(expression), undefined, expression);
     }
 });
@@ -120,6 +120,21 @@ function openKeys(t, readText) {
     return { input, type, press };
 }
 
+test("the keypad's e stays a constant through recall, while typed exponents keep their meaning", t => {
+    const { input, type, press } = openKeys(t);
+    ["2", "e", "="].forEach(press);
+    closeTo(Number(input.value), 2 * Math.E, "2 times e");
+    for (const [sign, number, expected] of [["+", "0", 2 * Math.E], ["+", "3", 2 * Math.E + 3], ["−", "1", 2 * Math.E - 1]]) {
+        ["AC", "2", "e", "=", "BACK", sign, number, "="].forEach(press);
+        closeTo(Number(input.value), expected, sign + number);
+    }
+    for (const expression of ["2e-3", "2e+3", "2E3"]) {
+        type(expression);
+        press("=");
+        assert.equal(Number(input.value), Number(expression));
+    }
+});
+
 test("FWD goes back to the result or to the text that was not finished", t => {
     const { input, type, press } = openKeys(t);
     const lineAfter = (...labels) => { labels.forEach(press); return input.value; };
@@ -132,6 +147,8 @@ test("FWD goes back to the result or to the text that was not finished", t => {
     assert.deepEqual([lineAfter("BACK"), lineAfter("BACK"), lineAfter("BACK")], ["4+4", "1+2", "1+2"]);
     assert.deepEqual([lineAfter("FWD"), lineAfter("FWD"), lineAfter("FWD")], ["4+4", "5+", "5+"]);
     assert.equal(lineAfter("BACK", "AC", "FWD"), "", "a cleared line stays empty");
+    assert.equal(lineAfter("BACK", "AC", "9", "BACK"), "4+4", "AC restarts history at the latest line");
+    assert.equal(lineAfter("FWD"), "9", "the new draft survives");
 });
 
 test("a late answer of the clipboard does not change what was typed since then", async t => {

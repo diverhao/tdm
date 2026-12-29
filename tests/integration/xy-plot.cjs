@@ -124,6 +124,18 @@ async function testLines(display) {
         }
     }
 
+    // The first 4,000 samples add almost 600,000 pixels of distance. The last 16,000
+    // move only 0.025 pixels each, but must keep advancing through the dash pattern.
+    const burst = Array.from({ length: 20000 }, (_, i) => i < 4000 ? (i % 2 ? 75 : 25) : 50);
+    display.ioc.set("ca://Y2", { value: burst, count: burst.length });
+    for (const lineStyle of ["dashed", "dotted"]) {
+        await display.load([plot({ pvs: ["", "Y2"], xAxis: { valMax: burst.length - 1 }, traces: [{ lineStyle, lineWidth: 2 }] })], { canvas });
+        const { x, y, height } = await plotBox(display);
+        const tail = { x: x + 125, y: y + height / 2 - 2, width: 350, height: 4 };
+        const picture = await display.picture();
+        assert.ok(picture.find(tail, isColor(red, 40)).length > 100, lineStyle);
+    }
+
     // the grid is behind the curve, and a half transparent line is half transparent
     for (const [alpha, color] of [[1, red], [0.5, red.map(value => (value + 255) / 2)]]) {
         await display.load([plot({ xAxis: { showGrid: true }, traces: [{ lineWidth: 10, lineColor: `rgba(${red},${alpha})`, showGrid: true, numGrids: 10 }] })], { canvas });
@@ -300,6 +312,46 @@ async function testMouse(display) {
     await display.edit();
     assert.equal((await display.tdl()).XYPlot_1.text.showLegend, true);
     assert.deepEqual(display.problems, []);
+
+    // Long labels must leave a neighboring control and the plot's own gear clickable.
+    const button = widget("BooleanButton", "BooleanButton_1", { place: [60, 55, 110, 40], pvs: ["SIZE"] });
+    await display.load([button, plot({
+        place: [100, 110, 220, 180], text: { overflowVisible: false }, xAxis: { label: "Elapsed time (seconds)" },
+        traces: [{ label: "Beamline temperature (thermocouple 12)" }],
+    })], { canvas });
+    const label = (await display.find("#XYPlot div")).findLast(box => box.text === "Beamline temperature (thermocouple 12)");
+    assert.ok(label && label.y >= 110 && label.y + label.height <= 290, "the rotated label fits inside the plot");
+    await display.click(115, 75);
+    await display.settle();
+    assert.equal(display.ioc.writes.length, 1);
+    const [gear] = await display.find('img[src$="settings.svg"]');
+    await display.click(gear.x + gear.width / 2, gear.y + gear.height / 2);
+    await display.settle();
+    assert.ok((await display.find("#XYPlot input")).length > 0);
+}
+
+async function testContextRelease(display) {
+    const wave = { value: [50, 50, 50], count: 3 };
+    for (const pv of ["ca://Y", "ca://Y2"]) display.ioc.set(pv, wave);
+    const plots = ["Y", "Y2"].map((pv, i) => widget("XYPlot", "XYPlot_" + i, {
+        place: [20 + 400 * i, 20, 360, 260], pvs: ["", pv],
+        xAxis: { ...definitions.defaultXYPlotTdl.xAxis, valMax: 2 }, yAxes: [trace({ lineWidth: 5 })],
+    }));
+    await display.load(plots, { canvas: { width: 1100, height: 800 } });
+    const [box, second] = await display.find("#XYPlot canvas");
+    assert.ok(second);
+    // Force an eviction without depending on how many contexts this graphics card supports.
+    await display.run(() => {
+        const canvas = document.querySelector("#XYPlot canvas");
+        canvas.getContext("webgl2").getExtension("WEBGL_lose_context").loseContext();
+    });
+    await display.settle();
+    display.ioc.set("ca://Y", { value: [30, 50, 70] });
+    display.ioc.set("ca://Y2", { value: [] });
+    await display.settle(6);
+    assert.equal((await display.find("#XYPlot canvas")).length, 1);
+    const picture = await display.picture();
+    assert.ok(isColor(red)(...picture.color(box.x + 0.75 * box.width, box.y + 0.4 * box.height)), "the first plot shows fresh data");
 }
 
 /** The wheel scrolls a display that is larger than its window. The value under the mouse is that of the new place. */
@@ -329,6 +381,7 @@ runWithElectron("XY Plot", async () => {
     await testAxes(display);
     await testSharedX(display);
     await testMouse(display);
+    await testContextRelease(display);
     await testScrolling(display);
     display.close();
 });

@@ -4,7 +4,8 @@ import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
 import { defaultFontSize } from "../../../common/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
-import type { Network } from "vis-network/standalone";
+import type { Network, Position } from "vis-network/standalone";
+import { ChannelProtocol } from "../../../common/Epics";
 import { lazyVisNetwork } from "../../lazy/lazyLibraries";
 import { ElementRectangleButton } from "../../helperWidgets/SharedElements/RectangleButton";
 import { Log } from "../../../common/Log";
@@ -26,9 +27,9 @@ type type_record = Record<type_linkType, Record<string, string | undefined>> & {
     scan: string,
     calc: string,
     source: type_recordSource,
-    /** undefined for a record of an IOC */
-    dbFileName?: string,
 };
+
+type type_nodeEvent = { nodes: number[], pointer?: { DOM: Position } };
 
 // Define network options
 // https://rdrr.io/cran/visNetwork/man/visEdges.html
@@ -91,20 +92,18 @@ export class ChannelGraph extends BaseWidget {
 
     dbFiles: Record<string, Record<string, any>[]> = {};
 
-    /** The records that are expanded or are being read right now. */
-    private readonly _expandedNames = new Set<string>();
+    /** A new read of one record supersedes any older read of it, including an IOC fallback. */
+    private readonly _expansions = new Map<string, number>();
+    private _lastReadId = 0;
 
     /** What the user has entered before the record definitions have arrived. */
     private readonly _waitingNames = new Set<string>();
 
-    /** The database files of the expanded records that were not read from an IOC */
-    private readonly _dbFileNames = new Map<string, string>();
+    /** Monitors added by expansion, separate from the startup channel configured in the display. */
+    private readonly _additionalChannels = new Set<string>();
 
     /** The nodes whose value is shown, by the key of the channel. */
     private readonly _monitoredNodes = new Map<string, string>();
-
-    /** Changes when the graph is cleared or removed. What was read for the old graph is not used any more. */
-    private _graphId = 0;
 
     network: undefined | Network = undefined;
 
@@ -119,7 +118,7 @@ export class ChannelGraph extends BaseWidget {
 
         this._sidebar = new ChannelGraphSidebar(this);
         // the next display has other channels
-        this.addCleanup(() => { this._graphId++; });
+        this.addCleanup(() => this._expansions.clear());
 
         this.registerUtilityWindowResizeCallback((_event: UIEvent) => {
             g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
@@ -385,6 +384,9 @@ export class ChannelGraph extends BaseWidget {
                         display: "inline-flex",
                         flexDirection: "column",
                         width: "80%",
+                        minHeight: 0,
+                        overflowY: "auto",
+                        whiteSpace: "normal",
                         marginBottom: 20,
                     }}>
                         <h2>
@@ -402,10 +404,10 @@ export class ChannelGraph extends BaseWidget {
                             </ElementRectangleButton>
                         </div>
                         {Object.keys(this.dbFiles).length === 0 ? "No db file opened." : null}
-                        <table>
+                        <table style={{ tableLayout: "fixed", width: "100%", flexShrink: 0 }}>
                             <colgroup>
-                                <col style={{ width: "80%" }}></col>
-                                <col style={{ width: "15%" }}></col>
+                                <col />
+                                <col style={{ width: 4.5 * defaultFontSize }} />
                             </colgroup>
                             <tbody>
                                 {Object.keys(this.dbFiles).map((dbFileName: string, index: number) => {
@@ -415,10 +417,10 @@ export class ChannelGraph extends BaseWidget {
                                                 backgroundColor: index % 2 === 0 ? "rgba(210, 210, 210, 1)" : "white",
                                             }}
                                         >
-                                            <td>
+                                            <td style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>
                                                 {dbFileName}
                                             </td>
-                                            <td>
+                                            <td style={{ whiteSpace: "nowrap" }}>
                                                 <img
                                                     style={{
                                                         width: defaultFontSize * 0.8,
@@ -426,10 +428,7 @@ export class ChannelGraph extends BaseWidget {
                                                         cursor: "pointer",
                                                     }}
                                                     src={`${getBasePath()}/webpack/resources/webpages/delete-symbol.svg`}
-                                                    onClick={() => {
-                                                        delete this.dbFiles[dbFileName];
-                                                        forceUpdate({});
-                                                    }}
+                                                    onClick={() => this.updateDbFile(dbFileName)}
                                                 >
                                                 </img>
                                                 &nbsp;
@@ -474,6 +473,7 @@ export class ChannelGraph extends BaseWidget {
                         </table>
                     </div>
                     <ElementRectangleButton
+                        additionalStyle={{ flexShrink: 0 }}
                         handleClick={() => {
                             setShowConfigPage(false);
                         }}
@@ -513,8 +513,14 @@ export class ChannelGraph extends BaseWidget {
         this.network = undefined;
     }
 
-    handleClickNode = (params: { nodes: number[] }) => {
-        const clickedNode = this.networkData.nodes.get(params.nodes)[0];
+    /** The selection can include other nodes, or no longer include the one just clicked. */
+    private clickedNode = ({ nodes, pointer }: type_nodeEvent) => {
+        const id = pointer ? this.network?.getNodeAt(pointer.DOM) : nodes.length === 1 ? nodes[0] : undefined;
+        return id === undefined ? undefined : this.networkData.nodes.get(id);
+    }
+
+    handleClickNode = (params: type_nodeEvent) => {
+        const clickedNode = this.clickedNode(params);
         // expandNode() ignores a record that is already expanded or still in expansion
         if (clickedNode?.isPv) {
             void this.expandNode(clickedNode.name);
@@ -524,8 +530,8 @@ export class ChannelGraph extends BaseWidget {
     /**
      * Open the Probe for this node
      */
-    handleDoubleClickNode = (params: { nodes: number[] }) => {
-        const clickedNode = this.networkData.nodes.get(params.nodes)[0];
+    handleDoubleClickNode = (params: type_nodeEvent) => {
+        const clickedNode = this.clickedNode(params);
         if (clickedNode?.isPv) {
             const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
             displayWindowClient.getIpcManager().sendFromRendererProcess("create-utility-display-window",
@@ -538,43 +544,19 @@ export class ChannelGraph extends BaseWidget {
         }
     }
 
-    /**
-     * (1) clear all nodes
-     * 
-     * (2) reset view port
-     * 
-     * (3) clear the internal data
-     * 
-     * (4) destroy all channels in this widget
-     * 
-     * (5) clear channel names, leaving the first channel, because other field channels were 
-     *     added to channel names list
-     * 
-     * (6) process channel names
-     */
+    /** Forget the search and its subscriptions. Keep only the configured startup channel. */
     clearGraph = () => {
-        // (1)
         this.networkData.clear();
-        // (2)
         this.network?.moveTo({
             position: { x: 0, y: 0 }, // Default center position
             scale: 1,                 // Default zoom level
             animation: false
         });
-        // (3)
-        this._expandedNames.clear();
+        this._expansions.clear();
         this._waitingNames.clear();
-        this._dbFileNames.clear();
+        this._additionalChannels.clear();
         this._monitoredNodes.clear();
-        this._graphId++;
-
-        // (4)
         g_widgets1.getChannelsManager().destroyWidgetChannels(this.getWidgetKey());
-
-        // (5)
-        this.getChannelNamesLevel0().splice(1);
-
-        // (6)
         this.processChannelNames();
     }
 
@@ -595,7 +577,7 @@ export class ChannelGraph extends BaseWidget {
      */
     expandNode = async (channelName: string): Promise<void> => {
         const name = this.normalizeName(channelName);
-        if (!isPvLink(name) || !this.isEpicsChannel(name) || this._expandedNames.has(name)) {
+        if (!isPvLink(name) || !this.isEpicsChannel(name) || this._expansions.has(name)) {
             return;
         }
         if (!this._isDbdReceived) {
@@ -603,29 +585,27 @@ export class ChannelGraph extends BaseWidget {
             this._waitingNames.add(name);
             return;
         }
-        const graphId = this._graphId;
-        this._expandedNames.add(name);
+        const readId = ++this._lastReadId;
+        this._expansions.set(name, readId);
         try {
-            const record = await this.readRecord(name);
-            if (graphId !== this._graphId) {
-                return; // the graph was cleared while the record was read
-            }
+            const record = await this.readRecord(name, readId);
+            if (this._expansions.get(name) !== readId) return;
             if (record === undefined) {
-                this._expandedNames.delete(name); // the user can try again
+                this._expansions.delete(name); // the user can try again
                 return;
             }
             this.addRecordToNetwork(name, record);
         } catch (e) {
+            if (this._expansions.get(name) !== readId) return;
+            this._expansions.delete(name);
             Log.error("Cannot expand", name, "in Channel Graph:", e);
         }
     }
 
     private addRecordToNetwork = (name: string, record: type_record) => {
         const calcText = record.rtyp.includes("calc") ? ` (${record.calc})` : "";
-        if (record.dbFileName !== undefined) {
-            this._dbFileNames.set(name, record.dbFileName);
-        }
-        this.networkData.expandNode(name, `(${record.rtyp}) (${record.scan})${calcText}`, record.source);
+        const channelsManager = g_widgets1.getChannelsManager();
+        this.networkData.expandNode(name, `(${record.rtyp}) (${record.scan})${calcText}`, record.source, this.network);
 
         // the links of a record that is read over CA lead to CA PVs, whatever the default protocol is
         const linkProtocol = name.startsWith("ca://") ? "ca://" : "";
@@ -633,21 +613,21 @@ export class ChannelGraph extends BaseWidget {
         for (const linkType of ["inLinks", "outLinks", "fwdLinks"] as const) {
             for (const [fieldName, linkValue] of Object.entries(record[linkType])) { // "INPA", "pv1.VAL3 NPP MS"
                 if (linkValue) {
-                    const isPv = isPvLink(linkValue) && this.isEpicsChannel(getBaseName(linkValue));
-                    const link = describeLink(fieldName, linkValue, isPv);
-                    // the same name as when this node is expanded
-                    const nodeName = isPv
-                        ? this.normalizeName(link.nodeName.includes("://") ? link.nodeName : linkProtocol + link.nodeName)
-                        : link.nodeName;
-                    this.networkData.addLink(name, linkType, { ...link, nodeName }, center);
+                    const target = linkValue.includes("://") ? linkValue : linkProtocol + linkValue.trim();
+                    const nodeName = this.normalizeName(target);
+                    const isPv = isPvLink(linkValue) && this.isEpicsChannel(nodeName);
+                    const link = describeLink(fieldName, linkValue, isPv, channelsManager.getProtocol(nodeName) === ChannelProtocol.PVA);
+                    this.networkData.addLink(name, linkType, isPv ? { ...link, nodeName } : link, center);
                 }
             }
         }
 
-        const channelsManager = g_widgets1.getChannelsManager();
         const key = channelsManager.keyFor(name);
         if (record.source === "IOC" && !this.getChannelNames().some(channelName => channelsManager.keyFor(channelName) === key)) {
-            this.getChannelNamesLevel0().push(name);
+            this._additionalChannels.add(name);
+            this.processChannelNames();
+        } else if (record.source === "dbFile" && this._additionalChannels.delete(name)) {
+            channelsManager.destroyChannel(name, this.getWidgetKey());
             this.processChannelNames();
         }
         channelsManager.connectAllChannels([this.getWidgetKey()]);
@@ -661,7 +641,8 @@ export class ChannelGraph extends BaseWidget {
      */
     private normalizeName = (channelName: string) => {
         const channelsManager = g_widgets1.getChannelsManager();
-        const name = getBaseName(channelName);
+        const expanded = channelName.includes("$") ? this.getAllMacros().apply(channelName) : channelName;
+        const name = getBaseName(expanded, channelsManager.getProtocol(expanded) === ChannelProtocol.PVA);
         // the links of a record do not have the prefix, it is needed only for the protocol that is not the default
         const shortName = name.replace(/^(ca|pva):\/\//, "");
         return channelsManager.keyFor(shortName) === channelsManager.keyFor(name) ? shortName : name;
@@ -674,24 +655,28 @@ export class ChannelGraph extends BaseWidget {
 
     // -------------------- read a record ----------------
 
-    /** Read a record from the loaded db files, or from the IOC. Returns undefined if there is no such record. */
-    private readRecord = async (name: string): Promise<type_record | undefined> => {
-        for (const [dbFileName, records] of Object.entries(this.dbFiles)) {
+    private findDbRecord = (name: string) => {
+        for (const records of Object.values(this.dbFiles)) {
             // the type "*" is for the fields of a record that is not in this file
             const dbRecord = records.find(record => record["NAME"] === name && record["RTYP"] !== "*");
-            if (dbRecord?.["RTYP"]) {
-                return {
-                    rtyp: dbRecord["RTYP"],
-                    scan: dbRecord["SCAN"] ?? "Passive",
-                    calc: dbRecord["CALC"] ?? "",
-                    source: "dbFile",
-                    dbFileName,
-                    ...await this.readLinks(dbRecord["RTYP"], async fieldName => dbRecord[fieldName]?.trim()),
-                };
-            }
+            if (dbRecord?.["RTYP"]) return dbRecord;
+        }
+        return undefined;
+    }
+
+    /** Read a record from the loaded db files, or from the IOC. Returns undefined if there is no such record. */
+    private readRecord = async (name: string, readId: number): Promise<type_record | undefined> => {
+        const dbRecord = this.findDbRecord(name);
+        if (dbRecord) {
+            return {
+                rtyp: dbRecord["RTYP"],
+                scan: dbRecord["SCAN"] ?? "Passive",
+                calc: dbRecord["CALC"] ?? "",
+                source: "dbFile",
+                ...await this.readLinks(dbRecord["RTYP"], async fieldName => dbRecord[fieldName]?.trim()),
+            };
         }
 
-        const graphId = this._graphId;
         const readField = async (fieldName: string) => {
             const value = await g_widgets1.getChannelsManager().readChannel(`${name}.${fieldName}`, this.getWidgetKey(), readTimeout);
             return typeof value === "string" ? value : undefined;
@@ -701,12 +686,12 @@ export class ChannelGraph extends BaseWidget {
             const value = await g_widgets1.getChannelsManager().readChannel(`${name}.${fieldName}$`, this.getWidgetKey(), readTimeout);
             return Array.isArray(value) ? decodeText(value as number[]) : undefined;
         };
-        const [rtyp, scan] = await Promise.all([readField("RTYP"), this.readScan(name)]);
-        if (!rtyp || graphId !== this._graphId) {
+        const [rtyp, scan] = await Promise.all([readField("RTYP"), this.readScan(name, readId)]);
+        if (!rtyp || this._expansions.get(name) !== readId) {
             return undefined;
         }
         const readText = await this.canReadFullText(name) ? readFullText : readField;
-        if (graphId !== this._graphId) {
+        if (this._expansions.get(name) !== readId) {
             return undefined;
         }
         const [calc, links] = await Promise.all([
@@ -738,8 +723,8 @@ export class ChannelGraph extends BaseWidget {
     }
 
     /** The text of the SCAN field. It comes with the channel, because an IOC can have scan rates of its own. */
-    private readScan = async (name: string): Promise<string | undefined> => {
-        const owner = `${this.getWidgetKey()}:scan:${this._graphId}:${name}`;
+    private readScan = async (name: string, readId: number): Promise<string | undefined> => {
+        const owner = `${this.getWidgetKey()}:scan:${readId}:${name}`;
         const channel = g_widgets1.getChannelsManager().createChannel(`${name}.SCAN`, owner);
         if (channel === undefined) {
             return undefined;
@@ -813,20 +798,33 @@ export class ChannelGraph extends BaseWidget {
     }
 
     loadDbFile = (fileName: string, db: Record<string, any>[]) => {
-        this.dbFiles[fileName] = db;
+        this.updateDbFile(fileName, db);
+    }
+
+    /** A removed record may need an IOC lookup. A newly supplied one can replace a pending IOC lookup. */
+    private updateDbFile = (fileName: string, db?: Record<string, any>[]) => {
+        const affected = new Set<string>();
+        for (const records of [this.dbFiles[fileName] ?? [], db ?? []]) {
+            for (const { NAME, RTYP } of records) {
+                if (RTYP && RTYP !== "*" && this._expansions.has(NAME)) affected.add(NAME);
+            }
+        }
+        if (db === undefined) delete this.dbFiles[fileName];
+        else this.dbFiles[fileName] = db;
         this.forceUpdateConfigPage();
-        void this.expandAgain([...this._dbFileNames.keys()].filter(name => this._dbFileNames.get(name) === fileName));
+        if (affected.size > 0) void this.expandAgain([...affected], db === undefined);
     }
 
     /** Show the present links of these records. The other nodes keep their places. */
-    private expandAgain = async (names: string[]) => {
-        const linkedNodeIds = names.flatMap(name => this.networkData.collapseNode(name));
+    private expandAgain = async (names: string[], fileRemoved: boolean) => {
         for (const name of names) {
-            this._expandedNames.delete(name);
-            this._dbFileNames.delete(name);
+            this.networkData.collapseNode(name);
+            this._expansions.delete(name);
         }
-        await Promise.all(names.map(this.expandNode));
-        this.networkData.removeUnusedNodes(linkedNodeIds);
+        // Removing an offline file must not initiate new network reads for its records.
+        const replacements = fileRemoved ? names.filter(this.findDbRecord) : names;
+        await Promise.all(replacements.map(this.expandNode));
+        this.networkData.removeUnusedNodes(name => this._expansions.has(name));
     }
 
     processDbd = (result: {
@@ -848,6 +846,10 @@ export class ChannelGraph extends BaseWidget {
 
     // -------------------------- tdl -------------------------------
 
+    processChannelNames() {
+        super.processChannelNames(true, [...this._additionalChannels]);
+    }
+
     static generateDefaultTdl = (): type_ChannelGraph_tdl => {
         const widgetKey = GlobalMethods.generateWidgetKey(defaultChannelGraphTdl.type);
         return structuredClone({
@@ -868,11 +870,9 @@ export class ChannelGraph extends BaseWidget {
     // override
     getTdlCopy(newKey: boolean = true) {
         const result = super.getTdlCopy(newKey);
-        if (this.getChannelNamesLevel0().length > 0) {
-            result.channelNames = [this.getChannelNamesLevel0()[0]];
-        } else {
-            result.channelNames = [];
-        }
+        const preset = this.getChannelNamesLevel0()[0];
+        const first = preset?.trim() ? preset : this._additionalChannels.values().next().value ?? preset;
+        result.channelNames = first === undefined ? [] : [first];
         return result;
     }
 

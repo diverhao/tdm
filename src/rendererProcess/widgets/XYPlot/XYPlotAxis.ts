@@ -1,5 +1,5 @@
 import type { type_scale_tdl } from "../../../common/types/type_widget_tdl";
-import { calcLog10Limits, separateEqualLimits } from "../../global/PlotHelpers";
+import { calcLog10Limits, calcTickPositions, calcTicks, separateEqualLimits } from "../../global/PlotHelpers";
 
 /** The displayed limits, without changing the limits saved in the widget. */
 export const axisRange = (min: number, max: number, scale: type_scale_tdl, roundLogY = false): [number, number] => {
@@ -29,10 +29,32 @@ export const axisRange = (min: number, max: number, scale: type_scale_tdl, round
 // Match calcScaleFraction for the grid. Very close bounds can have identical logarithms.
 const narrowRange = (min: number, max: number) => Math.abs(max - min) <= 1e-6 * min;
 
+export const axisTicks = (min: number, max: number, scale: type_scale_tdl, intervals: number, length: number, direction: "horizontal" | "vertical") => {
+    // A linear range wider than Number.MAX_VALUE has only endpoint ticks. Their positions
+    // are known even though computing a fraction of the full span would overflow.
+    if (scale === "Linear" && !Number.isFinite(max - min)) {
+        return { values: [min, max], positions: direction === "horizontal" ? [0, length] : [length, 0] };
+    }
+    const values = calcTicks(min, max, intervals + 1, { scale, fillDecade: true });
+    return { values, positions: calcTickPositions(values, min, max, length, { scale }, direction) };
+};
+
 /** Feed the linear WebGL helpers without modifying the PV waveform or joining a line across a bad sample. */
 export const projectAxis = (data: number[], min: number, max: number, scale: type_scale_tdl, length: number) => {
     if (scale !== "Log10") {
-        return { data, min, max };
+        const span = max - min;
+        if (Number.isFinite(span) && Number.isFinite(2 / span)) {
+            return { data, min, max };
+        }
+        // Halve both limits before subtracting if the span overflows. For a very small span
+        // divide directly, as its reciprocal can overflow even for in-range samples.
+        const factor = Number.isFinite(span) ? 1 : 0.5;
+        const low = min * factor, width = max * factor - low;
+        const projected = data.slice(0, length);
+        for (let ii = 0; ii < projected.length; ii++) {
+            projected[ii] = (projected[ii] * factor - low) / width;
+        }
+        return { data: projected, min: 0, max: 1 };
     }
     const projected = data.slice(0, length);
     const narrow = narrowRange(min, max);
@@ -50,7 +72,8 @@ export const axisValue = (fraction: number, min: number, max: number, scale: typ
     if (fraction === 0) return min;
     if (fraction === 1) return max;
     if (scale !== "Log10" || narrowRange(min, max)) {
-        return min + fraction * (max - min);
+        const span = max - min;
+        return Number.isFinite(span) ? min + fraction * span : (1 - fraction) * min + fraction * max;
     }
     const logMin = Math.log10(min);
     return 10 ** (logMin + fraction * (Math.log10(max) - logMin));

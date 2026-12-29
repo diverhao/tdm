@@ -12,23 +12,26 @@ export const isPvLink = (linkValue: string): boolean => {
     return target !== "" && !isNumericText(target) && !/^[@#{[]/.test(target);
 }
 
-/** "pv1.VAL3 NPP MS" -> "pv1" */
-export const getBaseName = (linkValue: string): string => {
-    return linkValue.trim().split(" ")[0].split(".")[0];
+/** A slash begins a field path only for PVA. A CA record can have slashes in its name. */
+export const getBaseName = (linkValue: string, isPva = linkValue.trim().startsWith("pva://")): string => {
+    const name = linkValue.trim().split(" ")[0].split(".")[0];
+    const path = isPva ? name.indexOf("/", name.startsWith("pva://") ? "pva://".length : 0) : -1;
+    return path < 0 ? name : name.slice(0, path);
 }
 
 /**
  * What the graph shows for the value of a link field. A link to a PV leads to the node of the record, the other
  * ones have a node of their own with the whole text.
  */
-export const describeLink = (fieldName: string, linkValue: string, isPv: boolean) => {
+export const describeLink = (fieldName: string, linkValue: string, isPv: boolean, isPva?: boolean) => {
     if (!isPv) {
         return { nodeName: linkValue, isPv: false, edgeLabel: `${fieldName}: ${linkValue}` };
     }
-    const nodeName = getBaseName(linkValue);
+    const nodeName = getBaseName(linkValue, isPva);
     // "pv1.VAL3 NPP NMS" -> ".VAL3 NPP NMS", and "pv1 NPP NMS" -> ".VAL NPP NMS"
     const rest = linkValue.trim().slice(nodeName.length);
-    return { nodeName, isPv: true, edgeLabel: `${fieldName}: ${rest.startsWith(".") ? "" : ".VAL"}${rest}` };
+    const field = rest.startsWith(".") || rest.startsWith("/") ? rest : ".VAL" + rest;
+    return { nodeName, isPv: true, edgeLabel: `${fieldName}: ${field}` };
 }
 
 /** The value in one short line, an array can have a million elements. */

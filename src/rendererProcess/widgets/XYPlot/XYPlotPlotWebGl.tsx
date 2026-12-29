@@ -8,6 +8,10 @@ import { XYPlotPlot } from "./XYPlotPlot";
 
 type type_curve = Points<BufferGeometry, ShaderMaterial> | LineSegments2;
 
+// Chromium may evict a plot at its context limit and never restore it. Retry one evicted
+// XY plot per freed context. Retrying on every sample would just evict another live plot.
+const waitingForContext = new Set<() => void>();
+
 /** The shapeType in the shader below. Other point types are drawn as circles. */
 const pointShapes: Record<string, number | undefined> = {
     square: 0,
@@ -51,9 +55,50 @@ export class XYPlotPlotWebGl {
 
     _ElementLinesWebGl = () => {
         const plot = this.getPlot();
-        const mountRef = usePlotCanvas(plot, this.createCurves, () => plot.forceUpdate({}));
+        const [replaceCanvas, setReplaceCanvas] = React.useState(false);
+        const width = plot.getPlotWidth(), height = plot.getPlotHeight();
+        const curves = !replaceCanvas && width > 0 && height > 0 ? this.createCurves() : [];
+        const active = curves.length > 0;
+        // A zero-size canvas releases its WebGL context. Leave the plot itself at full size
+        // so the grid, legend and cursor still work while the waveforms are empty.
+        const size = active ? plot : { getPlotWidth: () => 0, getPlotHeight: () => 0 };
+        const mountRef = usePlotCanvas(size, () => curves, () => plot.forceUpdate({}));
+        React.useEffect(() => {
+            if (replaceCanvas) {
+                // usePlotCanvas has just released the lost renderer. Draw the latest samples.
+                setReplaceCanvas(false);
+                return;
+            }
+            const mount = mountRef.current;
+            if (!active || !mount) return;
+
+            const retry = () => setReplaceCanvas(true);
+            let lost = false;
+            const onLost = () => {
+                lost = true;
+                waitingForContext.add(retry);
+            };
+            const onRestored = () => {
+                lost = false;
+                waitingForContext.delete(retry);
+            };
+            mount.addEventListener("webglcontextlost", onLost, true);
+            mount.addEventListener("webglcontextrestored", onRestored, true);
+            return () => {
+                mount.removeEventListener("webglcontextlost", onLost, true);
+                mount.removeEventListener("webglcontextrestored", onRestored, true);
+                waitingForContext.delete(retry);
+                if (!lost) {
+                    const next = waitingForContext.values().next().value;
+                    if (next) {
+                        waitingForContext.delete(next);
+                        next();
+                    }
+                }
+            };
+        }, [active, replaceCanvas]);
         // positioned, otherwise the grid lines are drawn over the curves
-        return <div ref={mountRef} style={{ position: "relative", width: plot.getPlotWidth(), height: plot.getPlotHeight() }} />;
+        return <div ref={mountRef} style={{ position: "relative", width, height }} />;
     };
 
     /** The points and lines of all traces, without the ones that have nothing to show. */
@@ -159,11 +204,6 @@ export class XYPlotPlotWebGl {
         const { dashes, period } = pattern ?? { dashes: [[0, 1]], period: 1 };
         const plotWidth = this.getPlot().getPlotWidth();
         const plotHeight = this.getPlot().getPlotHeight();
-        if (pattern !== undefined) {
-            // in pixels, so that the dashes of a steep line are as long as those of a flat one
-            segments = segments.map((position, index) => position * (index % 3 === 0 ? plotWidth : plotHeight) / 2);
-        }
-
         const three = lazyThree();
         return dashes.map(([start, length]) => {
             const geometry = new three.LineSegmentsGeometry();
@@ -179,9 +219,22 @@ export class XYPlotPlotWebGl {
                 gapSize: (period - length) * yAxis.lineWidth,
             });
             const line = new three.LineSegments2(geometry, material);
-            if (pattern !== undefined) {
-                line.scale.set(2 / plotWidth, 2 / plotHeight, 1);
+            if (pattern !== undefined && yAxis.lineWidth > 0) {
+                // Three allocates the instanced distance attributes, but the cumulative length it
+                // stores in Float32 can stop advancing on short segments after a long oscillation.
+                // Keep just the phase at each start, and the full segment length for interpolation.
                 line.computeLineDistances();
+                const starts = geometry.getAttribute("instanceDistanceStart");
+                const ends = geometry.getAttribute("instanceDistanceEnd");
+                let phase = 0;
+                for (let i = 0, j = 0; j < segments.length; i++, j += 6) {
+                    const dx = (segments[j + 3] - segments[j]) * plotWidth / 2;
+                    const dy = (segments[j + 4] - segments[j + 1]) * plotHeight / 2;
+                    const end = phase + Math.hypot(dx, dy);
+                    starts.setX(i, phase);
+                    ends.setX(i, end);
+                    phase = end % (period * yAxis.lineWidth);
+                }
             }
             return line;
         });

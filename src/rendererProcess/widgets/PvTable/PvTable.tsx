@@ -8,7 +8,7 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { PvTableSidebar } from "./PvTableSidebar";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { rendererWindowState } from "../../windows/DisplayWindow/WindowState";
-import { Channel_ACCESS_RIGHTS, channelPrefixes, ChannelSeverity, stringifyChannelData } from "../../../common/Epics";
+import { Channel_ACCESS_RIGHTS, channelPrefixes, ChannelProtocol, ChannelSeverity, stringifyChannelData, stripIaDeclaration } from "../../../common/Epics";
 import { PvTableRows, type type_PvTableNames, type type_PvTableRow } from "./PvTableRows";
 import { PvTableSettings } from "./PvTableSettings";
 import { describeTarget, editDraft, otherPvProblem, startDraft, type type_valueDraft, useDraft } from "../valueDraft";
@@ -30,6 +30,9 @@ const NUM_FIXED_COLUMNS = 4;
 
 /** These columns show data of the PV itself, so they do not need a channel for "<PV>.<field>". */
 const FIELDS_WITHOUT_CHANNEL = ["units", "value", "time", "severity"];
+
+/** New numeric snapshots also remember the description used by the table's value editor. */
+type PvTableTdl = type_PvTable_tdl & { channelValueTargets?: string[] };
 
 export class PvTable extends BaseWidget {
 
@@ -63,7 +66,7 @@ export class PvTable extends BaseWidget {
     /** an empty element in front of the first PV line */
     private readonly _linesTopRef = React.createRef<HTMLDivElement>();
 
-    constructor(widgetTdl: type_PvTable_tdl) {
+    constructor(widgetTdl: PvTableTdl) {
         super(widgetTdl);
         this.initStyle(widgetTdl);
         this.initText(widgetTdl);
@@ -71,7 +74,8 @@ export class PvTable extends BaseWidget {
 
         this.setMacros(new Macros(widgetTdl.macros));
         this.setFieldNames([...widgetTdl.fieldNames]);
-        this._rows = new PvTableRows(widgetTdl.channelNames, widgetTdl.channelValues, widgetTdl.channelSelects, widgetTdl.channelValueNames);
+        this._rows = new PvTableRows(widgetTdl.channelNames, widgetTdl.channelValues, widgetTdl.channelSelects,
+            widgetTdl.channelValueNames, widgetTdl.channelValueTargets);
         this._settings = new PvTableSettings(this);
 
         this._table = new Table(this.initColumnWidths(), this);
@@ -106,24 +110,6 @@ export class PvTable extends BaseWidget {
             </ErrorBoundary>
         );
     };
-
-    /**
-     * Prevent clicking buttons in the widget in editing mode
-     */
-    _ElementMask = () => {
-        return (
-            <div style={{
-                position: "absolute",
-                left: 0,
-                top: 0,
-                width: "100%",
-                height: "100%",
-                backgroundColor: "rgba(255,0,255,0)",
-            }}>
-
-            </div>
-        )
-    }
 
     _ElementBodyRaw = (): React.JSX.Element => {
         // The first render does not know which lines are visible. Fill them before the table is painted.
@@ -166,9 +152,10 @@ export class PvTable extends BaseWidget {
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
             >
-                {this.showSettings === true ? this.getSettings().getElement() : <this._ElementPvTable></this._ElementPvTable>}
-                {g_widgets1.isEditing() ? <this._ElementMask></this._ElementMask> : null}
-
+                {/* The editor can scroll and select the widget. Even scrolled controls must ignore mouse and keyboard. */}
+                <div inert={g_widgets1.isEditing()} style={{ display: "contents" }}>
+                    {this.showSettings ? this.getSettings().getElement() : <this._ElementPvTable />}
+                </div>
             </div>
         );
     };
@@ -243,8 +230,7 @@ export class PvTable extends BaseWidget {
             <this._ElementOptionsMenu
                 callbacks={{
                     "Add new channel above": () => {
-                        this.getRows().insert(rowIndex);
-                        this.forceUpdateTable();
+                        this.insertAndEditRow(rowIndex);
                     },
                     "Add new channel below": () => {
                         this.insertAndEditRow(rowIndex + 1);
@@ -548,6 +534,8 @@ export class PvTable extends BaseWidget {
         this.getTable().updateForceUpdateTableFunc(this.forceUpdateTable);
 
         const macros = this.getAllMacros();
+        const fields = this.expandFields(macros);
+        const { expandName } = this.createNameExpander(macros);
         const rows = this.getRows().getAll();
         const visibleLines = new Set(this.getTable().toBeUpdatedLineIndices);
 
@@ -615,7 +603,7 @@ export class PvTable extends BaseWidget {
                                 selectable={false}
                             >
                                 {/* lazy rendering */}
-                                {visibleLines.has(lineIndex) ? this.createLineContent(row, rowIndex, macros) : null}
+                                {visibleLines.has(lineIndex) ? this.createLineContent(row, rowIndex, expandName(row.name), fields) : null}
                             </this._ElementTableLineMemo>
                         );
                     })
@@ -626,8 +614,7 @@ export class PvTable extends BaseWidget {
     };
 
     /** The cells of one PV. */
-    private createLineContent = (row: type_PvTableRow, rowIndex: number, macros: Macros) => {
-        const channelNameLevel4 = BaseWidget.channelNameLevel0to4(row.name, macros);
+    private createLineContent = (row: type_PvTableRow, rowIndex: number, channelNameLevel4: string, fields: string[]) => {
         const severity = g_widgets1.getChannelsManager().getWidgetSeverity(channelNameLevel4);
         return (
             <>
@@ -645,6 +632,7 @@ export class PvTable extends BaseWidget {
                         type="checkbox"
                         checked={row.selected}
                         onChange={() => {
+                            if (g_widgets1.isEditing()) return;
                             this.getRows().toggleSelected(rowIndex);
                             this.forceUpdateTable();
                         }}
@@ -664,7 +652,7 @@ export class PvTable extends BaseWidget {
                     {row.value}
                 </this._ElementTableCell>
                 {/* PV fields  */}
-                {this.getFieldlNames().map((fieldName: string, index: number) => {
+                {fields.map((fieldName: string, index: number) => {
                     return (
                         <this._ElementTableCell
                             key={`${fieldName}-${index}`}
@@ -804,20 +792,31 @@ export class PvTable extends BaseWidget {
     // -------------------- value snapshot ----------------
 
     private takeSnapshot = () => {
+        if (g_widgets1.isEditing()) return;
         this.getRows().takeSnapshot(this.createNameExpander(), channelName => {
             return g_widgets1.getChannelsManager().getWidgetValue(channelName, true);
-        });
+        }, describeTarget);
         this.forceUpdateTable();
+    }
+
+    /** The PVA requests for POWER and POWER/value may both write the same value field of POWER. */
+    private restoreKey = (name: string): string => {
+        const channel = g_widgets1.getChannelsManager().findChannel(name);
+        if (channel?.protocol !== ChannelProtocol.PVA) return name;
+        const pv = channel.getChannelName().split("/")[0];
+        const field = [channel.getPvRequest(), channel.getValuePvRequest()].filter(Boolean).join(".");
+        return `pva://${pv}/${field}`;
     }
 
     /** Write the saved values of the checked lines. One message tells which of them could not be written. */
     private restoreSnapshot = async () => {
-        const snapshot = this.getRows().getSnapshot(this.createNameExpander());
+        if (g_widgets1.isEditing()) return;
+        const snapshot = this.getRows().getSnapshot(this.createNameExpander(), this.restoreKey);
         // a value whose line shows another PV now is gone
         this.forceUpdateTable();
 
-        const failed = (await Promise.all(snapshot.map(async ({ channelName, value }) => {
-            const problem = this.findRestoreProblem(channelName, value) ?? await g_widgets1.getChannelsManager().write(channelName, value);
+        const failed = (await Promise.all(snapshot.map(async ({ channelName, value, valueTarget }) => {
+            const problem = this.findRestoreProblem(channelName, value, valueTarget) ?? await g_widgets1.getChannelsManager().write(channelName, value);
             return problem === undefined ? [] : [{ channelName, problem }];
         }))).flat();
         // the display can be replaced or edited in the meantime
@@ -840,7 +839,7 @@ export class PvTable extends BaseWidget {
     }
 
     /** Why a saved number must not be written to a PV: its server came back with another kind of value, or it is read-only. */
-    private findRestoreProblem = (channelName: string, value: number): string | undefined => {
+    private findRestoreProblem = (channelName: string, value: number, valueTarget?: string): string | undefined => {
         const channels = g_widgets1.getChannelsManager();
         const accessRight = channels.getAccessRight(channelName);
         if (accessRight === Channel_ACCESS_RIGHTS.READ_ONLY || accessRight === Channel_ACCESS_RIGHTS.NO_ACCESS) {
@@ -849,15 +848,20 @@ export class PvTable extends BaseWidget {
         if (typeof channels.getWidgetValue(channelName, true) === "string") {
             return "its value is a text now";
         }
-        return channels.findArrayProblem(channelName, value);
+        const arrayProblem = channels.findArrayProblem(channelName, value);
+        if (arrayProblem !== undefined) return arrayProblem;
+        // A legacy file has no type information. A disconnected PV gets the regular connection error from write().
+        if (valueTarget !== undefined && channels.findChannel(channelName)?.isConnected() && (!valueTarget || valueTarget !== describeTarget(channelName))) {
+            return otherPvProblem;
+        }
+        return undefined;
     }
 
     /** Fills the present macros into the names of the lines. */
-    private createNameExpander = (): type_PvTableNames => {
-        const macros = this.getAllMacros();
+    private createNameExpander = (macros = this.getAllMacros()): type_PvTableNames => {
         const channels = g_widgets1.getChannelsManager();
         return {
-            expandName: name => BaseWidget.channelNameLevel0to4(name, macros),
+            expandName: name => BaseWidget.channelNameLevel0to4(name.trim(), macros).trim(),
             addProtocol: channelName => {
                 const name = channelName.trim();
                 const prefix = channelPrefixes[channels.getProtocol(name)];
@@ -867,10 +871,10 @@ export class PvTable extends BaseWidget {
     }
 
     private copyAllData = () => {
-        const macros = this.getAllMacros();
+        const { expandName } = this.createNameExpander();
         const result: Record<string, unknown> = {};
         for (const name of this.getChannelNamesLevel5()) {
-            const channelName = BaseWidget.channelNameLevel0to4(name, macros);
+            const channelName = expandName(name);
             result[channelName] = g_widgets1.getChannelsManager().getSnapshot(channelName);
         }
         void copyText(stringifyChannelData(result, { space: 4, nonFinite: "null" }));
@@ -880,32 +884,34 @@ export class PvTable extends BaseWidget {
 
     /** The name of the PV in this row, with the macros replaced, as it is connected. */
     private getRowChannelName = (rowIndex: number): string => {
-        return BaseWidget.channelNameLevel0to4(this.getRows().getName(rowIndex), this.getAllMacros());
+        return this.createNameExpander().expandName(this.getRows().getName(rowIndex));
     }
+
+    /** Resolve the columns with the same table macros for subscriptions and cell values. */
+    private expandFields = (macros: Macros) => this.getFieldlNames().map(name => macros.apply(name).trim());
 
     /** update channelNamesLevel0 from the row names and the field names */
     processChannelNames(): void {
         const channelNames = this.getChannelNamesLevel0();
         channelNames.length = 0;
-        const fieldNames = this.getFieldlNames().filter(name => name.trim() !== "" && !FIELDS_WITHOUT_CHANNEL.includes(name));
-        const { expandName } = this.createNameExpander();
+        const macros = this.getAllMacros();
+        const fieldNames = this.expandFields(macros).filter(name => name !== "" && !FIELDS_WITHOUT_CHANNEL.includes(name));
         for (const channelName of this.getChannelNamesLevel5()) {
             if (channelName.trim() === "") {
                 continue;
             }
-            // a name with a field, such as val1.VAL, has no other fields. The field can also be in a macro.
-            if (!channelName.includes(".") && !expandName(channelName).includes(".")) {
+            // A dot in a macro key is not a field. Only the expanded PV can already have one.
+            // Do not turn a variable declaration into separate local channels such as loc://x.RTYP.
+            const expandedName = macros.apply(channelName.trim()).trim();
+            if (expandedName !== "" && !expandedName.includes(".") && stripIaDeclaration(expandedName) === expandedName) {
                 for (const fieldName of fieldNames) {
-                    channelNames.push(`${channelName}.${fieldName}`);
+                    channelNames.push(`${expandedName}.${fieldName}`);
                 }
             }
             channelNames.push(channelName);
         }
         super.processChannelNames(false);
-        // the macros count only while the display runs
-        if (!g_widgets1.isEditing()) {
-            this.getRows().dropValuesOfOtherPvs(this.createNameExpander());
-        }
+        this.getRows().updateValueNames(this.createNameExpander(macros), g_widgets1.isEditing());
     }
 
     /**
@@ -1018,9 +1024,13 @@ export class PvTable extends BaseWidget {
         result.channelNames = this.getRows().getNames();
         result.channelValues = this.getRows().getValues();
         result.channelSelects = this.getRows().getSelects();
-        const valueNames = this.getRows().getValueNames();
+        const valueNames = this.getRows().getValueNames(this.createNameExpander);
         if (valueNames !== undefined) {
             result.channelValueNames = valueNames;
+        }
+        const valueTargets = this.getRows().getValueTargets();
+        if (valueTargets !== undefined) {
+            result.channelValueTargets = valueTargets;
         }
         return result;
     };

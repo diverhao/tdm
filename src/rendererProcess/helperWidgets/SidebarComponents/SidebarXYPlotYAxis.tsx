@@ -63,7 +63,11 @@ export class SidebarXYPlotYAxis {
     removeTrace = () => {
         this.getMainWidget().getChannelNamesLevel0().splice(this.yIndex * 2, 2);
         this.getPlotYAxes().splice(this.yIndex, 1);
-        this.getPlot().initRuntimeData();
+        const plot = this.getPlot();
+        if (this.yIndex < plot.selectedTraceIndex) {
+            plot.selectedTraceIndex--;
+        }
+        plot.initRuntimeData();
         this.yAxes.yAxes.splice(this.yIndex, 1);
         this.yAxes.yAxes.forEach((yAxis, index) => yAxis.yIndex = index);
         commitSidebarEdit(this.getMainWidget().getWidgetKey());

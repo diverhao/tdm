@@ -62,6 +62,20 @@ test("only the reply for the tab that is selected now is shown", async () => {
     assert.deepEqual(display.keys(), ["EmbeddedDisplay_e"], "nothing is added to the editor");
 });
 
+test("a local web page can have a # in its file name, a URL keeps its fragment", async () => {
+    for (const [name, address] of [
+        ["/a/page.html#2.html", "/a/page.html%232.html"],
+        ["C:\\a\\sheet#2.html", "file:///C:/a/sheet%232.html"],
+        ["file:///a/page%232.html#section", "file:///a/page%232.html#section"],
+        ["about:blank#section", "about:blank#section"],
+    ]) {
+        const display = await openWith([embedded("e", [tab(name, { isWebpage: true })])]);
+        const frame = display.get("EmbeddedDisplay_e");
+        assert.equal(frame._ElementWebpage().props.src, address);
+        assert.equal(frame.getTdlCopy(false).displays[0].tdlFileName, name);
+    }
+});
+
 test("a second reply to the same request does not replace the widgets that are shown", async () => {
     const display = await openWith([embedded("e", [tab("one.tdl")])]);
     const [request] = display.takeRequests();
@@ -210,17 +224,18 @@ test("a Group and a Repeater work inside an embedded display", async () => {
     const widget = display.get("EmbeddedDisplay_e");
     for (let cycle = 0; cycle < 3; cycle++) {
         display.reply(display.takeRequests()[0], content);
-        assert.deepEqual(display.texts(), ["a", "z", "row 1", "row 2", "after"]);
+        // Label z follows the template in the saved stack and stays above its generated rows.
+        assert.deepEqual(display.texts(), ["a", "row 1", "row 2", "z", "after"]);
 
         const group = display.children(widget).find(child => child?.getType() === "Group");
         assert.deepEqual(group.getItems().map(item => item.getWidgetKeys().length), [1, 1]);
         group.setSelectedItem(group.getItems()[1]);
         group.updateAppearance();
-        assert.deepEqual(display.texts(), ["b", "z", "row 1", "row 2", "after"]);
+        assert.deepEqual(display.texts(), ["b", "row 1", "row 2", "z", "after"]);
         widget.hide(false);
         assert.deepEqual(display.texts(), ["after"]);
         widget.unhide(false);
-        assert.deepEqual(display.texts(), ["b", "z", "row 1", "row 2", "after"], "the other tab stays hidden");
+        assert.deepEqual(display.texts(), ["b", "row 1", "row 2", "z", "after"], "the other tab stays hidden");
 
         assert.deepEqual([...display.manager.getWidgetsForSave().keys()], ["Canvas", "EmbeddedDisplay_e", "Label_after"]);
         await display.setMode(editing);
@@ -330,6 +345,63 @@ test("a display that embeds itself is not loaded without end", async () => {
     clicked.get("EmbeddedDisplay_e").selectTab(1, false, true);
     answerAll(clicked, contents);
     assert.deepEqual(clicked.texts(), ["s", "s", "o"]);
+});
+
+test("a repeated file can extend its prefix until the same effective value is seen again", async () => {
+    const next = value => embedded("e", [tab("row.tdl", { macros: [["P", value]] })]);
+    const display = await openWith([next("X")]);
+    for (const [prefix, value] of [["X", "$(P)1"], ["X1", "$(P)1"], ["X11", "X11"]]) {
+        const [request] = display.takeRequests();
+        assert.equal(request.macros[0][1], prefix);
+        display.reply(request, file([label(prefix), next(value)]));
+    }
+    display.reply(display.takeRequests()[0], file([label("duplicate")]));
+    assert.deepEqual(display.texts(), ["X", "X1", "X11"]);
+    assert.deepEqual(display.takeRequests(), []);
+});
+
+test("preview and execute use the same tab aliases and leave the original definitions in the editor", async () => {
+    const aliases = [["DEVICE", "$(ALIAS)"], ["ALIAS", "${P}"], ["P", "$(P)1"]];
+    const outer = embedded("e", [tab("$(FILE)", { macros: aliases })]);
+    const display = openDisplay([outer], { mode: editing, externalMacros: [["FILE", "child.tdl"], ["P", "SYS"]] });
+    display.root.getDisplayWindowClient().getTdlFolder = () => "/a";
+    const frame = display.get("EmbeddedDisplay_e");
+    const [item] = frame.getSidebar().getSidebarEmbeddedDisplayItems().getMembers();
+    assert.equal(item.isValidDisplayFile("$(FILE)"), true);
+    assert.equal(item.isValidDisplayFile("$(UNKNOWN)"), false);
+    frame.openChildTdlFile(0);
+    const preview = display.requests.find(r => r.event === "open-tdl-file").data;
+    assert.deepEqual(preview.tdlFileNames, ["child.tdl"]);
+    assert.deepEqual(preview.macros.slice(0, 3), [["DEVICE", "SYS1"], ["ALIAS", "SYS1"], ["P", "SYS1"]]);
+    await display.root.getWindowModeController().setMode(operating, false, true);
+    const request = display.requests.find(r => r.event === "read-embedded-display-tdl").data;
+    assert.deepEqual(request.macros, preview.macros);
+    assert.equal(request.tdlFileName, "child.tdl");
+    assert.deepEqual(frame.getTdlCopy(false).displays, outer.displays);
+});
+
+test("a tab can extend a prefix provided only by the child Canvas", async () => {
+    const rows = [["DEVICE", "$(P)"], ["P", "$(P)1"]];
+    for (const macros of [rows, rows.toReversed()]) {
+        const display = await openWith([embedded("e", [tab("inner.tdl", { macros })])]);
+        const [request] = display.takeRequests();
+        assert.deepEqual(request.macros, macros, "the prefix is not known yet");
+        display.reply(request, file([label("a")], { macros: [["P", "SYS"]] }));
+        const [child] = display.children(display.get("EmbeddedDisplay_e"));
+        assert.equal(child.getAllMacros().apply("$(P) / $(DEVICE)"), "SYS1 / SYS1");
+    }
+});
+
+test("a Phoebus file keeps its own prefix, defaults and escaped literals when embedded", async () => {
+    const outer = embedded("e", [tab("inside.tdl", { macros: [["P", "SYS"]] })]);
+    const display = await openWith([outer]);
+    const child = embedded("i", [tab("\\$(P)-$(P).tdl", { macros: [["P", "$(P):1"], ["Q", "$(P)"], ["F", "$(MISSING=default)"]] })]);
+    display.reply(display.takeRequests()[0], file([child], { phoebus: true, macros: [["P", "$(P):inside"]] }));
+    const [inner] = display.children(display.get("EmbeddedDisplay_e"));
+    assert.equal(inner.getAllMacros().apply("\\$(P) $(P)"), "$(P) SYS:inside");
+    const [request] = display.takeRequests();
+    assert.equal(request.tdlFileName, "$(P)-SYS:inside.tdl");
+    assert.deepEqual(request.macros.slice(0, 3), [["P", "SYS:inside:1"], ["Q", "SYS:inside"], ["F", "default"]]);
 });
 
 test("removing an embedded display stops its loading text and removes its widgets", async t => {

@@ -78,8 +78,8 @@ export class SeqStateSet {
     }
 
     /** For value_is_changed() in the code of this state set. */
-    isChanged = (channelName: string) => {
-        return this._presentChanges.hasNewValue(channelName);
+    isChanged = (channelName: string, condition?: Condition) => {
+        return this._presentChanges.hasNewValue(channelName, condition);
     }
 
     /**
@@ -253,10 +253,9 @@ export class SeqStateSet {
         } else {
             this._oldValuesUntil = newValuesAt;
             // the action must not be started again by what it has written, but the other conditions have not seen it yet
-            const hasOwnValues = this._newChanges.removeOwnValues();
-            const hasOtherChanges = !this._newChanges.isEmpty();
-            if ((hasOwnValues || hasOtherChanges) && newValuesAt < this._nextCheckAt) {
-                if (!hasOtherChanges) {
+            this._newChanges.markOwnValues(condition);
+            if (!this._newChanges.isEmpty() && newValuesAt < this._nextCheckAt) {
+                if (!this._newChanges.hasOtherChanges()) {
                     this._doneConditions = doneConditions;
                     this._doneUntil = this._nextCheckAt;
                 }
@@ -264,6 +263,15 @@ export class SeqStateSet {
             }
         }
         this._presentChanges = new SeqChanges();
+    }
+
+    /** A completed action must not block later conditions that are waiting for its write. */
+    skipOwnTrigger = (condition: Condition) => {
+        if (!this._doneConditions.includes(condition) || this._doneUntil <= performance.now()) {
+            return false;
+        }
+        this._nextCheckAt = Math.min(this._nextCheckAt, this._doneUntil);
+        return true;
     }
 
     /**
@@ -276,8 +284,7 @@ export class SeqStateSet {
      * After an action whose own values are the only news, its condition waits for the next PV update or the end of a delay().
      */
     mustWaitForNewValues = (condition: Condition): boolean => {
-        const newValuesUntil = condition.usesDelay() ? this._awaitedValues.getEnd() : this._oldValuesUntil;
-        const until = this._doneConditions.includes(condition) ? this._doneUntil : newValuesUntil;
+        const until = condition.usesDelay() ? this._awaitedValues.getEnd() : this._oldValuesUntil;
         if (until <= performance.now()) {
             return false;
         }

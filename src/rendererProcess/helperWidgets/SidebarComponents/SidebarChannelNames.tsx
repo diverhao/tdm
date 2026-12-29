@@ -77,13 +77,21 @@ export class SidebarChannelNames extends SidebarComponent {
             Log.warn("Channel names with a dot cannot be added to the PV Table here, ignore", ignoredChannelNames.join(", "));
         }
 
-        // a name that is ignored does not replace the one that was at its place
+        // Count occurrences: one retained A cannot account for both rows of A,A after a rejected edit.
+        const missing = new Map<string, number>();
+        for (const name of oldChannelNames) missing.set(name, (missing.get(name) ?? 0) + 1);
+        for (const name of channelNames) missing.set(name, (missing.get(name) ?? 0) - 1);
+
+        // A name that is ignored does not replace the one at its place, unless that row has already moved.
         const newChannelNames = channelNames.flatMap((channelName, index) => {
             if (!isIgnored(channelName)) {
                 return [channelName];
             }
             const oldChannelName = oldChannelNames[index];
-            return oldChannelName && !channelNames.includes(oldChannelName) ? [oldChannelName] : [];
+            const count = missing.get(oldChannelName) ?? 0;
+            if (count <= 0) return [];
+            missing.set(oldChannelName, count - 1);
+            return [oldChannelName];
         });
         if (newChannelNames.length === oldChannelNames.length && newChannelNames.every((channelName, index) => channelName === oldChannelNames[index])) {
             return;

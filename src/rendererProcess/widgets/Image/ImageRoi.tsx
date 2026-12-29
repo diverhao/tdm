@@ -39,13 +39,14 @@ const dragHandles: Record<"move" | "top" | "right" | "bottom" | "left", (box: ty
     move: (box, dx, dy) => ({ ...box, x: box.x + dx, y: box.y + dy }),
     top: (box, _dx, dy, step) => {
         const h = Math.max(step.y, box.h - dy);
-        return { ...box, y: box.y + box.h - h, h };
+        // Subtract the sizes first so an unchanged edge has exactly zero displacement.
+        return { ...box, y: box.y + (box.h - h), h };
     },
     right: (box, dx, _dy, step) => ({ ...box, w: Math.max(step.x, box.w + dx) }),
     bottom: (box, _dx, dy, step) => ({ ...box, h: Math.max(step.y, box.h + dy) }),
     left: (box, dx, _dy, step) => {
         const w = Math.max(step.x, box.w - dx);
-        return { ...box, x: box.x + box.w - w, w };
+        return { ...box, x: box.x + (box.w - w), w };
     },
 };
 
@@ -91,12 +92,10 @@ export class ImageRoi {
     roiUpdaters: Map<number, React.Dispatch<React.SetStateAction<type_ShownRoiBox>>> = new Map();
 
     /**
-     * ROIs currently being dragged (move or resize), with the function that stops the drag.
-     * `updateRoisFromPvs()` skips these so that incoming PV values
-     * (which haven't been updated yet — PVs are written on mouseUp)
-     * don't overwrite the in-progress drag position.
+     * Incoming values leave a drag in progress, but a disconnect cancels it.
+     * Unmounting only needs to remove the listeners.
      */
-    private drags: Map<number, () => void> = new Map();
+    private readonly drags = new Map<number, { stop: () => void; cancel: () => void }>();
 
     constructor(plot: ImagePlot) {
         this._plot = plot;
@@ -166,9 +165,17 @@ export class ImageRoi {
             this.updateRoiFromPvs(roiData, setBox);
             return () => {
                 this.roiUpdaters.delete(index);
-                this.drags.get(index)?.();
+                this.drags.get(index)?.stop();
             };
         }, [index]);
+
+        // A channel can signal a disconnect without sending another sample.
+        const hasValues = this.hasRoiValues(roiData);
+        React.useEffect(() => {
+            if (!hasValues) {
+                this.drags.get(index)?.cancel();
+            }
+        }, [hasValues, index]);
 
         const { left, right, top, bottom } = plot.getViewAxes();
         const xRange = right - left;
@@ -187,7 +194,7 @@ export class ImageRoi {
 
         const borderColor = roiData.color || "yellow";
         // a box with a default or an old value must not look like the region that the detector uses
-        const borderStyle = this.hasRoiValues(roiData) ? "solid" : "dotted";
+        const borderStyle = hasValues ? "solid" : "dotted";
 
         const startDrag = (event: React.MouseEvent, handle: keyof typeof dragHandles) => {
             // the other buttons are for the widget, for example to open the context menu
@@ -202,7 +209,7 @@ export class ImageRoi {
             }
 
             // the mouse button may have been released where the window did not notice it
-            this.drags.get(index)?.();
+            this.drags.get(index)?.stop();
 
             // Select the numeric edge once. On an upward Y axis the top handle changes the high endpoint.
             if (xRange < 0) {
@@ -221,8 +228,8 @@ export class ImageRoi {
             // zoomed window these are not the pixels of the plot.
             let { clientX, clientY } = event;
             const onMove = (ev: MouseEvent) => {
-                if (!isLeftButtonDown(ev)) {
-                    // the window did not notice that the button was released, nobody has seen this position
+                if (!isLeftButtonDown(ev) || !this.hasRoiValues(roiData)) {
+                    // The window missed a release, or the drag has lost one of its values.
                     cancel();
                     return;
                 }
@@ -260,7 +267,7 @@ export class ImageRoi {
                 // the PVs may refuse the values, then the box goes back to the place that they have
                 plot.getMainWidget().addSchedule(setTimeout(this.updateRoisFromPvs, 500));
             };
-            this.drags.set(index, stop);
+            this.drags.set(index, { stop, cancel });
             window.addEventListener("mousemove", onMove);
             window.addEventListener("mouseup", onUp);
         };
@@ -487,8 +494,15 @@ export class ImageRoi {
         const rois = this.getPlot().getMainWidget().getRegionsOfInterest();
         for (const [index, setBox] of this.roiUpdaters) {
             const roi = rois[index];
-            if (roi !== undefined && !this.drags.has(index)) {
+            if (roi === undefined) {
+                continue;
+            }
+            const drag = this.drags.get(index);
+            if (drag === undefined) {
                 this.updateRoiFromPvs(roi, setBox);
+            } else if (!this.hasRoiValues(roi)) {
+                // A connection can return with different limits or units before mouseup.
+                drag.cancel();
             }
         }
     };

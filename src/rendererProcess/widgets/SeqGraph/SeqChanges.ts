@@ -1,17 +1,19 @@
-/** What the update of a PV has brought to the program. The name is the one in connect(). */
+import type { Condition } from "./Condition";
+
+/** What the update of a PV has brought to the program. The name is the resolved value key. */
 export type type_seqUpdate = { channelName: string; hasNewValue: boolean; hasNewAlarm: boolean };
 
 /** The changes of the PVs that a state set has not used in its conditions yet. */
 export class SeqChanges {
     /** The PVs with a new value */
     private readonly _values = new Set<string>();
-    /** The ones of them that only have the value that the state set has written */
-    private readonly _ownValues = new Set<string>();
+    /** Echoes received during an action. Only the originating condition must ignore them. */
+    private readonly _ownValues = new Map<string, Condition | undefined>();
     private _hasNewAlarm = false;
 
-    add = ({ channelName, hasNewValue, hasNewAlarm }: type_seqUpdate, isOwn: boolean) => {
+    add = ({ channelName, hasNewValue, hasNewAlarm }: type_seqUpdate, isOwn: boolean, writer?: Condition) => {
         if (hasNewValue && isOwn && !this._values.has(channelName)) {
-            this._ownValues.add(channelName);
+            this._ownValues.set(channelName, writer);
         } else if (hasNewValue && !isOwn) {
             this._ownValues.delete(channelName);
         }
@@ -24,21 +26,21 @@ export class SeqChanges {
     /** Put back changes that were taken for a check of the conditions. */
     putBack = (changes: SeqChanges) => {
         for (const channelName of changes._values) {
-            this.add({ channelName, hasNewValue: true, hasNewAlarm: false }, changes._ownValues.has(channelName));
+            this.add({ channelName, hasNewValue: true, hasNewAlarm: false }, changes._ownValues.has(channelName), changes._ownValues.get(channelName));
         }
         this._hasNewAlarm ||= changes._hasNewAlarm;
     }
 
-    /** @returns whether there were any */
-    removeOwnValues = (): boolean => {
-        const hasOwnValues = this._ownValues.size > 0;
-        this._ownValues.forEach(channelName => this._values.delete(channelName));
-        this._ownValues.clear();
-        return hasOwnValues;
+    markOwnValues = (writer: Condition) => {
+        for (const [name, origin] of this._ownValues) {
+            if (origin === undefined) this._ownValues.set(name, writer);
+        }
     }
 
-    hasNewValue = (channelName: string) => {
-        return this._values.has(channelName);
+    hasOtherChanges = () => this._hasNewAlarm || this._values.size > this._ownValues.size;
+
+    hasNewValue = (channelName: string, condition?: Condition) => {
+        return this._values.has(channelName) && (condition === undefined || this._ownValues.get(channelName) !== condition);
     }
 
     isEmpty = () => {

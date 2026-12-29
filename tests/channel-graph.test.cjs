@@ -16,9 +16,9 @@ const recordTypes = {
 };
 
 /** A display with one Channel Graph. fields: what the IOC answers. */
-async function open(channelNames, fields, { hasDbd = true } = {}) {
+async function open(channelNames, fields, { hasDbd = true, externalMacros = [] } = {}) {
     const values = {}, severities = {}, reads = [];
-    const display = openDisplay([widgetTdl("ChannelGraph", "ChannelGraph_1", { channelNames })], { values, mode: editing });
+    const display = openDisplay([widgetTdl("ChannelGraph", "ChannelGraph_1", { channelNames })], { values, mode: editing, externalMacros });
     const graph = display.get("ChannelGraph_1");
     const manager = display.root.getChannelsManager();
     const bare = key => key.replace(/^ca:\/\//, "");
@@ -67,6 +67,9 @@ test("a link is a PV, a constant or an address", () => {
     for (const link of ["pv1", "13IDA:m1.VAL NPP", "5VPS:Current", "pva://x", " A CP MS"]) assert.ok(isPvLink(link), link);
     for (const link of ["", "0.5", "-1e3", "0x10", "1", "@dev3 c5 s7", "#C0 S1 @", '{pva:"x"}', "[1, 2]"]) assert.ok(!isPvLink(link), link);
     assert.equal(getBaseName("pv1.VAL3 NPP MS"), "pv1");
+    assert.equal(getBaseName("pva://T/display/units"), "pva://T");
+    assert.equal(getBaseName("ca://sector/T.VAL"), "ca://sector/T");
+    assert.deepEqual(describeLink("INPA", "pva://T/value CP", true), { nodeName: "pva://T", isPv: true, edgeLabel: "INPA: /value CP" });
     assert.deepEqual(describeLink("INPA", "pv1.VAL3 NPP MS", true), { nodeName: "pv1", isPv: true, edgeLabel: "INPA: .VAL3 NPP MS" });
     assert.deepEqual(describeLink("INPA", "pv1 NPP", true), { nodeName: "pv1", isPv: true, edgeLabel: "INPA: .VAL NPP" });
     assert.deepEqual(describeLink("INPB", "0.5", false), { nodeName: "0.5", isPv: false, edgeLabel: "INPB: 0.5" });
@@ -151,6 +154,68 @@ test("a prefix is not a part of the name if it stands for the default protocol",
     await graph.expand("pva://A");
     await graph.expand("ca://A");
     assert.deepEqual(graph.nodes.get().filter(node => node.isPv).map(node => node.name), ["A", "ca://A"]);
+});
+
+test("a field path belongs to the request for PVA, but a slash belongs to the name for CA", async () => {
+    const graph = await open([], { "T.RTYP": "ai", "S/T.RTYP": "ai" });
+    graph.root.getDisplayWindowClient().getProfileEntry = () => "PVA";
+    await graph.expand("T/value");
+    await graph.expand("pva://T/display/units");
+    await graph.expand("ca://S/T.VAL");
+    assert.deepEqual(graph.nodes.get().map(node => node.name), ["T", "ca://S/T"]);
+    assert.equal(graph.reads.filter(name => name === "T.RTYP").length, 1);
+});
+
+test("the entered macro and explicit PV share one node, its links and its alarm", async () => {
+    const graph = await open([], ioc, { externalMacros: [["RECORD", "A"]] });
+    await graph.expand("$(RECORD).VAL");
+    graph.severities.A = ChannelSeverity.MAJOR;
+    graph.change({ A: 52 });
+    const reads = graph.reads.length;
+    await graph.expand("ca://A");
+    assert.equal(graph.reads.length, reads);
+    assert.deepEqual(graph.labels(), ["A\n(ai) (7 seconds)\n52", "@asyn(PORT,0)V.x"]);
+    assert.equal(graph.border("A"), "rgba(255,0,0,1)");
+});
+
+test("Probe follows the pointer, including empty space, in a multiple selection", async () => {
+    const { graph, nodes, requests } = await open(["B"], ioc);
+    const [b, a] = nodes.get();
+    graph.network = { getNodeAt: ({ x }) => x === 60 ? a.id : undefined };
+    const click = x => graph.handleDoubleClickNode({ nodes: [b.id, a.id], pointer: { DOM: { x, y: 20 } } });
+    click(60);
+    click(80);
+    assert.deepEqual(requests.filter(r => r.event === "create-utility-display-window").map(r => r.data.utilityOptions.channelNames), [["A"]]);
+});
+
+test("independent roots have distinct positions and new searches follow the panned view", async () => {
+    const { graph, nodes, expand } = await open([], { "A.RTYP": "ai", "B.RTYP": "ai", "C.RTYP": "ai" });
+    let left = 0;
+    graph.network = {
+        getViewPosition: () => ({ x: left + 250, y: 250 }),
+        DOMtoCanvas: ({ x, y }) => ({ x: left + x, y }),
+        getPositions: () => Object.fromEntries(nodes.get().map(node => [node.id, node])),
+        getBoundingBox: () => ({ left: -50, right: 50 }),
+    };
+    await expand("A");
+    await expand("B");
+    left = 900;
+    await expand("C");
+    const [a, b, c] = nodes.get();
+    assert.ok(Math.abs(a.x - b.x) > 100 || Math.abs(a.y - b.y) > 55);
+    assert.ok(c.x > left && c.x < left + 500 && c.y > 80 && c.y < 500);
+});
+
+test("clearing forgets searches but keeps an explicitly configured startup PV", async () => {
+    for (const configured of [[], [""], ["A.VAL"]]) {
+        const graph = await open([...configured], ioc);
+        await graph.expand("B");
+        graph.graph.clearGraph();
+        assert.deepEqual(graph.graph.getTdlCopy().channelNames, configured);
+        await graph.expand("13IDA:m1");
+        assert.deepEqual(graph.graph.getTdlCopy().channelNames, [configured[0] || "13IDA:m1"]);
+        assert.deepEqual(graph.graph.getChannelNamesLevel0(), configured);
+    }
 });
 
 test("the links of a record that is read over CA lead to CA PVs, also if PVA is the default protocol", async () => {
@@ -279,9 +344,42 @@ test("a record of a db file that only changes another record is looked for elsew
     assert.deepEqual(graph.labels(), ["D\n(ai) (Passive)", "E"]);
 });
 
+test("a later database definition supersedes a pending IOC fallback only for that record", async () => {
+    const graph = await open([], ioc);
+    graph.graph.loadDbFile("/a.db", [{ NAME: "A", RTYP: "ai", INP: "OLD CP" }]);
+    await graph.expand("A");
+    const release = graph.delayReads();
+    await graph.expand("13IDA:m1");
+    graph.graph.loadDbFile("/a.db", []);
+    await graph.settle();
+    graph.graph.loadDbFile("/a.db", [{ NAME: "A", RTYP: "ao", OUT: "NEW PP" }]);
+    await graph.settle();
+    assert.ok(graph.labels().includes("NEW"));
+    assert.ok(!graph.labels().includes("OLD"));
+    await release();
+    assert.deepEqual(graph.edges(), ["FLNK: .VAL", "OUT: #C0 S1 @", "OUT: .VAL PP"]);
+    assert.ok(!graph.labels().includes("OLD"));
+});
+
+test("retiring a database uses the next open definition and makes no new IOC reads", async () => {
+    const graph = await open([], ioc);
+    graph.graph.loadDbFile("/old.db", [{ NAME: "A", RTYP: "ai", INP: "OLD CP" }]);
+    graph.graph.loadDbFile("/new.db", [{ NAME: "A", RTYP: "ao", OUT: "NEW PP" }]);
+    await graph.expand("A");
+    graph.graph.updateDbFile("/old.db");
+    await graph.settle();
+    assert.deepEqual(graph.labels(), ["A\n(ao) (Passive)", "NEW"]);
+    graph.graph.updateDbFile("/new.db");
+    await graph.settle();
+    assert.deepEqual([graph.labels(), graph.reads], [[], []]);
+});
+
 /** The graph on a page. The drawing itself is not tested, it only records what it is told. */
 async function show(t, channelNames, fields) {
-    const network = { handlers: {}, on(name, handler) { this.handlers[name] = handler; }, destroy() { this.isDestroyed = true; }, moveTo() {}, getViewPosition: () => ({ x: 0, y: 0 }) };
+    const network = {
+        handlers: {}, on(name, handler) { this.handlers[name] = handler; }, destroy() { this.isDestroyed = true; }, moveTo() {},
+        getViewPosition: () => ({ x: 250, y: 250 }), getPositions: () => ({}), DOMtoCanvas: position => position,
+    };
     const graph = await open(channelNames, fields);
     t.mock.method(graph.graph, "createNetwork", () => { graph.graph.network = network; });
     const page = openPage(t, graph.root.getElement());

@@ -86,7 +86,7 @@ const calculatorKeyRows: type_Calculator_keySpec[][] = [
         { label: "\u2212", displayText: latex("-"), insert: "\u2212" },
     ],
     [
-        { label: "e", displayText: latex("\\mathrm{e}"), insert: "e" },
+        { label: "e", displayText: latex("\\mathrm{e}"), insert: "\u212F" },
         { label: "\u03C0", displayText: latex("\\pi"), insert: "\u03C0" },
         { label: "", hidden: true },
         { label: "0", displayText: latex("0"), insert: "0" },
@@ -224,10 +224,15 @@ export class Calculator extends BaseWidget {
         inputElementRef: type_Calculator_inputRef;
     }) => {
         const { historyFontSize, inputFontSize } = this.getCalculatorFontSizes();
-        React.useEffect(() => {
-            if (inputElementRef !== undefined && inputElementRef.current !== null && this.futureCursorPosition !== -1) {
-                inputElementRef.current.setSelectionRange(this.futureCursorPosition, this.futureCursorPosition);
+        React.useLayoutEffect(() => {
+            const input = inputElementRef.current;
+            if (input !== null && this.futureCursorPosition !== -1) {
+                input.setSelectionRange(this.futureCursorPosition, this.futureCursorPosition);
                 this.futureCursorPosition = -1;
+                // An unfocused input does not scroll to the cursor. Keypad edits there are always at the end.
+                if (document.activeElement !== input) {
+                    input.scrollLeft = input.scrollWidth;
+                }
             }
         });
         return (
@@ -283,6 +288,7 @@ export class Calculator extends BaseWidget {
                     >
                         <input
                             ref={inputElementRef}
+                            readOnly={g_widgets1.isEditing()}
                             style={{
                                 backgroundColor: "rgba(0,255,0,0)",
                                 border: "none",
@@ -297,8 +303,9 @@ export class Calculator extends BaseWidget {
                                 caretColor: "rgba(255,255,255,1)",
                             }}
                             onChange={(event) => {
-                                event.preventDefault();
-                                setInputLine(event.target.value);
+                                if (!g_widgets1.isEditing()) {
+                                    setInputLine(event.target.value);
+                                }
                             }}
                             onFocus={(event) => {
                                 event.preventDefault();
@@ -589,12 +596,14 @@ export class Calculator extends BaseWidget {
             return;
         }
 
-        const oldValue = inputElement.value;
+        const { value, selectionStart, selectionEnd } = inputElement;
+        const focus = document.activeElement;
         try {
             // the input box has one line only, a copied line or table cell often ends with a line break
             const text = (await navigator.clipboard.readText()).replace(/[\r\n]+/g, "");
-            // a web browser may ask for the permission first: the text does not belong to what was typed since then
-            if (text !== "" && inputElement.value === oldValue) {
+            // The browser may have asked for permission while the user moved to a different selection or field.
+            if (text !== "" && inputElementRef.current === inputElement && document.activeElement === focus
+                && inputElement.value === value && inputElement.selectionStart === selectionStart && inputElement.selectionEnd === selectionEnd) {
                 this.insertText(text, setInputLine, inputElementRef);
             }
         } catch (e) {
@@ -618,6 +627,7 @@ export class Calculator extends BaseWidget {
             return;
         }
         this.replaceInput("", 0, inputElement.value.length, setInputLine, inputElement);
+        this.currentHistoryIndex = 0;
         this.unfinishedInputLine = "";
         inputElement.blur();
     };

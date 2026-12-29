@@ -24,7 +24,13 @@ import {
 import { Macros } from "../../../common/Macros";
 import { confirmAction } from "../BaseWidget/confirmAction";
 import { getCurrentTdlFolder } from "../BaseWidget/currentTdlFolder";
-import type { ChannelsManager } from "../../channel/ChannelsManager";
+import type { ChannelsManager, RendererChannel } from "../../channel/ChannelsManager";
+
+// A number may be followed by its unit. Only the channel's parser decides what the PV will get.
+const hasFraction = (input: string) => input.split(",").some(part => {
+    const number = Number.parseFloat(part);
+    return Number.isFinite(number) && !Number.isInteger(number);
+});
 
 export class ActionButton extends BaseWidget {
 
@@ -121,7 +127,7 @@ export class ActionButton extends BaseWidget {
 
         const allText = this.getAllText();
 
-        const whiteSpace = allText.wrapWord ? "normal" : "pre";
+        const whiteSpace = allText.wrapWord ? "pre-wrap" : "pre";
         const justifyContent = allText.horizontalAlign;
         const alignItems = allText.verticalAlign;
         const outline = this.drawnDisconnected ? "none" : this._getElementAreaRawOutlineStyle();
@@ -254,7 +260,7 @@ export class ActionButton extends BaseWidget {
                 }}
             >
                 {/* text */}
-                {buttonText}
+                {showDropDownArrow ? <span style={{ minWidth: 0, overflow: "hidden" }}>{buttonText}</span> : buttonText}
                 {/* dropdown arrow */}
                 {showDropDownArrow ?
                     <img src={`${getBasePath()}/webpack/resources/webpages/arrowDown-thin.svg`}
@@ -262,6 +268,7 @@ export class ActionButton extends BaseWidget {
                             width: this.getAllStyle()["fontSize"] * 0.7,
                             height: this.getAllStyle()["fontSize"] * 0.7,
                             marginLeft: 5,
+                            flexShrink: 0,
                             display: "inline-flex",
                         }}
                     ></img>
@@ -272,12 +279,30 @@ export class ActionButton extends BaseWidget {
     }
 
     _ElementActionButtonMulti = () => {
-        const selectRef = React.useRef<HTMLSelectElement>(null);
+        // A closed native select fires change for each prefix match. Preview those matches until Enter.
+        const navigating = React.useRef(false);
+        const [choice, setChoice] = React.useState("-1");
         // the widget may have been activated before its first render
         const [dropDownActivated, setDropDownActivated] = React.useState(this.dropDownActivated);
         this.setDropDownActivated = setDropDownActivated;
         const numActions = this.getActions().length;
         const isDisabled = this.isDisabled();
+        const isInvisible = this.isInvisible();
+        const cancel = () => {
+            navigating.current = false;
+            setChoice("-1");
+        };
+        const commit = (value: string) => {
+            cancel();
+            const index = parseInt(value, 10);
+            if (g_widgets1.isEditing() || this.isHidden() || (isInvisible && !this.reactsWhileInvisible())) return;
+            if (index >= 0) this.executeAction(index);
+        };
+        // A select can lose focus without a blur event when disabled.
+        const canPreview = !isDisabled && !isInvisible && !this.isHidden() && !g_widgets1.isEditing();
+        React.useEffect(() => {
+            if (!canPreview) cancel();
+        }, [canPreview]);
 
         if (numActions <= 1) {
             return null;
@@ -289,9 +314,9 @@ export class ActionButton extends BaseWidget {
 
         return (
             <select
-                ref={selectRef}
-                defaultValue={"-1"}
+                value={choice}
                 disabled={isDisabled}
+                tabIndex={isInvisible ? -1 : undefined}
                 style={{
                     position: "absolute",
                     top: 0,
@@ -300,7 +325,9 @@ export class ActionButton extends BaseWidget {
                     border: "none",
                     width: "100%",
                     height: "100%",
-                    backgroundColor: "rgba(0,0,0,0)",
+                    backgroundColor: choice === "-1" ? "transparent" : "Canvas",
+                    color: "CanvasText",
+                    font: "inherit",
                     MozAppearance: "none",
                     WebkitAppearance: "none",
                     overflow: "hidden",
@@ -308,12 +335,28 @@ export class ActionButton extends BaseWidget {
                     // the button behind it shows with its cursor that it is disabled
                     pointerEvents: isDisabled ? "none" : undefined,
                 }}
-                onChange={(event: React.ChangeEvent<HTMLSelectElement>) => {
-                    this.handleChangeOnSelect(event);
-                    // go back to empty option (value = -1) after executing the option
-                    if (selectRef.current !== null) {
-                        selectRef.current.value = "-1";
+                onBlur={cancel}
+                onMouseDown={cancel}
+                onKeyDown={(event) => {
+                    if (!canPreview) {
+                        if (event.key !== "Tab" && event.key !== "Escape") event.preventDefault();
+                        return;
                     }
+                    if (event.key === "Escape" || (event.key === "Enter" && (choice !== "-1" || event.repeat))) {
+                        event.preventDefault();
+                        // Reset the native type-ahead buffer too, so another search can start immediately.
+                        event.currentTarget.blur();
+                        event.currentTarget.focus({ preventScroll: true });
+                        if (event.key === "Enter" && !event.repeat) commit(choice);
+                        return;
+                    }
+                    navigating.current = event.key.length === 1 || (!event.altKey && event.key.startsWith("Arrow"))
+                        || ["Home", "End", "PageUp", "PageDown"].includes(event.key);
+                }}
+                onKeyUp={() => { navigating.current = false; }}
+                onChange={(event) => {
+                    if (navigating.current) setChoice(event.target.value);
+                    else commit(event.target.value);
                 }}
             >
 
@@ -360,18 +403,6 @@ export class ActionButton extends BaseWidget {
         this.executeAction(0);
     }
 
-    handleChangeOnSelect = (event: React.ChangeEvent<HTMLSelectElement>) => {
-
-        if (g_widgets1.isEditing()) {
-            return;
-        }
-        const index = parseInt(event.target.value);
-        if (isNaN(index)) {
-            return;
-        }
-        this.executeAction(index);
-    }
-
     // -------------------- actions ----------------
 
     executeAction = (index: number) => {
@@ -385,7 +416,7 @@ export class ActionButton extends BaseWidget {
         if (type === "OpenDisplay") {
             this.openDisplay(index);
         } else if (type === "WritePV") {
-            this.writePv(index);
+            void this.writePv(index);
         } else if (type === "OpenWebPage") {
             this.openWebpage(index);
         } else if (type === "ExecuteCommand") {
@@ -437,7 +468,7 @@ export class ActionButton extends BaseWidget {
         };
     }
 
-    writePv = (index: number) => {
+    writePv = async (index: number) => {
         const tdl = this.getActions()[index] as type_action_writepv_tdl;
         // the macros of this widget, they can differ from those of the window inside an EmbeddedDisplay
         const channelName = this.expandMacros(tdl["channelName"]).trim();
@@ -448,13 +479,51 @@ export class ActionButton extends BaseWidget {
         }
         const channelsManager = g_widgets1.getChannelsManager();
         const ipcManager = g_widgets1.getRoot().getDisplayWindowClient().getIpcManager();
-        confirmAction(ipcManager, tdl, `You are about to change ${channelName} to ${channelValue}`, () => {
-            void this.writeToChannel(channelsManager, channelName, channelValue);
+        // Integer PVs truncate fractions. A menu can have no monitor for this target, so learn its
+        // type before asking. Plain whole numbers and labels do not need a preliminary connection.
+        let confirmedValue: string | undefined;
+        if (tdl.confirmOnWrite && !/^(loc|glb):\/\//.test(channelName) && hasFraction(channelValue)) {
+            const owner = GlobalMethods.generateWidgetKey("confirmation");
+            const channel = channelsManager.createChannel(channelName, owner);
+            if (!channel) {
+                this.showWriteProblem(channelName, "it is not a valid PV name");
+                return;
+            }
+            try {
+                const ready = !channel.needsMetadata() || await channel.getMeta(3);
+                if (g_widgets1.getBaseWidget(this.getWidgetKey()) !== this || g_widgets1.isEditing() || this.isDisabled()) return;
+                if (!ready || !channel.isConnected()) {
+                    this.showWriteProblem(channelName, "the PV is not connected");
+                    return;
+                }
+                confirmedValue = this.valueForConfirmation(channel, channelValue);
+            } finally {
+                channel.destroy(owner);
+            }
+        }
+        confirmAction(ipcManager, tdl, `You are about to change ${channelName} to ${confirmedValue ?? channelValue}`, () => {
+            void this.writeToChannel(channelsManager, channelName, channelValue, confirmedValue);
         });
     };
 
+    private valueForConfirmation(channel: RendererChannel, input: string): string {
+        // Preserve text and state names, even if they look like numbers.
+        if (channel.getEnumChoices().length > 0) return input;
+        try {
+            const value = channel.parseInput(input);
+            if (typeof value === "number" && value !== Number.parseFloat(input)) return String(value);
+            if (Array.isArray(value) && value.every(item => typeof item === "number")) {
+                const parts = input.split(",");
+                if (value.some((item, i) => item !== Number.parseFloat(parts[i]))) return value.join(", ");
+            }
+        } catch {
+            // writeOnce reports invalid input. A menu may still need the choices of a PVA enum.
+        }
+        return input;
+    }
+
     /** A menu target may need a connection. A single action can reuse its monitor. */
-    private writeToChannel = async (channelsManager: ChannelsManager, channelName: string, value: string | number) => {
+    private writeToChannel = async (channelsManager: ChannelsManager, channelName: string, value: string, confirmedValue?: string) => {
         // the display can be replaced or edited while the user is asked or while the PV is searched
         const isOver = () => channelsManager !== g_widgets1.getChannelsManager() || g_widgets1.isEditing();
         if (isOver()) {
@@ -463,7 +532,17 @@ export class ActionButton extends BaseWidget {
         const findCancelReason = () => {
             // for example an Embedded Display shows another file now
             const isRemoved = g_widgets1.getBaseWidget(this.getWidgetKey()) !== this;
-            return isRemoved ? "the button is not on the display any more" : this.isDisabled() ? "the button is disabled now" : undefined;
+            if (isRemoved) return "the button is not on the display any more";
+            if (this.isDisabled()) return "the button is disabled now";
+            // The PV may have reconnected with a different type since the confirmation.
+            if (confirmedValue !== undefined) {
+                const channel = channelsManager.findChannel(channelName);
+                if (channel?.isConnected() && !channel.needsMetadata()) {
+                    const currentValue = this.valueForConfirmation(channel, value);
+                    if (currentValue !== confirmedValue) return `this would now set it to ${currentValue} instead of ${confirmedValue}`;
+                }
+            }
+            return undefined;
         };
         const problem = findCancelReason() ?? await channelsManager.writeOnce(channelName, value, this.getWidgetKey(), undefined, findCancelReason);
         if (problem === undefined || isOver()) {
@@ -501,6 +580,10 @@ export class ActionButton extends BaseWidget {
         const ipcManager = displayWindowClient.getIpcManager();
         const displayWindowId = displayWindowClient.getWindowId();
         confirmAction(ipcManager, text, "You are about to execute command " + command, () => {
+            if (g_widgets1.getBaseWidget(this.getWidgetKey()) !== this) {
+                ipcManager.showError(["The button is not on the display any more, so nothing was done."]);
+                return;
+            }
             if (this.isDisabled()) {
                 ipcManager.showError(["The button is disabled now, so nothing was done."]);
                 return;

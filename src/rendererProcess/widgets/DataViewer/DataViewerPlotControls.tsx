@@ -39,6 +39,9 @@ export class DataViewerPlotControls {
                         display: "inline-flex",
                         flexDirection: "row",
                         alignItems: "center",
+                        // Leave room for the archive button even when a long hint appears.
+                        minWidth: 0,
+                        overflow: "hidden",
                         height: "100%",
                         padding: "0px",
                         margin: "0px",
@@ -143,9 +146,8 @@ export class DataViewerPlotControls {
         return (
             <div
                 style={{
-                    display: "inline-flex",
-                    justifyContent: "center",
-                    alignItems: "center",
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
                     color: cursorValue.startsWith("(") ? "rgba(0,0,0,1)" : "rgba(150, 150, 150, 1)",
                 }}
             >
@@ -174,8 +176,10 @@ export class DataViewerPlotControls {
         return (
             <div
                 ref={elementRef}
+                title={g_widgets1.isEditing() ? undefined : hintText}
                 style={{
                     display: "inline-flex",
+                    flexShrink: 0,
                     justifyContent: "center",
                     alignItems: "center",
                     height: toolbarHeight,

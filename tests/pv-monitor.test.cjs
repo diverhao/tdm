@@ -94,6 +94,33 @@ test("the value of the metadata reply has no time and is not logged, the present
     assert.deepEqual(contents(), ["7", "8"]);
 });
 
+test("a new sample can have exactly the same visible time and value as the cached one", () => {
+    const { send, contents, monitor } = openLiveMonitor("a");
+    const sample = nanoSeconds => ({ ...caSample(5, 1e9), nanoSeconds });
+    send("ca-get-meta-result", caMeta("ca://a", sample(0)));
+    send("new-channel-data", { newDbrData: { "ca://a": [sample(125000)] } });
+    monitor.clearLog();
+    monitor.logPresentValue();
+    send("new-channel-data", { newDbrData: { "ca://a": [sample(125001)] } });
+    assert.deepEqual(contents(), ["5", "5"]);
+});
+
+test("a formula orders CA and PVA samples one nanosecond apart, including partial updates", () => {
+    const { send, contents, monitor } = openLiveMonitor("[a]+[pva://b]");
+    const secondsPastEpoch = 1700000000;
+    const seconds = EpicsDate.fromUnixTimeMs(secondsPastEpoch * 1000).getEpicsTimeMs() / 1000;
+    const ca = (value, nanoSeconds) => ({ ...caSample(value, seconds), nanoSeconds });
+    const fields = { value: { typeIndex: "0x43" }, timeStamp: { fields: { secondsPastEpoch: { typeIndex: "0x23" }, nanoseconds: { typeIndex: "0x22" } } } };
+    send("ca-get-meta-result", caMeta("ca://a", ca(1, 0)));
+    send("pva-get-meta-result", { channelName: "pva://b", pvaType: { fields }, serverAddr: "" });
+    send("new-channel-data", { newDbrData: { "ca://a": [ca(1, 0)], "pva://b": [{ value: 10, timeStamp: { secondsPastEpoch, nanoseconds: 0 } }] } });
+    monitor.clearLog();
+    send("new-channel-data", { newDbrData: {
+        "ca://a": [ca(2, 123456781), ca(3, 123456783)], "pva://b": [{ value: 20, timeStamp: { nanoseconds: 123456782 } }],
+    } });
+    assert.deepEqual(contents(), ["12", "22", "23"]);
+});
+
 test("the log of a formula has its results, a new one for each sample of any of its PVs", () => {
     const { send, contents, lines, monitor, channels } = openLiveMonitor("[a]+[b]");
     for (const [name, value] of [["ca://a", 10], ["ca://b", 5]]) {
@@ -183,6 +210,11 @@ test("a formula that is entered for PVs of the display starts with their present
     change("ca://B", 20, 20);
     await settle();
     assert.deepEqual(results(), ["14", "24"]);
+    for (const formula of ["[B]+[A]", "[A]+[B]"]) {
+        page.act(() => get("PvMonitor_1").setChannel(formula));
+        await settle();
+        assert.deepEqual(log.getLines(), [{ time: `${EpicsDate.fromUnixTimeMs(startTime + 20)}`, contents: "22" }], formula);
+    }
 });
 
 test("a PVA structure is not logged before its first sample", () => {
@@ -357,6 +389,15 @@ test("lines are selected with the mouse, and the menu works on them", t => {
     act("Copy selected data");
     act("Copy all data");
     assert.deepEqual(page.copied.map(text => JSON.parse(text).length), [1, 5]);
+});
+
+test("Copy and Save preserve the elements of a string waveform", t => {
+    const values = [["A,B", "C"], ["A", "B,C"], ["", 'a"b']];
+    const { act, page, saved } = showMonitor(t, values);
+    act("Copy all data");
+    act("Save all data");
+    assert.deepEqual(JSON.parse(page.copied[0]).map(line => JSON.parse(line.contents)), values);
+    assert.deepEqual(saved()[0].map(text => JSON.parse(text)), values);
 });
 
 test("a new buffer limit drops the oldest lines, a wrong one changes nothing", t => {

@@ -79,11 +79,13 @@ async function run() {
         }
         assert.fail("Timed out waiting for " + description);
     };
-    const load = async () => {
+    const load = async (text = {}) => {
         const count = event => received.filter(name => name === event).length;
         const rendered = count("new-tdl-rendered"), monitored = count("pva-monitor");
+        const newTdl = display();
+        Object.assign(newTdl.Image_1.text, text);
         send("new-tdl", {
-            newTdl: display(), tdlFileName: "/displays/camera.tdl", initialModeStr: "operating", editable: true, externalMacros: [],
+            newTdl, tdlFileName: "/displays/camera.tdl", initialModeStr: "operating", editable: true, externalMacros: [],
         });
         await until("the camera channel", () => count("new-tdl-rendered") > rendered && count("pva-monitor") > monitored);
     };
@@ -113,6 +115,17 @@ async function run() {
             new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -1, clientX: 66, clientY: 250 }))`);
         assert.equal(prevented, true);
         await until("the zoom", async () => await isAt(52, 50, 0) && await isAt(60, 50, 255));
+
+        // The image can be wider than a texture. Read both sides of the join, also after a new frame.
+        const limit = await page.executeJavaScript(`(() => {
+            const gl = document.querySelector("canvas").getContext("webgl2");
+            return gl.getParameter(gl.MAX_TEXTURE_SIZE);
+        })()`);
+        await load({ axisMode: "pv", autoZ: false, zMin: 0, zMax: 255 });
+        for (const [left, right] of [[64, 192], [192, 64]]) {
+            show(frame(2 * limit, 2, x => x < limit ? left : right));
+            await until("both halves of a wide frame", async () => await isAt(49, 50, left) && await isAt(51, 50, right));
+        }
 
         // more displays than the browser allows WebGL contexts
         await page.executeJavaScript("window.otherContext = document.createElement('canvas').getContext('webgl2'); 0");

@@ -5,6 +5,9 @@ import { Repeater } from "../../widgets/Repeater/Repeater";
 import { ElementRectangleButton } from "../SharedElements/RectangleButton";
 import { Macros } from "../../../common/Macros";
 
+// Textareas display both CRLF and CR as LF. Compare that text but keep the original macros of unedited rows.
+const rowText = (row: Macros) => row.getStr().replace(/\r\n?/g, "\n");
+
 /**
  * Represents the rows of a Repeater in the sidebar.
  */
@@ -21,7 +24,7 @@ export class SidebarRepeaterRowsConfig extends SidebarComponent {
                             const largeInput = this.getSidebar().getSidebarLargeInput();
 
                             // [Macro1, Macro2] --> "SYS=RNG, SUBSYS=BPM\n SYS=BST, SUBSYS=BLM"
-                            const widgetsMacrosStr = mainWidget.getWidgetsMacros().map((widgetMacros) => widgetMacros.getStr()).join("\n");
+                            const widgetsMacrosStr = mainWidget.getWidgetsMacros().map(rowText).join("\n");
 
                             largeInput.createTextareaElement(
                                 widgetsMacrosStr,
@@ -52,7 +55,7 @@ export class SidebarRepeaterRowsConfig extends SidebarComponent {
      * order, first the ones behind all edited lines.
      */
     private readRows = (text: string, oldRows: Macros[]): Macros[] => {
-        const oldTexts = oldRows.map((macros) => macros.getStr());
+        const oldTexts = oldRows.map(rowText);
         // what is not read yet, with a line break before and behind each row
         let rest = `\n${text}\n`;
         let end = oldRows.length;
