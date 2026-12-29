@@ -11,10 +11,12 @@ export class EmbeddedDisplayRule extends BaseWidgetRule {
 			Width: "RuleWidth",
 			Height: "RuleHeight",
 			Angle: "RuleAngle",
+            Transparent: "RuleTransparent",
             "Select Tab Index": "RuleEmbeddedDisplaySelectTabIndex",
 		};
 
         this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));
+		this.removeRuleComponentTypes(["Angle"]);
 
 		this.renewRuleComponent(false);
 	}

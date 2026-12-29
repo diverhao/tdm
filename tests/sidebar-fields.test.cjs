@@ -36,6 +36,7 @@ const picture = section => group(section, "text", { "Stretch to fit": "stretchTo
 const overflow = { "Border/Overflow visible": "text.overflowVisible" };
 const frame = { ...position, ...border };
 const withFont = { ...frame, ...font };
+const { "Position/Angle": _, ...notTurned } = withFont;
 
 // ------------------------- all fields of a widget -------------------------
 
@@ -45,7 +46,7 @@ const sidebars = {
     },
     TextUpdate: { ...withFont, ...background, ...textColor, ...align, ...wrapWord, ...channel, ...unit, ...number, ...alarm("text", "background", "border", "level"), ...invisible("Background") },
     TextEntry: {
-        ...withFont, ...background, ...textColor, ...align, ...wrapWord, ...channel, ...unit, ...number, ...look, ...confirm,
+        ...withFont, ...background, ...textColor, "Text/X align": "text.horizontalAlign", ...channel, ...unit, ...number, ...look, ...confirm,
         ...alarm("text", "background", "border", "level"), ...invisible("Background"), "Background/Highlight color": "text.highlightBackgroundColor",
     },
     LED: {
@@ -85,7 +86,7 @@ const sidebars = {
     },
     Tank: {
         ...withFont, ...background, ...fontColor, ...channel, ...alarm("text", "container", "fill", "background", "border", "level"), ...invisible("Channel"), ...ticks,
-        "Channel/Format": "text.format", "Ticks/Scale": "text.displayScale", "Ticks/Scale position": "text.scalePosition", "Tank/Container color": "text.containerColor", "Water/Color": "text.fillColor",
+        "Ticks/Scale": "text.displayScale", "Ticks/Scale position": "text.scalePosition", "Tank/Container color": "text.containerColor", "Water/Color": "text.fillColor",
     },
     Thermometer: {
         ...withFont, ...background, ...fontColor, ...channel, ...alarm("text", "container", "fill", "background", "border", "level"), ...invisible("Channel"), ...ticks,
@@ -122,7 +123,7 @@ const sidebars = {
     BinaryImage: { ...frame, ...channel, ...picture("Image") },
     ActionButton: { ...withFont, ...background, ...textColor, ...align, ...wrapWord, ...channel, ...look, ...alarm("text", "background", "border", "level"), ...invisible("Background"), "Text/Text": "text.text" },
     ChoiceButton: {
-        ...withFont, ...textColor, ...channel, ...unit, ...look, ...confirm, ...states, ...alarm("text", "background", "border", "level"), ...invisible("Background"),
+        ...withFont, ...textColor, ...channel, ...look, ...confirm, ...states, ...alarm("text", "background", "border", "level"), ...invisible("Background"),
         ...group("Background", "text", { "Selected color": "selectedBackgroundColor", "Unselected color": "unselectedBackgroundColor", Direction: "direction" }),
     },
     BooleanButton: {
@@ -130,15 +131,16 @@ const sidebars = {
         ...alarm("border"), ...invisible("Background"), ...group("LED Indicator", "text", { Bit: "bit", "Show LED": "showLED", Mode: "mode" }), "# 1/Use pictures": "text.usePictures",
     },
     EmbeddedDisplay: {
-        ...withFont, ...background, ...textColor, ...channel, ...unit, ...alarm("border"), "Text/X align": "text.horizontalAlign",
+        ...notTurned, ...textColor, ...channel, ...unit, ...alarm("border"), "Text/X align": "text.horizontalAlign",
+        "Background/Transparent": "text.transparent",
         ...group("Tabs", "text", {
             Position: "tabPosition", "Default color": "tabDefaultColor", "Selected color": "tabSelectedColor", Width: "tabWidth", Height: "tabHeight", "Show tab": "showTab", Match: "resize",
         }),
     },
     Group: { ...withFont, ...textColor, "# 0/Name": "items.0.name", "# 0/Color": "items.0.backgroundColor" },
     Image: {
-        ...withFont, ...background, ...textColor, ...channel, ...alarm("border", "level"), ...invisible("Background"),
-        ...group("XY Area", "text", { "X min": "xMin", "X max": "xMax", "Y min": "yMin", "Y max": "yMax" }),
+        ...withFont, ...background, ...textColor, ...channel, ...invisible("Background"),
+        ...group("XY Area", "text", { "X min": "xMin", "X max": "xMax", "Y min": "yMin", "Y max": "yMax", Axes: "axisMode" }),
         ...group("Color Map", "text", { Style: "colorMap", "Auto range": "autoZ", "Z min": "zMin", "Z max": "zMax" }), ...group("Text", "text", { "X label": "xLabel", "Y label": "yLabel" }),
     },
     Media: { ...frame, ...background, ...channel, ...alarm("background", "border", "level"), ...invisible("Background"), ...picture("Background"), "File/Name": "text.fileName" },

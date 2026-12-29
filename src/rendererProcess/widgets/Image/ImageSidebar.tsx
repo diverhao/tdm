@@ -10,6 +10,7 @@ import { colorMapNames } from "./ImageColorMapData";
 import { SidebarStringInput } from "../../helperWidgets/SidebarComponents/SidebarStringInput";
 
 export class ImageSidebar extends BaseWidgetSidebar {
+    sidebarImageAxisMode;
     sidebarImageXmin;
     sidebarImageXmax;
     sidebarImageYmin;
@@ -25,6 +26,9 @@ export class ImageSidebar extends BaseWidgetSidebar {
     constructor(image: Image) {
         super(image);
         const text = this.getMainWidget().getText();
+        this.sidebarImageAxisMode = new SidebarStringChoices(this, text, "axisMode", "Axes", {
+            "Pixel window": "pixels", "From PV": "pv", "Fixed axes": "fixed",
+        });
         this.sidebarImageXmin = new SidebarNumberInput(this, text, "xMin", "X min");
         this.sidebarImageXmax = new SidebarNumberInput(this, text, "xMax", "X max");
         this.sidebarImageYmin = new SidebarNumberInput(this, text, "yMin", "Y min");
@@ -46,6 +50,7 @@ export class ImageSidebar extends BaseWidgetSidebar {
 
     _Element = (): React.JSX.Element => {
         useSidebarUpdates(this);
+        const axisMode = this.getMainWidget().getText().axisMode;
 
         return (
             <div style={{ ...this.getStyle() }}
@@ -70,8 +75,6 @@ export class ImageSidebar extends BaseWidgetSidebar {
                 </this._BlockTitle>
                 <this._BlockBody>
                     {this.getSidebarChannelName().getElement()}
-                    {this.getSidebarAlarmBorder().getElement()}
-                    {this.getSidebarAlarmLevel().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
                 {/* ---------------- xy area -------------------------- */}
@@ -79,11 +82,13 @@ export class ImageSidebar extends BaseWidgetSidebar {
                     <b>XY Area</b>
                 </this._BlockTitle>
                 <this._BlockBody>
-                    {this.getSidebarImageXmin().getElement()}
-                    {this.getSidebarImageXmax().getElement()}
-                    {this.getSidebarImageYmin().getElement()}
-                    {this.getSidebarImageYmax().getElement()}
-
+                    {this.sidebarImageAxisMode.getElement()}
+                    {axisMode === "fixed" &&
+                        <small>X min and max set the left and right edges. Y min and max set the bottom and top edges.</small>}
+                    {axisMode !== "pv" && this.getSidebarImageXmin().getElement()}
+                    {axisMode !== "pv" && this.getSidebarImageXmax().getElement()}
+                    {axisMode !== "pv" && this.getSidebarImageYmin().getElement()}
+                    {axisMode !== "pv" && this.getSidebarImageYmax().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
                 {/* ---------------- color map -------------------------- */}

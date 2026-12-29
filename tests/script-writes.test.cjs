@@ -122,6 +122,30 @@ test("a write that does not reach its PV leaves a line in the log", async t => {
     assert.ok(await isLogged("ca://A", 1));
 });
 
+test("a text that is too long for a CA string is written, and the log has one warning for each PV", async t => {
+    const warnings = t.mock.method(Log, "warn", () => {}).mock;
+    const { ioc, server, writes } = open(t, {
+        "ca://A": { type: "STRING" }, "ca://B": { type: "STRING" }, "ca://LIST": { type: "STRING", count: 3 }, "ca://N": {}, "pva://P": { type: "STRING" }, "ca://GONE": { type: "STRING", online: false },
+    });
+    const [fits, long] = ["x".repeat(39), "x".repeat(38) + "\u03a9"];
+    const warned = async (key, value) => {
+        const count = warnings.callCount();
+        assert.equal(await server.putFromScript(key, value), true, key);
+        assert.deepEqual(writes().map(write => write.at(-1)), [value]);
+        return warnings.calls.slice(count).filter(call => call.arguments.includes(key)).length;
+    };
+    for (const [key, value, count] of [
+        ["ca://A", fits, 0], ["ca://A", long, 1], ["ca://A", long, 0], ["ca://A", fits, 0], ["ca://A", `${long}y`, 0],
+        ["ca://B", long, 1], ["ca://LIST", [fits, fits], 0], ["ca://LIST", [fits, long], 1], ["ca://N", 1, 0], ["pva://P", long, 0],
+    ]) assert.equal(await warned(key, value), count, `${key} ${value}`);
+
+    // nothing was written, so nothing was cut
+    ioc.setAccess("ca://A", Channel_ACCESS_RIGHTS.READ_ONLY);
+    const other = open(t, {}, "1-2", ioc), count = warnings.callCount();
+    assert.equal(await other.server.putFromScript("ca://A", long), false);
+    assert.equal(warnings.callCount(), count);
+});
+
 test("the writes of an operator are in the log, those of a script only for debugging", async t => {
     const lines = [];
     for (const level of ["info", "warn", "debug"]) t.mock.method(Log, level, (...args) => { lines.push([level, ...args].slice(0, 3).join(" ")); });

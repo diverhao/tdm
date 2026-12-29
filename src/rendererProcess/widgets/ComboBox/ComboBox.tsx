@@ -98,9 +98,13 @@ export class ComboBox extends BaseWidget {
         const allStyle = this.getAllStyle();
         const itemNames = this.calcItemTexts();
         const itemIndex = this.calcItemIndex();
-        // the list of a .bob file can lack the present state, then it is shown as in Phoebus. It cannot be chosen.
-        const isOtherState = itemIndex === undefined && findListedStates(this) !== undefined;
-        const otherText = isOtherState ? `${this._getChannelValue() ?? ""}` : "";
+        // the list can lack the present state. Of a .bob file it is shown as in Phoebus, otherwise the fallback text. It cannot be chosen.
+        let otherText = "";
+        if (itemIndex === undefined && findListedStates(this) !== undefined) {
+            otherText = `${this._getChannelValue() ?? ""}`;
+        } else if (itemIndex === undefined && this._hasFirstChannelValue()) {
+            otherText = this.calcItemText();
+        }
 
         // font must be explicitly set in <select />
         const fontSize = allStyle["fontSize"];

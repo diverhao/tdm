@@ -76,6 +76,8 @@ class HiddenDisplay {
     expected = [];
     /** What the page has sent to the main process since the last load(): { event, data } */
     requests = [];
+    /** The addresses for which the page wanted a new window. None is opened, it would be on the screen. */
+    opened = [];
     agents = {};
 
     /** @param pvs the PVs of the simulated IOC, see ioc.cjs. Local PVs work without it. */
@@ -114,6 +116,10 @@ class HiddenDisplay {
 
         this.window = new BrowserWindow({ show: false, width, height, useContentSize: true, webPreferences: { backgroundThrottling: false, contextIsolation: true } });
         this.page = this.window.webContents;
+        this.page.setWindowOpenHandler(({ url }) => {
+            this.opened.push(url);
+            return { action: "deny" };
+        });
         this.page.on("console-message", ({ message, level }) => {
             const isError = level === "error" || message.includes("[error]");
             if (isError && !this.expected.some(text => text.test(message))) this.problems.push(message);

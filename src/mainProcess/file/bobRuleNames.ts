@@ -34,7 +34,8 @@ export const bobRuleNames: Record<string, Record<string, string>> = {
     },
     BooleanButton: {
         ...place, ...colors, ...fontSize, ...alignment, ...wrapWord, ...useChannelItems, ...bit, ...fallbackColor, ...outline, ...control,
-        "text.usePictures": "Use Pictures", "text.showLED": "Show LED", "itemColors.0": "Off Color", "itemColors.1": "On Color",
+        "text.usePictures": "Use Pictures", "text.showLED": "Show LED", "text.ruleText": "Text",
+        "itemColors.0": "Off Color", "itemColors.1": "On Color",
     },
     ByteMonitor: {
         ...place, ...colors, ...fontSize, ...wrapWord, ...line, ...fallbackColor, ...visibility,
@@ -46,8 +47,11 @@ export const bobRuleNames: Record<string, Record<string, string>> = {
         "text.selectedBackgroundColor": "Selected BG Color", "text.unselectedBackgroundColor": "Unselected BG Color",
     },
     ComboBox: { ...place, ...colors, ...fontSize, ...useChannelItems, ...control },
-    EmbeddedDisplay: place,
-    LED: { ...place, ...colors, ...fontSize, ...wrapWord, ...useChannelItems, ...line, ...bit, ...fallbackColor, ...visibility, "text.shape": "Shape" },
+    EmbeddedDisplay: { ...place, "text.transparent": "Transparent" },
+    LED: {
+        ...place, ...colors, ...fontSize, ...wrapWord, ...useChannelItems, ...line, ...bit, ...fallbackColor, ...visibility,
+        "text.shape": "Shape", "text.ruleText": "Text",
+    },
     LEDMultiState: { ...place, ...colors, ...fontSize, ...wrapWord, ...line, ...fallbackColor, ...visibility, "text.shape": "Shape", "text.fallbackText": "Fallback Text" },
     Label: { ...place, ...colors, ...fontSize, ...alignment, ...wrapWord, ...visibility, "text.text": "Text" },
     Media: { ...place, ...colors, ...visibility, "text.opacity": "Picture Opacity", "text.stretchToFit": "Pic Stretch to Fit", "text.fileName": "Default File Name" },

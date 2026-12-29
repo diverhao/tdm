@@ -48,7 +48,6 @@ export class FileBrowserSidebar extends BaseWidgetSidebar {
                     <b>Background</b>
                 </this._BlockTitle>
                 <this._BlockBody>
-                    {this.getSidebarBackgroundColor().getElement()}
                     {this.getSidebarInvisibleInOperation().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />

@@ -78,6 +78,22 @@ test("pressing Enter on the shown text of a TextEntry or Spinner writes the pres
     }
 });
 
+test("TextUpdate Scale counts the hexadecimal digits after 0x without hiding higher bits", () => {
+    const show = (value, scale, type = DBR.DBR_LONG) =>
+        open("TextUpdate", "a", caChannel(value, type), { scale }).widget.getFormattedChannelValue();
+    assert.equal(show(0, 8), "0x00000000");
+    assert.equal(show(42, 8), "0x0000002a");
+    assert.equal(show(0x1234, 2), "0x1234");
+    assert.equal(show(42, 0), "0x2a");
+    assert.equal(show(1, -1), "0x1");
+    assert.equal(show(-10.5, 4, DBR.DBR_DOUBLE), "-0x000a");
+    assert.equal(show([-1, 0, 42], 4), "0xffffffff, 0x0000, 0x002a");
+    assert.equal(open("TextUpdate", "pva://a", pvaChannel(42, "0x22", "V"), { scale: 4 }).widget.getFormattedChannelValue(true), "0x002a V");
+    for (const type of ["TextEntry", "Spinner"]) {
+        assert.equal(open(type, "a", caChannel(42, DBR.DBR_LONG), { scale: 8 }).widget.getFormattedChannelValue(), "0x2a");
+    }
+});
+
 test("each element of an integer array is shown with its bits", () => {
     assert.equal(open("TextUpdate", "a", caChannel([-1, 16], DBR.DBR_LONG)).widget.getFormattedChannelValue(), "0xffffffff, 0x10");
     assert.equal(open("TextUpdate", "pva://a", pvaChannel([-2, 16], "0x29")).widget.getFormattedChannelValue(), "0xfffffffe, 0x10");

@@ -154,7 +154,7 @@ test("a rotated picture fits into the place of its widget", async t => {
 
 // ------------------------- LEDs -------------------------
 
-const off = "rgba(60,100,60,1)", on = "rgba(0,255,0,1)", invalid = "rgba(255,0,255,1)";
+const off = "rgba(60,100,60,1)", on = "rgba(0,255,0,1)", disconnected = "rgba(200,0,200,0.7843137254901961)";
 const fillOf = html => /fill="(rgba[^"]*)"/.exec(html)[1];
 /** The color and the text of the element around it. The body has the color of the widget. */
 const textOf = html => [/(?<!-)color:(rgba[^;"]*)/.exec(html)[1], />([^<>]+)</.exec(html)?.[1] ?? ""];
@@ -162,13 +162,14 @@ const textOf = html => [/(?<!-)color:(rgba[^;"]*)/.exec(html)[1], />([^<>]+)</.e
 test("an LED is on for every number but 0, and its text is visible on both colors", async t => {
     const led = await convertOne(t, "led", { pv_name: "A", on_label: "On", off_label: "Off" });
     assert.deepEqual([0, 1, 2, -1, 65535].map(A => fillOf(draw(led, { A }))), [off, on, on, on, on]);
-    assert.equal(fillOf(draw(led, {})), invalid);
+    assert.equal(fillOf(draw(led, {})), disconnected);
     // black text on the dark color would be hard to read
     assert.deepEqual(textOf(draw(led, { A: 0 })), ["rgba(255,255,255,1)", "Off"]);
     assert.deepEqual(textOf(draw(led, { A: 1 })), ["rgba(0,0,0,1)", "On"]);
 
     const bit = await convertOne(t, "led", { pv_name: "A", bit: 3, on_label: "On", off_label: "Off" });
     assert.deepEqual([0, 7, 8, 9].map(A => fillOf(draw(bit, { A }))), [off, off, on, on]);
+    assert.equal(fillOf(draw(bit, {})), disconnected);
     assert.deepEqual([7, 7.9, 8, 8.9].map(A => textOf(draw(bit, { A }))[0]), ["rgba(255,255,255,1)", "rgba(255,255,255,1)", "rgba(0,0,0,1)", "rgba(0,0,0,1)"]);
 
     // the bit functions of mathjs only work on 32 bits
@@ -202,7 +203,7 @@ test("the text of a multi-state LED is visible in each state", async t => {
 test("an LED with a calculated PV behaves like one with an ordinary PV", async t => {
     const led = await convertOne(t, "led", { pv_name: "=`A` - 1", on_label: "On", off_label: "Off" });
     assert.deepEqual([1, 2, 8, -4].map(A => fillOf(draw(led, { A }))), [off, on, on, on]);
-    assert.equal(fillOf(draw(led, {})), invalid);
+    assert.equal(fillOf(draw(led, {})), disconnected);
     assert.deepEqual([1, 2].map(A => textOf(draw(led, { A }))[0]), ["rgba(255,255,255,1)", "rgba(0,0,0,1)"]);
 });
 

@@ -1,6 +1,6 @@
 import * as React from "react";
 import type { DisplayWindowClient } from "./DisplayWindowClient";
-import { g_widgets1, getScrollLeft, getScrollTop, liquidGlassStyle, liquidGlassStyleDark } from "../../global/GlobalVariables";
+import { g_widgets1, liquidGlassStyle, liquidGlassStyleDark } from "../../global/GlobalVariables";
 import { copyText } from "../../global/copyText";
 import ReactDOM from 'react-dom/client';
 import { createPortal } from "react-dom";
@@ -72,6 +72,8 @@ export class ContextMenu {
 
     constructor(displayWindowClient: DisplayWindowClient) {
         this._displayWindowClient = displayWindowClient;
+        // before the elements of the page and the prompt get the key
+        window.addEventListener("keydown", this.closeOnEscape, true);
     }
 
     getDisplayWindowClient = () => {
@@ -122,13 +124,9 @@ export class ContextMenu {
         this.hideElement();
         const element = document.createElement("div");
         element.id = "context-menu";
-        // It moves with the page, so that the user can scroll to the end of a menu that is longer than the window.
-        element.style["position"] = "absolute";
-        element.style["left"] = `${x + getScrollLeft()}px`;
-        element.style["top"] = `${y + getScrollTop()}px`;
         document.body.appendChild(element);
         const root = ReactDOM.createRoot(element);
-        root.render(<this._ElementContextMenu></this._ElementContextMenu>);
+        root.render(<this._ElementContextMenu x={x} y={y}></this._ElementContextMenu>);
         this._menu = { element, root };
     };
 
@@ -150,14 +148,28 @@ export class ContextMenu {
         setTimeout(() => menu.root.unmount(), 0);
     };
 
+    /** The Escape key only closes the menu, it does nothing else. */
+    private closeOnEscape = (event: KeyboardEvent) => {
+        if (this._menu !== undefined && event.key === "Escape") {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            this.hideElement();
+        }
+    };
+
     // --------------------------- elements ---------------------------
 
-    private _ElementContextMenu = () => {
+    private _ElementContextMenu = ({ x, y }: { x: number; y: number }) => {
         const menuTheme = getMenuTheme();
 
         return (
             <>
-                <div style={{
+                <div ref={element => this.keepInWindow(element, x, x, y)} style={{
+                    position: "fixed",
+                    left: x,
+                    top: y,
+                    maxHeight: "100%",
+                    overflowY: "auto",
                     backgroundColor: menuTheme.backgroundColor,
                     color: menuTheme.color,
                     border: menuTheme.border,
@@ -176,7 +188,7 @@ export class ContextMenu {
                     display: "inline-flex",
                     flexDirection: "column",
                     alignItems: "flex-start",
-                    justifyContent: "center",
+                    justifyContent: "flex-start",
                     userSelect: "none",
                     boxSizing: "border-box",
                     minWidth: 240,
@@ -195,18 +207,22 @@ export class ContextMenu {
         );
     }
 
-    /** Open a submenu on the other side if there is no space on the right, and higher if there is not enough below. */
-    private keepSubMenuInWindow = (element: HTMLDivElement | null, anchorRect: DOMRect) => {
+    /**
+     * Open a menu on the other side if there is no space on the right, and higher if there is not enough below.
+     *
+     * @param left where the menu begins if it is on the right side of the mouse or of its entry
+     * @param otherRight where it ends on the other side
+     */
+    private keepInWindow = (element: HTMLDivElement | null, left: number, otherRight: number, top: number) => {
         if (element === null) {
             return;
         }
-        const { submenuOffsetX, submenuOffsetY } = getMenuTheme();
         const { offsetWidth, offsetHeight } = element;
         const { clientWidth, clientHeight } = document.documentElement;
-        if (anchorRect.right + submenuOffsetX + offsetWidth > clientWidth) {
-            element.style["left"] = `${Math.max(0, anchorRect.left - submenuOffsetX - offsetWidth)}px`;
+        if (left + offsetWidth > clientWidth) {
+            element.style["left"] = `${Math.max(0, otherRight - offsetWidth)}px`;
         }
-        if (anchorRect.top + submenuOffsetY + offsetHeight > clientHeight) {
+        if (top + offsetHeight > clientHeight) {
             element.style["top"] = `${Math.max(0, clientHeight - offsetHeight)}px`;
         }
     }
@@ -224,16 +240,18 @@ export class ContextMenu {
         if (!show || anchorRect === null || portalContainer === null) {
             return null;
         }
+        const left = anchorRect.right + menuTheme.submenuOffsetX;
+        const top = anchorRect.top + menuTheme.submenuOffsetY;
 
         return createPortal((
-            <div ref={element => this.keepSubMenuInWindow(element, anchorRect)} style={{
+            <div ref={element => this.keepInWindow(element, left, anchorRect.left - menuTheme.submenuOffsetX, top)} style={{
                 position: "fixed",
                 width: "auto",
                 height: "auto",
                 maxHeight: "100%",
                 overflowY: "auto",
-                top: anchorRect.top + menuTheme.submenuOffsetY,
-                left: anchorRect.right + menuTheme.submenuOffsetX,
+                top: top,
+                left: left,
                 backgroundColor: menuTheme.backgroundColor,
                 backdropFilter: menuTheme.backdropFilter,
                 WebkitBackdropFilter: menuTheme.WebkitBackdropFilter,

@@ -49,7 +49,7 @@ const { editing, operating } = rendererWindowState;
  */
 const fire = (name, event = {}, phase = undefined) => listeners.get(name)
     ?.filter(entry => phase === undefined || entry.isCapture === (phase === "capture"))
-    .forEach(({ listener }) => listener(phase === undefined ? { preventDefault() {}, ...event } : event));
+    .forEach(({ listener }) => { if (!event.isStoppedAtOnce) listener(phase === undefined ? { preventDefault() {}, ...event } : event); });
 const listenerCount = name => listeners.get(name)?.length ?? 0;
 
 /** A complete definition of a widget from the fields that matter. */

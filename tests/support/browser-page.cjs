@@ -156,6 +156,7 @@ function dispatch(target, type, properties = {}) {
         type, target, bubbles: true, cancelable: true, timeStamp: Date.now(), button: 0, buttons: 0, clientX: 0, clientY: 0, relatedTarget: null,
         ctrlKey: false, shiftKey: false, altKey: false, metaKey: false, getModifierState: () => false,
         defaultPrevented: false, preventDefault() { event.defaultPrevented = true; }, stopPropagation() { isStopped = true; },
+        stopImmediatePropagation() { isStopped = event.isStoppedAtOnce = true; },
         ...properties,
     };
     const path = [];

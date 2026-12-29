@@ -29,6 +29,7 @@ export class BooleanButtonRule extends BaseWidgetRule {
             "Fallback Color": "RuleLEDFallbackColor",
             "On Color": "RuleBooleanButtonOnColor",
             "Off Color": "RuleBooleanButtonOffColor",
+            "Text": "RuleLEDText",
             "Outline Color": "RuleOutlineColor",
             "Outline Width": "RuleOutlineWidth",
             "Outline Style": "RuleOutlineStyle",

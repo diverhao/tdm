@@ -9,6 +9,7 @@ import { parseNumberField } from "../SharedElements/parseNumberField";
 import { SidebarBlockBody } from "../SharedElements/SidebarBlocks";
 import { moveEntry } from "./moveEntry";
 import type { DiscreteStateWidget } from "../../widgets/WidgetCreator";
+import { isPhoebusWidget } from "../../widgets/BaseWidget/phoebusState";
 import { defaultFontSize } from "../../../common/GlobalVariables";
 
 export class SidebarDiscreteStateItem {
@@ -139,9 +140,7 @@ export class SidebarDiscreteStateItem {
                 >
                     <form
                         onSubmit={(event: React.FormEvent<HTMLFormElement>) => {
-                            const stored = mainWidget.getItemValues()[this.getIndex()];
-                            // a stored text can look like a number, for example the name of a state
-                            this.updateWidgetValue(event, itemValue === `${stored}` ? stored : parseNumberField(itemValue));
+                            this.updateWidgetValue(event, this.readValue(itemValue));
                             // show the stored value, the typed text may not be a number
                             setItemValue(`${mainWidget.getItemValues()[this.getIndex()]}`);
                         }}
@@ -211,6 +210,20 @@ export class SidebarDiscreteStateItem {
         commitSidebarEdit(mainWidget.getWidgetKey());
     };
 
+    /**
+     * A text stays a text, for example the name of a state or 001. But a plain number is always a number: only then the
+     * widget finds the state of a PV with numbers, and changes a single bit.
+     */
+    private readValue = (input: string): string | number | undefined => {
+        const mainWidget = this.getMainWidget();
+        const stored = mainWidget.getItemValues()[this.getIndex()];
+        const number = parseNumberField(input);
+        // it writes the name of the item instead of a text, see findListedStates()
+        const usesName = isPhoebusWidget(mainWidget) && mainWidget.getType() === "ComboBox";
+        const isText = typeof stored === "string" && !usesName && input !== `${number}`;
+        return isText || input === stored ? input : number;
+    };
+
     updateWidgetValue = (event: React.SyntheticEvent | null | undefined, propertyValue: string | number | boolean | number[] | string[] | undefined) => {
         if (event) {
             event.preventDefault();
@@ -218,10 +231,11 @@ export class SidebarDiscreteStateItem {
 
         const mainWidget = this.getMainWidget();
         const oldVal = mainWidget.getItemValues()[this.getIndex()];
-        if (typeof propertyValue !== "number" || !Number.isFinite(propertyValue) || propertyValue === oldVal) {
+        if (propertyValue === oldVal || !(typeof propertyValue === "string" || Number.isFinite(propertyValue))) {
             return;
         }
-        mainWidget.getItemValues()[this.getIndex()] = propertyValue;
+        const itemValues: (number | string)[] = mainWidget.getItemValues();
+        itemValues[this.getIndex()] = propertyValue as number | string;
 
         commitSidebarEdit(mainWidget.getWidgetKey());
     };

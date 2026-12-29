@@ -34,6 +34,16 @@ export const calcStateValue = (widget: BaseWidget, pvValue: unknown, itemValues:
         // the first and the last text also stand for the numbers beyond them
         return index !== undefined && isNumbered ? Math.min(Math.max(index, 0), itemValues.length - 1) : index;
     }
+    // The former LED fallback rule accepted numeric text (including 64-bit integers) and
+    // single-element waveforms. Convert the sample here, where the PV name is never an operand.
+    if (isPhoebusWidget(widget) && widget.getType() === "LED" && itemValues.every(isBitValue)) {
+        if (Array.isArray(pvValue) && pvValue.length === 1) {
+            pvValue = pvValue[0];
+        }
+        if (typeof pvValue === "string" && pvValue.trim() !== "" && Number.isFinite(Number(pvValue))) {
+            pvValue = Number(pvValue);
+        }
+    }
     if (typeof pvValue !== "number" || !Number.isFinite(pvValue)) {
         return pvValue;
     }

@@ -22,7 +22,7 @@ const settingNames = new Set([
     "start_angle", "total_angle", "arrows", "arrow_length",
     "direction", "tab_width", "tab_height", "tab_spacing", "grid_visible", "grid_step_x", "grid_step_y",
     // of an axis, a trace or a region of an image
-    "autoscale", "show_grid", "axis", "trace_type", "point_type", "point_size", "interactive",
+    "autoscale", "data_width", "data_height", "show_grid", "axis", "trace_type", "point_type", "point_size", "interactive",
 ]);
 
 /** Widgets with a file that is read while the display is converted */

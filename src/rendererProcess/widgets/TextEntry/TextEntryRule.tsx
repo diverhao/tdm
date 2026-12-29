@@ -27,6 +27,8 @@ export class TextEntryRule extends BaseWidgetRule {
 			Disabled: "RuleDisabled",
 		};
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));
+		// an "input" element has one line in the middle
+		this.removeRuleComponentTypes(["Vertical Align", "Wrap Word"]);
 
 		this.renewRuleComponent(false);
 	}

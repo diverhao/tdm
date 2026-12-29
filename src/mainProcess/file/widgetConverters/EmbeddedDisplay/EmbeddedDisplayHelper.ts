@@ -279,7 +279,7 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
             "file",
             "resize",
             "group_name", // not in tdm
-            "transparent", // not in tdm
+            "transparent",
             "border_width",
             "border_color",
             // belows are only in "navtabs"
@@ -339,6 +339,8 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
                     tdl["style"]["borderColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "resize") {
                     tdl["text"]["resize"] = BobPropertyConverter.convertBobEmbeddedDisplayResize(propertyValue);
+                } else if (propertyName === "transparent" && type === "embedded") {
+                    tdl["text"]["transparent"] = BobPropertyConverter.convertBobBoolean(propertyValue, false);
                 } else if (propertyName === "font") {
                     Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(propertyValue));
                 } else if (propertyName === "direction") {

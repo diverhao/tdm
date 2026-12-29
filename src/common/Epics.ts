@@ -30,6 +30,9 @@ export enum NDArray_ColorMode {
 
 // ----------------- channel access --------------------
 
+/** A DBR_STRING has 40 bytes, the last one is always 0. */
+export const CA_STRING_BYTES = 39;
+
 export enum Channel_DBR_TYPE {
     NOT_AVAILABLE = -1,
     DBR_STRING = 0,

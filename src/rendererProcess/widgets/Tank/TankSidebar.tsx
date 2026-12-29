@@ -65,7 +65,6 @@ export class TankSidebar extends BaseWidgetSidebar {
                     {this.getSidebarAlarmBorder().getElement()}
                     {this.getSidebarAlarmLevel().getElement()}
                     {this.getSidebarInvisibleInOperation().getElement()}
-                    {this.getSidebarNumberFormat().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
                 {/* ---------------- font -------------------------- */}

@@ -27,7 +27,7 @@ export class SymbolRule extends BaseWidgetRule {
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));
-		this.removeRuleComponentTypes(["Show Unit"]);
+		this.removeRuleComponentTypes(["Text Color", "Show Unit", "Show Channel Value"]);
 
 		this.renewRuleComponent(false);
 	}

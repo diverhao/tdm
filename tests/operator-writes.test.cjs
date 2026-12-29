@@ -327,6 +327,69 @@ test("an Action Button writes to its PV when it is pressed, and tells when it ca
     assert.deepEqual(display.dialogs.map(({ humanReadableMessages: [text] }) => text), ["Failed to change ca://STATE to Open: the PV is read-only."]);
 });
 
+test("a single Write PV without a readback marks a disconnected target and ignores an empty PV name", async t => {
+    const display = await openLiveDisplay(t, { "ca://GONE": { online: false } }, [actionButton([writeAction("ca://GONE", "1")])]);
+    assert.equal(display.element("ActionButton").style.outline, "dotted 1.5px rgba(200,0,200,1)");
+    await display.load([actionButton([writeAction("   ", "1")])]);
+    assert.equal(display.element("ActionButton").style.outline, "none");
+});
+
+test("a single Write PV follows its target and never replays a disconnected click", async t => {
+    for (const target of ["ca://A", "pva://A"]) {
+        const display = await openLiveDisplay(t, { ...pvs(), [target]: { value: 0, online: false } }, [{
+            ...actionButton([writeAction("$(P)A", "67")]),
+            channelNames: ["ca://STATE"],
+            rules: [{ boolExpression: "[ca://STATE] == 1", propertyName: "Disabled", propertyValue: "true", id: "1" }],
+        }], { externalMacros: [["P", target.slice(0, -1)]] });
+        const { ioc, settle, writes, dialogs } = display;
+        const button = display.get("ActionButton");
+        assert.deepEqual(button.getTdlCopy(false).channelNames, ["ca://STATE"]);
+        assert.equal(button.getTdlCopy(false).actions[0].channelName, "$(P)A");
+        assert.ok(display.channels.findChannel(target).getWidgetKeys().has("ActionButton"));
+        assert.equal(button.isDisabled(), true);
+        button.executeAction(0);
+        ioc.reconnect(target);
+        await settle();
+        assert.deepEqual(await writes(), []);
+        assert.equal(button.isDisabled(), false);
+        button.executeAction(0);
+        assert.deepEqual((await writes()).map(write => [write[0], write.at(-1)]), [[target, 67]]);
+
+        ioc.disconnect(target);
+        await settle();
+        assert.equal(button.isDisabled(), true);
+        button.executeAction(0);
+        ioc.set("ca://STATE", { value: 1 });
+        await settle();
+        ioc.reconnect(target);
+        await settle();
+        assert.equal(button.isDisabled(), true, "the rule still disables the button");
+        ioc.set("ca://STATE", { value: 0 });
+        await settle();
+        assert.equal(button.isDisabled(), false);
+        assert.deepEqual([await writes(), dialogs], [[], []]);
+        await display.setMode(editing);
+        assert.equal(button.isDisabled(), false);
+        assert.equal(display.channels.findChannel(target), undefined);
+    }
+});
+
+test("a disconnected single write cannot ask for confirmation or write on a late Yes", async t => {
+    const display = await openLiveDisplay(t, pvs(), [actionButton([writeAction("ca://A", "1", { confirmOnWrite: true })])]);
+    const button = display.get("ActionButton");
+    button.executeAction(0);
+    const yes = display.dialogs.shift().buttons.find(({ text }) => text === "Yes");
+    display.ioc.disconnect("ca://A");
+    await display.settle();
+    button.executeAction(0);
+    assert.equal(display.dialogs.length, 0);
+    yes.handleClick();
+    await display.settle();
+    display.ioc.reconnect("ca://A");
+    assert.deepEqual(await display.writes(), []);
+    assert.match(display.dialogs[0].humanReadableMessages[0], /disabled/);
+});
+
 test("a menu of actions writes only to the PV of the chosen entry, and not later when this PV was away", async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const actions = [writeAction("ca://A", "1"), writeAction("ca://GONE", "2"), writeAction("pva://STATE", "Open")];
@@ -344,7 +407,7 @@ test("a menu of actions writes only to the PV of the chosen entry, and not later
     assert.deepEqual(await display.writes(), []);
 });
 
-test("the write of an Action Button that waits is given up when the button is disabled or leaves the display", async t => {
+test("a menu write that waits is given up when the button is disabled or leaves the display", async t => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const disable = async ({ ioc, settle }) => { ioc.set("ca://STATE", { value: 1 }); await settle(); };
     const remove = ({ manager }) => manager.removeBaseWidget("ActionButton", false);
@@ -354,7 +417,7 @@ test("the write of an Action Button that waits is given up when the button is di
         [false, undefined, disable, isDisabled], [false, undefined, remove, isGone], [true, undefined, remove, isGone], [true, disable, undefined, isDisabled], [true, remove, undefined, isGone],
     ]) {
         const button = {
-            ...actionButton([writeAction("ca://A", "67", { confirmOnWrite })]),
+            ...actionButton([writeAction("ca://A", "67", { confirmOnWrite }), writeAction("ca://STATE", "Open")]),
             rules: [{ boolExpression: "[ca://STATE] == 1", propertyName: "Disabled", propertyValue: "true", id: "1" }],
         };
         const display = await openLiveDisplay(t, pvs(), [button]);

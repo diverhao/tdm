@@ -71,6 +71,37 @@ test("a control that is disabled for ever does not change a local PV", async t =
     }
 });
 
+test("a converted LED uses the disconnected alarm color and recovers its configured states", async t => {
+    for (const pv_name of ["ca://HV", "pva://HV"]) {
+        const display = await open(t, "led", { pv_name, ...twoStates, border_alarm_sensitive: false }, { [pv_name]: { value: 7 } });
+        assert.deepEqual(display.shown(), ["Open", on]);
+        display.ioc.disconnect(pv_name);
+        await display.settle();
+        assert.deepEqual(display.shown(), ["", "rgba(200, 0, 200, 0.7843137254901961)"]);
+        display.ioc.reconnect(pv_name, { value: 0 });
+        await display.settle();
+        assert.deepEqual(display.shown(), ["Closed", off]);
+    }
+});
+
+test("a disconnected Phoebus slide button shows the dimmed OFF color until its PV reconnects", async t => {
+    const defaults = await convert(t, "slide_button", { pv_name: "HV", label: "Power" });
+    assert.equal(defaults.text.fallbackColor, "rgba(210,210,210,0.4)");
+    const display = await open(t, "slide_button", {
+        pv_name: "HV", label: "Power", off_color: color(5, 105, 205), on_color: color(4, 5, 6),
+    }, { "ca://HV": { type: "LONG", value: 1 } });
+    const check = async expected => {
+        await display.settle();
+        assert.deepEqual(display.shown(), ["Power", expected]);
+        assert.equal(press.slide_button(display).style.backgroundColor, expected);
+    };
+    await check(on);
+    display.ioc.disconnect("ca://HV");
+    await check("rgba(5,105,205,0.4)");
+    display.ioc.reconnect("ca://HV", { value: 0 });
+    await check("rgba(5, 105, 205, 1)");
+});
+
 test("a Boolean button for the whole value changes only the lowest bit", async t => {
     for (const pv_name of ["ca://W", "pva://W"]) {
         const clicks = async (mode, value, isTdl) => {

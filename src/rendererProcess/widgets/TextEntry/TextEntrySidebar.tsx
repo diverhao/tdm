@@ -66,10 +66,6 @@ export class TextEntrySidebar extends BaseWidgetSidebar {
                 <this._BlockBody>
                     {this.getSidebarTextColor().getElement()}
                     {this.getSidebarXAlign().getElement()}
-                    {/* an "input" element cannot align its text vertically */}
-                    {this.getSidebarYAlign().getElement()}
-                    {/* an "input" element cannot wrap its text */}
-                    {this.getSidebarWrapWord().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
                 {/* ----------------------- font --------------------------- */}

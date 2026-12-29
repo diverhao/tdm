@@ -34,6 +34,8 @@ export class EmbeddedDisplay extends BaseWidget {
     _rules: BaseWidgetRules;
 
     private _displays: type_EmbeddedDisplay_display_tdl[];
+    // it has no effect, but saving the display must not drop it
+    private readonly _transformInFile: string;
     private _fullTdlFileName: string = "";
     // the macros that the present file was loaded with
     private _loadedMacros: Macros = new Macros([]);
@@ -49,8 +51,6 @@ export class EmbeddedDisplay extends BaseWidget {
     private _selectedTab = 0;
     private _loadingText = "";
     private _loadingTextTimer: number | undefined = undefined;
-    // shown in operating mode instead of the configured color, which is the one to save
-    private _runtimeBackgroundColor: string | undefined = undefined;
     // unique in the window, so a reply for an earlier widget with the same key does not fit either
     private static _lastRequestNumber = 0;
     // the reply that this widget waits for, any other reply is outdated
@@ -65,12 +65,17 @@ export class EmbeddedDisplay extends BaseWidget {
     constructor(widgetTdl: type_EmbeddedDisplay_tdl) {
         super(widgetTdl);
         this.initStyle(widgetTdl);
+        // the content cannot be turned, so the frame is not turned either
+        this._transformInFile = this.getStyle().transform;
+        this.getStyle().transform = "rotate(0deg)";
         this.initText(widgetTdl);
         this.setReadWriteType("write");
 
         this._displays = structuredClone(widgetTdl.displays);
 
-        this._rules = new BaseWidgetRules(this, widgetTdl, EmbeddedDisplayRule);
+        // A legacy background rule must not add a sidebar row or subscribe to its PVs.
+        const rules = widgetTdl.rules.filter(rule => rule.propertyName !== "Background Color");
+        this._rules = new BaseWidgetRules(this, { ...widgetTdl, rules }, EmbeddedDisplayRule);
         this.addCleanup(this.clearLoadingTextTimer);
     }
 
@@ -90,9 +95,11 @@ export class EmbeddedDisplay extends BaseWidget {
         this.updateAllStyleAndText();
 
         const bodyStyle = this.getElementBodyRawStyle();
-        if (this._runtimeBackgroundColor !== undefined) {
-            bodyStyle["backgroundColor"] = this._runtimeBackgroundColor;
-        }
+        // Only the loaded content supplies a background. Keep the widget's saved color untouched.
+        const childColor = this.getDisplay(this.getSelectedTab())?.isWebpage
+            ? "rgba(255,255,255,1)" : this._content?.canvasStyle.backgroundColor;
+        bodyStyle.backgroundColor = g_widgets1.isEditing() || this.getAllText().transparent
+            ? "transparent" : childColor ?? "transparent";
 
         return (
             <ErrorBoundary style={this.getStyle()} widgetKey={this.getWidgetKey()}>
@@ -328,7 +335,6 @@ export class EmbeddedDisplay extends BaseWidget {
             this.setLoadingText("");
             this.removeChildWidgets();
             this.setFullTdlFileName("");
-            this._runtimeBackgroundColor = "rgba(255,255,255,1)";
         } else {
             this.scheduleLoadingText(`Loading ${newDisplay.tdlFileName}`);
             const displayWindowClient = g_widgets1.getRoot().getDisplayWindowClient();
@@ -429,8 +435,6 @@ export class EmbeddedDisplay extends BaseWidget {
             this.removeChildWidgets();
             this.setFullTdlFileName(fullTdlFileName);
             this._loadedMacros = new Macros(macros);
-            // a file without this color was always shown without a background
-            this._runtimeBackgroundColor = tdl["Canvas"].style.backgroundColor ?? "rgba(0,0,0,0)";
             this.createChildWidgets(data, tdl);
             this.setLoadingText("");
         } catch (e) {
@@ -439,7 +443,6 @@ export class EmbeddedDisplay extends BaseWidget {
             // the widgets of another tab must not stay operable under this one
             this.removeChildWidgets();
             this.setFullTdlFileName("");
-            this._runtimeBackgroundColor = undefined;
             this.setLoadingText(`Failed to load ${tdlFileName}`);
         }
 
@@ -598,6 +601,11 @@ export class EmbeddedDisplay extends BaseWidget {
     }
 
     // -------------------- place of the content ----------------
+
+    /** A rule in an old file can have an angle, see the constructor. */
+    setRulesStyle = ({ transform, ...style }: Record<string, any>) => {
+        this._rulesStyle = style;
+    }
 
     /** The place and size that the rules of this widget give it, otherwise the configured ones. */
     private getShownPlace = (): Record<string, any> => {
@@ -780,6 +788,7 @@ export class EmbeddedDisplay extends BaseWidget {
     getTdlCopy(newKey: boolean = true) {
         const result = super.getTdlCopy(newKey);
         result["displays"] = structuredClone(this.getDisplays());
+        result.style.transform = this._transformInFile;
         return result;
     }
 
@@ -879,7 +888,6 @@ export class EmbeddedDisplay extends BaseWidget {
         this.setLoadingText("Embedded Display");
         this.removeChildWidgets();
         this.setFullTdlFileName("");
-        this._runtimeBackgroundColor = undefined;
         super.jobsAsEditingModeBegins();
     }
 

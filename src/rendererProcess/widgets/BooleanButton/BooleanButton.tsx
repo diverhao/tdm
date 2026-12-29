@@ -3,6 +3,7 @@ import { Channel_ACCESS_RIGHTS } from "../../../common/Epics";
 import * as React from "react";
 import { g_widgets1 } from "../../global/GlobalVariables";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
+import { isPhoebusWidget } from "../BaseWidget/phoebusState";
 import { BooleanButtonSidebar } from "./BooleanButtonSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { BooleanButtonRule } from "./BooleanButtonRule";
@@ -56,10 +57,17 @@ export class BooleanButton extends BaseWidget {
 
         this.updateAllStyleAndText();
 
+        // The translucent fallback needs to show the display behind both layers of the button.
+        const showFallback = isPhoebusWidget(this) && !this.getAllText()["showLED"] && !g_widgets1.isEditing() && !this._hasFirstChannelValue();
+        const bodyStyle = this.getElementBodyRawStyle();
+        if (showFallback) {
+            bodyStyle.backgroundColor = "transparent";
+        }
+
         return (
             <ErrorBoundary style={this.getStyle()} widgetKey={this.getWidgetKey()}>
-                <div style={this.getElementBodyRawStyle()}>
-                    <this._ElementArea></this._ElementArea>
+                <div style={bodyStyle}>
+                    <this._ElementArea showFallback={showFallback} />
                     {this.showResizers() ? <this._ElementResizer /> : null}
                 </div>
                 {this.showSidebar() ? this.getSidebar()?.getElement() : null}
@@ -67,11 +75,11 @@ export class BooleanButton extends BaseWidget {
         );
     };
 
-    _ElementAreaRaw = (): React.JSX.Element => {
+    _ElementAreaRaw = ({ showFallback }: { showFallback: boolean }): React.JSX.Element => {
         const allText = this.getAllText();
         const whiteSpace = allText.wrapWord ? "normal" : "pre";
         const outline = this._getElementAreaRawOutlineStyle();
-        const backgroundColor = this._getElementAreaRawBackgroundStyle();
+        const backgroundColor = showFallback ? "transparent" : this._getElementAreaRawBackgroundStyle();
         const alignItems = allText["verticalAlign"];
         const justifyContent = allText["horizontalAlign"];
 
@@ -122,7 +130,7 @@ export class BooleanButton extends BaseWidget {
         // color and text
         const itemIndex = this.calcItemIndex();
         const itemColor = this.calcRuleColor(itemIndex) || this.calcItemColor();
-        const itemText = this.calcItemText();
+        const itemText = this.getRulesText()["ruleText"] ?? this.calcItemText();
         // without the LED the whole button shows the color of the item
         const buttonColor = showLED === true ? undefined : itemColor;
 

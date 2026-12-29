@@ -1,6 +1,8 @@
 import * as React from "react";
 import { commitSidebarEdit } from "./commitSidebarEdit";
+import { SidebarCheckBox } from "./SidebarCheckBox";
 import { SidebarComponent } from "./SidebarComponent";
+import { SidebarStringChoices } from "./SidebarStringChoices";
 import { XYPlot } from "../../widgets/XYPlot/XYPlot";
 import { XYPlotSidebar } from "../../widgets/XYPlot/XYPlotSidebar";
 import { sidebarFormStyle } from "../SharedElements/SidebarBlocks";
@@ -18,6 +20,20 @@ const inputStyle: React.CSSProperties = { width: "55%" };
  */
 export class SidebarXYPlotXAxis extends SidebarComponent {
     hideContents: boolean = false;
+
+    private readonly autoScale: SidebarCheckBox;
+    private readonly displayScale: SidebarStringChoices;
+    private readonly showGrid: SidebarCheckBox;
+
+    constructor(sidebar: XYPlotSidebar) {
+        super(sidebar);
+        const xAxis = this.getPlotXAxis();
+        this.autoScale = new SidebarCheckBox(sidebar, xAxis, "autoScale", "Auto scale:");
+        this.displayScale = new SidebarStringChoices(
+            sidebar, xAxis, "displayScale", "Scale:", { Linear: "Linear", Log10: "Log10" }, {}, () => this.getPlot().updateAllTicksInfo()
+        );
+        this.showGrid = new SidebarCheckBox(sidebar, xAxis, "showGrid", "Show grid:");
+    }
 
     // required by SidebarComponent, updateXAxis() is used instead
     updateWidget = () => { };
@@ -44,7 +60,7 @@ export class SidebarXYPlotXAxis extends SidebarComponent {
             channelNames.push("");
         }
         channelNames.splice(2 * yIndex, 0, "", "");
-        this.getPlot().yAxes.push(this.getPlot().generateDefaultYAxis(yIndex));
+        this.getPlot().yAxes.push(this.getPlot().generateDefaultYAxis());
         this.getPlot().initRuntimeData();
         sidebar.getYAxes().push(new SidebarXYPlotYAxis(sidebar.getSidebarXYPlotYAxes(), yIndex));
         commitSidebarEdit(this.getWidgetKey());
@@ -73,7 +89,9 @@ export class SidebarXYPlotXAxis extends SidebarComponent {
                         <this._ElementLabel></this._ElementLabel>
                         <this._ElementNumber name="valMin">X Val Min:</this._ElementNumber>
                         <this._ElementNumber name="valMax">X Val Max:</this._ElementNumber>
-                        <this._ElementShowGrid></this._ElementShowGrid>
+                        {this.autoScale.getElement()}
+                        {this.displayScale.getElement()}
+                        {this.showGrid.getElement()}
                         <this._ElementNumber name="numGrids">Grid #:</this._ElementNumber>
                     </>
                     }
@@ -138,27 +156,6 @@ export class SidebarXYPlotXAxis extends SidebarComponent {
                     onChange={(event: React.ChangeEvent<HTMLInputElement>) => setLabel(event.target.value)}
                     // must use enter to change the value
                     onBlur={() => setLabel(this.getPlotXAxis()["label"])}
-                />
-            </form>
-        );
-    };
-
-    _ElementShowGrid = () => {
-        const [showGrid, setShowGrid] = React.useState<boolean>(this.getPlotXAxis()["showGrid"]);
-
-        return (
-            <form
-                onSubmit={(event: React.FormEvent<HTMLFormElement>) => event.preventDefault()}
-                style={formStyle}
-            >
-                <div>Show grid:</div>
-                <input
-                    type="checkbox"
-                    checked={showGrid}
-                    onChange={() => {
-                        this.updateXAxis("showGrid", !showGrid);
-                        setShowGrid(!showGrid);
-                    }}
                 />
             </form>
         );

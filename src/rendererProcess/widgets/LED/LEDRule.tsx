@@ -26,6 +26,7 @@ export class LEDRule extends BaseWidgetRule {
 			"Alarm Border": "RuleAlarmBorder",
 			"Fallback Color": "RuleLEDFallbackColor",
 			"Invisible in Operation": "RuleInvisibleInOperation",
+            "Text": "RuleLEDText",
 		};
 
 		this.addRuleComponentTypes(Object.keys(this.getRuleComponentTypesMap()));

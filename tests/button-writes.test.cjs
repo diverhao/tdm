@@ -392,8 +392,9 @@ test("an action writes to the PV of its own display, inside an embedded display 
     assert.deepEqual(writes, []);
 });
 
-test("an action tells the operator that a PV cannot be written", async () => {
-    const { widget, dialogs } = openActionButton([writePvAction()], { problem: "the PV is not connected" });
+test("an action reports a failed write if its PV goes away after the click", async () => {
+    const { display, widget, dialogs } = openActionButton([writePvAction()], { problem: "the PV is not connected" });
+    display.root.getChannelsManager().getWidgetSeverity = () => 0;
     widget.executeAction(0);
     await new Promise(setImmediate);
     assert.equal(dialogs.length, 1);

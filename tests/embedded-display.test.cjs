@@ -129,29 +129,64 @@ test("one invalid entry does not stop the other widgets of the file", async () =
     assert.equal(display.get("EmbeddedDisplay_e").getLoadingText(), "");
 });
 
-test("the colors of a file or web page are shown but never saved", async () => {
+function backgroundOf(widget) {
+    const React = require("react");
+    const effects = ["useEffect", "useLayoutEffect"].map(name => mock.method(React, name, () => {}));
+    try {
+        return widget._ElementRaw().props.children[0].props.style.backgroundColor;
+    } finally {
+        effects.forEach(effect => effect.mock.restore());
+    }
+}
+
+test("only loaded content supplies a background, and the legacy widget color survives saving", async () => {
     const backgroundColor = "rgba(9,9,9,1)";
+    const legacy = embedded("e", [tab("a.tdl"), tab("bad.tdl")], { style: { backgroundColor } });
+    delete legacy.text.transparent;
+    legacy.rules = [{ id: "old", boolExpression: "[oldPV] > 0", propertyName: "Background Color", propertyValue: "rgba(9,8,7,1)" }];
     const display = await openWith([
-        embedded("e", [tab("a.tdl")], { style: { backgroundColor } }),
+        legacy,
+        embedded("empty", []),
         embedded("web", [tab("http://host/", { isWebpage: true })], { style: { backgroundColor } }),
     ]);
-    const color = key => {
-        const widget = display.get(key);
-        widget.updateAllStyleAndText();
-        const React = require("react");
-        const effects = ["useEffect", "useLayoutEffect"].map(name => mock.method(React, name, () => {}));
-        try {
-            return [widget._ElementRaw().props.children[0].props.style.backgroundColor, widget.getTdlCopy(false).style.backgroundColor];
-        } finally {
-            effects.forEach(effect => effect.mock.restore());
-        }
-    };
-    const canvasStyle = { ...definitions.defaultCanvasTdl.style, backgroundColor: "rgba(1,2,3,1)" };
+    const frame = display.get("EmbeddedDisplay_e");
+    const web = display.get("EmbeddedDisplay_web");
+    assert.equal(frame.getText().transparent, false);
+    assert.equal(frame.getRules().getRules().length, 0);
+    assert.equal(backgroundOf(frame), "transparent", "waiting for the first file");
+    assert.equal(backgroundOf(display.get("EmbeddedDisplay_empty")), "transparent");
+    const canvasStyle = { ...definitions.defaultCanvasTdl.style, backgroundColor: "rgba(1,2,3,0.5)" };
     display.reply(display.takeRequests()[0], file([], { style: canvasStyle }));
-    assert.deepEqual(color("EmbeddedDisplay_e"), ["rgba(1,2,3,1)", backgroundColor]);
-    assert.deepEqual(color("EmbeddedDisplay_web"), ["rgba(255,255,255,1)", backgroundColor]);
+    assert.equal(backgroundOf(frame), canvasStyle.backgroundColor);
+    assert.equal(backgroundOf(web), "rgba(255,255,255,1)");
+    assert.equal(frame.getTdlCopy(false).style.backgroundColor, backgroundColor);
+    frame.selectTab(1);
+    assert.equal(backgroundOf(frame), canvasStyle.backgroundColor, "the previous file is still shown");
+    display.reply(display.takeRequests()[0], undefined);
+    assert.equal(backgroundOf(frame), "transparent", "the failed tab has no background");
+    frame.selectTab(0);
+    display.reply(display.takeRequests()[0], file([], { style: canvasStyle }));
+    assert.equal(backgroundOf(frame), canvasStyle.backgroundColor);
     await display.setMode(editing);
-    assert.deepEqual(color("EmbeddedDisplay_e"), [backgroundColor, backgroundColor]);
+    for (const widget of [frame, web]) {
+        assert.equal(backgroundOf(widget), "transparent");
+        assert.equal(widget.getTdlCopy(false).style.backgroundColor, backgroundColor);
+    }
+});
+
+test("Transparent hides only the child canvas and can change by rule without reloading", async () => {
+    const rules = [{ id: "show", boolExpression: "[show] == 1", propertyName: "Transparent", propertyValue: "false" }];
+    const display = await openWith([embedded("e", [tab("a.tdl")], { text: { transparent: true }, rules })]);
+    const frame = display.get("EmbeddedDisplay_e");
+    const content = file([label("visible")]);
+    display.reply(display.takeRequests()[0], content);
+    for (const show of [0, 1, 0]) {
+        display.values.show = show;
+        assert.equal(backgroundOf(frame), show ? content.Canvas.style.backgroundColor : "transparent");
+        assert.deepEqual(display.texts(), ["visible"]);
+        assert.equal(frame.getTdlCopy(false).text.transparent, true);
+    }
+    assert.deepEqual(display.takeRequests(), []);
 });
 
 test("a Group and a Repeater work inside an embedded display", async () => {

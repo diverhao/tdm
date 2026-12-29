@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "util";
-import { Channel_ACCESS_RIGHTS, type Channel } from "epics-tca";
-import { type type_dbrData, verifyDbrData } from "../../common/Epics";
+import { Channel_ACCESS_RIGHTS, Channel_DBR_TYPES, type Channel } from "epics-tca";
+import { CA_STRING_BYTES, type type_dbrData, verifyDbrData } from "../../common/Epics";
 import type { ChannelAgentsManager, ChannelListener } from "./ChannelAgentsManager";
 import { ANSWER_TIMEOUT, type EpicsConnection } from "./EpicsConnection";
 import { EpicsMonitor } from "./EpicsMonitor";
@@ -159,6 +159,10 @@ export class CaChannelAgent {
         // request of any window, such as a STOP, before a second write to the same busy record can start.
         return await channel.put(data.value) !== undefined;
     }
+
+    /** Whether the end of this text is not written. */
+    cutsText = (value: type_dbrData["value"]): boolean =>
+        this.connection.getDbrType() === Channel_DBR_TYPES.DBR_STRING && [value].flat().some(text => Buffer.byteLength(`${text}`) > CA_STRING_BYTES);
 
     private async readSnapshot(channel: Channel, timeout = 1) {
         // One-shot reads also serve .SEVR, which needs the alarm fields.

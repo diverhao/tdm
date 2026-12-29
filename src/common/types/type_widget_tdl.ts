@@ -257,6 +257,7 @@ export const defaultLabelTdl: type_Label_tdl = {
 // ======================== EmbeddedDisplay TDL Schema ========================
 
 export const type_EmbeddedDisplay_text_tdl_schema = {
+    transparent: "boolean",
     horizontalAlign: "string",
     verticalAlign: "string",
     wrapWord: "boolean",
@@ -312,6 +313,7 @@ export const defaultEmbeddedDisplayTdl: type_EmbeddedDisplay_tdl = {
         top: 100,
         width: 150,
         height: 80,
+        // Kept for older TDL files. The loaded display supplies the background.
         backgroundColor: "rgba(240, 240, 240, 1)",
         transform: "rotate(0deg)",
         borderStyle: "solid",
@@ -328,6 +330,7 @@ export const defaultEmbeddedDisplayTdl: type_EmbeddedDisplay_tdl = {
         boxSizing: "content-box",
     },
     text: {
+        transparent: false,
         horizontalAlign: "flex-start",
         verticalAlign: "flex-start",
         wrapWord: true,
@@ -1258,6 +1261,7 @@ export const type_LED_text_tdl_schema = {
     fallbackColor: "string",
     fallbackText: "string",
     phoebus: ["boolean", "undefined"],
+    ruleText: "string",
 } as const satisfies TypeSchema;
 
 export const type_LED_tdl_schema = {
@@ -1316,6 +1320,7 @@ export const defaultLEDTdl: type_LED_tdl = {
         fallbackColor: "rgba(255,0,255,1)",
         fallbackText: "",
         phoebus: undefined,
+        ruleText: "",
     },
     channelNames: [],
     groupNames: [],
@@ -2013,6 +2018,7 @@ export const type_BooleanButton_text_tdl_schema = {
     useChannelItems: "boolean",
     fallbackColor: "string",
     fallbackText: "string",
+    ruleText: "string",
     phoebus: ["boolean", "undefined"],
     disabled: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
@@ -2079,6 +2085,7 @@ export const defaultBooleanButtonTdl: type_BooleanButton_tdl = {
         useChannelItems: true,
         fallbackColor: "rgba(255,0,255,1)",
         fallbackText: "",
+        ruleText: "",
         phoebus: undefined,
         disabled: undefined,
     },
@@ -2194,6 +2201,9 @@ export const type_SlideButton_text_tdl_schema = {
     boxWidth: "number",
     text: "string",
     invisibleInOperation: "boolean",
+    alarmText: "boolean",
+    alarmBackground: "boolean",
+    alarmLevel: "string",
     confirmOnWrite: "boolean",
     confirmOnWriteUsePassword: "boolean",
     confirmOnWritePassword: "string",
@@ -2256,6 +2266,9 @@ export const defaultSlideButtonTdl: type_SlideButton_tdl = {
         boxWidth: 37,
         text: "Label",
         invisibleInOperation: false,
+        alarmText: false,
+        alarmBackground: false,
+        alarmLevel: "MINOR",
         confirmOnWrite: false,
         confirmOnWriteUsePassword: false,
         confirmOnWritePassword: "",
@@ -3261,6 +3274,7 @@ export type type_XYPlot_ticksInfo = Mutable<InferType<typeof type_XYPlot_ticksIn
 export const type_XYPlot_xAxis_schema = {
     label: "string",
     autoScale: "boolean",
+    displayScale: type_scale_tdl_schema,
     valMin: "number",
     valMax: "number",
     showGrid: "boolean",
@@ -3388,6 +3402,7 @@ export const defaultXYPlotTdl: type_XYPlot_tdl = {
     xAxis: {
         label: "x",
         autoScale: false,
+        displayScale: "Linear",
         valMin: 0,
         valMax: 100,
         showGrid: true,
@@ -4423,6 +4438,9 @@ export const type_Image_text_tdl_schema = {
     colorMap: "string",
     autoZ: "boolean",
     initialAutoXY: "boolean",
+    // pixels: crop the detector to the saved window, pv: fit its current bounds,
+    // fixed: map the whole array to X left/right and Y bottom/top.
+    axisMode: "string",
     zMin: "number",
     zMax: "number",
     xMin: "number",
@@ -4489,6 +4507,7 @@ export const defaultImageTdl: type_Image_tdl = {
         colorMap: "parula",
         autoZ: true,
         initialAutoXY: true,
+        axisMode: "pixels",
         zMin: 0,
         zMax: 100,
         xMin: 0,

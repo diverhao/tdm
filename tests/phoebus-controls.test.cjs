@@ -251,6 +251,26 @@ test("the arrow of a menu does not cover a text", async t => {
     assert.equal(await align({ text: "Timing", transparent: true, width: 100 }, 2), "center");
 });
 
+test("a disconnected Phoebus Boolean button shows the OFF label and 40% of the OFF color", async t => {
+    const off = color(115, 223, 255);
+    const tdl = await convert(t, "bool_button", { x: 192, y: 166, pv_name: "JOG", show_led: false, mode: 1, off_label: "JogR", on_label: "Running" },
+        `<off_color>${off}</off_color><background_color>${off}</background_color><on_color>${color(92, 178, 204)}</on_color>`);
+    const display = await openLiveDisplay(t, { "ca://JOG": { type: "LONG", value: 1 } }, [tdl], { canvas: { phoebus: true } });
+    const button = display.get(tdl.widgetKey);
+    const check = async (label, color) => {
+        await display.settle();
+        assert.equal(display.text(tdl.widgetKey), label);
+        assert.equal(button.calcItemColor().replaceAll(" ", ""), color);
+    };
+    await check("Running", "rgba(92,178,204,1)");
+    display.ioc.disconnect("ca://JOG");
+    await check("JogR", "rgba(115,223,255,0.4)");
+    assert.equal(display.element(tdl.widgetKey).style.backgroundColor, "transparent");
+    display.ioc.reconnect("ca://JOG", { value: 0 });
+    await check("JogR", "rgba(115,223,255,1)");
+    assert.equal(display.element(tdl.widgetKey).style.backgroundColor, tdl.style.backgroundColor);
+});
+
 test("the text of Boolean and choice buttons can be read on their color", async t => {
     const [white, black, grey] = ["rgba(255, 255, 255, 1)", "rgba(0, 0, 0, 1)", "rgba(51, 51, 51, 1)"];
     // the color in the file has no effect in Phoebus
@@ -517,7 +537,7 @@ test("a data browser looks like its file", async t => {
     }
 });
 
-test("images have titles, and regions if these count pixels from the top", async t => {
+test("images keep their axis limits, direction and interactive regions", async t => {
     warnings(t);
     const roi = (properties, red = 1) => `<roi><color>${color(red, 2, 3)}</color>${xml({ x_pv: "loc://x(5)", y_pv: "Y", width_pv: "W", height_pv: "H", ...properties })}</roi>`;
     const axes = '<x_axis><title>s [m]</title><minimum>0</minimum><maximum>640</maximum></x_axis><y_axis><minimum>480</minimum><maximum>0</maximum></y_axis>';
@@ -528,8 +548,15 @@ test("images have titles, and regions if these count pixels from the top", async
     // in TDM moving a region writes its PVs, so one that cannot be moved in Phoebus is left out, like a hidden one
     const others = roi({ interactive: false }) + roi({ visible: false }) + roi({ x_pv: "", y_pv: "", width_pv: "", height_pv: "" }) + roi({}, 9);
     assert.deepEqual((await convert(t, "image", { limits_from_pv: true }, `<rois>${others}</rois>`)).regionsOfInterest, [{ ...region, color: "rgba(9, 2, 3, 1)" }]);
-    // Y counts from the bottom, or the axis has another unit
-    assert.deepEqual((await convert(t, "image", {}, `<rois>${roi()}</rois>`)).regionsOfInterest, []);
-    assert.deepEqual((await convert(t, "image", { data_width: 320, data_height: 480 }, `${axes}<rois>${roi()}</rois>`)).regionsOfInterest, []);
+    const bounds = ({text}) => [text.axisMode, text.xMin, text.xMax, text.yMin, text.yMax];
+    assert.deepEqual(bounds(image), ["fixed", 0, 640, 480, 0]);
+    assert.equal((await convert(t, "image", { limits_from_pv: true }, axes)).text.axisMode, "pv");
+    assert.equal((await convert(t, "image", {})).text.axisMode, "pv");
+    const custom = await convert(t, "image", { data_width: 320, data_height: 240 }, axes + "<rois>" + roi() + "</rois>");
+    assert.deepEqual(bounds(custom), bounds(image));
+    assert.deepEqual(custom.regionsOfInterest, [region]);
+    const reversed = await convert(t, "image", {}, '<x_axis><minimum>5</minimum><maximum>-3</maximum></x_axis><y_axis><minimum>-7</minimum><maximum>8</maximum></y_axis><rois>' + roi() + '</rois>');
+    assert.deepEqual(bounds(reversed), ["fixed", 5, -3, -7, 8]);
+    assert.deepEqual(reversed.regionsOfInterest, [region]);
     assert.equal((await convert(t, "image", {}, "<x_axis><visible>false</visible><title>X</title></x_axis>")).text.xLabel, "");
 });

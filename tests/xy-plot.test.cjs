@@ -181,6 +181,47 @@ test("the automatic range is that of the drawn points", () => {
     assert.deepEqual(range(), [1, 1e8]);
 });
 
+test("one automatic X range follows all traces, also when only one of them changes", t => {
+    const { plot, update, points } = openPlot([["a", "y1"], ["b", "y2"]], { xAxis: { autoScale: true, valMin: -1, valMax: 7 } });
+    const check = (min, max) => {
+        const [first, second] = plot.yAxes.map(axis => axis.ticksInfo);
+        for (const ticks of [first, second]) assert.deepEqual([ticks.xValMin, ticks.xValMax], [min, max]);
+        assert.deepEqual(first.xTickPositions, second.xTickPositions);
+        assert.deepEqual(first.xTickValues, second.xTickValues);
+    };
+    check(-1, 7);
+    const calculated = t.mock.method(plot, "calcXRange");
+    update({ a: [2, 0, 1], y1: [1, 2, 3], b: [-2, 5, 6], y2: [1, 2, 3] });
+    assert.equal(calculated.mock.callCount(), 1);
+    check(-2, 6);
+    assert.equal(points(0)[0], 0);
+    update({ b: [0, 1, 2] });
+    check(0, 2);
+    assert.equal(points(0)[0], 1);
+    update({ y2: [], a: [0, 0.127, 0.05] });
+    check(0, 0.127);
+    update({ y1: [] });
+    check(-1, 7);
+    assert.deepEqual([plot.xAxis.valMin, plot.xAxis.valMax], [-1, 7]);
+});
+
+test("X autoscaling uses valid pairs, sample indices, and the current waveform lengths", () => {
+    const { plot, update } = openPlot([["x", "y", { displayScale: "Log10" }], ["", "wave"]], { xAxis: { autoScale: true } });
+    const range = () => [plot.yAxes[0].ticksInfo.xValMin, plot.yAxes[0].ticksInfo.xValMax];
+    update({ x: [NaN, 2, 3, 4, -7, 6, Infinity, 8], y: [1, 0, 2, 3, NaN, -1, 5] });
+    assert.deepEqual(range(), [3, 4]);
+    update({ wave: Array(200000).fill(1) });
+    assert.deepEqual(range(), [0, 199999]);
+    update({ wave: [NaN, 5, 3, NaN] });
+    assert.deepEqual(range(), [1, 4]);
+    update({ x: 5, y: [1, 2, 3] });
+    assert.deepEqual(range(), [0, 2], "a scalar x for a waveform uses its sample index");
+    update({ wave: [], x: [10, 10] });
+    assert.deepEqual(range(), [9.5, 10.5]);
+    update({ x: [Infinity], y: [1] });
+    assert.deepEqual(range(), [0, 100]);
+});
+
 test("a solid line without x data has only the segments that can be seen", () => {
     /** Index of the first and the last point of the line, and the number of its segments */
     const drawn = (fields, xAxis, { x, length = 512 } = {}) => {
@@ -256,6 +297,185 @@ test("the Y scale Log10 is used for the curve, the grid and the cursor", () => {
     update({ y: [-7, 0] });
     assert.deepEqual([yAxis.ticksInfo.yValMin, yAxis.ticksInfo.yValMax], [1, 1e4]);
     assert.deepEqual(height(), []);
+});
+
+const logAxis = { displayScale: "Log10", valMin: 1, valMax: 100 };
+const cursorAt = (widget, plot, x, y) => {
+    const { left, top } = widget.getAllStyle();
+    plot.updateCursorValue({ clientX: left + 60 + plot.getPlotWidth() * x, clientY: top + plot.getPlotHeight() * y });
+    return plot.calcCursorValue();
+};
+
+test("log X maps arbitrary samples, the grid and the cursor independently of linear Y", () => {
+    const { widget, plot, update, points } = openPlot([["x", "y", { valMin: -10, valMax: 10 }]], { xAxis: logAxis });
+    const x = [1, 10, 0, 100, -2, NaN, Infinity, 10, 100];
+    const y = [-10, 0, 1, 10, 1, 2, 3, 5, 10];
+    update({ x, y });
+    assert.deepEqual(points(0), [-1, -1, 0, 0, 0, 0, 1, 1, 0, 0, 0.5, 0, 1, 1, 0]);
+    assert.deepEqual([...plot.mapXYsToSegmentsWebGl(0)], [-1, -1, 0, 0, 0, 0, 0, 0.5, 0, 1, 1, 0]);
+    assert.deepEqual(plot.yAxes[0].xData, x);
+    assert.deepEqual(plot.yAxes[0].yData, y);
+    const { xTickValues, xTickPositions } = plot.yAxes[0].ticksInfo;
+    assert.deepEqual(xTickValues, [1, 10, 100]);
+    assert.deepEqual(xTickPositions, [0, 250, 500]);
+    assert.equal(cursorAt(widget, plot, 0.5, 0.25), "(10.00, 5.000)");
+});
+
+test("a single log X axis follows valid pairs across changing, hidden and unequal length traces", () => {
+    const { plot, update, points } = openPlot([
+        ["a", "b", { ...logAxis, autoScale: true }],
+        ["c", "d", { autoScale: true, lineStyle: "none", pointType: "circle" }],
+        ["e", "f", { lineStyle: "none", pointType: "none" }],
+    ], { xAxis: { ...logAxis, autoScale: true } });
+    const ranges = (xmin, xmax) => {
+        const [a, b] = plot.yAxes;
+        for (const { ticksInfo: t } of plot.yAxes) {
+            assert.deepEqual([t.xValMin, t.xValMax], [xmin, xmax]);
+            assert.deepEqual(t.xTickPositions, a.ticksInfo.xTickPositions);
+        }
+        return [a, b].map(({ ticksInfo: t }) => [t.yValMin, t.yValMax]);
+    };
+    update({ a: [1, 0, 10, 10000, 1e5], b: [11, 1e9, 89, -5], c: [100, -4, 10], d: [-4, 1e9, 3], e: [1e10], f: [1] });
+    assert.deepEqual(ranges(1, 100), [[10, 100], [-4, 3]]);
+    assert.equal(points(0)[3], 0);
+    update({ c: [0.1, 0, 1] });
+    ranges(0.1, 10);
+    assert.equal(points(0)[3], 1);
+    update({ a: [NaN, 0, -1, 8], c: [] });
+    ranges(1, 100);
+    assert.deepEqual(points(0), []);
+    assert.deepEqual(points(1), []);
+});
+
+test("log X excludes index zero without shifting indices for missing or scalar X", () => {
+    const { plot, update, points } = openPlot([["x", "y", { autoScale: true }]], { xAxis: { ...logAxis, autoScale: true } });
+    for (const x of [undefined, 42]) {
+        update({ x, y: [1e9, 2, 3, 4, 5] });
+        const { xValMin, xValMax, yValMin, yValMax } = plot.yAxes[0].ticksInfo;
+        assert.deepEqual([xValMin, xValMax, yValMin, yValMax], [1, 4, 2, 5]);
+        assert.deepEqual(points(0).filter((_, i) => i % 3 === 0), [-1, 0, Math.fround(Math.log2(3) - 1), 1]);
+        assert.equal(plot.mapXYsToSegmentsWebGl(0).length, 18);
+    }
+    update({ x: [0, 1, 2], y: [1e9, 10, 20, 1e9] });
+    assert.deepEqual(points(0), [-1, -1, 0, 1, 1, 0]);
+    update({ x: [100], y: [1] });
+    assert.equal(points(0).length, 3);
+});
+
+test("the FFT uses exact X extrema and whole Y decades, with an inverse log cursor on both axes", () => {
+    const axis = { ...logAxis, autoScale: true };
+    const { widget, plot, update, points } = openPlot([["x", "y", axis]], { xAxis: axis });
+    const samples = [81.513, 19, 18.529, 42, 76];
+    update({ x: samples, y: samples });
+    const { xValMin, xValMax, yValMin, yValMax, xTickValues, xTickPositions } = plot.yAxes[0].ticksInfo;
+    assert.deepEqual([xValMin, xValMax, yValMin, yValMax], [18.529, 81.513, 10, 100]);
+    assert.deepEqual(xTickValues, [20, 50]);
+    xTickValues.forEach((value, i) => assert.ok(Math.abs(xTickPositions[i] / 500 - Math.log(value / xValMin) / Math.log(xValMax / xValMin)) < 1e-12));
+    const p = points(0);
+    samples.forEach((value, i) => {
+        assert.ok(Math.abs(p[3 * i] - (2 * Math.log(value / xValMin) / Math.log(xValMax / xValMin) - 1)) < 1e-6);
+        assert.ok(Math.abs(p[3 * i + 1] - (2 * Math.log10(value) - 3)) < 1e-6);
+    });
+    assert.equal(cursorAt(widget, plot, 0.5, 0.5), "(38.86, 31.62)");
+});
+
+test("manual log axes keep reversed, narrow, fractional and extreme ranges in sync", () => {
+    const { MIN_VALUE: tiny, MAX_VALUE: huge } = Number;
+    for (const [valMin, valMax] of [[100, 1], [0.012, 0.017], [1e20, 1e20 + 16384], [huge, tiny], [tiny, 2 * tiny]]) {
+        const axis = { displayScale: "Log10", valMin, valMax };
+        const { widget, plot, update, points } = openPlot([["x", "y", axis]], { xAxis: axis });
+        update({ x: [valMin, valMax, 0], y: [valMax, valMin, -1] });
+        assert.deepEqual(points(0), [-1, 1, 0, 1, -1, 0]);
+        assert.deepEqual([...plot.mapXYsToSegmentsWebGl(0)], points(0));
+        const t = plot.yAxes[0].ticksInfo;
+        assert.deepEqual([t.yValMin, t.yValMax, t.xValMin, t.xValMax], [valMin, valMax, valMin, valMax]);
+        for (const ticks of [t.xTickValues, t.yTickValues]) assert.ok(ticks.length && ticks.every(v => v > 0 && Number.isFinite(v)));
+        for (const positions of [t.xTickPositions, t.yTickPositions]) assert.ok(positions.every(Number.isFinite));
+        assert.equal(cursorAt(widget, plot, 0, 0), `(${valMin.toPrecision(4)}, ${valMax.toPrecision(4)})`);
+        assert.equal(cursorAt(widget, plot, 1, 1), `(${valMax.toPrecision(4)}, ${valMin.toPrecision(4)})`);
+        assert.doesNotMatch(cursorAt(widget, plot, 0.5, 0.5), /NaN|Infinity|^$/);
+    }
+});
+
+test("empty, invalid and constant log domains always have positive, finite, distinct limits", () => {
+    const axis = { displayScale: "Log10", autoScale: true, valMin: -1, valMax: 0 };
+    const { plot, update, points } = openPlot([["x", "y", axis]], { xAxis: axis });
+    const check = (value) => {
+        const { xValMin, xValMax, yValMin, yValMax } = plot.yAxes[0].ticksInfo;
+        for (const [lo, hi] of [[xValMin, xValMax], [yValMin, yValMax]]) {
+            assert.ok(lo > 0 && lo < hi && Number.isFinite(hi));
+            if (value !== undefined) assert.ok(lo <= value && value <= hi);
+        }
+    };
+    check();
+    for (const value of [Number.MIN_VALUE, 1e-300, 0.01, 1, 1e200, Number.MAX_VALUE]) {
+        update({ x: [value, value], y: [value, value] });
+        check(value);
+        assert.equal(points(0).length, 6);
+        assert.ok(points(0).every(Number.isFinite));
+    }
+    update({ x: [0, -1, Infinity, NaN, 1], y: [5, 0, 8, 1, -1] });
+    check();
+    assert.deepEqual(points(0), []);
+    assert.deepEqual([plot.xAxis.valMin, plot.xAxis.valMax], [-1, 0]);
+    for (const a of [plot.xAxis, plot.yAxes[0]]) Object.assign(a, { valMin: NaN, valMax: Infinity });
+    plot.updateAllTicksInfo();
+    check();
+});
+
+test("changing a scale at runtime recomputes paired ranges and preserves the saved scales", () => {
+    const { widget, plot, update, setMode, history } = openPlot([["x", "y", { autoScale: true }]], { xAxis: { autoScale: true } });
+    update({ x: [0, 1, 10, 100], y: [1e7, 14, 16, -1] });
+    const ranges = () => {
+        const { xValMin, xValMax, yValMin, yValMax } = plot.yAxes[0].ticksInfo;
+        return [xValMin, xValMax, yValMin, yValMax];
+    };
+    const settings = plot.getSettings();
+    settings.createComponents();
+    settings.getXAxisComponents()[5].updateWidget(undefined, "Log10");
+    assert.deepEqual(ranges(), [1, 100, -1, 16]);
+    settings.getYAxesComponents()[0][5].updateWidget(undefined, "Log10");
+    assert.deepEqual(ranges(), [1, 10, 10, 100]);
+    assert.equal(widget.getTdlCopy(false).xAxis.displayScale, "Linear");
+    assert.equal(history.getModified(), false);
+    setMode(editing);
+    assert.equal(plot.xAxis.displayScale, "Linear");
+    assert.equal(plot.yAxes[0].displayScale, "Linear");
+});
+
+test("the editor saves one X scale for every trace, independent of X autoscaling", () => {
+    const { widget, plot, setMode, update, history } = openPlot([["x", "y1"], ["x", "y2", logAxis]], { xAxis: { autoScale: true } });
+    setMode(editing);
+    widget.getSidebar().getSidebarXYPlotXAxis().displayScale.updateWidget(undefined, "Log10");
+    assert.equal(history.getModified(), true);
+    const saved = widget.getTdlCopy(false);
+    assert.equal(saved.xAxis.displayScale, "Log10");
+    assert.equal(saved.xAxis.autoScale, true);
+    assert.deepEqual(saved.yAxes.map(axis => axis.displayScale), ["Linear", "Log10"]);
+    setMode(operating);
+    update({ x: [1, 10, 100], y1: [0, 1, 2], y2: [1, 10, 100] });
+    for (const { ticksInfo } of plot.yAxes) assert.deepEqual(ticksInfo.xTickPositions, [0, 250, 500]);
+});
+
+test("log axes keep index zero and invalid samples out of a long waveform after a resize", () => {
+    const axis = { ...logAxis, autoScale: true };
+    const { widget, plot, update } = openPlot([["", "y", axis]], { xAxis: axis });
+    const y = Array.from({ length: 200000 }, (_, i) => i % 101 ? 2 * i : NaN);
+    y[0] = 1e8;
+    update({ y });
+    const t = plot.yAxes[0].ticksInfo;
+    assert.deepEqual([t.xValMin, t.xValMax, t.yValMin, t.yValMax], [1, 199999, 1, 1e6]);
+    const markers = plot.mapXYsToPointsWebGl(0);
+    const segments = plot.mapXYsToSegmentsWebGl(0);
+    assert.equal(markers.length / 3, y.filter((v, i) => i && v > 0).length);
+    assert.equal(segments.length / 6, y.filter((v, i) => i > 1 && v > 0 && y[i - 1] > 0).length);
+    assert.ok(markers.every(Number.isFinite) && segments.every(Number.isFinite));
+    Object.assign(widget.getStyle(), { width: 20, height: 20 });
+    plot.updateAllTicksInfo();
+    assert.equal(cursorAt(widget, plot, 0.5, 0.5), "");
+    Object.assign(widget.getStyle(), { width: 560, height: 260 });
+    plot.updateAllTicksInfo();
+    assert.equal(cursorAt(widget, plot, 0.5, 0.5), "(447.2, 1000)");
 });
 
 test("the outline shows that a channel of the plot is not connected", () => {
@@ -418,10 +638,12 @@ test("changes of a running plot are not saved and end with the operating mode", 
     const change = () => {
         widget.getText().showLegend = true;
         plot.getSettings().createComponents();
-        const [valMin, , showGrid] = plot.getSettings().getXAxisComponents();
+        const [valMin, , showGrid, , autoScaleX] = plot.getSettings().getXAxisComponents();
         const [, valMax, , numGrids, autoScale] = plot.getSettings().getYAxesComponents()[0];
         valMin.updateWidget(undefined, -5);
         showGrid.updateWidget(undefined, false);
+        autoScaleX.updateWidget(undefined, true);
+        assert.equal(plot.xAxis.autoScale, true);
         valMax.updateWidget(undefined, 50);
         numGrids.updateWidget(undefined, 3);
         autoScale.updateWidget(undefined, !saved.yAxes[0].autoScale);
@@ -436,6 +658,8 @@ test("changes of a running plot are not saved and end with the operating mode", 
     history.registerAction();
     assert.equal(history.getModified(), false);
     assert.deepEqual([plot.xAxis.valMin, plot.yAxes[0].valMax, widget.getText().showLegend], [saved.xAxis.valMin, saved.yAxes[0].valMax, saved.text.showLegend]);
+
+    assert.equal(plot.xAxis.autoScale, saved.xAxis.autoScale);
 
     // what is edited in editing mode is saved, also after the display has run
     widget.getSidebar().getYAxes()[0].updateYAxis("valMax", 77);

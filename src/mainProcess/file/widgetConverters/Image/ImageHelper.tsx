@@ -40,11 +40,9 @@ export class ImageHelper extends BaseWidgetHelper {
             "show_toolbar", // not in tdm
             "color_map",
             "color_bar", // not in tdm
-            "x_axis", // only the title, the limits come from the size of the image
-            "y_axis", // only the title
-            "limits_from_pv", // not in tdm
-            "data_width", // not in tdm
-            "data_height", // not in tdm
+            "x_axis",
+            "y_axis",
+            // Axis bounds, limits_from_pv and the fallback data size are converted together below.
             "interpolation", // not in tdm
             "color_mode", // not in tdm
             "unsigned", // not in tdm
@@ -132,12 +130,7 @@ export class ImageHelper extends BaseWidgetHelper {
                 } else if (propertyName === "y_axis") {
                     tdl["text"]["yLabel"] = BobPropertyConverter.convertBobImageAxisTitle(propertyValue, "Y");
                 } else if (propertyName === "rois") {
-                    const regionsOfInterest = BobPropertyConverter.convertBobImageRois(propertyValue);
-                    if (this.hasPixelAxes(bobWidgetJson)) {
-                        tdl["regionsOfInterest"] = regionsOfInterest;
-                    } else if (regionsOfInterest.length > 0) {
-                        Log.warn("Skip the regions of Phoebus image", tdl["channelNames"], "because they do not count pixels from the top left corner");
-                    }
+                    tdl["regionsOfInterest"] = BobPropertyConverter.convertBobImageRois(propertyValue);
                 } else if (propertyName === "autoscale") {
                     tdl["text"]["autoZ"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "minimum") {
@@ -150,19 +143,24 @@ export class ImageHelper extends BaseWidgetHelper {
             }
         }
 
+        // Phoebus sets the coordinates of the image edges independently of the array resolution.
+        // Its Y minimum is the bottom edge, so 480 to 0 places row zero at the top.
+        const x = bobWidgetJson["x_axis"]?.[0];
+        const y = bobWidgetJson["y_axis"]?.[0];
+        const number = BobPropertyConverter.convertBobNum;
+        const width = number(bobWidgetJson["data_width"], 100);
+        const height = number(bobWidgetJson["data_height"], 100);
+        const hasLimits = x?.minimum || x?.maximum || y?.minimum || y?.maximum || bobWidgetJson.data_width || bobWidgetJson.data_height;
+        tdl.text.axisMode = "pv";
+        if (hasLimits && !BobPropertyConverter.convertBobBoolean(bobWidgetJson["limits_from_pv"], false)) {
+            const xMin = number(x?.minimum, 0);
+            const xMax = number(x?.maximum, width);
+            const yMin = number(y?.minimum, y?.maximum && number(y.maximum) !== 0 ? 0 : height);
+            const yMax = number(y?.maximum, y?.minimum && number(y.minimum) === 0 ? height : 0);
+            if (xMin !== xMax && yMin !== yMax && Number.isFinite(xMax - xMin) && Number.isFinite(yMax - yMin)) {
+                Object.assign(tdl.text, { axisMode: "fixed", xMin, xMax, yMin, yMax });
+            }
+        }
         return tdl;
-    };
-
-    /**
-     * The regions of Phoebus have the units of the axes. In TDM they count the pixels from the top left corner, so the
-     * axes must do the same.
-     */
-    private static hasPixelAxes = (bobWidgetJson: Record<string, any>): boolean => {
-        const number = (propertyValue: string[] | undefined, defaultValue: number) => BobPropertyConverter.convertBobNum(propertyValue, defaultValue);
-        const xAxis = bobWidgetJson["x_axis"]?.[0];
-        const yAxis = bobWidgetJson["y_axis"]?.[0];
-        return BobPropertyConverter.convertBobBoolean(bobWidgetJson["limits_from_pv"], false)
-            || (number(xAxis?.["minimum"], 0) === 0 && number(xAxis?.["maximum"], 100) === number(bobWidgetJson["data_width"], 100)
-                && number(yAxis?.["maximum"], 100) === 0 && number(yAxis?.["minimum"], 0) === number(bobWidgetJson["data_height"], 100));
     };
 }

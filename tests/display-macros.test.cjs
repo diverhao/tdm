@@ -5,6 +5,7 @@ const { test } = require("node:test");
 require("../dist/rendererProcess/lazy/visNetwork");
 const { openDisplay, widgetTdl, definitions, editing, operating } = require("./support/renderer.cjs");
 const { Macros } = require("../dist/common/Macros");
+const { ChannelSeverity } = require("../dist/common/Epics");
 const globals = require("../dist/rendererProcess/global/GlobalVariables");
 const { DisplayWindowFile } = require("../dist/rendererProcess/windows/DisplayWindow/DisplayWindowFile");
 const { verifyIpcDispWinToMainProcEvent } = require("../dist/common/types/IpcEventArgType");
@@ -31,6 +32,8 @@ async function open(widgets, options) {
     client.getTdlFolder = () => "/a";
     const manager = display.root.getWidgetsManager(), channels = display.root.getChannelsManager();
     const writes = [];
+    // These tests have no IOC. Only the channels registered by the display are available.
+    channels.getWidgetSeverity = name => channels.findChannel(name) ? ChannelSeverity.NO_ALARM : ChannelSeverity.NOT_CONNECTED;
     channels.writeOnce = async (name, value) => { writes.push([channels.keyFor(name), value]); };
     await display.root.getWindowModeController().setMode(operating, false, true);
     const all = type => [...manager.getBaseWidgets().values()].filter(widget => widget?.getType() === type);

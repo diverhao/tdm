@@ -88,8 +88,8 @@ async function run() {
         await until("the camera channel", () => count("new-tdl-rendered") > rendered && count("pva-monitor") > monitored);
     };
     const show = image => send("new-channel-data", { newDbrData: { [channelName]: [image] } });
-    /** Brightness at image coordinates, Y counts from the bottom. */
-    const level = async (x, y) => (await page.capturePage({ x: 66 + x * 5, y: 500 - y * 5, width: 1, height: 1 })).toBitmap()[0];
+    /** Brightness at image coordinates, Y counts from the top. */
+    const level = async (x, y) => (await page.capturePage({ x: 66 + x * 5, y: y * 5, width: 1, height: 1 })).toBitmap()[0];
     const isAt = async (x, y, expected) => Math.abs(await level(x, y) - expected) < 4;
 
     try {
@@ -101,7 +101,7 @@ async function run() {
 
         // the first row is at the top
         show(frame(80, 40, (x, y) => y < 20 ? 0 : 4000));
-        await until("the first image", async () => await isAt(40, 30, 0) && await isAt(40, 10, 255) && await isAt(90, 50, 255));
+        await until("the first image", async () => await isAt(40, 10, 0) && await isAt(40, 30, 255) && await isAt(40, 70, 255) && await isAt(90, 50, 255));
         show(frame(40, 90, x => x < 20 ? 0 : x < 30 ? 1000 : 4000));
         await until("an image with another size", async () => await isAt(10, 80, 0) && await isAt(25, 80, 64) && await isAt(10, 5, 0) && await isAt(60, 20, 255));
         show(frame(640, 480, x => x < 50 ? 0 : 4000));

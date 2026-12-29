@@ -218,7 +218,8 @@ export class SidebarPolylinePointsTable extends SidebarComponent {
 
         const sizeStr = direction === "x" ? "width" : "height";
         const positionStr = direction === "x" ? "left" : "top";
-        const size = this.getMainWidget().getStyle()[sizeStr];
+        const oldStyle = { ...this.getStyle() };
+        const size = oldStyle[sizeStr];
 
         const dataArray2 = dataArray.map((value, ii) => ii === index ? newValue : value * size);
 
@@ -233,6 +234,7 @@ export class SidebarPolylinePointsTable extends SidebarComponent {
         for (let ii = 0; ii < dataArray.length; ii++) {
             dataArray[ii] = (dataArray2[ii] - min) / newSize;
         }
+        (this.getMainWidget() as Polyline).keepPointsOnScreen(oldStyle);
 
         this.finishEdit();
     };

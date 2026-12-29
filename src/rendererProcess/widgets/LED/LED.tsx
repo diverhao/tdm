@@ -323,7 +323,7 @@ export class LED extends BaseWidget {
     };
 
     _ElementText = () => {
-        const text = this.calcItemText();
+        const text = this.getRulesText()["ruleText"] ?? this.calcItemText();
         return (
             <div
                 // the shape and text are all "absolute" position

@@ -1,4 +1,4 @@
-import { Channel_DBR_TYPE } from "../../common/Epics";
+import { CA_STRING_BYTES, Channel_DBR_TYPE } from "../../common/Epics";
 import type { type_dbr_value, type_IaValue } from "../../common/Epics";
 import { parseEnumInput } from "./parseEnumInput";
 import { checkUnderflow, parseNumberWithUnit } from "./parseNumberText";
@@ -24,9 +24,6 @@ const NUMBER_RANGES: Partial<Record<Channel_DBR_TYPE, [number, number]>> = {
 
 /** An mbbo record may have states without a label or none at all, so only the 16 bits of a DBR_ENUM limit the index. */
 const ENUM_SIZE = 65536;
-
-/** A DBR_STRING has 40 bytes, the last one is always 0. */
-const STRING_BYTES = 39;
 
 /**
  * Turn what an operator chose into the value to write to a CA channel.
@@ -78,9 +75,9 @@ function parseString(input: type_IaValue, { count, mayCutText }: CaTarget): stri
         throw new Error("writing an array of texts is not supported");
     }
     const size = new TextEncoder().encode(String(text)).length;
-    if (size <= STRING_BYTES) return String(text);
-    if (!mayCutText) throw new Error(`the text has ${size} bytes, but the PV has space for ${STRING_BYTES}`);
+    if (size <= CA_STRING_BYTES) return String(text);
+    if (!mayCutText) throw new Error(`the text has ${size} bytes, but the PV has space for ${CA_STRING_BYTES}`);
     // encodeInto() stops before a character that does not fit
-    const { read } = new TextEncoder().encodeInto(String(text), new Uint8Array(STRING_BYTES));
+    const { read } = new TextEncoder().encodeInto(String(text), new Uint8Array(CA_STRING_BYTES));
     return String(text).slice(0, read);
 }

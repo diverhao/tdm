@@ -201,7 +201,7 @@ export class TextEntry extends BaseWidget {
                         margin: 0,
                         width: width,
                         height: height,
-                        textOverflow: "ellipsis",
+                        textOverflow: "clip",
                         whiteSpace: "nowrap",
                         outline: outline,
                         textAlign: textAlign,

@@ -310,12 +310,14 @@ test("the readout shows the pixel below the mouse, the first data row is at the 
     assert.equal(readouts.length, 0, "there is no picture yet");
     plot.renderer = {};
     const at = (x, y) => {
-        plot.handleMouseMoveOnImage(100 + x * 10, 50 + (80 - y) * 10);
+        plot.handleMouseMoveOnImage(100 + x * 10, 50 + y * 10);
         return readouts.at(-1);
     };
-    assert.deepEqual(at(5, 59), [5, 59, 1]);
-    assert.deepEqual(at(15, 41), [15, 41, 2]);
-    assert.deepEqual(at(5, 1), [5, 1, 5]);
+    assert.deepEqual(at(0, 0), [0, 0, 1]);
+    assert.deepEqual(at(5, 1), [5, 1, 1]);
+    assert.deepEqual(at(15, 19), [15, 19, 2]);
+    assert.deepEqual(at(5, 59), [5, 59, 5]);
+    assert.deepEqual(at(5, 60), [-10000, -10000, -10000]);
     assert.deepEqual(at(25, 1), [-10000, -10000, -10000]);
     const { rgb1, rgb2, rgb3 } = NDArray_ColorMode;
     // 1 x 2 pixels: 1,2,3 above 4,5,6
@@ -335,7 +337,7 @@ test("zoom keeps the point below the mouse and pan follows it", () => {
     plot.renderer = {};
     const { plotRegionWidth, plotRegionHeight } = plot.getImageInfo();
     plot.panImage(plotRegionWidth / 50, plotRegionHeight / 25);
-    assert.deepEqual(range(), [9, 59, 32, 82]);
+    assert.deepEqual(range(), [9, 59, 28, 78]);
     for (const factor of [1.1, 1 / 1.1]) {
         for (let i = 0; i < 9000; i++) plot.zoomImage(factor, 20, 60);
         const { xMin, xMax, yMin, yMax } = plot.getShownRange();
@@ -352,7 +354,7 @@ test("a dragged image follows the mouse, also in a zoomed window", t => {
     for (const [x, y] of [[1, 1], [2, 4], [5, 10]]) {
         fire("mousemove", { clientX: 300 + width * x / 100, clientY: 300 + height * y / 100, movementX: 9999, movementY: 9999 });
     }
-    assert.deepEqual(Object.values(plot.getShownRange()).map(value => Math.round(value * 1000) / 1000), [-5, 95, 10, 110]);
+    assert.deepEqual(Object.values(plot.getShownRange()).map(value => Math.round(value * 1000) / 1000), [-5, 95, -10, 90]);
     fire("mouseup");
 });
 
@@ -379,6 +381,7 @@ test("the outline shows that the image is not connected", () => {
     assert.equal(outline(["pva://IMG"], { "pva://IMG": NO_ALARM }), "none");
     assert.equal(outline(["pva://IMG"], { "pva://IMG": MAJOR }), "none");
     assert.equal(outline([], {}), "none");
+    assert.equal(outline(["   "], {}), "none");
     assert.equal(outline(["pva://IMG"], {}, editing), "none");
 });
 
@@ -672,13 +675,13 @@ test("a region of interest follows its PVs, its Y counts from the first row of t
     assert.deepEqual(shown(), [30, 40, 10, 8]);
     image.update({ "ca://R:X": NaN });
     assert.deepEqual(shown(), [30, 40, 10, 8]);
-    // the first row of a smaller image is lower on the plot, also when each row has several detector pixels
+    // row zero stays at the top even if the frame shrinks or the binning changes
     image.show(frame([100, 60], pixels(100, 60)));
-    assert.deepEqual(shown(), [30, 80, 10, 8]);
+    assert.deepEqual(shown(), [30, 40, 10, 8]);
     image.show(frame([50, 30], pixels(50, 30), { binning: [2, 2] }));
-    assert.deepEqual(shown(), [30, 80, 10, 8]);
+    assert.deepEqual(shown(), [30, 40, 10, 8]);
     // the lower half of the image fills the plot
-    image.plot.showRange(0, 100, 0, 30);
+    image.plot.showRange(0, 100, 30, 60);
     image.update({ "ca://R:X": 0, "ca://R:Y": 30, "ca://R:W": 100, "ca://R:H": 30 });
     assert.deepEqual(shown(), [0, 0, 100, 100]);
 });
@@ -740,4 +743,68 @@ test("a typed limit of the visible range is used if the range has a size then", 
     for (const text of ["0", "1e400", "-1e400", "x"]) assert.deepEqual(enter("imageShownXmax", text), [0, 50, 0, 100]);
     assert.deepEqual(enter("imageShownYmin", "100"), [0, 50, 0, 100]);
     assert.deepEqual(enter("imageShownYmin", "200"), [0, 50, 100, 200], "the limits in the wrong order");
+});
+
+test("a 160 by 120 frame fills the fixed 640 by 480 axes and the ROI is in axis units", t => {
+    const image = openImage({ text: { axisMode: "fixed", xMax: 640, yMin: 480, yMax: 0 }, regionsOfInterest: [roi] });
+    const { plot } = image;
+    image.show(frame([160, 120], Array.from({ length: 19200 }, (_, i) => i)));
+    assert.deepEqual(plot.getViewAxes(), { left: 0, right: 640, top: 0, bottom: 480 });
+    plot.mountRef = { current: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 500, height: 500 }) } };
+    plot.renderer = {};
+    let readout;
+    plot.getConfigPage().setXyzCursorValues = values => { readout = values; };
+    plot.handleMouseMoveOnImage(125, 125);
+    assert.deepEqual(readout, [160, 120, 30 * 160 + 40]);
+    plot.handleMouseMoveOnImage(499.9, 499.9);
+    assert.deepEqual(readout, [639, 479, 19199]);
+    const { shown, press, moveBy } = mountRoi(t, image);
+    image.update({ "ca://R:X": 0, "ca://R:Y": 0, "ca://R:W": 160, "ca://R:H": 120 });
+    assert.deepEqual(shown(), [0, 0, 25, 25]);
+    press("move"); moveBy(50, 50); release();
+    assert.deepEqual(image.writes, [["ca://R:X", 64], ["ca://R:Y", 48]]);
+    plot.zoomImage(2, 160, 120);
+    plot.handleMouseMoveOnImage(125, 125);
+    assert.deepEqual(readout, [160, 120, 4840]);
+    plot.getConfigPage().resetViewToFull();
+    assert.deepEqual(plot.getViewAxes(), plot.getFrameAxes());
+});
+
+test("reversed X and upward Y use the numeric low edge for each ROI PV", t => {
+    const image = openImage({ text: { axisMode: "fixed", xMin: 100, xMax: 0, yMin: 0, yMax: 100 }, regionsOfInterest: [roi] });
+    image.show(frame([100, 100], Array(10000).fill(1)));
+    const { shown, press, moveBy } = mountRoi(t, image);
+    const reset = () => image.update({ "ca://R:X": 20, "ca://R:Y": 10, "ca://R:W": 30, "ca://R:H": 40 });
+    reset();
+    assert.deepEqual(shown(), [50, 50, 30, 40]);
+    press("move"); moveBy(25, 25); release();
+    assert.deepEqual(image.writes.splice(0), [["ca://R:X", 15], ["ca://R:Y", 5]]);
+    reset(); press("ns-resize", 0, 0); moveBy(0, 25); release();
+    assert.deepEqual(image.writes.splice(0), [["ca://R:H", 35]]);
+    reset(); press("ew-resize", 0, 1); moveBy(25, 0); release();
+    assert.deepEqual(image.writes, [["ca://R:X", 15], ["ca://R:W", 35]]);
+});
+
+test("limits from the PV follow offsets, binning and reversal and retain zoom on new frames", () => {
+    const { plot, show } = openImage({ text: { axisMode: "pv" } });
+    const data = frame([10, 8], Array(80).fill(0), { binning: [4, 2] });
+    data.dimension[0].offset = 25;
+    Object.assign(data.dimension[1], { offset: 31, reverse: true });
+    show(data);
+    assert.deepEqual(plot.getViewAxes(), { left: 25, right: 65, top: 47, bottom: 31 });
+    plot.zoomImage(2, 45, 39);
+    show(structuredClone(data));
+    assert.deepEqual(plot.getViewAxes(), { left: 35, right: 55, top: 43, bottom: 35 });
+    show(frame([3, 2], [1,2,3,4,5,6]));
+    assert.deepEqual(plot.getViewAxes(), { left: 0, right: 3, top: 0, bottom: 2 });
+});
+
+test("a calibrated image keeps fractional ROI coordinates when an axis unit spans several pixels", t => {
+    const image = openImage({ text: { axisMode: "fixed", xMax: 1, yMin: 1, yMax: 0 }, regionsOfInterest: [roi] });
+    image.show(frame([64, 32], Array(2048).fill(1)));
+    const { shown, press, moveBy } = mountRoi(t, image);
+    image.update({ "ca://R:X": 0.25, "ca://R:Y": 0.25, "ca://R:W": 0.5, "ca://R:H": 0.5 });
+    assert.deepEqual(shown(), [25, 25, 50, 50]);
+    press("move"); moveBy(125, -125); release();
+    assert.deepEqual(image.writes, [["ca://R:X", 0.5], ["ca://R:Y", 0]]);
 });

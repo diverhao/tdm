@@ -120,7 +120,7 @@ const alarmParts = {
     Label: { alarmText: undefined, alarmBackground: [70, 45] }, TextSymbol: { alarmBackground: [70, 45] },
     Rectangle: { alarmShape: [2, 25], alarmFill: [40, 25] }, Arc: { alarmShape: [40, 2], alarmFill: [55, 15], alarmBackground: [40, 45] },
     Polyline: { alarmShape: [30, 1], alarmFill: [60, 20], alarmBackground: [10, 40] }, Symbol: { alarmBackground: [40, 2] }, Media: { alarmBackground: [40, 2] },
-    Table: { alarmText: undefined, alarmBackground: [70, 45] }, LED: {}, LEDMultiState: {}, ByteMonitor: {},
+    Table: { alarmText: undefined, alarmBackground: [70, 45] }, SlideButton: { alarmText: undefined, alarmBackground: [70, 45] }, LED: {}, LEDMultiState: {}, ByteMonitor: {},
 };
 const alarmFields = {
     Label: { text: { text: "HHH" } }, TextSymbol: { itemColors: ["rgba(0,0,0,0)", "rgba(0,0,0,0)"] }, Polyline: { pointsX: [0, 80, 80], pointsY: [0, 0, 50], text: { fill: true } },
@@ -162,11 +162,12 @@ async function testAlarms() {
         }
     }
     // the text has the color of the alarm on another background
-    await display.load(["TextUpdate", "TextEntry", "Label", "TextSymbol", "Table"].flatMap((type, row) => severities.map((_, column) => widget(type, `${type}_${column}`, merge(
+    const textTypes = ["TextUpdate", "TextEntry", "Label", "TextSymbol", "Table", "SlideButton"];
+    await display.load(textTypes.flatMap((type, row) => severities.map((_, column) => widget(type, `${type}_${column}`, merge(
         { place: [20 + 110 * column, 20 + 75 * row, 80, 50], pvs: [column === 4 ? "GONE" : `ALARM${column}`], ...alarmFields[type], itemNames: ["", "HHH"] },
         { style: { fontSize: 24 }, text: { alarmText: true, alarmBorder: false, fallbackText: "HHH" } })))), { canvas });
     const picture = await display.picture();
-    for (let row = 0; row < 5; row++) {
+    for (let row = 0; row < textTypes.length; row++) {
         for (let column = 1; column < 5; column++) {
             const text = picture.find({ x: 22 + 110 * column, y: 22 + 75 * row, width: 76, height: 46 }, (...found) => isLike(found, shown[column]));
             assert.ok(text.length > 30, `the text of row ${row}, ${severities[column]}`);

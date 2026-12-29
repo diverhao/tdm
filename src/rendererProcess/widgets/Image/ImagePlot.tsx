@@ -16,6 +16,10 @@ import { WebGlStarter } from "../../global/WebGlStarter";
 type type_Image_dimensions = {
     /** Full image width in data pixels. */
     imageWidth: number,
+    xOffset: number,
+    yOffset: number,
+    xReverse: boolean,
+    yReverse: boolean,
     /** Full image height in data pixels. */
     imageHeight: number,
     /** NDArray color mode (mono, RGB1, RGB2, RGB3). */
@@ -33,25 +37,13 @@ type type_Image_dimensions = {
  * describes what portion of the image is currently shown, the plot
  * region dimensions, and color-mapping parameters.
  *
- * Coordinates use two separate systems:
- * - **Image pixels** – the detector/source pixel grid (e.g. 1024×768).
- *   `imageShownX/Ymin/max`, `imageWidth/Height`.
- * - **Screen pixels** – CSS pixels on the rendered canvas.
- *   `plotRegionWidth/Height`.
- *
- * The camera frustum maps the image-pixel range onto the screen-pixel
- * region; pan/zoom change the `imageShown*` bounds while the
- * screen-pixel sizes stay fixed (until the widget is resized).
+ * Visible bounds are in axis units. The array dimensions describe the texture
+ * and the plot dimensions describe the screen. Only the view changes on zoom.
  */
 type type_Image_info = type_Image_dimensions & {
-    /** Left edge of the visible image region, in image pixels.
-     *  Can be < 0 or > imageWidth when panned beyond the image. */
     imageShownXmin: number,
-    /** Right edge of the visible image region, in image pixels. */
     imageShownXmax: number,
-    /** Bottom edge of the visible image region, in image pixels. */
     imageShownYmin: number,
-    /** Top edge of the visible image region, in image pixels. */
     imageShownYmax: number,
     /** Width of the plot/axis box in screen (CSS) pixels. */
     plotRegionWidth: number,
@@ -76,6 +68,10 @@ const defaultImageInfo: type_Image_info = {
     plotRegionWidth: 100,
     plotRegionHeight: 100,
     // assumed by "See full image" until the first image arrives
+    xOffset: 0,
+    yOffset: 0,
+    xReverse: false,
+    yReverse: false,
     imageWidth: 255,
     imageHeight: 255,
     colorMode: NDArray_ColorMode.mono,
@@ -438,7 +434,7 @@ export class ImagePlot {
 
     _ElementXTicks = () => {
 
-        const { xMin, xMax } = this.getShownRange();
+        const { left, right } = this.getViewAxes();
 
         return (
             <div
@@ -452,8 +448,8 @@ export class ImagePlot {
                 }}
             >
                 <Scale
-                    min={xMin}
-                    max={xMax}
+                    min={left}
+                    max={right}
                     numIntervals={5}
                     position={"bottom"}
                     show={true}
@@ -501,7 +497,7 @@ export class ImagePlot {
 
     _ElementYTicks = () => {
 
-        const { yMin, yMax } = this.getShownRange();
+        const { top, bottom } = this.getViewAxes();
 
         return (
             <div
@@ -515,8 +511,8 @@ export class ImagePlot {
                 }}
             >
                 <Scale
-                    min={yMin}
-                    max={yMax}
+                    min={bottom}
+                    max={top}
                     numIntervals={5}
                     position={"left"}
                     show={true}
@@ -677,12 +673,16 @@ export class ImagePlot {
         const { imageWidth, imageHeight, xBinning, yBinning } = this.textureDimensions;
         const fullWidth = imageWidth * xBinning;
         const fullHeight = imageHeight * yBinning;
-        const { xMin, xMax, yMin, yMax } = this.getShownRange();
-
-        this.camera.left = -fullWidth / 2 + xMin;
-        this.camera.right = -fullWidth / 2 + xMax;
-        this.camera.bottom = -fullHeight / 2 + yMin;
-        this.camera.top = -fullHeight / 2 + yMax;
+        const frame = this.getFrameAxes();
+        const view = this.getViewAxes();
+        // Array row zero stays at the top of the texture. Reversing the labels
+        // changes the coordinates of that row, never the order of the samples.
+        const sceneX = (x: number) => ((x - frame.left) / (frame.right - frame.left) - 0.5) * fullWidth;
+        const sceneY = (y: number) => (0.5 - (y - frame.top) / (frame.bottom - frame.top)) * fullHeight;
+        this.camera.left = sceneX(view.left);
+        this.camera.right = sceneX(view.right);
+        this.camera.bottom = sceneY(view.bottom);
+        this.camera.top = sceneY(view.top);
         this.camera.updateProjectionMatrix();
     };
 
@@ -728,7 +728,43 @@ export class ImagePlot {
 
     // ------------------ coordinates --------------------
 
-    /** Visible range in detector pixels, also when the user has typed the limits in the wrong order. */
+    /** Axis coordinates of the four edges of the entire frame. */
+    getFrameAxes = () => {
+        const { axisMode, xMin, xMax, yMin, yMax } = this.getMainWidget().getText();
+        if (axisMode === "fixed" && xMin !== xMax && yMin !== yMax) {
+            return { left: xMin, right: xMax, top: yMax, bottom: yMin };
+        }
+        const { imageWidth, imageHeight, xBinning, yBinning, xOffset, yOffset, xReverse, yReverse } = this.getImageInfo();
+        const xEnd = xOffset + imageWidth * xBinning;
+        const yEnd = yOffset + imageHeight * yBinning;
+        return {
+            left: xReverse ? xEnd : xOffset, right: xReverse ? xOffset : xEnd,
+            top: yReverse ? yEnd : yOffset, bottom: yReverse ? yOffset : yEnd,
+        };
+    };
+
+    /** A calibrated axis may represent one sample by a fraction of an axis unit.
+     * Keep those fractions in the readout and in the region instead of rounding a small range to zero. */
+    getAxisSteps = () => {
+        const { left, right, top, bottom } = this.getFrameAxes();
+        const { imageWidth, imageHeight } = this.getImageInfo();
+        return {
+            x: Math.min(1, Math.abs(right - left) / imageWidth),
+            y: Math.min(1, Math.abs(bottom - top) / imageHeight),
+        };
+    };
+
+    /** Pan and zoom change the visible interval but preserve the direction of each axis. */
+    getViewAxes = () => {
+        const { left, right, top, bottom } = this.getFrameAxes();
+        const { xMin, xMax, yMin, yMax } = this.getShownRange();
+        return {
+            left: left < right ? xMin : xMax, right: left < right ? xMax : xMin,
+            top: top < bottom ? yMin : yMax, bottom: top < bottom ? yMax : yMin,
+        };
+    };
+
+    /** Numeric bounds of the visible interval, in ascending order. */
     getShownRange = () => {
         const { imageShownXmin, imageShownXmax, imageShownYmin, imageShownYmax } = this.getImageInfo();
         return {
@@ -754,7 +790,7 @@ export class ImagePlot {
         this.getMainWidget().forceUpdate({});
     };
 
-    /** Detector pixel at a point of the window, `undefined` as long as there is no image. */
+    /** Axis coordinates at a point of the window, `undefined` as long as there is no image. */
     private clientToImage = (clientX: number, clientY: number): [number, number] | undefined => {
         const mount = this.mountRef?.current;
         if (!mount || this.renderer === undefined) {
@@ -762,12 +798,8 @@ export class ImagePlot {
         }
         const [width, height] = [this.getPlotWidth(), this.getPlotHeight()];
         const [x, y] = calcMousePosition({ clientX, clientY }, mount, width, height, this.getMainWidget().getStyle().transform);
-        const { xMin, xMax, yMin, yMax } = this.getShownRange();
-        return [
-            xMin + x / width * (xMax - xMin),
-            // the screen Y grows downwards, the image Y upwards
-            yMax - y / height * (yMax - yMin),
-        ];
+        const { left, right, top, bottom } = this.getViewAxes();
+        return [left + x / width * (right - left), top + y / height * (bottom - top)];
     };
 
     // ------------------ cursor readout --------------------
@@ -782,22 +814,18 @@ export class ImagePlot {
         if (point === undefined) {
             return;
         }
-        const { imageWidth, imageHeight, xBinning, yBinning } = this.getImageInfo();
-
-        // Integer pixel indices (full-detector coordinates)
-        const px = Math.floor(point[0]);
-        const py = Math.floor(point[1]);
-
-        // Outside full detector range → clear readout
-        if (px < 0 || px >= imageWidth * xBinning || py < 0 || py >= imageHeight * yBinning) {
+        const { imageWidth, imageHeight } = this.getImageInfo();
+        const { left, right, top, bottom } = this.getFrameAxes();
+        const column = Math.floor((point[0] - left) / (right - left) * imageWidth);
+        const row = Math.floor((point[1] - top) / (bottom - top) * imageHeight);
+        if (column < 0 || column >= imageWidth || row < 0 || row >= imageHeight) {
             this.clearReadout();
             return;
         }
-
-        // The first data row is drawn at the top, where Y is largest
-        const column = Math.floor(px / xBinning);
-        const row = imageHeight - 1 - Math.floor(py / yBinning);
-        this.getConfigPage().setXyzCursorValues([px, py, this.readPixel(column, row)]);
+        const step = this.getAxisSteps();
+        const x = step.x < 1 ? Number(point[0].toPrecision(7)) : left < right ? Math.floor(point[0]) : Math.ceil(point[0]) - 1;
+        const y = step.y < 1 ? Number(point[1].toPrecision(7)) : top < bottom ? Math.floor(point[1]) : Math.ceil(point[1]) - 1;
+        this.getConfigPage().setXyzCursorValues([x, y, this.readPixel(column, row)]);
     };
 
     /** Raw value of a pixel: a number, or "r,g,b" for a color image. */
@@ -839,11 +867,10 @@ export class ImagePlot {
             return;
         }
         const { xMin, xMax, yMin, yMax } = this.getShownRange();
-        const panX = dx / plotWidth * (xMax - xMin);
-        const panY = dy / plotHeight * (yMax - yMin);
-
-        // drag-right → view moves left → subtract
-        this.showRange(xMin - panX, xMax - panX, yMin + panY, yMax + panY);
+        const { left, right, top, bottom } = this.getViewAxes();
+        const panX = dx / plotWidth * (right - left);
+        const panY = dy / plotHeight * (bottom - top);
+        this.showRange(xMin - panX, xMax - panX, yMin - panY, yMax - panY);
     };
 
     panImageEventListener = (e: MouseEvent) => {
@@ -875,8 +902,8 @@ export class ImagePlot {
      * Zoom the image around a point that stays fixed on the screen.
      *
      * @param zoomFactor >1 zooms in, <1 zooms out
-     * @param centerX    X of the fixed point, in detector pixels
-     * @param centerY    Y of the fixed point, in detector pixels
+     * @param centerX    X of the fixed point, in axis units
+     * @param centerY    Y of the fixed point, in axis units
      */
     zoomImage = (zoomFactor: number, centerX: number, centerY: number) => {
         const { xMin, xMax, yMin, yMax } = this.getShownRange();
@@ -932,11 +959,16 @@ export class ImagePlot {
             return;
         }
         // an update without pixels, for example of the alarm, leaves the array of the last frame in the channel
-        if (dataRaw === this.shownFrame?.dataRaw && JSON.stringify(dimensions) === JSON.stringify(this.shownFrame.dimensions)) {
+        const sameGeometry = JSON.stringify(dimensions) === JSON.stringify(this.shownFrame?.dimensions);
+        if (dataRaw === this.shownFrame?.dataRaw && sameGeometry) {
             return;
         }
         this.shownFrame = { dimensions, dataRaw };
         this.mapShownFrame();
+        // Keep the operator's zoom on normal updates. A changed detector extent needs a new fit.
+        if (this.getMainWidget().getText().axisMode === "pv" && !sameGeometry) {
+            this.resetAxes();
+        }
     };
 
     /** Calculate the picture of the present frame with the present color map and Z-range. */
@@ -1098,7 +1130,13 @@ export class ImagePlot {
         // some servers leave the binning at 0
         const xBinning = xDimension["binning"] > 0 ? xDimension["binning"] : 1;
         const yBinning = yDimension["binning"] > 0 ? yDimension["binning"] : 1;
-        return { imageWidth: xDimension["size"], imageHeight: yDimension["size"], colorMode, xBinning, yBinning };
+        return {
+            imageWidth: xDimension.size, imageHeight: yDimension.size, colorMode, xBinning, yBinning,
+            xOffset: Number.isFinite(xDimension.offset) ? xDimension.offset : 0,
+            yOffset: Number.isFinite(yDimension.offset) ? yDimension.offset : 0,
+            xReverse: xDimension.reverse === true || xDimension.reverse === 1,
+            yReverse: yDimension.reverse === true || yDimension.reverse === 1,
+        };
     };
 
     /**
@@ -1120,15 +1158,25 @@ export class ImagePlot {
         return NDArray_ColorMode.mono;
     };
 
-    /** Show the range and use the colors that are configured for the widget. The user can change them on the running plot. */
-    applySettings = () => {
+    resetAxes = () => {
         const text = this.getMainWidget().getText();
+        const { left, right, top, bottom } = this.getFrameAxes();
+        const full = text.axisMode === "pv" || text.axisMode === "fixed";
         this.setImageInfo({
             ...this.getImageInfo(),
-            imageShownXmin: text["xMin"],
-            imageShownXmax: text["xMax"],
-            imageShownYmin: text["yMin"],
-            imageShownYmax: text["yMax"],
+            imageShownXmin: full ? Math.min(left, right) : text.xMin,
+            imageShownXmax: full ? Math.max(left, right) : text.xMax,
+            imageShownYmin: full ? Math.min(top, bottom) : text.yMin,
+            imageShownYmax: full ? Math.max(top, bottom) : text.yMax,
+        });
+    };
+
+    /** Show the range and use the colors configured for the widget. */
+    applySettings = () => {
+        const text = this.getMainWidget().getText();
+        this.resetAxes();
+        this.setImageInfo({
+            ...this.getImageInfo(),
             zMin: text["zMin"],
             zMax: text["zMax"],
             autoZ: text["autoZ"],

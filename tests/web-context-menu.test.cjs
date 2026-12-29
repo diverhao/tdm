@@ -21,6 +21,9 @@ function open(t, { mode = operating, editable = true, utility = false, widgets =
         print: () => { throw new Error("no printer"); },
     }));
 
+    // an open menu gets the Escape key of the next test
+    t.after(() => menu.hideElement());
+
     // the menus on the page, and the React roots that are not unmounted
     const shown = [];
     let roots = 0;
@@ -31,7 +34,7 @@ function open(t, { mode = operating, editable = true, utility = false, widgets =
     t.mock.method(document.body, "appendChild", element => shown.push(element));
     t.mock.method(ReactDOM, "createRoot", element => {
         roots++;
-        return { render: content => { element.items = mount(t, content.type).render(); }, unmount: () => roots-- };
+        return { render: content => { element.items = mount(t, content.type, content.props).render(); }, unmount: () => roots-- };
     });
     /** The entries of the menu for a right click, `null` is a separator. */
     const items = (widgetKey, options, position = [0, 0]) => {
@@ -108,9 +111,31 @@ test("the menu is at the mouse, also in a scrolled display", t => {
     Object.assign(document.documentElement, { scrollLeft: 30, scrollTop: 500 });
     t.after(() => Object.assign(document.documentElement, { scrollLeft: 0, scrollTop: 0 }));
     items("Canvas", {}, [200, 100]);
-    const { position, left, top } = shown[0].style;
-    assert.deepEqual([position, left, top], ["absolute", "230px", "600px"]);
+    const { position, left, top } = shown[0].items.find(({ props }) => props.style?.position !== undefined).props.style;
+    assert.deepEqual([position, left, top], ["fixed", 200, 100]);
     menu.hideElement();
+});
+
+test("the Escape key closes the menu and does nothing else", t => {
+    const { openWindow } = require("./support/browser-window.cjs");
+    const { page, client, load, widgets } = openWindow(t, { isDesktop: false });
+    load([widgetTdl("TextUpdate", "TextUpdate_1")], { mode: "editing" });
+    // as in a browser, otherwise the shortcuts are off
+    document.activeElement = document.body;
+    page.act(() => widgets().getBaseWidget("TextUpdate_1").simpleSelect(true));
+    const state = () => [document.getElementById("context-menu") !== null, client.getPrompt().isOpen(), widgets().getSelectedWidgetKeys().length];
+    page.act(() => client.getContextMenu().show("TextUpdate_1", [10, 10]));
+    page.act(() => client.getPrompt().createElement("dialog-message-box", { messageType: "info", humanReadableMessages: ["Hi"], rawMessages: [] }));
+    assert.deepEqual(state(), [true, true, 1]);
+    page.press("a");
+    assert.deepEqual(state(), [true, true, 1]);
+    page.press("Escape");
+    assert.deepEqual(state(), [false, true, 1]);
+    // without a menu the key works as before
+    page.press("Escape");
+    assert.equal(state()[1], false);
+    page.press("Escape");
+    assert.deepEqual(state(), [false, false, 0]);
 });
 
 test("there is one menu at most, and a closed one leaves nothing behind", async t => {
@@ -152,17 +177,17 @@ test("the menu goes away with its display", t => {
     assert.equal(hasMenu(), false);
 });
 
-test("a submenu stays in the window", t => {
+test("the menu and its submenus stay in the window", t => {
     const { menu } = open(t);
     Object.assign(document.documentElement, { clientWidth: 800, clientHeight: 600 });
     t.after(() => { for (const name of ["clientWidth", "clientHeight"]) delete document.documentElement[name]; });
-    const place = (anchor, offsetWidth, offsetHeight) => {
+    const place = (left, otherRight, top, offsetWidth, offsetHeight) => {
         const element = { style: { left: "normal", top: "normal" }, offsetWidth, offsetHeight };
-        menu.keepSubMenuInWindow(element, anchor);
+        menu.keepInWindow(element, left, otherRight, top);
         return [element.style.left, element.style.top];
     };
-    assert.deepEqual(place({ left: 100, right: 340, top: 50 }, 220, 300), ["normal", "normal"]);
-    assert.deepEqual(place({ left: 550, right: 790, top: 580 }, 220, 300), ["333px", "300px"]);
+    assert.deepEqual(place(337, 103, 42, 220, 300), ["normal", "normal"]);
+    assert.deepEqual(place(787, 553, 572, 220, 300), ["333px", "300px"]);
     // too large for both sides
-    assert.deepEqual(place({ left: 100, right: 700, top: 10 }, 220, 600), ["0px", "0px"]);
+    assert.deepEqual(place(697, 103, 2, 220, 600), ["0px", "0px"]);
 });

@@ -5,11 +5,15 @@ import { ElementRectangleButton } from "../../helperWidgets/SharedElements/Recta
 import { XYPlotPlot } from "./XYPlotPlot";
 import { SidebarNumberInput } from "../../helperWidgets/SidebarComponents/SidebarNumberInput";
 import { SidebarCheckBox } from "../../helperWidgets/SidebarComponents/SidebarCheckBox";
+import { SidebarStringChoices } from "../../helperWidgets/SidebarComponents/SidebarStringChoices";
+import type { type_XYPlot_xAxis, type_XYPlot_yAxis } from "../../../common/types/type_widget_tdl";
+
+type AxisComponent = SidebarNumberInput | SidebarCheckBox | SidebarStringChoices;
 
 export class XYPlotPlotSettings {
     private _plot: XYPlotPlot;
-    private _xAxisComponents: (SidebarNumberInput | SidebarCheckBox)[] = [];
-    private _yAxesComponents: (SidebarNumberInput | SidebarCheckBox)[][] = [];
+    private _xAxisComponents: AxisComponent[] = [];
+    private _yAxesComponents: AxisComponent[][] = [];
 
     constructor(plot: XYPlotPlot) {
         this._plot = plot;
@@ -32,24 +36,19 @@ export class XYPlotPlotSettings {
             marginBottom: 5,
             width: "40%",
         }
-        this._xAxisComponents = [
-            new SidebarNumberInput(sidebar, xAxis, "valMin", "Min", false, extraStyle),
-            new SidebarNumberInput(sidebar, xAxis, "valMax", "Max", false, extraStyle),
-            new SidebarCheckBox(sidebar, xAxis, "showGrid", "Show grid"),
-            new SidebarNumberInput(sidebar, xAxis, "numGrids", "# of grids", false, extraStyle),
+        const axisComponents = (axis: type_XYPlot_xAxis | type_XYPlot_yAxis): AxisComponent[] => [
+            new SidebarNumberInput(sidebar, axis, "valMin", "Min", false, extraStyle),
+            new SidebarNumberInput(sidebar, axis, "valMax", "Max", false, extraStyle),
+            new SidebarCheckBox(sidebar, axis, "showGrid", "Show grid"),
+            new SidebarNumberInput(sidebar, axis, "numGrids", "# of grids", false, extraStyle),
+            new SidebarCheckBox(sidebar, axis, "autoScale", "Auto scale"),
+            // Switching scales can exclude samples from both axes, including the shared X range.
+            new SidebarStringChoices(
+                sidebar, axis, "displayScale", "Scale", { Linear: "Linear", Log10: "Log10" }, extraStyle, () => this.getPlot().updateAllTicksInfo()
+            ),
         ];
-
-        this._yAxesComponents = [];
-        for (const yAxis of yAxes) {
-            const yAxisComponents = [
-                new SidebarNumberInput(sidebar, yAxis, "valMin", "Min", false, extraStyle),
-                new SidebarNumberInput(sidebar, yAxis, "valMax", "Max", false, extraStyle),
-                new SidebarCheckBox(sidebar, yAxis, "showGrid", "Show grid"),
-                new SidebarNumberInput(sidebar, yAxis, "numGrids", "# of grids", false, extraStyle),
-                new SidebarCheckBox(sidebar, yAxis, "autoScale", "Auto scale"),
-            ];
-            this._yAxesComponents.push(yAxisComponents);
-        }
+        this._xAxisComponents = axisComponents(xAxis);
+        this._yAxesComponents = yAxes.map(axisComponents);
     }
 
     _Element = () => {
@@ -98,7 +97,7 @@ export class XYPlotPlotSettings {
                         }}
                     >
                         <b>{"X axis"}</b>
-                        {this.getXAxisComponents().map((component: SidebarNumberInput | SidebarCheckBox, index: number) => {
+                        {this.getXAxisComponents().map((component, index) => {
                             return (
                                 <component._Element key={index}></component._Element>
                             )
@@ -106,7 +105,7 @@ export class XYPlotPlotSettings {
                     </div>
                 </div>
 
-                {this.getYAxesComponents().map((yAxisComponents: (SidebarNumberInput | SidebarCheckBox)[], index: number) => {
+                {this.getYAxesComponents().map((yAxisComponents, index) => {
                     const yAxis = this.getPlot().yAxes[index];
                     return (
                         <div
@@ -134,7 +133,7 @@ export class XYPlotPlotSettings {
                                 <div>
                                     Trace {this.getPlot().getMainWidget().expandText(yAxis.label)}
                                 </div>
-                                {yAxisComponents.map((component: SidebarNumberInput | SidebarCheckBox, index: number) => {
+                                {yAxisComponents.map((component, index) => {
                                     return (
                                         <component._Element key={index}></component._Element>
                                     )
@@ -157,9 +156,7 @@ export class XYPlotPlotSettings {
                 handleClick={() => {
                     const plot = this.getPlot();
                     plot.getMainWidget().showSettings = false;
-                    for (let ii = 0; ii < plot.yAxes.length; ii++) {
-                        plot.updateTicksInfo(ii);
-                    }
+                    plot.updateAllTicksInfo();
 
                     g_widgets1.addToForceUpdateWidgets(plot.getMainWidget().getWidgetKey());
                     g_widgets1.addToForceUpdateWidgets("GroupSelection2");

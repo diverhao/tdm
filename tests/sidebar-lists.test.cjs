@@ -68,14 +68,78 @@ test("points are added to a line and deleted, and the fields show its new size",
     display.checkSaved();
 });
 
-test("Enter in the unchanged value of an item keeps a text that looks like a number", t => {
+test("the other points of a rotated line stay where they are on the screen when an end point is edited or deleted", t => {
+    /** Where the points are on the screen, the line turns around the center of the widget */
+    const onScreen = ({ style: { left, top, width, height, transform }, pointsX, pointsY }) => {
+        const angle = Number(/-?\d+/.exec(transform)[0]) * Math.PI / 180, [centerX, centerY] = [left + width / 2, top + height / 2];
+        return pointsX.map((pointX, i) => {
+            const [dx, dy] = [left + pointX - centerX, top + pointsY[i] - centerY];
+            return [centerX + dx * Math.cos(angle) - dy * Math.sin(angle), centerY + dx * Math.sin(angle) + dy * Math.cos(angle)].map(value => Math.round(value * 1e3) / 1e3);
+        });
+    };
+    const enter = (index, value) => display => display.page.enter(display.fields().filter(({ name }) => name.startsWith("Y/"))[index].node, value);
+    const without = index => points => points.toSpliced(index, 1), all = points => points;
+    for (const angle of [0, 90, 30, -120]) {
+        // what is done, and which points must stay: of those before and of those afterwards
+        for (const [change, old, present] of [
+            [enter(4, "140"), without(2), without(2)], [enter(5, "20"), without(2), without(2)], [enter(0, "-30"), without(0), without(0)],
+            [display => click(display, "delete-symbol", 0), without(0), all], [display => click(display, "delete-symbol", 2), without(2), all],
+            [display => click(display, "add-symbol"), all, without(3)],
+        ]) {
+            const style = { left: 150, top: 120, width: 100, height: 100, transform: `rotate(${angle}deg)` };
+            const display = openDisplayPage(t, [widgetTdl("Polyline", "Polyline_1", { style, pointsX: [0, 50, 100], pointsY: [0, 40, 100] })]);
+            display.select("Polyline_1");
+            const points = () => onScreen(display.tdl().Polyline_1), before = points();
+            display.step(() => change(display));
+            assert.deepEqual(present(points()), old(before), `${angle} degrees, ${change}`);
+            display.checkUndo();
+            display.checkSaved();
+        }
+    }
+});
+
+test("the value of an item that is a text stays a text, also if it looks like a number", t => {
     const display = openDisplayPage(t, [widgetTdl("BooleanButton", "BooleanButton_1", { text: { useChannelItems: false }, itemValues: ["Off", "1"] })]);
     display.select("BooleanButton_1");
     const steps = display.numSteps(), values = () => display.tdl().BooleanButton_1.itemValues;
     for (const [entry, value] of [["# 0/Value", "Off"], ["# 1/Value", "1"]]) display.page.enter(display.field(entry).node, value);
     assert.deepEqual([values(), display.numSteps()], [["Off", "1"], steps]);
-    display.step(() => display.page.enter(display.field("# 1/Value").node, "3"));
-    assert.deepEqual(values(), ["Off", 3]);
+    display.step(() => display.page.enter(display.field("# 1/Value").node, "001"));
+    display.step(() => display.page.enter(display.field("# 0/Value").node, "release"));
+    assert.deepEqual(values(), ["release", "001"]);
+    assert.equal(display.field("# 0/Value").node.value, "release");
+    display.checkUndo();
+    display.checkSaved();
+});
+
+test("a plain number replaces the text of an item as a number, so that the button finds its state and its bit", t => {
+    const display = openDisplayPage(t, [widgetTdl("BooleanButton", "BooleanButton_1", { text: { useChannelItems: false }, itemValues: ["Off", "On"] })]);
+    display.select("BooleanButton_1");
+    display.step(() => display.page.enter(display.field("# 0/Value").node, "0"));
+    display.step(() => display.page.enter(display.field("# 1/Value").node, "1"));
+    assert.deepEqual(display.tdl().BooleanButton_1.itemValues, [0, 1]);
+    display.checkUndo();
+    display.checkSaved();
+});
+
+test("a Combo Box from a .bob file writes the name of an item with a text, so its value takes only a number", t => {
+    const display = openDisplayPage(t, [widgetTdl("ComboBox", "ComboBox_1", { text: { useChannelItems: false, phoebus: true }, itemNames: ["Fast", "Slow"], itemValues: ["Fast", "Slow"] })]);
+    display.select("ComboBox_1");
+    const steps = display.numSteps(), value = () => display.field("# 0/Value").node;
+    display.page.enter(value(), "release");
+    assert.deepEqual([value().value, display.numSteps()], ["Fast", steps]);
+    display.step(() => display.page.enter(value(), "10"));
+    assert.deepEqual(display.tdl().ComboBox_1.itemValues, [10, "Slow"]);
+});
+
+test("the value of an item that is a number takes only a number", t => {
+    const display = openDisplayPage(t, [widgetTdl("ComboBox", "ComboBox_1", { text: { useChannelItems: false }, itemValues: [0, 1] })]);
+    display.select("ComboBox_1");
+    const steps = display.numSteps(), value = () => display.field("# 0/Value").node;
+    display.page.enter(value(), "release");
+    assert.deepEqual([value().value, display.numSteps()], ["0", steps]);
+    display.step(() => display.page.enter(value(), "007"));
+    assert.deepEqual(display.tdl().ComboBox_1.itemValues, [7, 1]);
 });
 
 test("the tabs of an Embedded Display are edited, moved, added and deleted", t => {
@@ -319,6 +383,10 @@ test("each field of a trace of an XY Plot changes its own part of the file, trac
     const display = openDisplayPage(t, [widgetTdl("XYPlot", "XYPlot_1", { channelNames: ["x0", "y0", "x1", "y1"], yAxes: [trace("A"), trace("B", { displayScale: "Log10" })] })]);
     display.select("XYPlot_1");
     const plot = () => display.tdl().XYPlot_1;
+    assert.equal(display.field("x Axis/Auto scale").node.checked, false);
+    assert.deepEqual(display.step(() => display.edit("x Axis/Auto scale")), ["XYPlot_1.xAxis.autoScale"]);
+    assert.equal(plot().xAxis.autoScale, true);
+    assert.deepEqual(display.step(() => display.edit("x Axis/Show grid")), ["XYPlot_1.xAxis.showGrid"]);
     const fields = {
         Label: ["Current", "yAxes.1.label", "Current"],
         "X Channel": ["x9", "channelNames.2", "x9"],
@@ -353,6 +421,35 @@ test("each field of a trace of an XY Plot changes its own part of the file, trac
     assert.deepEqual([display.fields().some(({ name }) => name.startsWith("Trace #0/")), display.numSteps()], [false, steps]);
     display.checkUndo();
     display.checkSaved();
+});
+
+test("a new trace gets the first default name and color that no other trace has", t => {
+    const display = openDisplayPage(t, [widgetTdl("XYPlot", "XYPlot_1")]);
+    display.select("XYPlot_1");
+    const traces = () => display.tdl().XYPlot_1.yAxes.map(({ label, lineColor }) => [label, lineColor.replaceAll(" ", "")]);
+    const [red, green, blue, orange] = ["rgba(255,0,0,1)", "rgba(0,200,0,1)", "rgba(0,0,255,1)", "rgba(255,165,0,1)"];
+    const add = () => display.step(() => click(display, "add-symbol", 0));
+    for (let i = 0; i < 3; i++) add();
+    assert.deepEqual(traces(), [["y0", red], ["y1", green], ["y2", blue]]);
+    display.step(() => click(display, "delete-symbol", 1));
+    add();
+    assert.deepEqual(traces(), [["y0", red], ["y2", blue], ["y1", green]]);
+    add();
+    assert.deepEqual(traces()[3], ["y3", orange]);
+    for (let i = 0; i < 5; i++) add();
+    assert.equal(new Set(traces().slice(0, 8).map(([, color]) => color)).size, 8);
+    // all colors are in use
+    assert.deepEqual(traces()[8], ["y8", red]);
+    display.checkUndo();
+    display.checkSaved();
+});
+
+test("a color that is written in another way is in use, too", t => {
+    const display = openDisplayPage(t, [widgetTdl("XYPlot", "XYPlot_1", { channelNames: ["", ""], yAxes: [{ ...definitions.defaultXYPlotYAxis, label: "Current", lineColor: "rgba(255,0,0,1)" }] })]);
+    display.select("XYPlot_1");
+    click(display, "add-symbol", 0);
+    const { label, lineColor } = display.tdl().XYPlot_1.yAxes[1];
+    assert.deepEqual([label, lineColor], ["y0", "rgba(0, 200, 0, 1)"]);
 });
 
 function openRows(t, rows) {

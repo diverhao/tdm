@@ -93,10 +93,10 @@ async function testReadout(display) {
         const at = (x, y) => [268 + (x - 268) * cos - (y - 218) * sin, 218 + (x - 268) * sin + (y - 218) * cos];
         await display.move(...at(box.x + 125, box.y + 90));
         await display.settle(1);
-        assert.equal(await readout(display), "(12, 11, 23)", `${angle} degrees`);
+        assert.equal(await readout(display), "(12, 4, 23)", `${angle} degrees`);
         await display.drag([at(box.x + 125, box.y + 90), at(box.x + 205, box.y + 50)]);
         await display.settle(1);
-        assert.equal(await readout(display), "(12, 11, 23)", `dragged with ${angle} degrees`);
+        assert.equal(await readout(display), "(12, 4, 23)", `dragged with ${angle} degrees`);
     }
 
     await display.load([image(options)], { canvas });
@@ -269,5 +269,23 @@ runWithElectron("Image regions", async () => {
     await testPixels(display);
     await testReadout(display);
     await testRegions(display);
+
+    // A smaller frame fills a fixed coordinate system without stretching its ROI PV values.
+    display.ioc.set("pva://CAM", { structure: frame(160, 120, (x, y) => y * 160 + x) });
+    for (const [key, value] of Object.entries({ X: 0, Y: 0, W: 160, H: 120 })) display.ioc.set("ca://" + key, { value });
+    await display.load([image({ text: { axisMode: "fixed", xMax: 640, yMin: 480, yMax: 0 },
+        regionsOfInterest: [{ xPv: "X", yPv: "Y", widthPv: "W", heightPv: "H", color: "red" }] })], { canvas });
+    const red = (await display.picture()).find(box, isColor([255, 0, 0]));
+    assert.ok(red.length > 200);
+    assertNear(Math.max(...red.map(([x]) => x)) - box.x, 100, 2, "ROI right");
+    assertNear(Math.max(...red.map(([,y]) => y)) - box.y, 80, 2, "ROI bottom");
+    const axes = await readAxes(display, box);
+    assertNear(axes.y.valueAt(box.y + 80), 120, 5, "Y increases downwards");
+    await display.move(box.x + 201, box.y + 161);
+    await display.settle();
+    assert.equal(await readout(display), "(321, 241, 9680)");
+    display.ioc.writes.splice(0);
+    await display.drag([[box.x + 50, box.y + 40], [box.x + 100, box.y + 80]]);
+    assert.deepEqual(display.ioc.writes.map(([k,v]) => [k,v]), [["ca://X", 80], ["ca://Y", 60]]);
     display.close();
 });

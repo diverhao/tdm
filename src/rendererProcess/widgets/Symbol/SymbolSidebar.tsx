@@ -77,11 +77,9 @@ export class SymbolSidebar extends BaseWidgetSidebar {
                 </this._BlockTitle>
                 <this._BlockBody>
                     {this.getSidebarChannelName().getElement()}
-                    {this.getSidebarShowUnit().getElement()}
                     {this.getSidebarAlarmBorder().getElement()}
                     {this.getSidebarAlarmBackground().getElement()}
                     {this.getSidebarAlarmLevel().getElement()}
-                    {this.getSidebarShowPvValue().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
                 {/* ------------------ fallback image ------------------- */}

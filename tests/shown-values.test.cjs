@@ -420,6 +420,27 @@ test("a display that is loaded again shows the values and the alarms of now", as
     assert.deepEqual(texts(), ["4.00", "6.00", "7.00"]);
 });
 
+test("an empty PV name has no alarm border, even when a rule monitors another PV", async t => {
+    const blanks = [[], [""], ["   "], ["$(EMPTY)"]].map((channelNames, index) =>
+        widgetTdl("TextUpdate", "TextUpdate_" + index, { style: place(index), channelNames, text: { alarmBorder: true } }));
+    const label = widgetTdl("Label", "Label_1", {
+        style: place(4), channelNames: [], text: { text: "Off", alarmBorder: true },
+        rules: [{ id: "1", boolExpression: "[ca://RULE] == 1", propertyName: "Text", propertyValue: "On" }],
+    });
+    const display = await openLiveDisplay(t, {
+        "ca://RULE": { value: 1, severity: 2 }, "ca://STRING": { type: "STRING", value: "", severity: 2 },
+    }, [...blanks, label, text("TextUpdate_named", "ca://STRING", 5, { text: { alarmBorder: true } })],
+    { externalMacros: [["EMPTY", ""]] });
+    for (const widget of blanks) assert.equal(display.element(widget.widgetKey).style.outline, "none", JSON.stringify(widget.channelNames));
+    assert.equal(display.element("TextUpdate_named").style.outline, alarmFrame, "a named PV can have an empty value");
+    const labelOutline = () => display.find("Label_1", "div", ({ style }) => style.display === "inline-flex").style.outline;
+    assert.equal(display.text("Label_1"), "On");
+    assert.equal(labelOutline(), "none");
+    display.ioc.disconnect("ca://RULE");
+    await display.settle();
+    assert.equal(labelOutline(), "none");
+});
+
 test("an alarm is shown from the chosen severity on, in the chosen parts, a lost connection always", async t => {
     const colors = { style: { color: "rgba(1,1,1,1)", backgroundColor: "rgba(2,2,2,1)" } };
     const plain = ["none", "rgba(1,1,1,1)", "rgba(2,2,2,1)"];
@@ -445,6 +466,69 @@ test("an alarm is shown from the chosen severity on, in the chosen parts, a lost
         await settle();
         for (const key of ["TextUpdate_1", "TextUpdate_2", "TextUpdate_3"]) assert.equal(shown(key)[0], lostFrame);
     }
+});
+
+test("the text and the background of a Slide Button show the alarm, its switch keeps the color of its state", async t => {
+    const style = { color: "rgba(1,1,1,1)", backgroundColor: "rgba(2,2,2,1)" }, itemColors = ["rgba(3,3,3,1)", "rgba(4,4,4,1)"], none = "rgba(0,0,0,0)";
+    const button = (key, index, text) => widgetTdl("SlideButton", key, { style: { ...place(index), ...style }, channelNames: ["ca://A"], itemColors, text: { alarmBorder: false, alarmLevel: "MAJOR", ...text } });
+    const { ioc, settle, element, page, load } = await openLiveDisplay(t, { "ca://A": { value: 1 } }, [
+        button("SlideButton_1", 0, { alarmText: true }), button("SlideButton_2", 1, { alarmBackground: true }), button("SlideButton_3", 2, { alarmText: true, alarmBackground: true }), button("SlideButton_4", 3),
+    ]);
+    const shown = key => {
+        const [area, , slot] = page.all("div", element(key));
+        assert.deepEqual([slot, element(key)].map(node => node.style.backgroundColor), [itemColors[1], style.backgroundColor]);
+        return [area.style.color, area.style.backgroundColor];
+    };
+    for (const severity of [0, 1, 2, 3, 0]) {
+        ioc.set("ca://A", { severity });
+        await settle();
+        const alarm = severity >= 2 ? AlarmColor[severity] : undefined;
+        assert.deepEqual(["SlideButton_1", "SlideButton_2", "SlideButton_3", "SlideButton_4"].map(shown), [
+            [alarm ?? style.color, none], [style.color, alarm ?? none], [style.color, alarm ?? none], [style.color, none],
+        ], `severity ${severity}`);
+    }
+    // a file from before these settings has none of them
+    const old = button("SlideButton_1", 0);
+    for (const name of ["alarmText", "alarmBackground", "alarmLevel"]) delete old.text[name];
+    await load([old]);
+    ioc.set("ca://A", { severity: 3 });
+    await settle();
+    assert.deepEqual(shown("SlideButton_1"), [style.color, none]);
+});
+
+test("a Combo Box shows its fallback text for a value without an item, but not without a value", async t => {
+    const fields = { channelNames: ["ca://A"], itemNames: ["STOP", "RUN"], itemValues: [0, 1] };
+    const box = (index, text) => widgetTdl("ComboBox", `ComboBox_${index}`, { ...fields, style: place(index), text: { useChannelItems: false, ...text } });
+    const { ioc, settle, element, page, setMode } = await openLiveDisplay(t, { "ca://A": { value: 1 } }, [box(0, { fallbackText: "UNKNOWN" }), box(1), box(2, { phoebus: true, fallbackText: "UNKNOWN" })]);
+    const shown = async change => {
+        if (change) ioc.set("ca://A", change);
+        await settle();
+        return [0, 1, 2].map(index => page.all("select", element(`ComboBox_${index}`))[0].options.find(option => option.selected).textContent);
+    };
+    assert.deepEqual(await shown(), ["RUN", "RUN", "RUN"]);
+    // a widget from Phoebus shows the value itself
+    assert.deepEqual(await shown({ value: 7 }), ["UNKNOWN", "", "7"]);
+    assert.deepEqual(await shown({ value: 0 }), ["STOP", "STOP", "STOP"]);
+    assert.deepEqual(await shown({ value: 7 }), ["UNKNOWN", "", "7"]);
+    ioc.disconnect("ca://A");
+    assert.deepEqual((await shown()).slice(0, 2), ["", ""]);
+    ioc.reconnect("ca://A", { value: 7 });
+    assert.deepEqual(await shown(), ["UNKNOWN", "", "7"]);
+    await setMode(editing);
+    assert.deepEqual((await shown()).slice(0, 2), ["", ""]);
+});
+
+test("a Combo Box finds the item with a number for a PV with a text, a click on this item writes the same text", async t => {
+    const box = widgetTdl("ComboBox", "ComboBox_1", { channelNames: ["ca://S"], itemNames: ["STOP", "RUN"], itemValues: [0, 1], style: place(0), text: { useChannelItems: false, fallbackText: "UNKNOWN" } });
+    const { ioc, settle, element, page, operator, writes } = await openLiveDisplay(t, { "ca://S": { type: "STRING", value: "7" } }, [box]);
+    const select = () => page.all("select", element("ComboBox_1"))[0], shown = () => select().options.find(option => option.selected).textContent;
+    assert.equal(shown(), "UNKNOWN");
+    operator.choose(select(), "RUN");
+    assert.deepEqual(await writes(), [["ca://S", "1"]]);
+    assert.equal(shown(), "RUN");
+    ioc.set("ca://S", { value: "0" });
+    await settle();
+    assert.equal(shown(), "STOP");
 });
 
 test("a widget on a hidden tab shows the present value when its tab is opened", async t => {

@@ -169,6 +169,18 @@ async function testReturnOfPv() {
     }
 }
 
+async function testClipping() {
+    await showEntries(["NAME"], { place: [20, 20, 40, 20] });
+    const overflow = await display.run(() => {
+        const input = document.querySelector("input[name=value]");
+        return [input.scrollWidth > input.clientWidth, getComputedStyle(input).textOverflow];
+    });
+    assert.deepEqual(overflow, [true, "clip"], "a narrow Text Entry clips the text without an ellipsis");
+    await display.click(35, 30);
+    assert.equal((await typed())[1], "alpha beta gamma", "the full value is still selectable");
+    await display.key("Escape");
+}
+
 async function testSelection() {
     const [[, y]] = await showEntries(["NAME"]);
     const [box] = await display.find("input");
@@ -339,7 +351,7 @@ runWithElectron("Text Entry and shown values", async () => {
         "ca://STATUS": { type: "LONG", value: 255 }, "ca://STATE": { type: "ENUM", labels: ["Closed", "Open"], value: 0 }, "ca://MESSAGE": { type: "CHAR", count: 200, value: Array(200).fill(0) },
     }, { width: 900, height: 700 });
     try {
-        for (const test of [testTyping, testNumberInPieces, testReturnOfPv, testSelection, testKindsOfValues, testQuestion, testClicksOnShownValues, testEditing, testDrawingPolyline]) await test();
+        for (const test of [testTyping, testNumberInPieces, testReturnOfPv, testClipping, testSelection, testKindsOfValues, testQuestion, testClicksOnShownValues, testEditing, testDrawingPolyline]) await test();
         assert.deepEqual(display.problems, []);
     } finally {
         display.close();

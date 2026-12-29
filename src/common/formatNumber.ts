@@ -8,17 +8,18 @@ const limitDigits = (digits: number): number => {
 /**
  * The text of a number in one of the formats that a widget offers. Any other format counts as "default".
  *
- * @param digits number of digits after the decimal point, used by "default", "decimal" and "exponential".
- * Undefined if nothing tells it: then an integer has none and any other number has 2.
+ * @param digits minimum width after 0x for hexadecimal, otherwise the number of decimal places.
+ * Without a setting, hexadecimal is unpadded and decimal numbers use 0 places for integers or 2 for fractions.
  * @param integerSize size in bits if the PV has a signed integer type, used by "hexadecimal"
  */
 export function formatNumber(value: number, format: string, digits: number | undefined, integerSize?: number): string {
+    if (format === "hexadecimal") {
+        return formatHexadecimal(value, integerSize, limitDigits(digits ?? 0));
+    }
     const fractionDigits = limitDigits(digits ?? (Number.isInteger(value) ? 0 : 2));
     switch (format) {
         case "exponential":
             return value.toExponential(fractionDigits);
-        case "hexadecimal":
-            return formatHexadecimal(value, integerSize);
         case "string":
             // the number is a character code
             // MacOS ignores the non-displayable characters, but Linux shows rectangle for these characters

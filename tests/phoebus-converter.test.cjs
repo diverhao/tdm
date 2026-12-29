@@ -133,6 +133,27 @@ test("arcs and ellipses are filled unless they are transparent", async t => {
     }
 });
 
+test("XY Plot has one X scale independent of autoscale and the Y scale of each trace", async t => {
+    const traces = `<y_axes><y_axis><log_scale>true</log_scale></y_axis><y_axis><log_scale>false</log_scale></y_axis></y_axes>
+        <traces><trace><x_pv>X</x_pv><y_pv>A</y_pv><axis>0</axis></trace><trace><y_pv>B</y_pv><axis>1</axis></trace></traces>`;
+    for (const [value, autoScale, expected] of [
+        ["true", false, "Log10"], ["1", true, "Log10"], ["false", true, "Linear"], ["invalid", false, "Linear"],
+    ]) {
+        const x = `<x_axis><log_scale>${value}</log_scale><autoscale>${autoScale}</autoscale><minimum>0.01</minimum><maximum>1000</maximum></x_axis>`;
+        const { xAxis, yAxes } = await convertOne(t, "xyplot", x + traces);
+        assert.deepEqual([xAxis.displayScale, xAxis.autoScale, xAxis.valMin, xAxis.valMax], [expected, autoScale, 0.01, 1000], x);
+        assert.deepEqual(yAxes.map(axis => axis.displayScale), ["Log10", "Linear"]);
+    }
+});
+
+test("an older XY Plot TDL without an X scale stays linear", async t => {
+    const tdl = await convertOne(t, "xyplot", "<x_axis><minimum>-7</minimum><autoscale>true</autoscale></x_axis>");
+    delete tdl.xAxis.displayScale;
+    const restored = normalizeWidgetTdl(tdl);
+    verifyWidgetTdl(restored);
+    assert.deepEqual(restored.xAxis, { ...tdl.xAxis, displayScale: "Linear" });
+});
+
 test("properties that Phoebus leaves out get the Phoebus default", async t => {
     const size = tdl => [tdl.style.width, tdl.style.height];
     assert.equal((await convertOne(t, "led")).text.bit, -1);
@@ -151,7 +172,7 @@ test("properties that Phoebus leaves out get the Phoebus default", async t => {
     assert.deepEqual(size(await convertOne(t, "tabs")), [400, 300]);
     const xyplot = await convertOne(t, "xyplot");
     assert.deepEqual([size(xyplot), xyplot.text.showLegend, xyplot.channelNames, xyplot.yAxes], [[400, 300], true, [], []]);
-    assert.deepEqual(xyplot.xAxis, { label: "X", valMin: 0, valMax: 100, autoScale: false, showGrid: false, numGrids: 5 });
+    assert.deepEqual(xyplot.xAxis, { label: "X", valMin: 0, valMax: 100, autoScale: false, displayScale: "Linear", showGrid: false, numGrids: 5 });
     // a number of decimals below 0 means the precision of the PV
     assert.equal((await convertOne(t, "meter")).text.scale, -1);
     assert.equal((await convertOne(t, "meter", "<precision>2</precision>")).text.scale, 2);

@@ -2,6 +2,7 @@
 const assert = require("node:assert/strict");
 const { mock, test } = require("node:test");
 const React = require("react");
+const { isWidgetAt } = require("../dist/rendererProcess/widgets/isWidgetAt");
 const { openDisplay, widgetTdl, definitions, editing, operating } = require("./support/renderer.cjs");
 
 globalThis.resizeTo ??= () => {};
@@ -73,6 +74,25 @@ test("the content follows an Embedded Display that a rule moves, and goes back",
     drawAll();
     assert.deepEqual(places(), home);
     assert.deepEqual([frame.getTdlCopy(false).style.left, frame.getTdlCopy(false).style.top], [100, 50], "the display is saved with the configured place");
+});
+
+test("an angle in the file or in a rule does not turn the frame, because the content stays where it is", async () => {
+    const turned = { id: "Angle", boolExpression: "[x] >= 0", propertyName: "Angle", propertyValue: "rotate(45deg)" };
+    const tdl = embedded([turned, rule("Width", "x")]);
+    tdl.style.transform = "rotate(90deg)";
+    const values = {};
+    const display = await open(tdl, file([label("1", 10, 20)]), values);
+    for (const x of [-1, 400]) {
+        values.x = x;
+        display.drawAll();
+        const width = x > 0 ? x : 200;
+        assert.deepEqual([display.frame.getElementBodyRawStyle().transform, display.frame.getAllStyle().width], ["rotate(0deg)", width]);
+        assert.deepEqual(display.places(), [[110, 70, 40, 20]]);
+        // the mouse finds it where it is drawn
+        assert.deepEqual([isWidgetAt(display.frame, 101 + width - 2, 51), isWidgetAt(display.frame, 100 + width / 2, 10)], [true, false]);
+    }
+    const saved = display.frame.getTdlCopy(false);
+    assert.deepEqual([saved.style.transform, saved.rules], ["rotate(90deg)", tdl.rules], "the file keeps them");
 });
 
 test("fitted content follows the size, other content only the place", async () => {

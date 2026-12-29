@@ -18,6 +18,7 @@ export class EmbeddedDisplaySidebar extends BaseWidgetSidebar {
     _sidebarEmbeddedDisplayTabHeight;
     _sidebarEmbeddedDisplayShowTab;
     _sidebarEmbeddedDisplayResize;
+    private readonly _transparent: SidebarCheckBox;
 
     beingUpdatedItemIndex: number = -1;
 
@@ -31,6 +32,7 @@ export class EmbeddedDisplaySidebar extends BaseWidgetSidebar {
         this._sidebarEmbeddedDisplayTabWidth = new SidebarNumberInput(this, text, "tabWidth", "Width");
         this._sidebarEmbeddedDisplayTabHeight = new SidebarNumberInput(this, text, "tabHeight", "Height");
         this._sidebarEmbeddedDisplayShowTab = new SidebarCheckBox(this, text, "showTab", "Show tab");
+        this._transparent = new SidebarCheckBox(this, text, "transparent", "Transparent");
         this._sidebarEmbeddedDisplayResize = new SidebarStringChoices(this, text, "resize", "Match", {None: "none", "Fit content into widget": "fit"});
     }
 
@@ -55,7 +57,6 @@ export class EmbeddedDisplaySidebar extends BaseWidgetSidebar {
                     {this.getSidebarY().getElement()}
                     {this.getSidebarWidth().getElement()}
                     {this.getSidebarHeight().getElement()}
-                    {this.getSidebarAngle().getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
                 {/* ---------------- channel -------------------------- */}
@@ -73,8 +74,7 @@ export class EmbeddedDisplaySidebar extends BaseWidgetSidebar {
                     <b>Background</b>
                 </this._BlockTitle>
                 <this._BlockBody>
-                    {/* color */}
-                    {this.getSidebarBackgroundColor().getElement()}
+                    {this._transparent.getElement()}
                 </this._BlockBody>
                 <this._HorizontalLine />
                 {/* ---------------- text -------------------------- */}

@@ -50,6 +50,56 @@ async function testPositions(display) {
     display.page.setZoomFactor(1);
 }
 
+/** Both axes span four decades. Each interior power of ten is a quarter of the plot from the next. */
+async function testLogAxes(display) {
+    const axis = { displayScale: "Log10", valMin: 1, valMax: 1e4, autoScale: false, showGrid: true };
+    display.ioc.set("ca://X", { value: [10, 100, 0, 100, 1000, 10, 1000], count: 7 });
+    display.ioc.set("ca://Y", { value: [10, 10, 10, 100, 100, -1, 1000], count: 7 });
+    await display.load([plot({
+        place: [20, 20, 660, 660], xAxis: axis,
+        traces: [{ ...axis, pointType: "square", pointSize: 12, lineWidth: 4 }],
+    })], { canvas: { width: 1100, height: 800 } });
+    const box = await plotBox(display), picture = await display.picture(), labels = await readTexts(display);
+    const xAt = decade => box.x + box.width * decade / 4;
+    const yAt = decade => box.y + box.height * (1 - decade / 4);
+    const grid = isColor([190, 190, 190], 40);
+    for (const decade of [1, 2, 3]) {
+        const ticks = labels.filter(({ text }) => Number(text) === 10 ** decade);
+        const x = xAt(decade), y = yAt(decade);
+        assertNear(ticks.find(label => label.y > box.y + box.height)?.x, x, 2, "X label at decade " + decade);
+        assertNear(ticks.find(label => label.x < box.x)?.y, y, 2, "Y label at decade " + decade);
+        assert.ok(picture.find({ x: x - 2, y: box.y, width: 4, height: box.height }, grid).length > 50, "vertical grid at decade " + decade);
+        assert.ok(picture.find({ x: box.x, y: y - 2, width: box.width, height: 4 }, grid).length > 50, "horizontal grid at decade " + decade);
+    }
+
+    const onCurve = (x, y) => isColor(red)(...picture.color(xAt(x), yAt(y)));
+    assert.ok(onCurve(1.5, 1) && onCurve(2.5, 2), "both valid segments are drawn");
+    assert.ok(!onCurve(2, 1.5), "zero X breaks the line");
+    assert.ok(!onCurve(3, 2.5), "negative Y breaks the line");
+    assert.ok(onCurve(3, 3), "the isolated point after the gap still has a marker");
+    await display.move(xAt(2), yAt(1));
+    await display.settle(1);
+    assert.equal(await cursor(display), "(100.0, 10.00)");
+
+    // Change just X while operating. The existing Y range and the saved settings must stay logarithmic.
+    const [settings] = await display.find('img[src$="settings.svg"]');
+    await display.click(settings.x + 5, settings.y + 5);
+    assert.deepEqual(await display.run(() => [...document.querySelectorAll("select")].map(select => select.value)), ["Log10", "Log10"]);
+    await display.run(() => {
+        const select = document.querySelector("select");
+        select.value = "Linear";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await clickText(display, "OK");
+    await display.settle();
+    await display.move(xAt(2), yAt(1));
+    await display.settle(1);
+    assert.equal(await cursor(display), "(5001, 10.00)");
+    await display.edit();
+    const saved = (await display.tdl()).XYPlot_1;
+    assert.deepEqual([saved.xAxis.displayScale, saved.yAxes[0].displayScale], ["Log10", "Log10"]);
+}
+
 /** Lengths of the dashes and the gaps between them along a line, without the first and the last dash */
 function readDashes(picture, box, isVertical) {
     const spots = findSpots(picture, box, isColor(red, 60)).map(({ x, y, width, height }) => isVertical ? [y - height / 2, height] : [x - width / 2, width]).sort((a, b) => a[0] - b[0]);
@@ -168,6 +218,44 @@ async function testAxes(display) {
     assert.deepEqual(display.problems, []);
 }
 
+/** A second trace changes the common scale. Turning it off in Settings restores the manual limits. */
+async function testSharedX(display) {
+    const canvas = { width: 1100, height: 850 };
+    const set = (name, value) => display.ioc.set("ca://" + name, { value, count: value.length });
+    set("X", [0, 0.05, 0.1]);
+    set("Y", [20, 50, 80]);
+    set("X2", [0.1, 0.2]);
+    set("Y2", [60, 70]);
+    await display.load([plot({
+        place: [20, 20, 650, 790], pvs: ["X", "Y", "X2", "Y2"], xAxis: { autoScale: true },
+        traces: [{ lineStyle: "none", pointType: "square", pointSize: 10 }, { lineColor: "rgba(0,0,255,1)" }],
+    })], { canvas });
+    const box = await plotBox(display);
+    const check = async max => {
+        const { x } = await readAxes(display, box);
+        assertNear(x.valueAt(box.x + box.width), max, 0.001, "right end of the shared X axis");
+        const spots = findSpots(await display.picture(), box, isColor(red));
+        assert.ok(spots.some(point => Math.abs(point.x - x.positionOf(0.05)) < 2), "the unchanged trace follows the axis");
+    };
+    await check(0.2);
+    set("X2", [0.1, 0.4]);
+    await display.settle();
+    await check(0.4);
+    await display.move(box.x + box.width / 2, box.y + box.height / 2);
+    await display.settle(1);
+    assert.equal(await cursor(display), "(0.2000, 50.00)");
+
+    const [settings] = await display.find('img[src$="settings.svg"]');
+    await display.click(settings.x + 5, settings.y + 5);
+    const controls = await display.find("input[type=checkbox]");
+    assert.equal(controls.length, 6);
+    const autoX = controls[1];
+    await display.click(autoX.x + 5, autoX.y + 5);
+    await clickText(display, "OK");
+    await display.settle();
+    assert.equal((await readAxes(display, box)).x.numbers.at(-1), 100);
+}
+
 async function testMouse(display) {
     const canvas = { width: 1100, height: 800 };
     display.ioc.set("ca://X", { value: [10, 50, 90], count: 3 });
@@ -236,8 +324,10 @@ runWithElectron("XY Plot", async () => {
     const pv = { value: [0], count: 1 };
     const display = await HiddenDisplay.open({ "ca://X": { ...pv }, "ca://Y": { ...pv }, "ca://X2": { ...pv }, "ca://Y2": { ...pv }, "ca://SIZE": { value: 0 } });
     await testPositions(display);
+    await testLogAxes(display);
     await testLines(display);
     await testAxes(display);
+    await testSharedX(display);
     await testMouse(display);
     await testScrolling(display);
     display.close();

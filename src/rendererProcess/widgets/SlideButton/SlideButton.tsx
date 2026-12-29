@@ -66,6 +66,8 @@ export class SlideButton extends BaseWidget {
         const justifyContent = allText.horizontalAlign;
         const alignItems = allText.verticalAlign;
         const outline = this._getElementAreaRawOutlineStyle();
+        // the ordinary background is behind it
+        const backgroundColor = this.calcAlarmColor(allText.alarmBackground, "rgba(0,0,0,0)");
 
         return (
             <div
@@ -81,6 +83,8 @@ export class SlideButton extends BaseWidget {
                     justifyContent: justifyContent,
                     alignItems: alignItems,
                     outline: outline,
+                    color: this._getElementAreaRawTextStyle(),
+                    backgroundColor: backgroundColor,
                 }}
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}

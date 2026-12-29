@@ -1,17 +1,14 @@
 /**
  * ROI (Region of Interest) overlay for the Image widget.
  *
- * Each ROI is stored in **image-pixel coordinates** and rendered as a
- * CSS-positioned rectangle overlay on the three.js canvas.
- * As in areaDetector, Y counts from the first data row, which is drawn at the top.
- * The Y axis of the plot counts from the bottom.
- * The overlay automatically tracks with pan/zoom because screen positions
- * are recomputed from the current view range (`imageInfo`) on every render.
+ * An ROI spans [x, x + width] and [y, y + height] in axis units.
+ * The screen edges corresponding to these endpoints depend on the direction
+ * of each axis. The same signed spans are used for drawing and dragging.
  *
  * Interactions:
  * - **Move**: mouseDown on the ROI interior -> drag to reposition
  * - **Resize**: mouseDown on an edge handle -> drag to resize
- * - On mouseUp the image-pixel positions/sizes that have changed are written to
+ * - On mouseUp the positions/sizes in axis units that have changed are written to
  *   their EPICS PVs (x, y, width, height) defined in `regionsOfInterest`.
  * - Only the left button drags, and only while all PVs of the region have a value.
  *   While one of them has none, the border of the box is dotted.
@@ -26,12 +23,8 @@ import { type_Image_roi } from "../../../common/types/type_widget_tdl";
 /** Screen pixels for each edge resize hit-area. */
 const HANDLE_THICKNESS = 6;
 
-/** Minimum ROI dimension in image pixels. */
-const MIN_ROI_SIZE = 1;
-
 /**
- * Position and size of a region of interest in image pixels, as in its PVs: X and Y are the distance
- * of the left and the top edge from the first column and the first row of the image.
+ * X and Y are the lower numeric endpoints, also when an axis is reversed.
  */
 type type_RoiBox = { x: number, y: number, w: number, h: number };
 
@@ -39,19 +32,18 @@ type type_RoiBox = { x: number, y: number, w: number, h: number };
 type type_ShownRoiBox = Omit<type_RoiBox, "y"> & { y: number | undefined };
 
 /**
- * What a mouse movement of (dx, dy) image pixels does to the box, for each handle.
- * Y increases downwards. The edge opposite to the dragged one does not move.
+ * Changes in axis units, after mapping the screen handle to its numeric edge. The edge opposite to the dragged one does not move.
  */
-const dragHandles: Record<"move" | "top" | "right" | "bottom" | "left", (box: type_RoiBox, dx: number, dy: number) => type_RoiBox> = {
+const dragHandles: Record<"move" | "top" | "right" | "bottom" | "left", (box: type_RoiBox, dx: number, dy: number, step: { x: number, y: number }) => type_RoiBox> = {
     move: (box, dx, dy) => ({ ...box, x: box.x + dx, y: box.y + dy }),
-    top: (box, _dx, dy) => {
-        const h = Math.max(MIN_ROI_SIZE, box.h - dy);
+    top: (box, _dx, dy, step) => {
+        const h = Math.max(step.y, box.h - dy);
         return { ...box, y: box.y + box.h - h, h };
     },
-    right: (box, dx) => ({ ...box, w: Math.max(MIN_ROI_SIZE, box.w + dx) }),
-    bottom: (box, _dx, dy) => ({ ...box, h: Math.max(MIN_ROI_SIZE, box.h + dy) }),
-    left: (box, dx) => {
-        const w = Math.max(MIN_ROI_SIZE, box.w - dx);
+    right: (box, dx, _dy, step) => ({ ...box, w: Math.max(step.x, box.w + dx) }),
+    bottom: (box, _dx, dy, step) => ({ ...box, h: Math.max(step.y, box.h + dy) }),
+    left: (box, dx, _dy, step) => {
+        const w = Math.max(step.x, box.w - dx);
         return { ...box, x: box.x + box.w - w, w };
     },
 };
@@ -120,11 +112,7 @@ export class ImageRoi {
     /**
      * A single ROI rectangle overlaid on the image.
      *
-     * Coordinates in image-pixel space:
-     * - `x` : left edge   (X increases rightward)
-     * - `y` : top edge    (Y increases downward, starting at the first data row)
-     * - `w` : width
-     * - `h` : height
+     * Coordinates and sizes use the same units as the ticks.
      */
     private _ElementRoi = ({
         index,
@@ -135,7 +123,7 @@ export class ImageRoi {
     }) => {
         const plot = this.getPlot();
 
-        // -- state: image-pixel coordinates --
+        // -- state: axis coordinates --
         // Seeded from PV values when available; otherwise use sensible defaults
         // so the ROI box is always visible.  Each ROI is offset by its index
         // so multiple ROIs with no PV values don't stack on top of each other.
@@ -157,26 +145,20 @@ export class ImageRoi {
             };
         }, [index]);
 
-        const info = plot.getImageInfo();
-        const { xMin, xMax, yMin, yMax } = plot.getShownRange();
+        const { left, right, top, bottom } = plot.getViewAxes();
+        const xRange = right - left;
+        const yRange = bottom - top;
         const plotW = plot.getPlotWidth();
         const plotH = plot.getPlotHeight();
-        const xRange = xMax - xMin;
-        const yRange = yMax - yMin;
-
-        if (xRange <= 0 || yRange <= 0 || plotW <= 0 || plotH <= 0) {
+        if (xRange === 0 || yRange === 0 || plotW <= 0 || plotH <= 0) {
             return null;
         }
 
-        // where the first data row begins on the Y axis of the plot
-        const imageTop = info.imageHeight * info.yBinning;
-        const box: type_RoiBox = { ...shownBox, y: shownBox.y ?? imageTop - DEFAULT_XY - shownBox.h };
-
-        // image-pixel -> screen-pixel CSS values
-        const screenLeft = ((box.x - xMin) / xRange) * plotW;
-        const screenTop = ((yMax - imageTop + box.y) / yRange) * plotH;
-        const screenWidth = (box.w / xRange) * plotW;
-        const screenHeight = (box.h / yRange) * plotH;
+        const box: type_RoiBox = { ...shownBox, y: shownBox.y ?? bottom - Math.sign(yRange) * DEFAULT_XY - (yRange > 0 ? shownBox.h : 0) };
+        const screenLeft = (box.x + (xRange < 0 ? box.w : 0) - left) / xRange * plotW;
+        const screenTop = (box.y + (yRange < 0 ? box.h : 0) - top) / yRange * plotH;
+        const screenWidth = Math.abs(box.w / xRange) * plotW;
+        const screenHeight = Math.abs(box.h / yRange) * plotH;
 
         const borderColor = roiData.color || "yellow";
         // a box with a default or an old value must not look like the region that the detector uses
@@ -197,9 +179,18 @@ export class ImageRoi {
             // the mouse button may have been released where the window did not notice it
             this.drags.get(index)?.();
 
+            // Select the numeric edge once. On an upward Y axis the top handle changes the high endpoint.
+            if (xRange < 0) {
+                if (handle === "left") handle = "right";
+                else if (handle === "right") handle = "left";
+            }
+            if (yRange < 0) {
+                if (handle === "top") handle = "bottom";
+                else if (handle === "bottom") handle = "top";
+            }
             const start = this.readRoiBox(roiData, box);
             let current = start;
-            // how far the mouse is from where the drag began, in image pixels
+            // how far the mouse is from where the drag began, in axis units
             let [movedX, movedY] = [0, 0];
             // The distance comes from these positions and not from event.movementX, which is in screen pixels: in a
             // zoomed window these are not the pixels of the plot.
@@ -213,10 +204,10 @@ export class ImageRoi {
                 const [dx, dy] = undoRotationOfMovement(ev.clientX - clientX, ev.clientY - clientY, plot.getMainWidget().getStyle().transform);
                 ({ clientX, clientY } = ev);
                 // the wheel can zoom the image during the drag
-                const range = plot.getShownRange();
-                movedX += dx / plot.getPlotWidth() * (range.xMax - range.xMin);
-                movedY += dy / plot.getPlotHeight() * (range.yMax - range.yMin);
-                current = dragHandles[handle](start, movedX, movedY);
+                const view = plot.getViewAxes();
+                movedX += dx / plot.getPlotWidth() * (view.right - view.left);
+                movedY += dy / plot.getPlotHeight() * (view.bottom - view.top);
+                current = dragHandles[handle](start, movedX, movedY, plot.getAxisSteps());
                 setBox(current);
             };
             const stop = () => {
@@ -378,12 +369,13 @@ export class ImageRoi {
 
     /** The box with the present PV values, and the values of `fallback` where a PV has none. */
     private readRoiBox = <T extends type_ShownRoiBox>(roi: type_Image_roi, fallback: T) => {
+        const step = this.getPlot().getAxisSteps();
         const y: number | T["y"] = this.readRoiPvValue(roi.yPv) ?? fallback.y;
         return {
             x: this.readRoiPvValue(roi.xPv) ?? fallback.x,
             y: y,
-            w: Math.max(MIN_ROI_SIZE, this.readRoiPvValue(roi.widthPv) ?? fallback.w),
-            h: Math.max(MIN_ROI_SIZE, this.readRoiPvValue(roi.heightPv) ?? fallback.h),
+            w: Math.max(step.x, this.readRoiPvValue(roi.widthPv) ?? fallback.w),
+            h: Math.max(step.y, this.readRoiPvValue(roi.heightPv) ?? fallback.h),
         };
     };
 
@@ -395,8 +387,8 @@ export class ImageRoi {
     };
 
     /**
-     * Write the positions/sizes that a drag has changed to their PVs, in whole image pixels. The size is the
-     * distance of the rounded edges, so that rounding does not move the edge opposite to the dragged one.
+     * Write the changed positions and sizes in axis units. For whole detector pixels round both edges
+     * so the edge opposite to the dragged one does not move.
      *
      * If one of these PVs cannot be written, none is: a new position with the old size is a region that nobody chose.
      */
@@ -410,11 +402,13 @@ export class ImageRoi {
                 changes.push([name, rounded]);
             }
         };
-        const [x, y] = [Math.round(after.x), Math.round(after.y)];
+        const step = this.getPlot().getAxisSteps();
+        const x = step.x < 1 ? after.x : Math.round(after.x);
+        const y = step.y < 1 ? after.y : Math.round(after.y);
         addChange(roi.xPv, before.x, after.x, x);
         addChange(roi.yPv, before.y, after.y, y);
-        addChange(roi.widthPv, before.w, after.w, Math.round(after.x + after.w) - x);
-        addChange(roi.heightPv, before.h, after.h, Math.round(after.y + after.h) - y);
+        addChange(roi.widthPv, before.w, after.w, step.x < 1 ? after.w : Math.round(after.x + after.w) - x);
+        addChange(roi.heightPv, before.h, after.h, step.y < 1 ? after.h : Math.round(after.y + after.h) - y);
 
         const canWrite = ([name, value]: [string, number]) => {
             const accessRight = channelsManager.getAccessRight(name);

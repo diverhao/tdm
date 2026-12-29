@@ -444,6 +444,9 @@ export class BooleanButtonHelper extends BaseWidgetHelper {
         const { width, height, backgroundColor } = tdl["style"];
         // the light and the gap beside it
         BobPropertyConverter.wrapButtonTexts(tdl, tdl["itemNames"], showLED ? Math.min(width, height) * 0.5 + 6 : 0);
+        tdl["text"]["fallbackColor"] = BobPropertyConverter.calcBobButtonFallbackColor(tdl["itemColors"][0]);
+        tdl["text"]["fallbackText"] = tdl["itemNames"][0];
+
         // without the light, the whole button has the color for on or off
         const buttonColors = showLED ? [backgroundColor, backgroundColor] : tdl["itemColors"];
         const [offTextColor, onTextColor] = buttonColors.map(BobPropertyConverter.calcBobButtonTextColor);

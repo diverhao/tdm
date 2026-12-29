@@ -3,7 +3,7 @@ import * as React from "react";
 import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import type { type_IaValue } from "../../../common/Epics";
 import { hasLongIntegers } from "../../channel/hasLongIntegers";
-import { generateRgbaColor } from "../../../common/GlobalMethods";
+import { generateRgbaColor, rgbaStrToRgbaArray } from "../../../common/GlobalMethods";
 import { g_widgets1, getBasePath, getMouseEventClientX, getMouseEventClientY } from "../../global/GlobalVariables";
 import { XYPlotPlotLegend } from "./XYPlotPlotLegend";
 import { XYPlotPlotSettings } from "./XYPlotPlotSettings";
@@ -11,7 +11,8 @@ import { XYPlotPlotWebGl } from "./XYPlotPlotWebGl";
 import { GridLines } from "../../helperWidgets/SharedElements/GridLines";
 import { fixedLabelSpace, Scale } from "../../helperWidgets/SharedElements/Scale";
 import { type_XYPlot_yAxis as type_yAxis, type_XYPlot_xAxis as type_xAxis, defaultXYPlotYAxis } from "../../../common/types/type_widget_tdl";
-import { calcLog10Limits, calcTickPositions, calcTicks, mapPointToXy, mapXYsToPointsWebGl, mapXYsToSegmentsWebGl, minMaxOnScale, undoRotation } from "../../global/PlotHelpers";
+import { axisRange, axisValue, projectAxis } from "./XYPlotAxis";
+import { calcTickPositions, calcTicks, mapXYsToPointsWebGl, mapXYsToSegmentsWebGl, minMaxOnScale, undoRotation } from "../../global/PlotHelpers";
 
 // the colors of new traces repeat after this number
 const numTraceColors = 8;
@@ -70,7 +71,8 @@ export class XYPlotPlot {
     // only one x axis
     xAxis: type_xAxis = {
         label: "x label",
-        autoScale: false, // always false
+        displayScale: "Linear",
+        autoScale: false,
         valMin: 0,
         valMax: 100,
         showGrid: true,
@@ -334,7 +336,8 @@ export class XYPlotPlot {
                     position={"bottom"}
                     show={true}
                     length={this.getPlotWidth()}
-                    scale={"Linear"}
+                    scale={this.xAxis.displayScale}
+                    fillDecade={true}
                     color={color}
                     fontSize={this.getMainWidget().getAllStyle().fontSize}
                     labelSpace={fixedLabelSpace}
@@ -614,28 +617,37 @@ export class XYPlotPlot {
 
     // ------------------- coordinates and ranges --------------
 
-    /** The points of a trace, for its markers. */
-    mapXYsToPointsWebGl = (index: number): Float32Array => {
+    private projectTrace = (index: number) => {
         const { yData, ticksInfo } = this.yAxes[index];
         const { scale, xValMin, xValMax, yValMin, yValMax } = ticksInfo;
-        return mapXYsToPointsWebGl(this.getXData(index), yData, xValMin, xValMax, yValMin, yValMax, scale);
+        const xData = this.getXData(index);
+        const length = Math.min(xData.length, yData.length);
+        const x = projectAxis(xData, xValMin, xValMax, this.xAxis.displayScale, length);
+        const y = projectAxis(yData, yValMin, yValMax, scale, length);
+        return { x, y, length };
+    };
+
+    /** The points of a trace, for its markers. */
+    mapXYsToPointsWebGl = (index: number): Float32Array => {
+        const { x, y } = this.projectTrace(index);
+        return mapXYsToPointsWebGl(x.data, y.data, x.min, x.max, y.min, y.max);
     };
 
     /** The line segments between the points of a trace. */
     mapXYsToSegmentsWebGl = (index: number): Float32Array => {
-        const { yData, ticksInfo, lineStyle, lineWidth } = this.yAxes[index];
-        const { scale, xValMin, xValMax, yValMin, yValMax, xLength } = ticksInfo;
-        const xData = this.getXData(index);
+        const { ticksInfo, lineStyle, lineWidth } = this.yAxes[index];
+        const { xValMin, xValMax, xLength } = ticksInfo;
+        const { x, y, length } = this.projectTrace(index);
         let start = 0;
-        let end = Math.min(xData.length, yData.length);
-        // The points outside of the plot are not drawn if they are easy to find. The dashes begin at the first point.
-        if (xData === this._indices && lineStyle === "solid") {
+        let end = length;
+        // Only untransformed sample indices have a constant pixel spacing. Dashes begin at the first point.
+        if (x.data === this._indices && lineStyle === "solid" && xLength > 0) {
             // the ends of a thick line are round
             const margin = Math.abs(xValMax - xValMin) / xLength * lineWidth;
             start = Math.max(start, Math.floor(Math.min(xValMin, xValMax) - margin));
             end = Math.min(end, Math.ceil(Math.max(xValMin, xValMax) + margin) + 1);
         }
-        return mapXYsToSegmentsWebGl(xData, yData, xValMin, xValMax, yValMin, yValMax, start, end, scale);
+        return mapXYsToSegmentsWebGl(x.data, y.data, x.min, x.max, y.min, y.max, start, end);
     };
 
     /**
@@ -657,59 +669,86 @@ export class XYPlotPlot {
     private getDrawnYData = (index: number): number[] => {
         const { yData } = this.yAxes[index];
         const xData = this.getXData(index);
-        return xData === this._indices ? yData : yData.filter((_, ii) => Number.isFinite(xData[ii]));
+        const logX = this.xAxis.displayScale === "Log10";
+        if (xData === this._indices) {
+            return logX ? yData.slice(1) : yData;
+        }
+        return yData.filter((_, ii) => Number.isFinite(xData[ii]) && (!logX || xData[ii] > 0));
     };
 
-    /**
-     * Recalculate the ranges and ticks of one trace and store them in its `ticksInfo`, so that the grid lines,
-     * the labels, the WebGL canvas and the cursor position all use the same coordinates.
-     *
-     * Called for new data and for new settings.
-     */
-    updateTicksInfo = (index: number) => {
+    /** One shared x axis covers the points of all traces, including traces drawn against their index. */
+    private calcXRange = (): [number, number] => {
+        const { autoScale, valMin, valMax, displayScale: xScale } = this.xAxis;
+        if (!autoScale) {
+            return axisRange(valMin, valMax, xScale);
+        }
+
+        let min = Infinity, max = -Infinity;
+        this.yAxes.forEach(({ yData, displayScale, lineStyle, pointType }, index) => {
+            if (lineStyle === "none" && pointType === "none") {
+                return;
+            }
+            const xData = this.getXData(index);
+            const length = Math.min(xData.length, yData.length);
+            for (let ii = 0; ii < length; ii++) {
+                const x = xData[ii], y = yData[ii];
+                if (!Number.isFinite(x) || !Number.isFinite(y) || (xScale === "Log10" && x <= 0) || (displayScale === "Log10" && y <= 0)) {
+                    continue;
+                }
+                min = Math.min(min, x);
+                max = Math.max(max, x);
+            }
+        });
+        // Keep the configured limits for an empty plot and for switching back to manual scaling.
+        return min <= max ? axisRange(min, max, xScale) : axisRange(valMin, valMax, xScale);
+    };
+
+    private calcXTicks = () => {
         this.updatePlotWidthHeight();
+        const [xValMin, xValMax] = this.calcXRange();
+        const xLength = this.getPlotWidth();
+        const numXgrid = this.xAxis.numGrids;
+        const scale = this.xAxis.displayScale;
+        const xTickValues = calcTicks(xValMin, xValMax, numXgrid + 1, { scale, fillDecade: true });
+        const xTickPositions = calcTickPositions(xTickValues, xValMin, xValMax, xLength, { scale }, "horizontal");
+        return { xValMin, xValMax, xLength, numXgrid, xTickValues, xTickPositions };
+    };
 
+    /** A change to one trace can move every trace along x. Only changed traces need new y limits. */
+    updateAllTicksInfo = (updatedTraces?: ReadonlySet<number>) => {
+        const xTicks = this.calcXTicks();
+        this.yAxes.forEach(({ ticksInfo }, index) => {
+            if (updatedTraces === undefined || updatedTraces.has(index)) {
+                this.updateTicksInfo(index, xTicks);
+            } else {
+                Object.assign(ticksInfo, xTicks);
+            }
+        });
+    };
+
+    /** The grid, labels, WebGL canvas and cursor all use the same coordinates. */
+    updateTicksInfo = (index: number, xTicks = this.calcXTicks()) => {
         const yAxis = this.yAxes[index];
-
         if (yAxis === undefined) {
             return;
         }
-        // the x axis is always linear
         const scale = yAxis.displayScale;
-
-        const { xValMin, xValMax, yValMin, yValMax } = this.calcXyValMinMax(index);
-        const xLength = this.getPlotWidth();
+        const autoRange = yAxis.autoScale ? minMaxOnScale(this.getDrawnYData(index), scale) : undefined;
+        const [yValMin, yValMax] = autoRange
+            ? axisRange(...autoRange, scale, true)
+            : axisRange(yAxis.valMin, yAxis.valMax, scale);
         const yLength = this.getPlotHeight();
-        const numXgrid = this.xAxis["numGrids"];
-        const numYgrid = yAxis["numGrids"];
-        const xTickValues = calcTicks(xValMin, xValMax, numXgrid + 1, { scale: "Linear" });
-        const xTickPositions = calcTickPositions(xTickValues, xValMin, xValMax, xLength, { scale: "Linear" }, "horizontal");
-        const yTickValues = calcTicks(yValMin, yValMax, numYgrid + 1, { scale: scale, fillDecade: true });
-        const yTickPositions = calcTickPositions(yTickValues, yValMin, yValMax, yLength, { scale: scale }, "vertical");
-        yAxis["ticksInfo"] = {
-            scale,
-            xValMin,
-            xValMax,
-            yValMin,
-            yValMax,
-            xLength,
-            yLength,
-            numXgrid,
-            numYgrid,
-            xTickValues,
-            xTickPositions,
-            yTickValues,
-            yTickPositions,
-        };
-    }
+        const numYgrid = yAxis.numGrids;
+        const yTickValues = calcTicks(yValMin, yValMax, numYgrid + 1, { scale, fillDecade: true });
+        const yTickPositions = calcTickPositions(yTickValues, yValMin, yValMax, yLength, { scale }, "vertical");
+        yAxis.ticksInfo = { ...xTicks, scale, yValMin, yValMax, yLength, numYgrid, yTickValues, yTickPositions };
+    };
 
     /** The ticks have positions in pixels. While operating, the rules of an Embedded Display can change the size of its content. */
     private updateTicksInfoOfOldSize = () => {
-        this.yAxes.forEach(({ ticksInfo }, index) => {
-            if (ticksInfo.xLength !== this.getPlotWidth() || ticksInfo.yLength !== this.getPlotHeight()) {
-                this.updateTicksInfo(index);
-            }
-        });
+        if (this.yAxes.some(({ ticksInfo }) => ticksInfo.xLength !== this.getPlotWidth() || ticksInfo.yLength !== this.getPlotHeight())) {
+            this.updateAllTicksInfo();
+        }
     };
 
     /** Whether the axes and the controls are shown. Without them the plot fills the widget. */
@@ -732,26 +771,6 @@ export class XYPlotPlot {
         }
     }
 
-    /** The ranges of the x and y axis for one trace. */
-    private calcXyValMinMax = (index: number) => {
-        const yAxis = this.yAxes[index];
-        const [xValMin, xValMax] = this.widenEmptyRange(this.xAxis.valMin, this.xAxis.valMax);
-        // as long as there is no number in the data, use the range in the settings
-        const autoRange = yAxis.autoScale ? minMaxOnScale(this.getDrawnYData(index), yAxis.displayScale) : undefined;
-        const yRange = this.widenEmptyRange(...(autoRange ?? [yAxis.valMin, yAxis.valMax]));
-        const [yValMin, yValMax] = yAxis.displayScale === "Log10" ? calcLog10Limits(...yRange) : yRange;
-        return { xValMin, xValMax, yValMin, yValMax };
-    }
-
-    /** A constant waveform has no range, but nothing can be drawn on an axis without one. */
-    private widenEmptyRange = (valMin: number, valMax: number): [number, number] => {
-        if (valMin !== valMax) {
-            return [valMin, valMax];
-        }
-        const margin = Math.abs(valMin) * 0.05 || 1;
-        return [valMin - margin, valMax + margin];
-    }
-
     updateCursorValue = (event: React.MouseEvent) => {
         this._cursorPoint = { clientX: event.clientX, clientY: event.clientY };
         this.forceUpdateCursorValue({});
@@ -771,17 +790,32 @@ export class XYPlotPlot {
 
         const { scale, xValMin, xValMax, yValMin, yValMax } = yAxis["ticksInfo"];
 
-        const [valX, valY] = mapPointToXy(pointX, pointY, xValMin, xValMax, yValMin, yValMax, this.getPlotWidth(), this.getPlotHeight(), scale);
+        if (this.getPlotWidth() <= 0 || this.getPlotHeight() <= 0) {
+            return "";
+        }
+        const valX = axisValue(pointX / this.getPlotWidth(), xValMin, xValMax, this.xAxis.displayScale);
+        const valY = axisValue(1 - pointY / this.getPlotHeight(), yValMin, yValMax, scale);
+        if (!Number.isFinite(valX) || !Number.isFinite(valY)) {
+            return "";
+        }
         return `(${valX.toPrecision(4)}, ${valY.toPrecision(4)})`;
     };
 
     // ------------------- traces and data ---------------
 
-    generateDefaultYAxis = (index: number): type_yAxis => {
+    /** A new trace with the first name and the first color that no other trace has. */
+    generateDefaultYAxis = (): type_yAxis => {
+        const labels = this.yAxes.map(({ label }) => label);
+        let nameIndex = 0;
+        while (labels.includes(`y${nameIndex}`)) nameIndex++;
+        const colors = Array.from({ length: numTraceColors }, (_, index) => generateRgbaColor(index));
+        // the same color can be written in several ways
+        const usedColors = this.yAxes.map(({ lineColor }) => `${rgbaStrToRgbaArray(lineColor)}`);
         return {
             ...structuredClone(defaultXYPlotYAxis),
-            label: `y${index}`,
-            lineColor: generateRgbaColor(index % numTraceColors),
+            label: `y${nameIndex}`,
+            // the colors begin again when all of them are in use
+            lineColor: colors.find(color => !usedColors.includes(`${rgbaStrToRgbaArray(color)}`)) ?? colors[this.yAxes.length % numTraceColors],
         }
     };
 
@@ -796,7 +830,7 @@ export class XYPlotPlot {
         this._indices.length = 0;
         this._cursorPoint = undefined;
         // the axes are drawn also before the first data arrives
-        this.yAxes.forEach((_, index) => this.updateTicksInfo(index));
+        this.updateAllTicksInfo();
         // the selected trace may have been removed
         this.selectedTraceIndex = Math.max(Math.min(this.selectedTraceIndex, this.yAxes.length - 1), 0);
     };
@@ -839,7 +873,11 @@ export class XYPlotPlot {
         });
 
         // the x and y data of a trace mostly arrive together
-        updatedTraces.forEach(index => this.updateTicksInfo(index));
+        if (this.xAxis.autoScale && updatedTraces.size > 0) {
+            this.updateAllTicksInfo(updatedTraces);
+        } else {
+            updatedTraces.forEach(index => this.updateTicksInfo(index));
+        }
     };
 
     /**

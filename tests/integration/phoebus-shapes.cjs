@@ -138,6 +138,11 @@ runWithElectron("phoebus-shapes", async () => {
         display.ioc.set("ca://LED", { value: 7 });
         display.ioc.set("ca://BITS", { value: 0b1000 });
         await assertBits(green, [true, false, false, false]);
+        display.ioc.disconnect("ca://LED");
+        // Phoebus DISCONNECTED (200, 0, 200, 200) over a white canvas.
+        await assertBits([212, 55, 212], [true, false, false, false]);
+        display.ioc.reconnect("ca://LED", { type: "LONG", value: 0 });
+        await assertBits(gray, [true, false, false, false]);
 
         // ---------------- displays inside of the display ----------------
         save("part.bob", `<width>100</width><height>50</height>${box(0, 0, 100, 50, ...gray) + box(10, 5, 20, 10, ...red) + box(10, 30, 20, 10, ...blue)}`);

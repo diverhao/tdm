@@ -8,10 +8,12 @@ const { normalizeWidgetTdl } = require("../dist/rendererProcess/widgets/WidgetTd
 
 const removedRules = {
     BooleanButton: ["Show Unit"], ByteMonitor: ["Show Unit"], CheckBox: ["Show Unit"], ChoiceButton: ["Show Unit"], LED: ["Show Unit"],
-    LEDMultiState: ["Show Unit"], Symbol: ["Show Unit"], TextSymbol: ["Show Unit"],
+    LEDMultiState: ["Show Unit"], Symbol: ["Text Color", "Show Unit", "Show Channel Value"], TextSymbol: ["Show Unit"],
+    TextEntry: ["Vertical Align", "Wrap Word"], EmbeddedDisplay: ["Angle"],
     SlideButton: ["Show Unit", "Selected BG Color", "Unselected BG Color", "Box Ratio"],
     Thermometer: ["Show Unit", "Wrap Word", "Show Channel Value"],
 };
+const savedValues = { "Box Ratio": "0.7", "Vertical Align": "flex-end", Angle: "rotate(30deg)" };
 const rule = (propertyName, propertyValue = "true") => ({ id: propertyName, boolExpression: "true", propertyName, propertyValue });
 
 /** A display with one widget in editing mode */
@@ -27,7 +29,7 @@ test("a new rule does not offer types that do nothing", t => {
         const rules = edit(type).getRules();
         rules.addRule();
         const types = offered(t, rules.getRules()[0]);
-        assert.ok(types.includes("Text Color"), type);
+        assert.ok(types.includes("Width"), type);
         assert.deepEqual(types.filter(name => names.includes(name)), [], type);
     }
     // these widgets show a unit
@@ -40,7 +42,7 @@ test("a new rule does not offer types that do nothing", t => {
 
 test("a saved rule of such a type still loads, is shown with its name, and is saved again", t => {
     for (const [type, names] of Object.entries(removedRules)) {
-        const saved = names.map(name => rule(name, name.includes("Color") ? "rgba(1,2,3,1)" : name === "Box Ratio" ? "0.7" : "true"));
+        const saved = names.map(name => rule(name, name.includes("Color") ? "rgba(1,2,3,1)" : savedValues[name]));
         const tdl = widgetTdl(type, `${type}_1`, { rules: [...saved, rule("X", "777")] });
         definitions.verifyWidgetTdl(normalizeWidgetTdl(structuredClone(tdl)));
 
@@ -60,20 +62,28 @@ test("a saved rule of such a type still loads, is shown with its name, and is sa
 
 test("the sidebar does not offer options that do nothing, and the file keeps their values", t => {
     t.mock.method(React, "useCallback", callback => callback);
-    for (const [type, text, removed, kept] of [
-        ["Table", { format: "exponential", scale: 3, showUnit: false }, ["format", "scale", "showUnit"], "alarmBorder"],
-        ["TextSymbol", { showUnit: true, showPvValue: true }, ["showUnit", "showPvValue"], "alarmBorder"],
-        ["Image", { initialAutoXY: false }, ["initialAutoXY"], "alarmBorder"],
+    for (const [type, saved, kept] of [
+        ["Table", { text: { format: "exponential", scale: 3, showUnit: false } }, "alarmBorder"],
+        ["TextSymbol", { text: { showUnit: true, showPvValue: true } }, "alarmBorder"],
+        ["Image", { text: { initialAutoXY: false, alarmBorder: true, alarmLevel: "MAJOR" } }, "xMin"],
+        ["Symbol", { text: { showUnit: true, showPvValue: true }, style: { color: "rgba(1,2,3,1)" } }, "alarmBorder"],
+        ["FileBrowser", { style: { backgroundColor: "rgba(1,2,3,1)" } }, "invisibleInOperation"],
+        ["ChoiceButton", { text: { showUnit: true } }, "alarmBorder"],
+        ["TextEntry", { text: { wrapWord: true, verticalAlign: "flex-end" } }, "horizontalAlign"],
+        ["Tank", { text: { format: "exponential" } }, "showLabels"],
+        ["EmbeddedDisplay", { style: { transform: "rotate(30deg)", backgroundColor: "rgba(1,2,3,1)" } }, "transparent"],
     ]) {
-        const widget = edit(type, { text });
+        const widget = edit(type, saved);
         widget.createSidebar();
         const sidebar = widget.getSidebar();
-        const controls = Object.values(sidebar).filter(control => typeof control?.getElement === "function" && typeof control._propertyName === "string");
+        const controls = Object.values(sidebar).filter(control => typeof control?.getElement === "function" && (typeof control._propertyName === "string" || control === sidebar.getSidebarAngle()));
         const shown = new Set(mount(t, sidebar._Element).render().map(({ type: component }) => component));
-        const names = controls.filter(control => shown.has(control._Element)).map(control => control._propertyName);
+        const names = controls.filter(control => shown.has(control._Element)).map(control => control._propertyName ?? "transform");
         assert.ok(names.includes(kept), `${type}: ${names}`);
-        assert.deepEqual(names.filter(name => removed.includes(name)), [], type);
-        const savedText = widget.getTdlCopy(false).text;
-        for (const [name, value] of Object.entries(text)) assert.equal(savedText[name], value, `${type} ${name}`);
+        assert.deepEqual(names.filter(name => name in (saved.text ?? {}) || name in (saved.style ?? {})), [], type);
+        const tdl = widget.getTdlCopy(false);
+        for (const part of ["style", "text"]) {
+            for (const [name, value] of Object.entries(saved[part] ?? {})) assert.equal(tdl[part][name], value, `${type} ${name}`);
+        }
     }
 });

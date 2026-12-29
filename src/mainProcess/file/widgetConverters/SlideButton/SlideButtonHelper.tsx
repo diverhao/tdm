@@ -104,6 +104,7 @@ export class SlideButtonHelper extends BaseWidgetHelper {
         tdl["text"]["text"] = label;
         tdl["itemNames"] = [label, label];
         tdl["text"]["fallbackText"] = label;
+        tdl["text"]["fallbackColor"] = BobPropertyConverter.calcBobButtonFallbackColor(tdl["itemColors"][0]);
         BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl);
         tdl["rules"].push(...BobPropertyConverter.convertBobWholeValue(tdl));
 

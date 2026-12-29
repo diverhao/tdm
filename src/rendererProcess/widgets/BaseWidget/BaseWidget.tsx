@@ -963,8 +963,9 @@ export abstract class BaseWidget {
      * @param removeDuplicated false for a widget that finds its channels by their position in the list, such
      *                         as XYPlot. The first name of such a list is never a formula, its brackets
      *                         belong to the PV name, for example "wf.VAL[0:99]".
+     * @param additionalNames other PVs to monitor in operating mode without changing the saved channel names
      */
-    processChannelNames(removeDuplicated: boolean = true) {
+    processChannelNames(removeDuplicated: boolean = true, additionalNames: string[] = []) {
         this._formula = undefined;
         this._formulaResult = undefined;
         this._isFormulaWithoutPv = false;
@@ -1017,6 +1018,8 @@ export abstract class BaseWidget {
             resultLevel1 = [...this.getChannelNamesLevel0()];
         }
         this._hasOwnPv = !!resultLevel1[0];
+        // A write target can need a monitor without being the widget's value or a formula.
+        resultLevel1.push(...additionalNames);
         // (2) rules channel name
         const rules = this.getRules();
         if (rules !== undefined) {
@@ -1370,8 +1373,10 @@ export abstract class BaseWidget {
         });
     }
 
-    /** The user cannot operate this control at the moment, or never. A rule or the .bob file says so. */
-    isDisabled = (): boolean => this.getAllText()["disabled"] === true && !g_widgets1.isEditing();
+    /** Whether the user can operate this control, taking its settings and rules into account. */
+    isDisabled(): boolean {
+        return this.getAllText()["disabled"] === true && !g_widgets1.isEditing();
+    }
 
     /** A text for a widget that shows hexadecimal numbers is hexadecimal, too. */
     private getInputOptions = (): type_inputOptions | undefined => {
@@ -1468,7 +1473,9 @@ export abstract class BaseWidget {
         const { format, scale } = this.getAllText();
         if (format === "hexadecimal") {
             const channel = g_widgets1.getChannelsManager().findChannel(this.getChannelNames()[0]);
-            return [format, undefined, channel && signedIntegerSize(channel)];
+            // TextUpdate uses an explicit Scale for zero padding. A PV's decimal precision is unrelated.
+            const digits = this._type === "TextUpdate" && scale > 0 ? scale : undefined;
+            return [format, digits, channel && signedIntegerSize(channel)];
         }
         // text["scale"] is ignored if its value < 0
         return [format, scale >= 0 ? scale : this._getChannelPrecision(), undefined];
@@ -1624,7 +1631,9 @@ export abstract class BaseWidget {
             } else {
                 value = calcStateValue(this, value, itemValues);
             }
-            const index = (itemValues as unknown[]).indexOf(value);
+            // a PV with a text gets the number of an item as text, see findTwoStateItem()
+            const isText = raw && typeof value === "string";
+            const index = itemValues.findIndex((itemValue) => itemValue === value || (isText && `${itemValue}` === value));
             if (index >= 0) {
                 return index;
             }
@@ -1789,7 +1798,7 @@ export abstract class BaseWidget {
      * A display can have thousands of shapes, labels and buttons with rules for PVs that change all the time. Most of
      * the time the results of the rules stay the same, then these widgets are not drawn again.
      */
-    isChangedByNewData = (): boolean => {
+    isChangedByNewData(): boolean {
         if (!typesWithoutValue.has(this._type)) {
             return true;
         }
@@ -1797,7 +1806,7 @@ export abstract class BaseWidget {
         return this._getChannelSeverity() !== this._drawnSeverity
             || !hasSameFields(style, this.getRulesStyle())
             || !hasSameFields(text, this.getRulesText());
-    };
+    }
 
     getElementBodyRawStyle = () => {
         const allStyle = this.getAllStyle();
@@ -1826,19 +1835,22 @@ export abstract class BaseWidget {
         return calc3dButtonStyle(this.getAllStyle(), this.getAllText()["appearance"], buttonPressed, backgroundColor);
     }
 
-    _getElementAreaRawOutlineStyle = (severity: ChannelSeverity = this._getChannelSeverity()): string => {
+    _getElementAreaRawOutlineStyle = (
+        severity?: ChannelSeverity,
+        // Without a PV of its own the widget's first monitor may belong to a rule.
+        channelName = this._hasOwnPv ? this.getChannelNames()[0] : undefined,
+    ): string => {
+        if (g_widgets1.isEditing() || !channelName?.trim()) {
+            return AlarmOutlineStyle[ChannelSeverity.NO_ALARM];
+        }
+
+        severity ??= this._getChannelSeverity();
         // if this channel is not connected, always show alarm border
         if (severity === ChannelSeverity.NOT_CONNECTED) {
             return AlarmOutlineStyle[ChannelSeverity.NOT_CONNECTED];
         }
 
-        // this is a function used in operation mode, use getAllText()
-        const alarmBorder = this.getAllText().alarmBorder;
-        if (g_widgets1.isEditing()) {
-            return AlarmOutlineStyle[ChannelSeverity.NO_ALARM];
-        }
-
-        if (alarmBorder === true) {
+        if (this.getAllText().alarmBorder === true) {
             // alarmLevel may not be defined in some widgets
             let alarmLevelStr = this.getText()["alarmLevel"];
             if (alarmLevelStr === undefined) {
@@ -1855,7 +1867,7 @@ export abstract class BaseWidget {
     /** The outline of a plot. It shows if one of these channels is not connected, but no alarms. */
     _getDisconnectOutlineStyle(channelNames: string[]): string {
         const channelsManager = g_widgets1.getChannelsManager();
-        const isDisconnected = channelNames.some(name => name !== ""
+        const isDisconnected = channelNames.some(name => name?.trim()
             && (channelsManager.getWidgetSeverity(name) === ChannelSeverity.NOT_CONNECTED || channelsManager.isWaitingForSample(name)));
         return AlarmOutlineStyle[isDisconnected ? ChannelSeverity.NOT_CONNECTED : ChannelSeverity.NO_ALARM];
     }

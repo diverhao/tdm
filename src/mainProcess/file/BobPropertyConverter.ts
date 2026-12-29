@@ -41,10 +41,10 @@ import { convertBobPvName } from "./convertBobPvName";
 import { estimateTextWidth } from "./estimateTextWidth";
 import { upgradeBobSeverities, upgradeBobWidget } from "./upgradeBobWidget";
 import { UtilityWindowFactory } from "../windows/UtilityWindow/UtilityWindowFactory";
-import { rgbaStrToRgbaArray } from "../../common/GlobalMethods";
+import { rgbaArrayToRgbaStr, rgbaStrToRgbaArray } from "../../common/GlobalMethods";
 import { Macros } from "../../common/Macros";
 import { replaceForeignDisplayExtension } from "../../common/types/type_Files";
-import { defaultDataViewerTicksInfo, type_action_executecommand_tdl, type_Image_roi, type_macros_tdl } from "../../common/types/type_widget_tdl";
+import { defaultDataViewerTicksInfo, type_action_executecommand_tdl, type_Image_roi, type_macros_tdl, type_XYPlot_xAxis } from "../../common/types/type_widget_tdl";
 
 export class BobPropertyConverter {
     // ------------------------- files and widgets -------------------------
@@ -463,13 +463,15 @@ export class BobPropertyConverter {
 
     // ------------------------- colors, fonts and styles -------------------------
 
+    static readonly disconnectedColor = `rgba(200, 0, 200, ${200 / 255})`;
+
     /** The predefined colors of Phoebus. Old files give only their names. */
     private static readonly namedBobColors: Record<string, string> = {
         OK: "rgba(0, 255, 0, 1)",
         MINOR: "rgba(255, 128, 0, 1)",
         MAJOR: "rgba(255, 0, 0, 1)",
         INVALID: "rgba(255, 0, 255, 1)",
-        DISCONNECTED: `rgba(200, 0, 200, ${200 / 255})`,
+        DISCONNECTED: this.disconnectedColor,
         Text: "rgba(0, 0, 0, 1)",
         ActiveText: "rgba(255, 255, 0, 1)",
         Background: "rgba(255, 255, 255, 1)",
@@ -1075,6 +1077,12 @@ export class BobPropertyConverter {
         return brightness < 0.455 ? "rgba(255, 255, 255, 1)" : brightness < 0.595 ? "rgba(0, 0, 0, 1)" : "rgba(51, 51, 51, 1)";
     };
 
+    /** A disconnected Boolean or slide button shows its OFF color at 40% opacity. */
+    static calcBobButtonFallbackColor = (offColor: string): string => {
+        const [red, green, blue, opacity] = rgbaStrToRgbaArray(offColor);
+        return rgbaArrayToRgbaStr([red, green, blue, opacity * 0.4]);
+    };
+
     /** Phoebus draws a selected choice button darker than its color, so that it differs from the others with the same color. */
     static calcBobSelectedColor = (buttonColor: string): string => {
         const [red, green, blue, opacity] = rgbaStrToRgbaArray(buttonColor);
@@ -1101,7 +1109,7 @@ export class BobPropertyConverter {
     };
 
     /**
-     * Without a bit number, a button or an LED in Phoebus is on for every value but 0. In TDM only 1 is on, any other
+     * Without a bit number, a button in Phoebus is on for every value but 0. In TDM only 1 is on, any other
      * number gives the fallback color.
      */
     static convertBobWholeValue = (tdl: { channelNames: string[], itemColors: string[], text: { bit: number } }) => {
@@ -2259,6 +2267,7 @@ export class BobPropertyConverter {
      *
      * to  {
      *         label: "X1",
+     *         displayScale: "Log10",
      *         valMin: 5.0,
      *         valMax: 55.0,
      *         autoScale: true,
@@ -2278,7 +2287,7 @@ export class BobPropertyConverter {
             scale_font?: any,
             visible?: string[],
         }[]
-    ) => {
+    ): type_XYPlot_xAxis => {
         const data = propertyValue[0];
         const label = data["title"] === undefined ? "X" : this.convertBobString(data["title"]);
         const valMin = this.convertBobNum(data["minimum"]);
@@ -2291,6 +2300,7 @@ export class BobPropertyConverter {
             valMin: valMin,
             valMax: valMax,
             autoScale: autoScale,
+            displayScale: this.convertBobBoolean(data["log_scale"], false) ? "Log10" : "Linear",
             showGrid: showGrid,
             numGrids: numGrids,
         }

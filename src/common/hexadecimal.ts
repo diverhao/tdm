@@ -10,15 +10,16 @@ const patternSize = (integerSize: number): number => Math.max(integerSize, MIN_P
  * number has a minus sign: for a floating point PV 0xffffffff is the number 4294967295.
  *
  * @param integerSize size in bits if the PV has a signed integer type, otherwise undefined
+ * @param minimumDigits pad with zeros after 0x up to this many digits, preserving all significant digits
  */
-export function formatHexadecimal(value: number, integerSize?: number): string {
+export function formatHexadecimal(value: number, integerSize?: number, minimumDigits = 0): string {
     if (!Number.isFinite(value)) return `${value}`;
     const integer = Math.trunc(value);
-    if (integer >= 0) return `0x${integer.toString(16)}`;
-    if (integerSize !== undefined && integer >= -(2 ** (patternSize(integerSize) - 1))) {
-        return `0x${BigInt.asUintN(patternSize(integerSize), BigInt(integer)).toString(16)}`;
-    }
-    return `-0x${(-integer).toString(16)}`;
+    const bits = integerSize === undefined ? undefined : patternSize(integerSize);
+    const asPattern = integer < 0 && bits !== undefined && integer >= -(2 ** (bits - 1));
+    const magnitude = asPattern ? BigInt.asUintN(bits, BigInt(integer)) : Math.abs(integer);
+    const prefix = integer < 0 && !asPattern ? "-0x" : "0x";
+    return prefix + magnitude.toString(16).padStart(minimumDigits, "0");
 }
 
 /** Also with a sign after the prefix or with a fraction: 0x1f, -0x1f, 0x-1f, 0x1.8 */

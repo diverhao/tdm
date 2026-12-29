@@ -348,15 +348,7 @@ export class ImageConfigPage {
                         return;
                     }
                     const plot = this.getPlot();
-                    const text = plot.getMainWidget().getText();
-                    const info = plot.getImageInfo();
-                    plot.setImageInfo({
-                        ...info,
-                        imageShownXmin: text["xMin"],
-                        imageShownXmax: text["xMax"],
-                        imageShownYmin: text["yMin"],
-                        imageShownYmax: text["yMax"],
-                    });
+                    plot.resetAxes();
                     plot.updateImageView();
                 }}
             >
@@ -572,55 +564,26 @@ export class ImageConfigPage {
         plot.updateImageView();
     };
 
-    /**
-     * Reset view to show the full image, fitted maximally into the plot
-     * region while keeping 1:1 pixel aspect ratio.
-     *
-     * If the image is wider than the plot region (relative to height),
-     * it fills the full width and there is free space above it.
-     * If taller, it fills the full height and the free space is on its right.
-     */
+    /** Fit all rows and columns, preserving square detector pixels for the native pixel window. */
     resetViewToFull = () => {
         const plot = this.getPlot();
-        const info = plot.getImageInfo();
-        const { imageWidth, imageHeight, xBinning, yBinning } = info;
-        if (imageWidth <= 0 || imageHeight <= 0) {
-            return;
-        }
-
-        // Full detector dimensions (each data pixel covers binning×binning detector pixels)
-        const fullWidth = imageWidth * xBinning;
-        const fullHeight = imageHeight * yBinning;
-
-        const plotW = plot.getPlotWidth();
-        const plotH = plot.getPlotHeight();
+        const { left, right, top, bottom } = plot.getFrameAxes();
+        const plotW = plot.getPlotWidth(), plotH = plot.getPlotHeight();
         if (plotW <= 0 || plotH <= 0) {
             return;
         }
-
-        // How many detector pixels per screen pixel in each direction
-        // if we tried to fit the full image into the plot dimension
-        const scaleX = fullWidth / plotW;    // det-px per screen-px if fit width
-        const scaleY = fullHeight / plotH;   // det-px per screen-px if fit height
-
-        // Use the larger scale so the entire image fits
-        const scale = Math.max(scaleX, scaleY);
-
-        // Visible range in image-pixel units
-        const visibleW = plotW * scale;
-        const visibleH = plotH * scale;
-
-        // Anchor the image at the bottom-left corner of the plot region.
-        // The binding axis starts at 0; the other axis also starts at 0
-        // and extends by the visible range (which may exceed the image size).
-        plot.setImageInfo({
-            ...info,
-            imageShownXmin: 0,
-            imageShownXmax: visibleW,
-            imageShownYmin: 0,
-            imageShownYmax: visibleH,
-        });
-
+        if (plot.getMainWidget().getText().axisMode === "fixed") {
+            plot.resetAxes();
+        } else {
+            const scale = Math.max(Math.abs(right - left) / plotW, Math.abs(bottom - top) / plotH);
+            const endX = left + Math.sign(right - left) * plotW * scale;
+            const endY = top + Math.sign(bottom - top) * plotH * scale;
+            plot.setImageInfo({
+                ...plot.getImageInfo(),
+                imageShownXmin: Math.min(left, endX), imageShownXmax: Math.max(left, endX),
+                imageShownYmin: Math.min(top, endY), imageShownYmax: Math.max(top, endY),
+            });
+        }
         plot.updateImageView();
     };
 

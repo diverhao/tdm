@@ -439,6 +439,26 @@ export class Polyline extends BaseWidget {
     };
 
     /**
+     * A rotated line turns around the center of the widget. An edit that has changed the size has moved this center, so
+     * move the widget to where the untouched points are again at their old place on the screen.
+     *
+     * @param oldStyle the place and size before the edit
+     */
+    keepPointsOnScreen = (oldStyle: Record<string, any>) => {
+        const style = this.getStyle();
+        const angle = GlobalMethods.parseCSSAngle(style["transform"]) * Math.PI / 180;
+        if (angle === 0) {
+            return;
+        }
+        const dx = style["left"] + style["width"] / 2 - oldStyle["left"] - oldStyle["width"] / 2;
+        const dy = style["top"] + style["height"] / 2 - oldStyle["top"] - oldStyle["height"] / 2;
+        // where the center goes in the directions of the rotated line
+        const [rotatedDx, rotatedDy] = [dx * Math.cos(angle) - dy * Math.sin(angle), dx * Math.sin(angle) + dy * Math.cos(angle)];
+        style["left"] = roundCoordinate(style["left"] + rotatedDx - dx);
+        style["top"] = roundCoordinate(style["top"] + rotatedDy - dy);
+    };
+
+    /**
      * add a new point, the new points are described by global X and Y
      * 
      * the widget's top, left, width and height is changed if the new point is beyond the current widget
@@ -452,6 +472,7 @@ export class Polyline extends BaseWidget {
         }
 
         const style = this.getStyle();
+        const oldStyle = { ...style };
         const pointX = pointGlobalX - style["left"];
         const pointY = pointGlobalY - style["top"];
         const width = style["width"];
@@ -501,6 +522,7 @@ export class Polyline extends BaseWidget {
         } else {
             this.getPointsRelativeY().push(pointY / height);
         }
+        this.keepPointsOnScreen(oldStyle);
 
         // history
         if (recordHistory) {
@@ -541,6 +563,7 @@ export class Polyline extends BaseWidget {
         }
 
         const style = this.getStyle();
+        const oldStyle = { ...style };
         const width = style["width"];
         const height = style["height"];
         const left = style["left"];
@@ -603,6 +626,7 @@ export class Polyline extends BaseWidget {
                 this.getPointsRelativeY()[ii] = ((this.getPointsRelativeY()[ii] - minRelativeY) * height) / newHeight;
             }
         }
+        this.keepPointsOnScreen(oldStyle);
 
         if (recordHistory) {
             const history = g_widgets1.getRoot().getDisplayWindowClient().getActionHistory();

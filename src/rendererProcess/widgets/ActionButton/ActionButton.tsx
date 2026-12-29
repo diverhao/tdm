@@ -1,5 +1,6 @@
 import * as GlobalMethods from "../../../common/GlobalMethods";
 import * as React from "react";
+import { ChannelSeverity } from "../../../common/Epics";
 import { g_widgets1, getBasePath } from "../../global/GlobalVariables";
 import { ActionButtonSidebar } from "./ActionButtonSidebar";
 import { BaseWidget } from "../BaseWidget/BaseWidget";
@@ -50,6 +51,32 @@ export class ActionButton extends BaseWidget {
         this._actions = structuredClone(widgetTdl.actions);
     }
 
+    // A single Write PV is a control for that target. A menu still connects on demand.
+    private writeTarget?: string;
+    private drawnDisconnected = false;
+
+    override processChannelNames() {
+        const actions = this.getActions();
+        const action = actions[0];
+        const name = actions.length === 1 && action.type === "WritePV" ? (action as type_action_writepv_tdl).channelName : undefined;
+        super.processChannelNames(true, name ? [name] : []);
+        this.writeTarget = name === undefined || g_widgets1.isEditing() ? undefined : this.expandMacros(name).trim();
+    }
+
+    private isWriteDisconnected(): boolean {
+        return this.writeTarget !== undefined && !g_widgets1.isEditing()
+            && g_widgets1.getChannelsManager().getWidgetSeverity(this.writeTarget) === ChannelSeverity.NOT_CONNECTED;
+    }
+
+    override isDisabled(): boolean {
+        return super.isDisabled() || this.isWriteDisconnected();
+    }
+
+    override isChangedByNewData(): boolean {
+        // The widget may also have a different PV for its label or alarm.
+        return this.drawnDisconnected !== this.isWriteDisconnected() || super.isChangedByNewData();
+    }
+
     // ------------------------------ elements ---------------------------------
 
     // Body + sidebar
@@ -62,13 +89,21 @@ export class ActionButton extends BaseWidget {
         g_widgets1.removeFromForceUpdateWidgets(this.getWidgetKey());
 
         this.updateAllStyleAndText();
+        this.drawnDisconnected = this.isWriteDisconnected();
+        const bodyStyle = this.getElementBodyRawStyle();
+        if (this.drawnDisconnected && !this.isInvisible()) {
+            // Dim the face, keeping the disconnect outline at full opacity.
+            bodyStyle.backgroundColor = "transparent";
+            bodyStyle.opacity = 1;
+            bodyStyle.outline = this._getElementAreaRawOutlineStyle(ChannelSeverity.NOT_CONNECTED, this.writeTarget);
+        }
 
         // in contemporary style, the button has round corners
         const borderRadius = this.getAllText()["appearance"] === "traditional" ? 0 : 3;
 
         return (
             <ErrorBoundary style={this.getStyle()} widgetKey={this.getWidgetKey()}>
-                <div style={{ ...this.getElementBodyRawStyle(), borderRadius: borderRadius }}>
+                <div style={{ ...bodyStyle, borderRadius: borderRadius }}>
                     <this._ElementArea></this._ElementArea>
                     {this.showResizers() ? <this._ElementResizer /> : null}
                 </div>
@@ -84,7 +119,7 @@ export class ActionButton extends BaseWidget {
         const whiteSpace = allText.wrapWord ? "normal" : "pre";
         const justifyContent = allText.horizontalAlign;
         const alignItems = allText.verticalAlign;
-        const outline = this._getElementAreaRawOutlineStyle();
+        const outline = this.drawnDisconnected ? "none" : this._getElementAreaRawOutlineStyle();
         const color = this._getElementAreaRawTextStyle();
         const borderRadius = this.getAllText()["appearance"] === "traditional" ? 0 : 3;
         const backgroundColor = this._getElementAreaRawBackgroundStyle();
@@ -103,10 +138,13 @@ export class ActionButton extends BaseWidget {
                     justifyContent: justifyContent,
                     alignItems: alignItems,
                     outline: outline,
+                    opacity: this.drawnDisconnected ? 0.4 : 1,
+                    cursor: this.drawnDisconnected ? "not-allowed" : undefined,
                     color: color,
                     borderRadius: borderRadius,
                     backgroundColor: backgroundColor,
                 }}
+                aria-disabled={this.isDisabled()}
                 onMouseDown={this._handleMouseDown}
                 onDoubleClick={this._handleMouseDoubleClick}
             >
@@ -147,6 +185,8 @@ export class ActionButton extends BaseWidget {
                     height: "100%",
                     outline: outline,
                     boxSizing: "border-box",
+                    // Keep hover feedback and clicks off the disabled face. The outer area still receives right clicks.
+                    pointerEvents: this.drawnDisconnected ? "none" : undefined,
                 }}
                 // do not use onMouseOver, which also applies to the children elements
                 onMouseEnter={(event: React.MouseEvent) => this.hanldeMouseEnterWriteWidget(event, elementRef, false)}
@@ -408,7 +448,7 @@ export class ActionButton extends BaseWidget {
         });
     };
 
-    /** The PV of an action is not a channel of this widget, so connect to it for this write. */
+    /** A menu target may need a connection. A single action can reuse its monitor. */
     private writeToChannel = async (channelsManager: ChannelsManager, channelName: string, value: string | number) => {
         // the display can be replaced or edited while the user is asked or while the PV is searched
         const isOver = () => channelsManager !== g_widgets1.getChannelsManager() || g_widgets1.isEditing();

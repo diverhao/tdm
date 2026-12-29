@@ -92,12 +92,12 @@ const widgets = {
         },
         tdl: {
             type: "BooleanButton", channelNames, style: { ...placed, ...withFont, color: white, backgroundColor: rgba(20) },
-            text: { ...noAlarm, ...confirm, bit: 3, showLED: false, usePictures: false, horizontalAlign: "flex-start", verticalAlign: "flex-end", useChannelItems: true, mode: "Push (inverted)" },
+            text: { ...noAlarm, ...confirm, bit: 3, fallbackText: "Closed", fallbackColor: rgba(30, 0.08), showLED: false, usePictures: false, horizontalAlign: "flex-start", verticalAlign: "flex-end", useChannelItems: true, mode: "Push (inverted)" },
             itemNames: ["Closed", "Open"], itemColors: [rgba(30), rgba(40)], itemValues: [0, 1],
         },
         defaults: {
             channelNames: [], style: { ...at(100, 30), ...plain, color: darkGrey, backgroundColor: "rgba(210,210,210,1)" },
-            text: { ...alarm, ...noConfirm, bit: 0, showLED: true, usePictures: false, horizontalAlign: "center", verticalAlign: "center", useChannelItems: false, mode: "Toggle" },
+            text: { ...alarm, ...noConfirm, bit: 0, fallbackText: "Off", fallbackColor: "rgba(60,100,60,0.4)", showLED: true, usePictures: false, horizontalAlign: "center", verticalAlign: "center", useChannelItems: false, mode: "Toggle" },
             itemNames: ["Off", "On"], itemColors: ["rgba(60,100,60,1)", "rgba(60,255,60,1)"], itemValues: [0, 1],
         },
     },
@@ -178,10 +178,10 @@ const widgets = {
     embedded: {
         all: { ...place, ...border, macros: { P: "SR", Q: "1 &amp; 2" }, file: "sub/a.bob", resize: 4, group_name: "Pumps", transparent: true },
         tdl: {
-            type: "EmbeddedDisplay", style: { ...placed, ...withBorder }, text: { resize: "crop" },
+            type: "EmbeddedDisplay", style: { ...placed, ...withBorder }, text: { resize: "crop", transparent: true },
             displays: [{ tdlFileName: "sub/a.bob", name: "", isWebpage: false, macros: [["P", "SR"], ["Q", "1 & 2"]] }],
         },
-        defaults: { style: { ...at(400, 300), borderWidth: 0, borderColor: black }, text: { resize: "none" }, displays: [] },
+        defaults: { style: { ...at(400, 300), borderWidth: 0, borderColor: black }, text: { resize: "none", transparent: false }, displays: [] },
     },
     navtabs: {
         all: {
@@ -307,7 +307,7 @@ const widgets = {
         },
         tdl: {
             type: "XYPlot", channelNames: ["SR:S", "SR:X", "", "SR:Y"], style: { ...placed, color: rgba(10), backgroundColor: rgba(20) }, text: { ...hidden, showLegend: false },
-            xAxis: { label: "Position", autoScale: true, valMin: -5, valMax: 5.5, showGrid: true },
+            xAxis: { label: "Position", autoScale: true, displayScale: "Linear", valMin: -5, valMax: 5.5, showGrid: true },
             yAxes: [
                 { label: "First", valMin: -1, valMax: 1, autoScale: true, showGrid: true, displayScale: "Linear", lineColor: rgba(30), lineWidth: 2, lineStyle: "dashed", pointType: "diamond", pointSize: 7 },
                 // a trace of the type "none" has points only
@@ -316,7 +316,7 @@ const widgets = {
         },
         defaults: {
             channelNames: [], style: { ...at(400, 300), backgroundColor: white, color: black }, text: { ...shown, showLegend: true },
-            xAxis: { label: "X", autoScale: false, valMin: 0, valMax: 100, showGrid: false }, yAxes: [],
+            xAxis: { label: "X", autoScale: false, displayScale: "Linear", valMin: 0, valMax: 100, showGrid: false }, yAxes: [],
         },
     },
 };

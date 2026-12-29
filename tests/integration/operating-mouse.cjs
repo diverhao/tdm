@@ -64,6 +64,33 @@ runWithElectron("operating-mouse", async () => {
         assert.equal(await d.cursor(x, y), "not-allowed", type);
     }
 
+    // A disconnected single-write target stays outlined and cannot be clicked, even under a stationary pointer.
+    await d.load([widget("ActionButton", "ActionButton_1", {
+        place, pvs: ["BELOW"], actions: [setPv], text: { alarmBorder: false },
+    })]);
+    await reset();
+    await d.move(160, 125);
+    assert.equal(await d.cursor(160, 125), "pointer");
+    d.ioc.disconnect("ca://TOP");
+    await d.settle();
+    assert.equal(await d.cursor(160, 125), "not-allowed");
+    const appearance = () => d.run(() => {
+        const face = document.querySelector("[aria-disabled]");
+        const border = getComputedStyle(face.parentElement);
+        return [face.getAttribute("aria-disabled"), getComputedStyle(face).opacity, border.outlineStyle, border.outlineColor];
+    });
+    assert.deepEqual(await appearance(), ["true", "0.4", "dotted", "rgb(200, 0, 200)"]);
+    await d.click(160, 125);
+    await d.settle();
+    d.ioc.reconnect("ca://TOP");
+    await d.settle();
+    assert.equal(writes(), "", "no queued write");
+    assert.equal(await d.cursor(160, 125), "pointer");
+    assert.deepEqual((await appearance()).slice(0, 3), ["false", "1", "none"]);
+    await d.click(160, 125);
+    await d.until("write after reconnect", () => d.ioc.writes.length > 0);
+    assert.equal(writes(), "TOP=1");
+
     // ---- an alarm stays visible below the mouse ----
     const isAlarmColor = (red, green, blue) => red > 200 && green < 100 && (blue < 100 || blue > 200);
     for (const type of ["ChoiceButton", "BooleanButton", "ComboBox"]) {
@@ -292,6 +319,46 @@ runWithElectron("operating-mouse", async () => {
     await d.drag([border, [border[0] + 30, border[1]]]);
     await d.settle();
     assert.equal((await nameColumn()).width, width + 30);
+
+    // the menu in a web browser is a part of the page, it stays in the window
+    await d.load([widget("TextUpdate", "TextUpdate_1", { place, pvs: ["X"] }), widget("Label", "Label_1", { place: [2000, 1500, 100, 50] })]);
+    await d.run("window.pageToken = 'test'");
+    const findMenu = () => d.run(() => {
+        const menu = document.querySelector("#context-menu > div");
+        if (menu === null) return undefined;
+        const { left, top, right, bottom } = menu.getBoundingClientRect(), { clientWidth, clientHeight, scrollWidth, scrollHeight } = document.documentElement;
+        const last = menu.lastElementChild.getBoundingClientRect();
+        return { place: [left, top, right, bottom], isInside: left >= 0 && top >= 0 && right <= clientWidth && bottom <= clientHeight, lastEntry: [last.x + 20, last.y + 10], page: [scrollWidth, scrollHeight], isScrolled: scrollX === 90 && scrollY === 120 };
+    });
+    for (const [width, height] of [[900, 750], [400, 250]]) {
+        d.window.setContentSize(width, height);
+        await d.until("the size of the window", () => d.run((width, height) => innerWidth === width && innerHeight === height, width, height));
+        await d.run("scrollTo(90, 120)");
+        await d.settle();
+        const page = await d.run("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]");
+        for (const [x, y] of [[10, 10], [width - 30, 10], [10, height - 30], [width - 30, height - 30]]) {
+            await d.click(x, y, { button: "right" });
+            const menu = await d.until("the menu", findMenu), what = `${width} x ${height}, ${x}, ${y}: ${menu.place}`;
+            assert.deepEqual([menu.isInside, menu.page, menu.isScrolled], [true, page, true], what);
+            assert.equal(menu.place[x < width / 2 ? 0 : 2], x, what);
+            await d.key("Escape");
+            assert.equal(await findMenu(), undefined, what);
+        }
+    }
+    // all entries can be reached in a window that is lower than the menu
+    await d.click(10, 100, { button: "right" });
+    await d.until("the menu", findMenu);
+    await d.move(60, 100);
+    const help = await d.until("the last entry", async () => {
+        await d.wheel(60, 100, 300);
+        await d.settle(1);
+        const { lastEntry, isScrolled } = await findMenu();
+        assert.ok(isScrolled, "the page stays where it is");
+        return lastEntry[1] < 250 && lastEntry;
+    });
+    await d.click(...help);
+    assert.equal(await findMenu(), undefined);
+    await d.until("the help", () => d.opened.some(url => url.includes("HelpWindow")));
 
     assert.deepEqual(d.problems, []);
     d.close();

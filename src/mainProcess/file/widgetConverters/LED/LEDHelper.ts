@@ -1,6 +1,6 @@
 import { Log } from "../../../../common/Log";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
-import { BobExpressionParser } from "../../BobExpressionParser";
+import { BobRuleConverter } from "../../BobRuleConverter";
 import { convertBobPvName } from "../../convertBobPvName";
 import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import { EdlConverter } from "../../EdlConverter";
@@ -8,7 +8,6 @@ import { v4 as uuidv4 } from "uuid";
 import { defaultLEDTdl, type_LED_tdl } from "../../../../common/types/type_widget_tdl";
 import { generateWidgetKey } from "../../../../common/GlobalMethods";
 import { stripIaDeclaration } from "../../../../common/Epics";
-import type { type_phoebusFunction } from "../../../../common/phoebusFunctions";
 
 /**
  * edm does not have LED widget, but its Button widget may come with 
@@ -262,6 +261,7 @@ export class LEDHelper extends BaseWidgetHelper {
         tdl["text"]["useChannelItems"] = false;
         tdl["text"]["bit"] = -1; // the whole value
         tdl["text"]["fallbackText"] = "";
+        tdl["text"]["fallbackColor"] = BobPropertyConverter.disconnectedColor;
         tdl["itemNames"][0] = "";
         tdl["itemNames"][1] = "";
         Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
@@ -313,20 +313,17 @@ export class LEDHelper extends BaseWidgetHelper {
             }
         }
 
-        this.addStateRules(tdl);
+        this.addStateRules(tdl, BobRuleConverter.hasRuleFor(bobWidgetJson, "off_label"));
 
         return tdl;
     };
 
-    /**
-     * What Phoebus does by itself: every number other than 0 is "on", not only 1, and the text is black or white if its
-     * color is not visible on the LED.
-     */
-    static addStateRules = (tdl: type_LED_tdl) => {
+    /** Keep the label legible in each state and use the OFF appearance for an LED with no PV configured. */
+    static addStateRules = (tdl: type_LED_tdl, hasOffLabelRule = false) => {
         const [offColor, onColor] = tdl["itemColors"];
         const offTextColor = BobPropertyConverter.visibleTextColor(tdl["style"]["color"], offColor);
         const onTextColor = BobPropertyConverter.visibleTextColor(tdl["style"]["color"], onColor);
-        const hasOffText = tdl["itemNames"][0] !== "" || tdl["text"]["useChannelItems"];
+        const hasOffText = tdl["itemNames"][0] !== "" || tdl["text"]["useChannelItems"] || hasOffLabelRule;
         tdl["style"]["color"] = onTextColor;
 
         if (tdl["itemNames"][0] === tdl["itemNames"][1]) {
@@ -340,13 +337,10 @@ export class LEDHelper extends BaseWidgetHelper {
             tdl["style"]["color"] = hasOffText ? offTextColor : onTextColor;
             return;
         }
-        tdl["rules"].push(...BobPropertyConverter.convertBobWholeValue(tdl));
+        // The Phoebus LED already selects ON for nonzero whole values. A fallback rule would
+        // read a numeric PV name such as [1] as a constant even while that PV is disconnected.
         if (hasOffText && offTextColor !== onTextColor) {
-            const bit = tdl["text"]["bit"];
-            // the decimals do not count
-            const boolExpression = bit < 0
-                ? BobExpressionParser.parse("abs(pv0) < 1", [channelName]).text
-                : `${"bitOf" satisfies type_phoebusFunction}(${BobExpressionParser.parse("pv0", [channelName]).text}, ${bit}) == 0`;
+            const boolExpression = BobRuleConverter.onOffCondition(channelName, tdl["text"]["bit"], false);
             tdl["rules"].push({ boolExpression, propertyName: "Text Color", propertyValue: offTextColor, id: uuidv4() });
         }
     };

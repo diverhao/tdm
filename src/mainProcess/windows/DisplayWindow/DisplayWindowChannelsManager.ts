@@ -1,6 +1,6 @@
 import * as os from "os";
 import { setBit, type type_bitChange } from "../../../common/bits";
-import { ChannelSample, isIaValue, type_IaValue, type_pva_value, type_pva_value_pv_request } from "../../../common/Epics";
+import { CA_STRING_BYTES, ChannelSample, isIaValue, type_IaValue, type_pva_value, type_pva_value_pv_request } from "../../../common/Epics";
 import { Log } from "../../../common/Log";
 import type { ChannelListener, DisplayChannelAgent } from "../../channel/ChannelAgentsManager";
 import { CaChannelAgent, type CaMetadata } from "../../channel/CaChannelAgent";
@@ -40,6 +40,8 @@ export class DisplayWindowChannelsManager {
     private readonly unsentMetadata = new Map<string, CaMetadata>();
     private readonly scriptMonitors: ScriptMonitors;
     private readonly heldPushButtons: HeldPushButtons;
+    /** The string PVs with a warning in the log, one is enough for a script that writes all the time. */
+    private readonly pvsWithCutText = new Set<string>();
     private closed = false;
 
     constructor(private readonly window: DisplayWindowAgent) {
@@ -237,7 +239,13 @@ export class DisplayWindowChannelsManager {
         if (!isIaValue(value)) return false;
         if (agent instanceof CaChannelAgent) {
             log.info("CA PUT", key, os.hostname());
-            return agent.put({ value }, 1);
+            const isWritten = await agent.put({ value }, 1);
+            // only a script can write such a text, the widgets do not send it
+            if (isWritten && !this.pvsWithCutText.has(key) && agent.cutsText(value)) {
+                this.pvsWithCutText.add(key);
+                Log.warn("A script has written a text to", key, `that is too long. Only its first ${CA_STRING_BYTES} bytes were written.`);
+            }
+            return isWritten;
         }
         return agent.put(value, process);
     }

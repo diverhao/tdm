@@ -127,6 +127,8 @@ export class EpicsConnection {
     /** Undefined if the type is not known */
     getPvaType = () => this.channel?.getPvaType();
 
+    getDbrType = () => this.channel?.getDbrType();
+
     isConnected = () => this.isReady(false);
 
     private isReady(toRead: boolean) {
