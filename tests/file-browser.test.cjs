@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { existsSync, mkdirSync, mkdtempSync, promises, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
+const { existsSync, linkSync, mkdirSync, mkdtempSync, promises, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
 const { homedir, tmpdir } = require("node:os");
 const { join, relative } = require("node:path");
 const { startTdm, until, electron, built } = require("./support/tdm.cjs");
@@ -10,7 +10,7 @@ const { setFileAccessLimit } = built("mainProcess/file/fileAccess");
 const { DisplayWindowAgent } = built("mainProcess/windows/DisplayWindow/DisplayWindowAgent");
 const { DisplayWindowFileBrowser } = built("mainProcess/windows/DisplayWindow/DisplayWindowFileBrowser");
 const { TdlPreviewer } = built("mainProcess/windows/TdlPreviewer");
-const { verifyIpcMainProcToDispWinEvent } = built("common/types/IpcEventArgType");
+const { verifyIpcDispWinToMainProcEvent, verifyIpcMainProcToDispWinEvent } = built("common/types/IpcEventArgType");
 
 /** The requests of one File Browser widget. */
 function createBrowser(t, { mode = "desktop", bookmarks } = {}) {
@@ -96,6 +96,38 @@ test("only the last request to read a folder gets a reply", async t => {
     assert.deepEqual(errors, []);
 });
 
+test("a superseded folder read cannot show an error after navigation", async t => {
+    const { folder, browser, sent, errors } = createBrowser(t);
+    const read = folderPath => browser.readFolder({ displayWindowId: "1-1", widgetKey: "FileBrowser_1", folderPath });
+    await Promise.all([read(join(folder, "missing")), read(folder)]);
+    assert.deepEqual(sent.map(reply => reply.folderPath), [folder]);
+    assert.deepEqual(errors, []);
+});
+
+test("a case-only rename changes the spelling on disk and preserves other directory entries", t => {
+    const { folder, command, errors } = createBrowser(t);
+    const rename = (oldName, newName) => command("change-item-name", { folder, oldName, newName }).success;
+    writeFileSync(join(folder, "Panel.tdl"), "display");
+    assert.equal(rename("Panel.tdl", "panel.tdl"), true);
+    assert.deepEqual(readdirSync(folder), ["panel.tdl"]);
+    linkSync(join(folder, "panel.tdl"), join(folder, "copy.tdl"));
+    assert.equal(rename("panel.tdl", "PANEL.tdl"), true);
+    assert.equal(rename("PANEL.tdl", "copy.tdl"), false);
+    mkdirSync(join(folder, "Archive"));
+    assert.equal(rename("Archive", "archive"), true);
+    assert.deepEqual(readdirSync(folder).sort(), ["PANEL.tdl", "archive", "copy.tdl"]);
+    assert.equal(readFileSync(join(folder, "PANEL.tdl"), "utf8"), "display");
+    assert.equal(readFileSync(join(folder, "copy.tdl"), "utf8"), "display");
+    assert.equal(errors.length, 1);
+
+    // On a case-sensitive volume both spellings can be present, even for the same inode.
+    if (!existsSync(join(folder, "panel.tdl"))) {
+        linkSync(join(folder, "PANEL.tdl"), join(folder, "panel.tdl"));
+        assert.equal(rename("PANEL.tdl", "panel.tdl"), false);
+        assert.match(errors.at(-1).join(), /already exists/);
+    }
+});
+
 test("a renamed file does not take the place of a link, also if the target of this link is away", t => {
     const { folder, command, errors } = createBrowser(t);
     writeFileSync(join(folder, "a.tdl"), "");
@@ -123,6 +155,29 @@ test("in web mode only the bookmarked folders can be read", async t => {
         assert.equal((await read(path)).success, false, path);
     }
     assert.equal(errors.length, 8);
+});
+
+test("a bookmark check distinguishes folders from displays without needing access to their parent", async t => {
+    const { folder, browser, sent, errors } = createBrowser(t, {
+        mode: "web", bookmarks: root => [[join(root, "Archive.tdl"), "No"], [join(root, "Panel.tdl"), "No"]],
+    });
+    mkdirSync(join(folder, "Archive.tdl"));
+    writeFileSync(join(folder, "Panel.tdl"), "");
+    const check = async (fullFileName, bookmarkType) => {
+        const message = { command: "check-bookmark", displayWindowId: "1-1", widgetKey: "FileBrowser_1", fullFileName };
+        verifyIpcDispWinToMainProcEvent("file-browser-command", message);
+        await browser.executeFileBrowserCommand(message);
+        const reply = sent.pop();
+        assert.deepEqual([reply.fullFileName, reply.success, reply.bookmarkType], [fullFileName, bookmarkType !== undefined, bookmarkType]);
+    };
+    const listing = t.mock.method(promises, "readdir");
+    await check(join(folder, "Archive.tdl"), "folder");
+    if (existsSync(join(folder, "ARCHIVE.tdl"))) await check(join(folder, "ARCHIVE.tdl"), "folder");
+    await check(join(folder, "Panel.tdl"), "file");
+    await check(join(folder, "Archive.tdl", "missing"));
+    await check(folder);
+    assert.equal(listing.mock.callCount(), 0);
+    assert.deepEqual(errors, []);
 });
 
 test("in web mode every path of a command must be in a folder with write permission", t => {

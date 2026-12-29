@@ -10,6 +10,25 @@ import { listFolder } from "../../file/listFolder";
 
 type type_fileBrowserCommand = IpcDispWinToMainProc["file-browser-command"];
 
+/** A case-insensitive volume can find the source itself under the requested spelling. */
+function isCaseOnlyRename(from: string, to: string, destination: fs.BigIntStats): boolean {
+    const oldName = path.basename(from);
+    const newName = path.basename(to);
+    if (path.dirname(from) !== path.dirname(to) || oldName === newName || oldName.toLowerCase() !== newName.toLowerCase()) {
+        return false;
+    }
+    const source = fs.lstatSync(from, { bigint: true });
+    if (source.ino !== destination.ino || source.dev !== destination.dev) {
+        return false;
+    }
+    if (source.ino !== 0n && (source.isDirectory() || source.nlink === 1n)) {
+        return true;
+    }
+    // Hard links share an ID and some network disks have no IDs. Check the actual names in those cases.
+    const names = fs.readdirSync(path.dirname(from));
+    return names.includes(oldName) && !names.includes(newName);
+}
+
 /**
  * Handles the requests of the FileBrowser widgets in a display window.
  */
@@ -50,6 +69,9 @@ export class DisplayWindowFileBrowser {
             const folderContent = await listFolder(resolvedFolderPath);
             reply({ resolvedFolderPath, folderContent });
         } catch (e) {
+            if (this._lastFolderReads.get(widgetKey) !== request) {
+                return;
+            }
             Log.error(`Failed to read folder ${folderPath}`, e);
             showFailure(`Failed to read folder ${folderPath}.`);
         }
@@ -74,13 +96,29 @@ export class DisplayWindowFileBrowser {
     // ----------------------- commands --------------------
 
     executeFileBrowserCommand = (message: type_fileBrowserCommand) => {
-        const handlers: Record<type_fileBrowserCommand["command"], (message: type_fileBrowserCommand) => void> = {
+        const handlers: Record<type_fileBrowserCommand["command"], (message: type_fileBrowserCommand) => void | Promise<void>> = {
             "change-item-name": this.executeChangeItemNameCommand,
             "create-tdl-file": this.executeCreateTdlFileCommand,
             "create-folder": this.executeCreateFolderCommand,
+            "check-bookmark": this.checkBookmark,
         };
 
-        handlers[message["command"]](message);
+        return handlers[message["command"]](message);
+    };
+
+    /** A bookmark can be readable even when its parent folder cannot be listed. */
+    private checkBookmark = async (message: type_fileBrowserCommand) => {
+        const { fullFileName } = message;
+        const stats = fullFileName !== undefined && path.isAbsolute(fullFileName) && isFileAllowed(fullFileName, "read")
+            ? await fs.promises.stat(fullFileName).catch(() => undefined)
+            : undefined;
+        if (stats === undefined) {
+            this.sendFileBrowserCommandResult(message, false);
+            return;
+        }
+        this.getDisplayWindowAgent().sendFromMainProcess("file-browser-command-reply", {
+            ...message, success: true, bookmarkType: stats.isDirectory() ? "folder" : "file",
+        });
     };
 
     /**
@@ -117,7 +155,8 @@ export class DisplayWindowFileBrowser {
         const fullNewFileName = path.join(folder, newName);
         this.changeFileSystem(message, [fullOldFileName, fullNewFileName], `Failed to change file name from ${oldName} to ${newName}`, () => {
             // a link without a target counts, too
-            if (fs.lstatSync(fullNewFileName, { throwIfNoEntry: false }) !== undefined) {
+            const destination = fs.lstatSync(fullNewFileName, { bigint: true, throwIfNoEntry: false });
+            if (destination !== undefined && !isCaseOnlyRename(fullOldFileName, fullNewFileName, destination)) {
                 throw new Error(`File ${fullNewFileName} already exists`);
             }
             fs.renameSync(fullOldFileName, fullNewFileName);

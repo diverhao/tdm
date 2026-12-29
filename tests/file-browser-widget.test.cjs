@@ -45,8 +45,9 @@ function openFolder(folderPath, items, options = {}) {
 }
 
 const readRequest = folderPath => ({ event: "fetch-folder-content", folderPath });
-/** Only to find out whether a bookmark in this folder is a file */
-const bookmarkRequest = folderPath => ({ ...readRequest(folderPath), isForBookmark: true });
+const checkRequest = fullFileName => ({ event: "file-browser-command", command: "check-bookmark", fullFileName });
+const checked = (browser, fullFileName, bookmarkType) =>
+    browser.handleFileBrowserCommand({ command: "check-bookmark", fullFileName, bookmarkType, success: bookmarkType !== undefined });
 
 test("browsing does not change the start folder of the saved display", () => {
     const { browser, reply } = openFolder("/opt/displays", [folder("sub")]);
@@ -224,7 +225,7 @@ test("a new item only comes into the folder that is listed, and the path box sho
     assert.equal(take()[0].fullFolderName, "/b/Untitled-Folder-1");
 });
 
-test("the arrow keys visit every visible row and do not scroll", () => {
+test("the arrow keys visit every visible row and prevent the default scroll", () => {
     const { browser, press } = openFolder("/a", [file("a.tdl"), file("b.edl"), file("c.txt"), file("d.stp"), folder("e")]);
     const visited = [];
     for (let i = 0; i < 5; i++) {
@@ -322,86 +323,140 @@ test("the preview shows only the picture of the selected file", () => {
 
 test("a bookmarked folder may have a dot in its path", () => {
     const bookmarks = [["/Users/john.smith/displays-v1.2", "yes"], ["/a/main.tdl", "no"], ["C:\\displays", "no"], "/b/flat.tdl", null];
-    const { browser, names, take, reply } = openFileBrowser({ profile: { "File Browser Bookmarks": bookmarks } });
+    const { browser, names, take } = openFileBrowser({ profile: { "File Browser Bookmarks": bookmarks } });
     browser.openStartFolder();
     assert.deepEqual(browser.getFolderContent().map(item => item.type), ["folder", "file", "folder", "file"]);
     assert.deepEqual(names().slice(3), ["/b/flat.tdl"], "only the path is written in this row");
     browser.openItem(browser.getFolderContent()[1]);
-    assert.deepEqual(take(), [bookmarkRequest("/a")]);
-    reply("/a", [file("main.tdl")]);
+    assert.deepEqual(take(), [checkRequest("/a/main.tdl")]);
+    checked(browser, "/a/main.tdl", "file");
     assert.deepEqual(take()[0].tdlFileNames, ["/a/main.tdl"]);
     browser.openItem(browser.getFolderContent()[2]);
     assert.deepEqual(take(), [readRequest("C:\\displays")]);
 });
 
+test("duplicate bookmarks cannot trap the keyboard on a repeated row", () => {
+    const bookmarks = [["/A", "yes"], ["/A", "no"], "/A", ["/B", "yes"]];
+    const { browser, names, press } = openFileBrowser({ profile: { "File Browser Bookmarks": bookmarks } });
+    browser.openStartFolder();
+    assert.deepEqual(names(), ["/A", "/B"]);
+    press("ArrowDown");
+    press("ArrowDown");
+    assert.equal(browser.getSelectedItem().name, "/B");
+    press("ArrowUp");
+    assert.equal(browser.getSelectedItem().name, "/A");
+});
+
+test("a bookmarked folder with a display extension is never previewed or opened as a file", () => {
+    const path = "/a/ARCHIVE.tdl";
+    for (const openEarly of [true, false]) {
+        const { browser, press, take } = openFileBrowser({ modal: true, profile: { "File Browser Bookmarks": [[path, "yes"]] } });
+        browser.openStartFolder();
+        press("ArrowDown");
+        if (openEarly) press("Enter");
+        assert.deepEqual(take(), [checkRequest(path)]);
+        checked(browser, path, "folder");
+        if (!openEarly) {
+            assert.deepEqual(take(), []);
+            assert.equal(browser.getSelectedItem().type, "folder");
+            press("Enter");
+        }
+        assert.deepEqual(take(), [readRequest(path)]);
+        browser.goToBookmarks();
+        assert.equal(browser.getFolderContent()[0].type, "folder", "the known type survives returning to bookmarks");
+    }
+});
+
+test("the case and separators of a Windows bookmark may differ from the listing", () => {
+    const path = "C:/ops/archive.db";
+    const { browser, take, reply } = openFileBrowser({ profile: { "File Browser Bookmarks": [[path, "no"]] } });
+    browser.openStartFolder();
+    browser.openItem(browser.getFolderContent()[0]);
+    assert.deepEqual(take(), [checkRequest(path)]);
+    checked(browser, path, "folder");
+    assert.deepEqual(take(), [readRequest(path)]);
+    browser.goToFolder("C:\\ops");
+    reply("C:\\ops", [folder("Archive.DB")]);
+    browser.goToBookmarks();
+    assert.equal(browser.getFolderContent()[0].type, "folder");
+});
+
+test("only the current bookmark can start a preview or complete a pending Open", () => {
+    const paths = ["/a/first.tdl", "/a/second.bob"];
+    const { browser, press, take } = openFileBrowser({ modal: true, profile: { "File Browser Bookmarks": paths } });
+    browser.openStartFolder();
+    press("ArrowDown");
+    press("Enter");
+    press("ArrowDown");
+    assert.deepEqual(take(), paths.map(checkRequest));
+    checked(browser, paths[0], "folder");
+    assert.deepEqual(take(), []);
+    checked(browser, paths[1], "file");
+    assert.deepEqual(take(), [{ event: "fetch-thumbnail", tdlFileName: paths[1] }]);
+    press("Enter");
+    const [open, close] = take();
+    assert.deepEqual([open.tdlFileNames, close.event], [[paths[1]], "close-window"]);
+});
+
+test("checking a missing bookmark stays quiet until Open", () => {
+    const path = "/a/missing.tdl";
+    const { browser, press, take } = openFileBrowser({ profile: { "File Browser Bookmarks": [path] } });
+    browser.openStartFolder();
+    press("ArrowDown");
+    assert.deepEqual(take(), [checkRequest(path)]);
+    checked(browser, path);
+    assert.deepEqual(take(), []);
+    press("Enter");
+    assert.deepEqual(take(), [checkRequest(path)]);
+    checked(browser, path);
+    assert.deepEqual(take()[0].tdlFileNames, [path]);
+});
+
+test("a pending bookmark Open is cancelled by changing folders or editing the display", () => {
+    const path = "/a/panel.db";
+    for (const action of ["navigate", "edit"]) {
+        const { browser, setMode, press, take } = openFileBrowser({ modal: true, profile: { "File Browser Bookmarks": [path] } });
+        browser.openStartFolder();
+        press("ArrowDown");
+        press("Enter");
+        assert.deepEqual(take(), [checkRequest(path)]);
+        if (action === "navigate") {
+            browser.goToFolder("/elsewhere");
+            assert.deepEqual(take(), [readRequest("/elsewhere")]);
+        } else {
+            setMode(editing);
+            setMode(operating);
+        }
+        checked(browser, path, "file");
+        assert.deepEqual(take(), []);
+    }
+});
+
+test("opening a web bookmark checks only the granted path and requests no preview", () => {
+    const path = "/private/granted.tdl";
+    const { browser, root, press, take } = openFileBrowser({ modal: true, profile: { "File Browser Bookmarks": [[path, "no"]] } });
+    root.getDisplayWindowClient().getMainProcessMode = () => "web";
+    browser.openStartFolder();
+    press("ArrowDown");
+    assert.deepEqual(take(), []);
+    press("Enter");
+    assert.deepEqual(take(), [checkRequest(path)]);
+    checked(browser, path, "file");
+    const requests = take();
+    assert.deepEqual(requests.map(request => request.event), ["open-tdl-file", "close-window"]);
+    assert.deepEqual(requests[0].tdlFileNames, [path]);
+});
+
 test("a display that was saved as .json can be opened, but not every .json file is listed as a display", () => {
-    const { browser, take, reply } = openFileBrowser({ profile: { "File Browser Bookmarks": [["/a/main.json", "yes"]] } });
+    const { browser, take } = openFileBrowser({ profile: { "File Browser Bookmarks": [["/a/main.json", "yes"]] } });
     browser.openStartFolder();
     const [bookmark] = browser.getFolderContent();
     assert.deepEqual([bookmark.type, browser.isRowVisible(bookmark)], ["file", true]);
     browser.openItem(bookmark);
-    assert.deepEqual(take(), [bookmarkRequest("/a")]);
-    reply("/a", [file("main.json")]);
+    assert.deepEqual(take(), [checkRequest("/a/main.json")]);
+    checked(browser, "/a/main.json", "file");
     assert.deepEqual(take()[0].tdlFileNames, ["/a/main.json"]);
     assert.deepEqual([isDisplayFile("data.json"), getFileKind("data.json", "file"), isDisplayFile("MAIN.TDL")], [false, "File", true]);
-});
-
-test("a bookmark that cannot be found in its folder is opened, the main process tells if there is no such file", () => {
-    const names = ["/dir/Main.tdl", "/dir/shut/ops.tdl"];
-    const { browser, take, reply } = openFileBrowser({ profile: { "File Browser Bookmarks": names.map(name => [name, "no"]) } });
-    browser.openStartFolder();
-    for (const [index, folderPath, content] of [[0, "/dir", [file("main.tdl")]], [1, "/dir/shut", undefined]]) {
-        const bookmark = browser.getFolderContent()[index];
-        browser.selectItem(bookmark);
-        assert.deepEqual(take().map(({ event, tdlFileName }) => [event, tdlFileName]), [["fetch-thumbnail", names[index]]], "a selection does not read the folder");
-        browser.openItem(bookmark);
-        assert.deepEqual(take(), [bookmarkRequest(folderPath)]);
-        if (content) reply(folderPath, content);
-        else browser.handleFetchFolderContentReply({ folderPath, folderContent: [], success: false });
-        assert.deepEqual(take().filter(({ event }) => event === "open-tdl-file").map(({ tdlFileNames }) => tdlFileNames), [[names[index]]]);
-    }
-});
-
-test("a bookmark uses the entry's type before opening it", () => {
-    const profile = { "File Browser Bookmarks": [["/a/archive.tdl", "no"], ["/a/records.db", "no"]] };
-    const { browser, take, reply } = openFileBrowser({ profile });
-    browser.openStartFolder();
-    assert.deepEqual(take(), []);
-    const archive = browser.getFolderContent()[0];
-    browser.selectItem(archive);
-    assert.deepEqual(take().map(({ event }) => event), ["fetch-thumbnail"]);
-    browser.openItem(archive);
-    assert.deepEqual(take(), [bookmarkRequest("/a")]);
-    reply("/a", [folder("archive.tdl"), file("records.db")]);
-    assert.deepEqual(take(), [readRequest("/a/archive.tdl")], "it is a folder");
-    browser.goToBookmarks();
-    browser.openItem(browser.getFolderContent()[1]);
-    assert.deepEqual(take()[0].tdlFileNames, ["/a/records.db"]);
-});
-
-test("the case of a Windows bookmark may differ from the listing", () => {
-    const profile = { "File Browser Bookmarks": [["C:/ops/archive.db", "no"]] };
-    const { browser, take, reply } = openFileBrowser({ profile });
-    browser.openStartFolder();
-    browser.openItem(browser.getFolderContent()[0]);
-    assert.deepEqual(take(), [bookmarkRequest("C:\\ops")]);
-    reply("C:\\ops", [folder("Archive.DB")]);
-    assert.deepEqual(take(), [readRequest("C:/ops/archive.db")]);
-});
-
-test("a pending bookmark check cannot open a file after navigation, and a web file grant needs no parent read", () => {
-    const profile = { "File Browser Bookmarks": [["/a/records.db", "no"]] };
-    const { browser, take, reply, root } = openFileBrowser({ profile, modal: true });
-    browser.openStartFolder();
-    browser.openItem(browser.getFolderContent()[0]);
-    assert.deepEqual(take(), [bookmarkRequest("/a")]);
-    browser.goToFolder("/b");
-    reply("/a", [file("records.db")]);
-    assert.deepEqual(take(), [readRequest("/b")]);
-    root.getDisplayWindowClient().getMainProcessMode = () => "web";
-    browser.goToBookmarks();
-    browser.openItem(browser.getFolderContent()[0]);
-    assert.deepEqual(take().map(r => r.event), ["open-tdl-file", "close-window"]);
 });
 
 test("a file is opened as the profile says for files opened by hand", () => {
@@ -470,6 +525,19 @@ test("a path is only used after the Enter key, and Refresh reads the listed fold
     assert.deepEqual(take(), [readRequest("/a")]);
     page.click("Up");
     assert.deepEqual(take(), [readRequest("/")]);
+});
+
+test("a normalized folder reply preserves a newer draft in the path box", t => {
+    const { page, pathBox, browser, rows, take, reply } = showFolder(t, "/a", []);
+    page.enter(pathBox(), "/new/sub/..");
+    assert.deepEqual(take(), [readRequest("/new/sub/..")]);
+    page.type(pathBox(), "/corrected");
+    reply("/new/sub/..", [folder("listed")], { resolvedFolderPath: "/new" });
+    assert.deepEqual([browser.getFolderPath(), rows(), pathBox().value], ["/new", ["listed"], "/corrected"]);
+    page.press("Enter");
+    assert.deepEqual(take(), [readRequest("/corrected")]);
+    reply("/corrected", [], { resolvedFolderPath: "/resolved" });
+    assert.equal(pathBox().value, "/resolved");
 });
 
 test("the list is sorted by the column that is clicked, and a second click turns the order around", t => {
@@ -609,6 +677,17 @@ test("the bookmarks have no other columns and no buttons for a folder", t => {
     assert.deepEqual(take().map(({ fullFolderName }) => fullFolderName), [undefined, "/b/Untitled-Folder-1"]);
     page.click("Bookmarks");
     assert.deepEqual(rows(), ["/b", "/c/d.tdl"]);
+});
+
+test("a pending bookmark Open cannot replace a new address", t => {
+    const path = "/a/Archive.tdl";
+    const { page, pathBox, take, browser } = showFolder(t, "/a", [], { modal: true, profile: { "File Browser Bookmarks": [path] } });
+    page.click(path);
+    page.click("Open");
+    assert.deepEqual(take(), [checkRequest(path)]);
+    page.type(pathBox(), "/different");
+    page.act(() => checked(browser, path, "folder"));
+    assert.deepEqual([take(), pathBox().value], [[], "/different"]);
 });
 
 test("Refresh takes a new picture of the selected display", t => {

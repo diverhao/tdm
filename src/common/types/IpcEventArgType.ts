@@ -112,6 +112,17 @@ const ipcUtilityTypeSchema = ipcLiteral(...utilityWindowTypes);
 /** latin1 maps every byte to one character, so a text that is not valid UTF-8 can be saved without changing its other bytes */
 const ipcTextEncodingSchema = ipcLiteral("utf-8", "latin1");
 
+const ipcFileBrowserCommand = {
+    displayWindowId: ipcString(),
+    widgetKey: ipcString(),
+    command: ipcLiteral("change-item-name", "create-tdl-file", "create-folder", "check-bookmark"),
+    folder: ipcOptional(ipcString()),
+    oldName: ipcOptional(ipcString()),
+    newName: ipcOptional(ipcString()),
+    fullFileName: ipcOptional(ipcString()),
+    fullFolderName: ipcOptional(ipcString()),
+};
+
 const ipcInputArgsSchema: type_IpcValueSchema<type_input_args> = ipcObject({
     macros: ipcMacrosSchema,
     settings: ipcString(),
@@ -406,16 +417,7 @@ const IpcDispWinToMainProcSchema = {
         // only the type of a bookmark in this folder is wanted, so the user gets no message if the folder cannot be read
         isForBookmark: ipcOptional(ipcBoolean()),
     }),
-    "file-browser-command": ipcObject({
-        displayWindowId: ipcString(),
-        widgetKey: ipcString(),
-        command: ipcLiteral("change-item-name", "create-tdl-file", "create-folder"),
-        folder: ipcOptional(ipcString()),
-        oldName: ipcOptional(ipcString()),
-        newName: ipcOptional(ipcString()),
-        fullFileName: ipcOptional(ipcString()),
-        fullFolderName: ipcOptional(ipcString()),
-    }),
+    "file-browser-command": ipcObject(ipcFileBrowserCommand),
     "fetch-thumbnail": ipcObject({
         displayWindowId: ipcString(),
         widgetKey: ipcString(),
@@ -856,14 +858,8 @@ const IpcMainProcToDispWinSchema = {
         success: ipcOptional(ipcBoolean()),
     }),
     "file-browser-command-reply": ipcObject({
-        displayWindowId: ipcString(),
-        widgetKey: ipcString(),
-        command: ipcLiteral("change-item-name", "create-tdl-file", "create-folder"),
-        folder: ipcOptional(ipcString()),
-        oldName: ipcOptional(ipcString()),
-        newName: ipcOptional(ipcString()),
-        fullFileName: ipcOptional(ipcString()),
-        fullFolderName: ipcOptional(ipcString()),
+        ...ipcFileBrowserCommand,
+        bookmarkType: ipcOptional(ipcLiteral("file", "folder")),
         success: ipcBoolean(),
     }),
     "fetch-thumbnail-reply": ipcObject({
