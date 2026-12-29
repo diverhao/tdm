@@ -25,9 +25,13 @@ const detectLineEnding = (text: string) => {
 
 type type_openedText = Pick<IpcMainProcToDispWin["text-file-contents"], "fileName" | "fileContent" | "readable" | "writable" | "encoding">;
 
-type type_saveRequest = {
-    saveId: number,
+type type_savedText = {
     text: string,
+    document: Text,
+};
+
+type type_saveRequest = type_savedText & {
+    saveId: number,
     encoding: type_openedText["encoding"],
 };
 
@@ -67,12 +71,15 @@ export class TextEditor extends BaseWidget {
     private _isReadOnly: boolean;
     private _modified: boolean = false;
 
+    private readonly _codeMirror = lazyCodeMirror();
+    private readonly _language = new this._codeMirror.Compartment();
+    private readonly _readOnly = new this._codeMirror.Compartment();
     private _editorView: EditorView | undefined = undefined;
-    /** The text exactly as it was loaded, or the document of the editor after the user has edited it. */
-    private _document: string | Text = "";
+    private _document: Text;
+    /** CodeMirror documents are immutable. Keep the exact text as well, including its original line endings. */
+    private _saved: type_savedText;
     private _lineEnding: string = "\n";
     private _encoding: type_openedText["encoding"] = "utf-8";
-    private _isLoadingText: boolean = false;
     /** The file with this name is not read yet, so the text here must not be written to it. */
     private _isWaitingForFile: boolean;
     /** The user was asked for the file that this editor will show. */
@@ -92,7 +99,10 @@ export class TextEditor extends BaseWidget {
         this._fileName = widgetTdl.text["fileName"];
         this._isWaitingForFile = this._fileName !== "";
         this._isReadOnly = this._isWaitingForFile;
-        this.loadText(this.getText()["fileContent"]);
+        const text = this.getText()["fileContent"];
+        this._lineEnding = detectLineEnding(text);
+        this._document = this._codeMirror.EditorState.create({ doc: text }).doc;
+        this._saved = { text, document: this._document };
 
         this.registerUtilityWindowResizeCallback((_event: UIEvent) => {
             g_widgets1.addToForceUpdateWidgets(this.getWidgetKey());
@@ -126,6 +136,28 @@ export class TextEditor extends BaseWidget {
         );
     };
 
+    /** A new document gets its own undo history. A Save As only changes its language. */
+    private createEditorState = (doc: string | Text, fileName = this.getFileName()) => {
+        const codeMirror = this._codeMirror;
+        return codeMirror.EditorState.create({
+            doc,
+            extensions: [
+                codeMirror.textEditorHistory(),
+                codeMirror.syntaxHighlighting(codeMirror.defaultHighlightStyle),
+                this._language.of(this.getLanguageExtension(fileName)),
+                this._readOnly.of(codeMirror.EditorState.readOnly.of(this._isReadOnly)),
+                codeMirror.EditorView.updateListener.of(update => {
+                    if (update.docChanged) this.handleEdit(update.state.doc);
+                }),
+                // The window opens a dropped file. The editor must not insert its text.
+                codeMirror.EditorView.domEventHandlers({
+                    drop: event => (event.dataTransfer?.files.length ?? 0) > 0,
+                }),
+                codeMirror.textEditorTheme,
+            ],
+        });
+    };
+
     _ElementAreaRaw = (): React.JSX.Element => {
         const [fileName, setFileName] = React.useState(this.getFileName());
         this.setFileNameState = setFileName;
@@ -133,9 +165,7 @@ export class TextEditor extends BaseWidget {
         this.setReadOnlyState = setIsReadOnly;
 
         const editorContainerRef = React.useRef<HTMLDivElement>(null);
-        const codeMirror = lazyCodeMirror();
-        const languageCompartment = React.useRef(new codeMirror.Compartment()).current;
-        const readOnlyCompartment = React.useRef(new codeMirror.Compartment()).current;
+        const codeMirror = this._codeMirror;
 
         // request file content if the file name is not empty, but not again: the user may have edited it
         React.useEffect(() => {
@@ -151,26 +181,7 @@ export class TextEditor extends BaseWidget {
             }
 
             const editorView = new codeMirror.EditorView({
-                state: codeMirror.EditorState.create({
-                    // initial content displayed
-                    doc: this._document,
-                    extensions: [
-                        codeMirror.syntaxHighlighting(codeMirror.defaultHighlightStyle),
-                        languageCompartment.of(this.getLanguageExtension(fileName)),
-                        readOnlyCompartment.of(codeMirror.EditorState.readOnly.of(isReadOnly)),
-                        // it is also invoked when loadText() changes the content
-                        codeMirror.EditorView.updateListener.of((update) => {
-                            if (update.docChanged && !this._isLoadingText) {
-                                this.handleEdit(update.state.doc);
-                            }
-                        }),
-                        // the window opens a dropped file, the editor must not insert its text
-                        codeMirror.EditorView.domEventHandlers({
-                            drop: (event) => (event.dataTransfer?.files.length ?? 0) > 0,
-                        }),
-                        codeMirror.textEditorTheme,
-                    ],
-                }),
+                state: this.createEditorState(this._document),
                 parent: editorContainerRef.current,
             });
             this._editorView = editorView;
@@ -183,15 +194,15 @@ export class TextEditor extends BaseWidget {
 
         React.useEffect(() => {
             this._editorView?.dispatch({
-                effects: languageCompartment.reconfigure(this.getLanguageExtension(fileName)),
+                effects: this._language.reconfigure(this.getLanguageExtension(fileName)),
             });
-        }, [fileName, languageCompartment]);
+        }, [fileName]);
 
         React.useEffect(() => {
             this._editorView?.dispatch({
-                effects: readOnlyCompartment.reconfigure(codeMirror.EditorState.readOnly.of(isReadOnly)),
+                effects: this._readOnly.reconfigure(codeMirror.EditorState.readOnly.of(isReadOnly)),
             });
-        }, [isReadOnly, readOnlyCompartment]);
+        }, [isReadOnly]);
 
         return (
             <div
@@ -329,7 +340,8 @@ export class TextEditor extends BaseWidget {
         if (this.getFileName() !== "" || this.getFileContent() !== "") {
             openNewWindow = true;
         }
-        this._isChoosingFile = !openNewWindow;
+        // A second click can target a new window while the first chooser still owes this editor a reply.
+        if (!openNewWindow) this._isChoosingFile = true;
 
         displayWindowClient.getIpcManager().sendFromRendererProcess("open-text-file", {
             displayWindowId: displayWindowClient.getWindowId(),
@@ -415,11 +427,20 @@ export class TextEditor extends BaseWidget {
             return;
         }
         this._isWaitingForFile = false;
-        this.loadText(result["fileContent"]);
+        this._isChoosingFile = false;
+        // Completions for the old document must never mark this one saved, even if the contents match.
+        this._lastSave = undefined;
+        this._lastSaveAs = undefined;
         this._encoding = result["encoding"];
         // in desktop mode the text of a write-protected file can be edited and saved as another file
         const isWebMode = g_widgets1.getRoot().getDisplayWindowClient().getMainProcessMode() === "web";
         this.setReadOnly(isWebMode && !result["writable"]);
+        const text = result["fileContent"];
+        const state = this.createEditorState(text, fileName);
+        this._editorView?.setState(state);
+        this._document = state.doc;
+        this._saved = { text, document: state.doc };
+        this._lineEnding = detectLineEnding(text);
         this.setModified(false);
         this.showFileName(fileName);
     }
@@ -440,6 +461,7 @@ export class TextEditor extends BaseWidget {
         }
         this._fileName = previous._fileName;
         this._document = previous._document;
+        this._saved = previous._saved;
         this._lineEnding = previous._lineEnding;
         this._encoding = previous._encoding;
         this._modified = previous._modified;
@@ -496,10 +518,12 @@ export class TextEditor extends BaseWidget {
      * text with other characters needs UTF-8.
      */
     startSaving = (fileName: string): type_saveRequest => {
+        // Undoing the next keystrokes should restore the text being saved, even when typing continues immediately.
+        this._editorView?.dispatch({ annotations: this._codeMirror.isolateHistory.of("after") });
         const text = this.getFileContent();
         const isLatin1 = this._encoding === "latin1" && !/[^\u0000-\u00ff]/.test(text);
         this._lastSaveId++;
-        const request: type_saveRequest = { saveId: this._lastSaveId, text, encoding: isLatin1 ? "latin1" : "utf-8" };
+        const request: type_saveRequest = { saveId: this._lastSaveId, text, document: this._document, encoding: isLatin1 ? "latin1" : "utf-8" };
         if (fileName === "") {
             this._lastSaveAs = request;
         } else {
@@ -549,42 +573,31 @@ export class TextEditor extends BaseWidget {
     handleSaved = (saveId: number | undefined) => {
         const request = [this._lastSave, this._lastSaveAs].find(item => item?.saveId === saveId);
         if (request !== undefined) {
-            this.setModified(request.text !== this.getFileContent());
+            this._saved = request;
+            this.setModified(!request.document.eq(this._document));
             this.upateWindowTitle(this.getFileName());
         }
     }
 
     // -------------------------- text in the editor --------------------------
 
-    /** Show another text in the editor. It does not count as a modification by the user. */
-    private loadText = (text: string) => {
-        this._document = text;
-        this._lineEnding = detectLineEnding(text);
-        const editorView = this._editorView;
-        if (editorView !== undefined) {
-            this._isLoadingText = true;
-            editorView.dispatch({ changes: { from: 0, to: editorView.state.doc.length, insert: text } });
-            this._isLoadingText = false;
-        }
-    }
-
     /** Invoked for each key, so the document is only turned into a string when it is needed. */
     private handleEdit = (newText: Text) => {
         this._document = newText;
         const wasModified = this.getModified();
-        this.setModified(true);
-        if (!wasModified) {
+        this.setModified(!newText.eq(this._saved.document));
+        if (wasModified !== this.getModified()) {
             this.upateWindowTitle(this.getFileName());
         }
     }
 
     getFileContent = (): string => {
-        return typeof this._document === "string" ? this._document : this._document.sliceString(0, undefined, this._lineEnding);
+        return this.getModified() ? this._document.sliceString(0, undefined, this._lineEnding) : this._saved.text;
     }
 
     getLanguageExtension = (fileName: string) => {
         const extension = path.extname(fileName).toLowerCase();
-        return lazyCodeMirror().languageOfExtension[extension] ?? [];
+        return this._codeMirror.languageOfExtension[extension] ?? [];
     };
 
     // ---------------------- file name and window title ----------------------

@@ -3,7 +3,7 @@ import * as fs from "fs";
 import path from "path";
 import { IpcDispWinToMainProc } from "../../../common/types/IpcEventArgType";
 import { Log } from "../../../common/Log";
-import { canWriteFile, writeFileSafely } from "../../file/writeFileSafely";
+import { canWriteFile, rememberFile, writeFileSafely } from "../../file/writeFileSafely";
 import { overwriteQuestions } from "./DisplayWindowFile";
 import type { DisplayWindowAgent } from "./DisplayWindowAgent";
 
@@ -117,15 +117,15 @@ export class DisplayWindowTextEditor {
             return false;
         }
 
-        // the dialog has asked the user
-        const question = data["fileName"] === "" || data["overwrite"] ? undefined : this.findOverwriteQuestion(widgetKey, fileName);
-        if (question !== undefined) {
-            displayWindowAgent.sendFromMainProcess("ask-before-overwriting", { tdlFileName: fileName, messages: question, widgetKey });
-            return false;
-        }
-
         try {
-            writeFileSafely(fileName, fileContents, encoding);
+            const overwrite = data["fileName"] === "" || data["overwrite"] === true;
+            const requireUnchanged = this.rememberTextFile(widgetKey, fileName, overwrite);
+            const question = overwrite ? undefined : this.findOverwriteQuestion(widgetKey, fileName);
+            if (question !== undefined) {
+                displayWindowAgent.sendFromMainProcess("ask-before-overwriting", { tdlFileName: fileName, messages: question, widgetKey });
+                return false;
+            }
+            writeFileSafely(fileName, fileContents, encoding, requireUnchanged);
         } catch (e) {
             displayWindowAgent.showError([`Error saving file ${fileName}`], [`${e}`]);
             Log.error(e);
@@ -145,6 +145,18 @@ export class DisplayWindowTextEditor {
     /** This editor knows what is in the file: it has read or written it. */
     rememberContents = (widgetKey: string, fileName: string, contents: string, encoding?: BufferEncoding) => {
         this._knownContents.set(`${widgetKey} ${fileName}`, checksum(contents, encoding));
+    };
+
+    /** Recheck just before replacing the file. A writer can preserve both the size and the modification time. */
+    rememberTextFile = (widgetKey: string, fileName: string, overwrite: boolean) => {
+        const requireUnchanged = rememberFile(fileName);
+        return () => {
+            // After a confirmed overwrite the on-disk text already differs from what this editor read.
+            if (!overwrite && this.findOverwriteQuestion(widgetKey, fileName) !== undefined) {
+                throw new Error(`File ${fileName} was changed by another program while saving.`);
+            }
+            requireUnchanged();
+        };
     };
 
     /**

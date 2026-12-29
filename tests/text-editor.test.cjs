@@ -23,10 +23,11 @@ function openEditor({ fileName = "", fileContent = "", mode = "desktop" } = {}) 
     const editor = display.get("TextEditor_1");
     const view = editor._editorView = {
         state: EditorState.create({ doc: editor.getFileContent() }),
+        setState(state) { this.state = state; },
         dispatch(spec) {
             const { state, docChanged } = this.state.update(spec);
             this.state = state;
-            if (docChanged && !editor._isLoadingText) editor.handleEdit(state.doc);
+            if (docChanged) editor.handleEdit(state.doc);
         },
     };
     const type = text => view.dispatch({ changes: { from: 0, insert: text } });
@@ -79,6 +80,25 @@ test("the line endings of a file are kept", () => {
         assert.equal(editor.getFileContent(), edited);
         assert.equal(editor.getModified(), true);
     }
+});
+
+test("returning to the loaded or last saved text clears the modified flag and keeps the original line endings", () => {
+    const { editor, view, type, load, confirm } = openEditor({ fileName: "/ioc/a.db" });
+    const original = "a\r\nb\n";
+    load(original);
+    const erase = () => view.dispatch({ changes: { from: 0, to: 1 } });
+    type("x");
+    erase();
+    assert.deepEqual([editor.getModified(), editor.getFileContent()], [false, original]);
+    type("y");
+    editor.saveFile();
+    type("z");
+    confirm();
+    assert.equal(editor.getModified(), true);
+    erase();
+    assert.deepEqual([editor.getModified(), editor.getFileContent()], [false, "ya\nb\n"]);
+    erase();
+    assert.equal(editor.getModified(), true, "the baseline is now the saved version");
 });
 
 test("text that is typed while the file is being saved stays modified", () => {
@@ -197,6 +217,7 @@ class EditorView {
         this.state = state;
         EditorView.last = this;
     }
+    setState(state) { this.state = state; }
     dispatch(spec) {
         const { state, docChanged } = this.state.update(spec);
         this.state = state;
@@ -245,8 +266,28 @@ test("a file is read, edited and saved in the window of the editor", t => {
     assert.ok(page.has("/ioc/b.txt"));
 });
 
+test("switching window titles keeps the edited document name and one unsaved mark", t => {
+    const { client, take, type, page, reply, confirm, saves } = openEditorWindow(t, { fileName: "/notes.txt" });
+    reply("text-file-contents", { fileName: "/notes.txt", fileContent: "a", readable: true, writable: true });
+    type("x");
+    const title = () => take("set-window-title").at(-1);
+    const toggle = () => { client.toggleWindowTitle(); return title(); };
+    const expectModified = (status, expected) => {
+        assert.deepEqual([status.newTitle, status.modified], [expected + " [Modified]", " [Modified]"]);
+    };
+    expectModified(title(), "TDM Text Editor -- /notes.txt");
+    expectModified(toggle(), "/notes.txt");
+    expectModified(toggle(), "1-1");
+    page.click("Save File");
+    saves();
+    confirm();
+    assert.deepEqual(title(), { windowId: "1-1", newTitle: "1-1", modified: "" });
+    toggle();
+    assert.equal(toggle().newTitle, "/notes.txt");
+});
+
 test("another file opens in a new window, unless the editor is empty", t => {
-    const { page, take, type } = openEditorWindow(t);
+    const { page, take, type, reply, shown } = openEditorWindow(t);
     const opensNewWindow = () => {
         page.click("Open File");
         return take("open-text-file").map(({ openNewWindow }) => openNewWindow);
@@ -254,6 +295,10 @@ test("another file opens in a new window, unless the editor is empty", t => {
     assert.deepEqual(opensNewWindow(), [false]);
     type("x");
     assert.deepEqual(opensNewWindow(), [true]);
+    // The second request cannot dismiss the first chooser. Its reply still belongs in a new editor.
+    reply("text-file-contents", { fileName: "/a.txt", fileContent: "first choice", readable: true, writable: true });
+    assert.equal(shown(), "x");
+    assert.deepEqual(take("create-utility-display-window").map(data => data.utilityOptions.fileName), ["/a.txt"]);
 });
 
 test("closing the window asks for text that is not saved", t => {
@@ -407,6 +452,25 @@ test("the user decides about a file that somebody else has changed", t => {
     assert.deepEqual(overwrites, [[], [["", "my text"]], [["/ioc/a.db", "my text"]]]);
 });
 
+test("a late web download belongs only to the document that started it", async t => {
+    const { page, client, get, widgets, type } = openEditorWindow(t, {}, { isDesktop: false });
+    const editor = get(widgets().getBaseWidgets().keys().next().value);
+    const files = client.getDisplayWindowFile();
+    const open = (name, text) => files.openTextFileInTextEditorInWebMode(editor, name, new Blob([text]));
+    let finish;
+    t.mock.method(files, "downloadData", () => new Promise(resolve => { finish = resolve; }));
+    for (const edit of [false, true]) {
+        await open("A.txt", "xB");
+        const writingA = editor.saveFileAs();
+        await open("B.txt", "B");
+        if (edit) type("x");
+        finish(true);
+        await writingA;
+        await page.settle();
+        assert.deepEqual([editor.getFileName(), editor.getFileContent(), editor.getModified()], ["B.txt", edit ? "xB" : "B", edit]);
+    }
+});
+
 test("a local file in a web page does not replace a text that is not saved", async t => {
     const { page, client, get, widgets, type, shown } = openEditorWindow(t, {}, { isDesktop: false });
     const [widgetKey] = widgets().getBaseWidgets().keys();
@@ -423,6 +487,8 @@ test("a local file in a web page does not replace a text that is not saved", asy
     assert.equal(get(widgetKey).startSaving("").encoding, "latin1");
 
     type("draft ");
+    const { undoDepth } = require("@codemirror/commands");
+    assert.equal(undoDepth(EditorView.last.state), 1);
     await open("c.txt", bytes(0xef, 0xbb, 0xbf, 0x43));
     await page.settle();
     assert.match(page.text(), /This window has unsaved changes/);
@@ -431,6 +497,7 @@ test("a local file in a web page does not replace a text that is not saved", asy
     await open("c.txt", bytes(0xef, 0xbb, 0xbf, 0x43));
     await page.settle();
     page.click("Don't Save");
+    assert.equal(undoDepth(EditorView.last.state), 0, "a loaded file cannot be undone into its predecessor");
     assert.deepEqual([shown(), get(widgetKey).getModified()], ["\ufeffC", false]);
 });
 

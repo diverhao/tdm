@@ -344,6 +344,53 @@ test("the Text Editor does not change the bytes of a file that is not UTF-8", as
     assert.equal(events("update-text-editor-file-name").at(-1).fileName, copy);
 });
 
+test("a change made while the Text Editor is writing its temporary file survives the save", async t => {
+    const folder = temporaryFolder(t);
+    const fileName = join(folder, "notes.txt");
+    writeFileSync(fileName, "original");
+    const { textEditor, errors, events } = createFiles();
+    const ids = { displayWindowId: "1-1", widgetKey: "TextEditor_1", fileName };
+    await textEditor.handleOpenTextFile({ ...ids, openNewWindow: false, fileContent: "", manualOpen: false });
+    const save = saveId => textEditor.handleSaveTextFile({ ...ids, fileContents: "my draft", encoding: "utf-8", saveId });
+    const { fsyncSync } = fs;
+    const sync = t.mock.method(fs, "fsyncSync", descriptor => {
+        fsyncSync(descriptor);
+        writeFileSync(fileName, "concurrent change");
+    });
+    assert.equal(await save(1), false);
+    sync.mock.restore();
+    assert.equal(readFileSync(fileName, "utf-8"), "concurrent change");
+    assert.deepEqual(fs.readdirSync(folder), ["notes.txt"]);
+    assert.match(errors.join(), /changed by another program/);
+    assert.deepEqual(events("update-text-editor-modified-status"), []);
+    assert.equal(await save(2), false);
+    assert.equal(events("ask-before-overwriting")[0].tdlFileName, fileName);
+});
+
+test("the Text Editor catches a concurrent write of the same length and timestamp, including on close", async t => {
+    const fileName = join(temporaryFolder(t), "notes.txt");
+    const { files, textEditor } = createFiles();
+    const widgetKey = "TextEditor_1";
+    const replace = text => {
+        writeFileSync(fileName, text);
+        fs.utimesSync(fileName, 1234567890, 1234567890);
+    };
+    const { fsyncSync } = fs;
+    t.mock.method(fs, "fsyncSync", descriptor => {
+        fsyncSync(descriptor);
+        replace("external");
+    });
+    for (const closing of [false, true]) {
+        replace("original");
+        textEditor.rememberContents(widgetKey, fileName, "original");
+        const saved = closing
+            ? (await files.saveFile(fileName, "my draft", "text", "utf-8", false, widgetKey)).status
+            : await textEditor.handleSaveTextFile({ displayWindowId: "1-1", widgetKey, fileName, fileContents: "my draft" });
+        assert.equal(saved, false);
+        assert.equal(readFileSync(fileName, "utf-8"), "external");
+    }
+});
+
 test("a text file that somebody else has changed is not overwritten without a question", async t => {
     const folder = temporaryFolder(t);
     const file = join(folder, "a.db"), created = join(folder, "new.db");

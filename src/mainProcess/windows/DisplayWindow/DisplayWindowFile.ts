@@ -228,8 +228,8 @@ export class DisplayWindowFile {
         if (!canWriteFile(fileName)) {
             return failure(`Failed to save file ${fileName}: cannot write.`);
         }
-        const requireUnchanged = rememberFile(fileName);
         const textEditor = dataType === "text" ? this.getDisplayWindowAgent().getDisplayWindowTextEditor() : undefined;
+        const requireUnchanged = textEditor?.rememberTextFile(widgetKey, fileName, overwrite) ?? rememberFile(fileName);
         const question = overwrite ? undefined
             : dataType === "tdl" ? this.findOverwriteQuestion(fileName) : textEditor?.findOverwriteQuestion(widgetKey, fileName);
         if (question !== undefined) {

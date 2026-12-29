@@ -22,6 +22,7 @@ import { ChannelNameHint } from "../../../rendererProcess/helperWidgets/ChannelN
 import { SymbolGallery } from "../../helperWidgets/SymbolGallery/SymbolGallery";
 import { DisplayWindowFile } from "./DisplayWindowFile";
 import { DisplayWindowEvent } from "./DisplayWindowEvent";
+import { TextEditor } from "../../widgets/TextEditor/TextEditor";
 import { type_MainProcessMode } from "../../../common/types/type_widget_tdl";
 
 /**
@@ -172,16 +173,16 @@ export class DisplayWindowClient {
         }
         const windowName = canvas.getWindowName();
         const windowTitleType = this.getWindowTitleType();
-        const modified = this.getActionHistory().getModified() === true ? " [Modified]" : "";
-        // a changed text in a Text Editor of the display has the same mark
-        const mark = this.getDisplayWindowFile().getModifiedTextEditors().length > 0 && !this.getIsUtilityWindow() ? " [Modified]" : modified;
+        const textModified = this.getDisplayWindowFile().getModifiedTextEditors().length > 0;
+        const mark = this.getActionHistory().getModified() || textModified ? " [Modified]" : "";
         let titleContents = "";
 
         if (windowTitleType === "window-name") {
             if (windowName === "") {
                 titleContents = `[Empty window name]${mark}`
             } else {
-                titleContents = `${windowName}${mark}`
+                // The Text Editor includes the mark in its own window name. The IPC status still needs it.
+                titleContents = this.getIsUtilityWindow() && textModified ? windowName : `${windowName}${mark}`;
             }
             // replace with macros
             const canvas = g_widgets1.getWidget2("Canvas");
@@ -190,11 +191,9 @@ export class DisplayWindowClient {
                 titleContents = macros.apply(titleContents);
             }
         } else if (windowTitleType === "file-name") {
-            if (this.getTdlFileName() === "") {
-                titleContents = `[Empty file name]${mark}`
-            } else {
-                titleContents = `${this.getTdlFileName()}${mark}`
-            }
+            const editor = this.getIsUtilityWindow() ? [...g_widgets1.getWidgets2().values()].find(widget => widget instanceof TextEditor) : undefined;
+            const fileName = editor?.getFileName() ?? this.getTdlFileName();
+            titleContents = `${fileName || "[Empty file name]"}${mark}`;
         } else if (windowTitleType === "uuid") {
             titleContents = `${this.getWindowId()}${mark}`;
         } else {

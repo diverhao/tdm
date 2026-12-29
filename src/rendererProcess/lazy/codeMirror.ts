@@ -6,12 +6,46 @@ import { python } from "@codemirror/legacy-modes/mode/python";
 import { rust } from "@codemirror/legacy-modes/mode/rust";
 import { shell } from "@codemirror/legacy-modes/mode/shell";
 import { xml } from "@codemirror/legacy-modes/mode/xml";
-import { EditorView } from "@codemirror/view";
+import { historyField, historyKeymap, redo, redoDepth, undo, undoDepth } from "@codemirror/commands";
+import { EditorView, keymap } from "@codemirror/view";
 import { defaultFontSize } from "../../common/GlobalVariables";
 
 export { Compartment, EditorState } from "@codemirror/state";
+export { isolateHistory } from "@codemirror/commands";
 export { EditorView };
 export { defaultHighlightStyle, syntaxHighlighting } from "@codemirror/language";
+
+// Native Undo can change just part of a line break. Let Electron move its history cursor, but apply
+// the whole edit from CodeMirror. Cancelling beforeinput instead leaves the native Redo menu disabled.
+export const textEditorHistory = () => {
+    let nativeHistory: typeof undo | undefined;
+    const applyHistory = (view: EditorView) => {
+        const action = nativeHistory;
+        nativeHistory = undefined;
+        action?.(view);
+    };
+    const shortcut = (action: typeof undo) => (view: EditorView) => {
+        if (view.state.readOnly || (action === undo ? undoDepth : redoDepth)(view.state) === 0) return true;
+        // Keep keyboard actions in step with Edit > Undo and Redo. A paste may only have CodeMirror history.
+        nativeHistory = action;
+        view.contentDOM.ownerDocument.execCommand?.(action === undo ? "undo" : "redo");
+        // If Chromium emitted an input event it has already applied and cleared this action.
+        applyHistory(view);
+        return true;
+    };
+    return [
+        historyField,
+        keymap.of(historyKeymap.filter(binding => binding.run === undo || binding.run === redo)
+            .map(binding => ({ ...binding, run: shortcut(binding.run === undo ? undo : redo) }))),
+        EditorView.domEventObservers({
+            beforeinput(event) {
+                nativeHistory = event.inputType === "historyUndo" ? undo : event.inputType === "historyRedo" ? redo : undefined;
+            },
+            input: (_event, view) => applyHistory(view),
+        }),
+        EditorView.inputHandler.of(() => nativeHistory !== undefined),
+    ];
+};
 
 const extensionsOfMode: [StreamParser<unknown>, string[]][] = [
     [python, [".py"]],
