@@ -9,18 +9,24 @@ type type_scope = { macros: Map<string, string>; pvName?: string; widgetJson?: t
 /** Parts of a widget that have macros for another display: the action of a button, a navigation tab, a template instance */
 const displayOpeners = ["action", "tab", "instance"];
 
+/** Settings that are a number, which a rule of TDM can calculate */
+export const numberSettingNames = new Set([
+    "x", "y", "width", "height", "border_width", "line_width", "corner_width", "corner_height", "bit", "startBit", "numBits",
+    "minimum", "maximum", "increment", "opacity", "start_angle", "total_angle", "arrow_length",
+]);
+
 /**
  * Properties that TDM keeps as a number or as true and false, so the converter needs their value. In texts and PV names
  * a macro stays until the display is open.
  */
-const settingNames = new Set([
-    "x", "y", "width", "height", "visible", "enabled", "transparent", "border_alarm_sensitive", "border_width", "line_width", "line_style",
-    "corner_width", "corner_height", "horizontal", "horizontal_alignment", "vertical_alignment", "rotation", "rotation_step", "wrap_words", "wrap_count", "gap",
-    "bit", "startBit", "numBits", "bitReverse", "square", "mode", "show_led", "show_confirm_dialog", "items_from_pv", "labels_from_pv",
-    "format", "precision", "show_units", "minimum", "maximum", "limits_from_pv", "increment", "major_tick_step_hint",
-    "show_scale", "scale_visible", "log_scale", "show_value", "show_index", "opacity", "stretch_image", "preserve_ratio",
-    "start_angle", "total_angle", "arrows", "arrow_length",
-    "direction", "tab_width", "tab_height", "tab_spacing", "grid_visible", "grid_step_x", "grid_step_y",
+export const settingNames = new Set([
+    ...numberSettingNames,
+    "visible", "enabled", "transparent", "border_alarm_sensitive", "line_style",
+    "horizontal", "horizontal_alignment", "vertical_alignment", "rotation", "rotation_step", "wrap_words", "wrap_count", "gap",
+    "bitReverse", "square", "mode", "show_led", "show_confirm_dialog", "items_from_pv", "labels_from_pv",
+    "format", "precision", "show_units", "limits_from_pv", "major_tick_step_hint",
+    "show_scale", "scale_visible", "log_scale", "show_value", "show_index", "stretch_image", "preserve_ratio",
+    "arrows", "direction", "tab_width", "tab_height", "tab_spacing", "grid_visible", "grid_step_x", "grid_step_y",
     // of an axis, a trace or a region of an image
     "autoscale", "data_width", "data_height", "show_grid", "axis", "trace_type", "point_type", "point_size", "interactive",
 ]);
@@ -104,12 +110,31 @@ export class BobMacroReplacer {
         if (typeof value === "string") {
             return this.replaceInText(value, scope);
         } else if (Array.isArray(value)) {
-            const replace = name === "widget" ? this.replaceInWidget : displayOpeners.includes(name) ? this.replaceInOpener : undefined;
+            const replace = name === "widget" ? this.replaceInWidget
+                : name === "rule" ? this.replaceInRule
+                : displayOpeners.includes(name) ? this.replaceInOpener : undefined;
             return value.map((item) => replace?.(item, scope) ?? this.replaceInValue(name, item, scope));
         } else if (typeof value === "object" && value !== null) {
             return Object.fromEntries(Object.entries(value).map(([itemName, item]) => [itemName, this.replaceInProperty(itemName, item, scope)]));
         }
         return value;
+    };
+
+    /**
+     * The fixed values of a rule are like the property that it changes. A number keeps its macros, because a rule of TDM
+     * can calculate it, see BobRuleConverter.
+     */
+    private replaceInRule = (ruleJson: any, scope: type_scope): any => {
+        const result = this.replaceInValue("", ruleJson, scope);
+        const { prop_id: property, out_exp: isCalculated } = ruleJson?.["$"] ?? {};
+        if (!settingNames.has(property) || numberSettingNames.has(property) || `${isCalculated}`.toLowerCase() === "true") {
+            return result;
+        }
+        const cases = (ruleJson["exp"] ?? []).map((expJson: any, index: number) => (
+            expJson?.["value"] === undefined ? result["exp"][index]
+                : { ...result["exp"][index], value: this.replaceInProperty(property, expJson["value"], scope) }
+        ));
+        return { ...result, exp: cases };
     };
 
     /** The other display also gets the macros of the widget, and of the groups around it. */

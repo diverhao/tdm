@@ -27,6 +27,8 @@ export class SlideButtonRule extends BaseWidgetRule {
 			"Bit": "RuleLEDBit",
 			"Alarm Border": "RuleAlarmBorder",
             "Fallback Color": "RuleLEDFallbackColor",
+            "Item 0 Color": "RuleItem0Color",
+            "Item 1 Color": "RuleItem1Color",
 			"Invisible in Operation": "RuleInvisibleInOperation",
 			Disabled: "RuleDisabled",
 		};

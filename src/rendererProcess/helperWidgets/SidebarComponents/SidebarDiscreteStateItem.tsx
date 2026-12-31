@@ -9,7 +9,6 @@ import { parseNumberField } from "../SharedElements/parseNumberField";
 import { SidebarBlockBody } from "../SharedElements/SidebarBlocks";
 import { moveEntry } from "./moveEntry";
 import type { DiscreteStateWidget } from "../../widgets/WidgetCreator";
-import { isPhoebusWidget } from "../../widgets/BaseWidget/phoebusState";
 import { defaultFontSize } from "../../../common/GlobalVariables";
 
 export class SidebarDiscreteStateItem {
@@ -218,9 +217,7 @@ export class SidebarDiscreteStateItem {
         const mainWidget = this.getMainWidget();
         const stored = mainWidget.getItemValues()[this.getIndex()];
         const number = parseNumberField(input);
-        // it writes the name of the item instead of a text, see findListedStates()
-        const usesName = isPhoebusWidget(mainWidget) && mainWidget.getType() === "ComboBox";
-        const isText = typeof stored === "string" && !usesName && input !== `${number}`;
+        const isText = typeof stored === "string" && input !== `${number}`;
         return isText || input === stored ? input : number;
     };
 

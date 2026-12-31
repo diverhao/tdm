@@ -1,12 +1,13 @@
 import type { type_IaValue } from "../../common/Epics";
 import { parseEnumInput } from "./parseEnumInput";
 import { parseNumberText } from "./parseNumberText";
+import type { type_numberBase } from "./type_inputOptions";
 
 /** Read the elements one by one, for example of "[1, 2]" or "1, 2". JSON.parse() would round them, and it knows only decimal numbers. */
-function parseNumbers(text: string, isHexadecimal?: boolean): number[] {
+function parseNumbers(text: string, numberBase?: type_numberBase): number[] {
     const elements = (/^\s*\[(.*)\]\s*$/s.exec(text)?.[1] ?? text).trim();
     // a number may be in quotes
-    return elements === "" ? [] : elements.split(",").map(element => parseNumberText(element.trim().replace(/^"(.*)"$/, "$1"), isHexadecimal));
+    return elements === "" ? [] : elements.split(",").map(element => parseNumberText(element.trim().replace(/^"(.*)"$/, "$1"), numberBase));
 }
 
 function parseTexts(text: string): string[] {
@@ -30,17 +31,16 @@ function parseTexts(text: string): string[] {
 type type_internalOptions = {
     /** The present value is an empty array, but its elements were texts before. */
     isEmptyTextArray?: boolean;
-    /** The widget shows hexadecimal numbers, so the text "10" is sixteen. */
-    isHexadecimal?: boolean;
+    numberBase?: type_numberBase;
 };
 
 /** Interpret text according to the current local or global value and its enum choices. */
 export function parseInternalInput(
-    text: string, current: type_IaValue, choices: string[], { isEmptyTextArray, isHexadecimal }: type_internalOptions = {},
+    text: string, current: type_IaValue, choices: string[], { isEmptyTextArray, numberBase }: type_internalOptions = {},
 ): type_IaValue {
-    if (choices.length) return parseEnumInput(text, choices, choices.length, isHexadecimal);
-    if (typeof current === "number") return parseNumberText(text, isHexadecimal);
+    if (choices.length) return parseEnumInput(text, choices, choices.length, numberBase);
+    if (typeof current === "number") return parseNumberText(text, numberBase);
     if (typeof current === "string") return text;
-    if (!isEmptyTextArray && current.every(item => typeof item === "number")) return parseNumbers(text, isHexadecimal);
+    if (!isEmptyTextArray && current.every(item => typeof item === "number")) return parseNumbers(text, numberBase);
     return parseTexts(text);
 }

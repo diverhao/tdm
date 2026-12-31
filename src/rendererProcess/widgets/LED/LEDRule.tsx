@@ -25,6 +25,8 @@ export class LEDRule extends BaseWidgetRule {
             "Shape": "RuleLEDShape",
 			"Alarm Border": "RuleAlarmBorder",
 			"Fallback Color": "RuleLEDFallbackColor",
+			"Item 0 Color": "RuleItem0Color",
+			"Item 1 Color": "RuleItem1Color",
 			"Invisible in Operation": "RuleInvisibleInOperation",
             "Text": "RuleLEDText",
             "Off Text": "RuleLEDOffText",

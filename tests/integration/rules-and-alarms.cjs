@@ -25,6 +25,7 @@ const arrows = {
 };
 const withoutPv = { pvs: ["GONE"] };
 const light = { ...line, "Fallback Color": ["text", "fallbackColor", magenta, withoutPv], Shape: ["text", "shape", "square"] };
+const items = { "Item 0 Color": ["itemColors", 0, magenta, { pvs: ["ZERO"] }], "Item 1 Color": ["itemColors", 1, magenta] };
 const image = { "Picture Opacity": ["text", "opacity", 0.4], "Pic Stretch to Fit": ["text", "stretchToFit", true] };
 const showUnit = { "Show Unit": ["text", "showUnit", false] };
 const { "Background Color": background, ...withoutBackground } = common;
@@ -35,16 +36,18 @@ const types = {
     TextEntry: [{ pvs: ["ONE"] }, { ...common, ...border, ...font, "Horizontal Align": align["Horizontal Align"], ...showUnit }],
     Label: [{ text: { text: longText, alarmBorder: true }, style: { backgroundColor: "rgba(255,255,0,1)" } }, { ...common, ...border, ...font, ...wrap, ...align, Text: ["text", "text", "Hi"] }],
     LED: [{ text: { useChannelItems: false }, itemNames: ["off", longText] }, {
-        ...common, ...border, ...font, ...wrap, ...light, Bit: ["text", "bit", 1], "Use Channel Items": ["text", "useChannelItems", true, { pvs: ["STATE"] }],
+        ...common, ...border, ...font, ...wrap, ...light, ...items, Bit: ["text", "bit", 1], "Use Channel Items": ["text", "useChannelItems", true, { pvs: ["STATE"] }],
     }],
-    LEDMultiState: [{ itemNames: ["off", longText] }, { ...common, ...border, ...font, ...wrap, ...light, "Fallback Text": ["text", "fallbackText", "none", withoutPv] }],
+    LEDMultiState: [{ itemNames: ["off", longText] }, { ...common, ...border, ...font, ...wrap, ...light, ...items, "Fallback Text": ["text", "fallbackText", "none", withoutPv] }],
     // its rule for the background colors the bits, see drawn-widgets.test.cjs
     ByteMonitor: [{ bitNames: ["zero", "one", "a b"], text: { bitLength: 3 } }, {
-        ...withoutBackground, ...border, ...font, ...light, Direction: ["text", "direction", "vertical"], "Bit Start": ["text", "bitStart", 1],
+        ...withoutBackground, ...border, ...font, ...light, ...items, Direction: ["text", "direction", "vertical"], "Bit Start": ["text", "bitStart", 1],
         "Bit Length": ["text", "bitLength", 2], Sequence: ["text", "sequence", "reverse"],
     }],
     Symbol: [{ itemNames: [svg("red", "blue"), svg("green", "yellow")], itemValues: [0, 1] }, { ...common, ...border, ...image, "Default File Name": ["text", "fileName", svg("black", "gray"), withoutPv] }],
-    TextSymbol: [{ itemNames: ["zero", longText], itemValues: [0, 1] }, { ...common, ...border, ...font, ...wrap, ...align }],
+    TextSymbol: [{ itemNames: ["zero", longText], itemValues: [0, 1] }, { ...common, ...border, ...font, ...wrap, ...align, ...items }],
+    // the other rules of these controls have tests of their own
+    BooleanButton: [{}, items], CheckBox: [{}, items], SlideButton: [{}, items], RadioButton: [{}, items],
     Rectangle: [{ text: { fillColor: "rgba(0,0,255,0.3)", alarmBorder: true } }, {
         ...common, ...shape(false), "Corner Width": ["text", "cornerWidth", 15, { text: { cornerHeight: 10 } }], "Corner Height": ["text", "cornerHeight", 15, { text: { cornerWidth: 10 } }],
     }],
@@ -78,6 +81,8 @@ function countChanges(picture, position, otherPicture, otherPosition) {
     return count;
 }
 
+const withItemColor = (type, index, color) => widget(type, "").itemColors.map((itemColor, i) => (i === index ? color : itemColor));
+
 async function testRules() {
     for (const [type, [fields, rules]] of Object.entries(types)) {
         const cells = Object.entries(rules).map(([name, [group, setting, value, more]], i) => {
@@ -89,7 +94,7 @@ async function testRules() {
             const rule = { id: "1", boolExpression: "[SWITCH] == 1", propertyName: name, propertyValue: `${valueAt(left)}` };
             return {
                 name, left: [left, y], right: [right, y], withRule: create("rule", left, { ...base, rules: [rule] }), without: create("other", right, base),
-                withSetting: create("other", right, merge(base, { [group]: { [setting]: valueAt(right) } })),
+                withSetting: create("other", right, group === "itemColors" ? { ...base, itemColors: withItemColor(type, setting, value) } : merge(base, { [group]: { [setting]: valueAt(right) } })),
             };
         });
         display.ioc.set("ca://SWITCH", { value: 0 });
@@ -190,7 +195,7 @@ async function testInvisible() {
 runWithElectron("Rules and alarms", async () => {
     const alarms = Object.fromEntries([0, 1, 2, 3].map(severity => [`ca://ALARM${severity}`, { value: 1, severity }]));
     display = await HiddenDisplay.open({
-        "ca://SWITCH": { value: 0 }, "ca://ONE": { value: 1, units: "mA", severity: 1 }, "ca://TEXT": { type: "STRING", value: longText, severity: 1 },
+        "ca://SWITCH": { value: 0 }, "ca://ZERO": { value: 0 }, "ca://ONE": { value: 1, units: "mA", severity: 1 }, "ca://TEXT": { type: "STRING", value: longText, severity: 1 },
         "ca://STATE": { type: "ENUM", labels: ["Closed", "Open"], value: 1, severity: 1 }, ...alarms,
     }, canvas);
     try {

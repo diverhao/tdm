@@ -4,6 +4,7 @@ import { LINK, IMG, ARTICLE, P, H2, H3, CODE, parseTree, TREEWRAP } from "../Ele
 const treeStr = `
 
 ├── common
+│   ├── binary.ts
 │   ├── bits.ts
 │   ├── calcSize.ts
 │   ├── Dbd.ts
@@ -13,6 +14,7 @@ const treeStr = `
 │   ├── formatNumber.ts
 │   ├── GlobalMethods.ts
 │   ├── GlobalVariables.ts
+│   ├── hasRoomForTwoLines.ts
 │   ├── hexadecimal.ts
 │   ├── isPathInside.ts
 │   ├── Log.ts
@@ -741,7 +743,7 @@ const treeStr = `
 │   │   │   ├── button3dStyle.ts
 │   │   │   ├── confirmAction.ts
 │   │   │   ├── currentTdlFolder.ts
-│   │   │   ├── findListedStates.ts
+│   │   │   ├── isTextWrapped.ts
 │   │   │   ├── phoebusState.ts
 │   │   │   ├── PvExpression.ts
 │   │   │   ├── resizerStyles.ts
@@ -1193,6 +1195,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
             tree={tree}
             sideNote={{
                 "/common": "code shared by the main and renderer processes",
+                "/common/binary.ts": "write and read binary numbers",
                 "/common/bits.ts": "read and set one bit of an integer",
                 "/common/calcSize.ts": "size of a sample in a message",
                 "/common/Dbd.ts": "parsed EPICS record and menu definitions",
@@ -1202,6 +1205,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/common/formatNumber.ts": "number formats offered by the widgets",
                 "/common/GlobalMethods.ts": "shared functions for colors, angles, maps and objects",
                 "/common/GlobalVariables.ts": "default fonts and preset colors",
+                "/common/hasRoomForTwoLines.ts": "whether a widget is high enough for two lines of text",
                 "/common/hexadecimal.ts": "write and read hexadecimal numbers",
                 "/common/isPathInside.ts": "whether a file is in a folder",
                 "/common/Log.ts": "log utility for all processes",
@@ -1363,7 +1367,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/channel/parseCaInput.ts": "turn an input into a value for a CA channel",
                 "/rendererProcess/channel/parseEnumInput.ts": "find an enum state by its number or label",
                 "/rendererProcess/channel/parseInternalInput.ts": "parse edits to local and global channels",
-                "/rendererProcess/channel/parseNumberText.ts": "parse a decimal or hexadecimal number with its unit",
+                "/rendererProcess/channel/parseNumberText.ts": "parse a decimal, hexadecimal or binary number with its unit",
                 "/rendererProcess/channel/parsePvaInput.ts": "turn an input into a value for a PVA channel",
                 "/rendererProcess/channel/Promises.ts": "pending IPC requests and timeouts",
                 "/rendererProcess/channel/PvaChannel.ts": "PV Access",
@@ -1451,7 +1455,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/rendererProcess/widgets/BaseWidget/button3dStyle.ts": "3D look of the buttons",
                 "/rendererProcess/widgets/BaseWidget/confirmAction.ts": "ask before an action if the widget is set to do so",
                 "/rendererProcess/widgets/BaseWidget/currentTdlFolder.ts": "folder for the relative file names of a widget",
-                "/rendererProcess/widgets/BaseWidget/findListedStates.ts": "states of a PV that a .bob file lists for a Choice Button or Combo Box",
+                "/rendererProcess/widgets/BaseWidget/isTextWrapped.ts": "whether a long text continues on the next line",
                 "/rendererProcess/widgets/BaseWidget/phoebusState.ts": "state of a button or an LED that was converted from a .bob file",
                 "/rendererProcess/widgets/BaseWidget/PvExpression.ts": "calculate an expression with PV names in it",
                 "/rendererProcess/widgets/BaseWidget/resizerStyles.ts": "the 8 resizers around a selected widget",

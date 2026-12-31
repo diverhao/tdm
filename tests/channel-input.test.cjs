@@ -167,11 +167,11 @@ test("text for loc:// and glb:// channels accepts what the widgets show", () => 
 });
 
 test("the numbers of a list in brackets are read like a single number", () => {
-    for (const [text, expected, isHexadecimal] of [
+    for (const [text, expected, numberBase] of [
         ["[1, 2.5, -3e2]", [1, 2.5, -300]], [" [ ] ", []], ['["1", "0x10"]', [1, 16]], ["[9007199254740992]", [9007199254740992]],
-        ["[10, 1A]", [16, 26], true], ["[1e2]", [482], true], ["10, 1e2", [16, 482], true],
+        ["[10, 1A]", [16, 26], 16], ["[1e2]", [482], 16], ["10, 1e2", [16, 482], 16],
     ]) {
-        assert.deepEqual(parseInternalInput(text, [0], [], { isHexadecimal }), expected, text);
+        assert.deepEqual(parseInternalInput(text, [0], [], { numberBase }), expected, text);
     }
     for (const [text, message] of [
         ["[9007199254740993]", "9007199254740993 has too many digits, it would become 9007199254740992"],

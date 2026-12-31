@@ -6,6 +6,7 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { LabelRule } from "./LabelRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { isTextWrapped } from "../BaseWidget/isTextWrapped";
 import { calcTextAlign } from "../calcTextAlign";
 import { defaultLabelTdl, type_Label_tdl } from "../../../common/types/type_widget_tdl";
 
@@ -46,7 +47,7 @@ export class Label extends BaseWidget {
 
     _ElementAreaRaw = (): React.JSX.Element => {
         const allText = this.getAllText();
-        const whiteSpace = allText.wrapWord ? "normal" : "pre";
+        const whiteSpace = isTextWrapped(this) ? "normal" : "pre";
         const justifyContent = allText.horizontalAlign;
         const alignItems = allText.verticalAlign;
         const outline = this._getElementAreaRawOutlineStyle();

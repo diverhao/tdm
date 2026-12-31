@@ -231,6 +231,24 @@ test("the main window gets the port that the server has found", async t => {
     assert.notEqual(ipcManager.getPort(), occupied);
 });
 
+test("the main window never gets a port to which the browser does not connect", async t => {
+    const { IpcManagerOnMainProcess } = built("mainProcess/mainProcess/IpcManagerOnMainProcess");
+    const { createServer } = require("node:net");
+    const refused = [4045, 4190, 5060, 5061];
+    // both the first choice and the next one after an occupied port
+    const other = createServer().listen(4044, "127.0.0.1");
+    // it may be occupied by another program already
+    await Promise.race([once(other, "listening"), new Promise(resolve => other.on("error", resolve))]);
+    t.after(() => other.close());
+    for (const port of [4044, ...refused]) {
+        const ipcManager = new IpcManagerOnMainProcess({ getMainProcessMode: () => "desktop" }, port);
+        await ipcManager.portPromise;
+        t.after(() => ipcManager.getWsServer().close());
+        assert.ok(ipcManager.getPort() > port && ipcManager.getPort() < port + 100, `${ipcManager.getPort()} for ${port}`);
+        assert.ok(!refused.includes(ipcManager.getPort()), `${ipcManager.getPort()}`);
+    }
+});
+
 test("New TDM in the Dock is the same as in the main window", { skip: process.platform !== "darwin" }, async t => {
     const tdm = await startTdm(t);
     const spawned = t.mock.method(tdm.main, "spawnNewTdmProcess", () => {});

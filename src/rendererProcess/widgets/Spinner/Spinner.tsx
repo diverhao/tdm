@@ -10,7 +10,7 @@ import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { calcTextAlign } from "../calcTextAlign";
 import { canWriteNow } from "../canWriteNow";
 import { findStepStart } from "../findStepStart";
-import { canEditDraft, editDraft, findShownValue, startDraft, submitDraft, type type_valueDraft, useDraft } from "../valueDraft";
+import { canEditDraft, editDraft, findShownValue, startDraft, submitDraft, type type_valueDraft, useDraft, useFirstClick } from "../valueDraft";
 import { SpinnerRule } from "./SpinnerRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { Channel_ACCESS_RIGHTS } from "../../../common/Epics";
@@ -216,6 +216,7 @@ export class Spinner extends BaseWidget {
         const keyRef = React.useRef<HTMLInputElement>(null);
         const canEdit = canEditDraft(this);
         const [draft, setDraft] = useDraft<type_valueDraft>(keyRef, canEdit);
+        const [leaveBox, handleMouseDown] = useFirstClick(keyRef, draft);
         const text = draft?.text ?? valueRaw;
         const shownValue = findShownValue(this);
 
@@ -290,6 +291,7 @@ export class Spinner extends BaseWidget {
                             handleSubmit(event);
                         }
                     }}
+                    onMouseDown={handleMouseDown}
                     onFocus={() => {
                         if (canEdit) {
                             setDraft(startDraft(this, valueRaw, shownValue));
@@ -305,6 +307,7 @@ export class Spinner extends BaseWidget {
                         setDraft(editDraft(this, draft ?? startDraft(this, valueRaw, shownValue), event.target.value));
                     }}
                     onBlur={() => {
+                        leaveBox();
                         setDraft(undefined);
                     }}
                 />
@@ -399,7 +402,7 @@ export class Spinner extends BaseWidget {
     private readNumber = (text: string): number | undefined => {
         try {
             const channel = g_widgets1.getChannelsManager().findChannel(this.getChannelNames()[0]);
-            const input = channel?.parseInput(text, { isHexadecimal: this.getAllText()["format"] === "hexadecimal" });
+            const input = channel?.parseInput(text, this.getInputOptions());
             return typeof input === "number" ? input : undefined;
         } catch {
             return undefined;

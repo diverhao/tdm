@@ -216,7 +216,7 @@ function createPage(t, isDesktop = true) {
     documentListeners = [];
     drawErrors = [];
     for (const name of ["HTMLIFrameElement", "HTMLTextAreaElement", "SVGElement", "MouseEvent"]) globalThis[name] ??= class {};
-    globalThis.getSelection ??= () => ({ rangeCount: 0, anchorNode: null, anchorOffset: 0, focusNode: null, focusOffset: 0, toString: () => "" });
+    globalThis.getSelection ??= () => ({ rangeCount: 0, anchorNode: null, anchorOffset: 0, focusNode: null, focusOffset: 0, toString: () => "", removeAllRanges() {} });
     globalThis.addEventListener = (type, listener, options) => {
         windowListeners.push([type, listener, options]);
         addEventListener(type, listener, options);

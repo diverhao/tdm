@@ -7,7 +7,7 @@ import { g_flushWidgets } from "../../helperWidgets/Root/Root";
 import { BaseWidget, textWithoutValue } from "../BaseWidget/BaseWidget";
 import { isPvLink } from "../ChannelGraph/channelLinks";
 import { ProbeSidebar } from "./ProbeSidebar";
-import { canEditDraft, describeTarget, editDraft, findShownValue, otherPvProblem, startDraft, submitDraft, type type_valueDraft, useDraft } from "../valueDraft";
+import { canEditDraft, clearSelection, describeTarget, editDraft, findShownValue, otherPvProblem, startDraft, submitDraft, type type_valueDraft, useDraft, useFirstClick } from "../valueDraft";
 import { useChannelNameHint } from "../../helperWidgets/ChannelNameHint/useChannelNameHint";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { ElementRectangleButton, ElementRectangleButtonDefaultBackgroundColor, ElementRectangleButtonDefaultTextColor } from "../../helperWidgets/SharedElements/RectangleButton";
@@ -281,6 +281,7 @@ export class Probe extends BaseWidget {
                     }
                 }}
                 onBlur={() => {
+                    clearSelection();
                     if (refElement.current !== null) {
                         refElement.current.style["color"] = "rgba(0,0,0,1)";
                     }
@@ -382,6 +383,7 @@ export class Probe extends BaseWidget {
         // a typed value does not depend on the present one, so the PV need not be readable
         const canWrite = canEditDraft(this);
         const [draft, setDraft] = useDraft<type_valueDraft>(keyRef, canWrite);
+        const [leaveBox, handleMouseDown] = useFirstClick(keyRef, draft);
         const text = draft?.text ?? currentText;
         const shownValue = findShownValue(this);
 
@@ -435,6 +437,7 @@ export class Probe extends BaseWidget {
                     name="value"
                     value={text}
                     readOnly={draft === undefined && !canWrite}
+                    onMouseDown={handleMouseDown}
                     onFocus={() => {
                         if (canWrite) {
                             setDraft(startDraft(this, currentText, shownValue));
@@ -445,6 +448,7 @@ export class Probe extends BaseWidget {
                         setDraft(editDraft(this, draft ?? startDraft(this, currentText, shownValue), event.target.value));
                     }}
                     onBlur={() => {
+                        leaveBox();
                         setDraft(undefined);
                     }}
                 />

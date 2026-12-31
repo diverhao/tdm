@@ -186,6 +186,7 @@ test("each part of the main process that writes files is known here", () => {
         "DisplayWindowUtilities.ts", // new pictures, see window-pictures.test.cjs
         "DisplayWindowFileBrowser.ts", "Profiles.ts", // never replace a file, see file-browser.test.cjs and profiles.test.cjs
         "MainProcess.ts", // the log
+        "tdmInstances.ts", // the browser data of a second TDM, see browser-data.test.cjs
         "EdlFileConverter.ts", "FileReader.ts", // the results of the file converter
     ].sort(), "a file of the user is written with writeFileSafely(). Test the new way to write, then add it to this list");
 });

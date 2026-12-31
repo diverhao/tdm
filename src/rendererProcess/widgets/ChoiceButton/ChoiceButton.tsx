@@ -176,7 +176,7 @@ export class ChoiceButton extends BaseWidget {
                     // the contemporary look has the color in its 3D style
                     backgroundColor: appearance === "traditional" ? backgroundColor : undefined,
                     borderRadius: borderRadius,
-                    overflow: "visible",
+                    overflow: "hidden",
                     whiteSpace: whiteSpace,
                     outline: outline,
                     ...threeDButtonStyle, // width and height are changed below

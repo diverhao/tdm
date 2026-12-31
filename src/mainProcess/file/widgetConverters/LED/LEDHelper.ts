@@ -315,16 +315,23 @@ export class LEDHelper extends BaseWidgetHelper {
             }
         }
 
-        this.addStateRules(tdl, BobRuleConverter.hasRuleFor(bobWidgetJson, "off_label"));
+        this.addStateRules(tdl, BobRuleConverter.hasRuleFor(bobWidgetJson, "off_label"), false, BobRuleConverter.keepsTextColor(bobWidgetJson));
 
         return tdl;
     };
 
-    /** Keep the label legible in each state and use the OFF appearance for an LED with no PV configured. */
-    static addStateRules = (tdl: type_LED_tdl, hasOffLabelRule = false) => {
+    /**
+     * Keep the label legible in each state and use the OFF appearance for an LED with no PV configured.
+     *
+     * @param isOffWithoutValue also use the OFF appearance as long as the PV has no value, for a bit of a Byte Monitor
+     * @param keepsTextColor the label has the color of the file in both states, also if it is not legible
+     */
+    static addStateRules = (tdl: type_LED_tdl, hasOffLabelRule = false, isOffWithoutValue = false, keepsTextColor = false) => {
         const [offColor, onColor] = tdl["itemColors"];
-        const offTextColor = BobPropertyConverter.visibleTextColor(tdl["style"]["color"], offColor);
-        const onTextColor = BobPropertyConverter.visibleTextColor(tdl["style"]["color"], onColor);
+        const textColor = tdl["style"]["color"];
+        const [offTextColor, onTextColor] = [offColor, onColor].map((ledColor) => (
+            keepsTextColor ? textColor : BobPropertyConverter.visibleTextColor(textColor, ledColor)
+        ));
         const hasOffText = tdl["itemNames"][0] !== "" || tdl["text"]["useChannelItems"] || hasOffLabelRule;
         tdl["style"]["color"] = onTextColor;
 
@@ -339,15 +346,23 @@ export class LEDHelper extends BaseWidgetHelper {
             tdl["style"]["color"] = hasOffText ? offTextColor : onTextColor;
             return;
         }
+        if (isOffWithoutValue) {
+            tdl["text"]["fallbackColor"] = offColor;
+        }
         // The Phoebus LED already selects ON for nonzero whole values. A fallback rule would
         // read a numeric PV name such as [1] as a constant even while that PV is disconnected.
         if (hasOffText && offTextColor !== onTextColor) {
             const bit = tdl["text"]["bit"];
+            // A rule is not used without a value. So it is for the other state than the one that is shown then.
+            const [ruledState, propertyValue] = isOffWithoutValue ? [1, onTextColor] : [0, offTextColor];
+            if (isOffWithoutValue) {
+                tdl["style"]["color"] = offTextColor;
+            }
             // the decimals do not count
             const boolExpression = bit < 0
-                ? BobExpressionParser.parse("abs(pv0) < 1", [channelName]).text
-                : `${"bitOf" satisfies type_phoebusFunction}(${BobExpressionParser.parse("pv0", [channelName]).text}, ${bit}) == 0`;
-            tdl["rules"].push({ boolExpression, propertyName: "Text Color", propertyValue: offTextColor, id: uuidv4() });
+                ? BobExpressionParser.parse(`abs(pv0) ${ruledState === 0 ? "<" : ">="} 1`, [channelName]).text
+                : `${"bitOf" satisfies type_phoebusFunction}(${BobExpressionParser.parse("pv0", [channelName]).text}, ${bit}) == ${ruledState}`;
+            tdl["rules"].push({ boolExpression, propertyName: "Text Color", propertyValue, id: uuidv4() });
         }
     };
 }

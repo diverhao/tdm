@@ -7,7 +7,7 @@ const { mount } = require("./support/mount.cjs");
 const { normalizeWidgetTdl } = require("../dist/rendererProcess/widgets/WidgetTdl");
 
 const removedRules = {
-    BooleanButton: ["Show Unit"], ByteMonitor: ["Show Unit"], CheckBox: ["Show Unit"], ChoiceButton: ["Show Unit"], LED: ["Show Unit"],
+    BooleanButton: ["Show Unit", "Off Color", "On Color"], ByteMonitor: ["Show Unit"], CheckBox: ["Show Unit"], ChoiceButton: ["Show Unit"], LED: ["Show Unit"],
     LEDMultiState: ["Show Unit"], Symbol: ["Text Color", "Show Unit", "Show Channel Value"], TextSymbol: ["Show Unit"],
     TextEntry: ["Vertical Align", "Wrap Word"], EmbeddedDisplay: ["Angle"],
     SlideButton: ["Show Unit", "Selected BG Color", "Unselected BG Color", "Box Ratio"],

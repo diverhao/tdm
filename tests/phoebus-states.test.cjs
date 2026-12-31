@@ -220,6 +220,8 @@ test("a symbol finds its picture or text by the number or the text of its PV", a
     const shown = display => display.text(display.widgetKey);
     const words = await open(t, "text-symbol", { pv_name: "A", symbols: symbols(["Closed", "Open"]) }, { "ca://A": { value: 0 } });
     await showEach(words, shown, [[0, "Closed"], [1.9, "Open"], [5, "Open"], [-1, "Closed"]]);
+    // without a value, and without a PV
+    for (const pv_name of ["B", ""]) assert.equal(shown(await open(t, "text-symbol", { pv_name, symbols: symbols(["Closed", "Open"]) })), "Closed");
 });
 
 test("a symbol without a PV shows the picture that the file selects", async t => {

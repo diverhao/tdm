@@ -263,11 +263,8 @@ export class ByteMonitor extends BaseWidget {
         // as the fill color of <rect /> is by default from the bit-0/1 color settings
         let fillColor = fallbackColor;
         if (bitValue === 0 || bitValue === 1) {
-            fillColor = this.getItemColors()[bitValue]; // default value
-            const ruledBackgroundColor = this.getRulesStyle()["backgroundColor"];
-            if (ruledBackgroundColor !== undefined) {
-                fillColor = ruledBackgroundColor;
-            }
+            // the rule for one state comes before the one for all bits
+            fillColor = this.calcRuleItemColor(bitValue) || (this.getRulesStyle()["backgroundColor"] ?? this.getItemColors()[bitValue]);
         }
 
         return (
@@ -363,11 +360,8 @@ export class ByteMonitor extends BaseWidget {
         // as the fill color of <rect /> is by default from the bit-0/1 color settings
         let fillColor = fallbackColor;
         if (bitValue === 0 || bitValue === 1) {
-            fillColor = this.getItemColors()[bitValue]; // default value
-            const ruledBackgroundColor = this.getRulesStyle()["backgroundColor"];
-            if (ruledBackgroundColor !== undefined) {
-                fillColor = ruledBackgroundColor;
-            }
+            // the rule for one state comes before the one for all bits
+            fillColor = this.calcRuleItemColor(bitValue) || (this.getRulesStyle()["backgroundColor"] ?? this.getItemColors()[bitValue]);
         }
 
         const cx = dimension / 2;

@@ -42,6 +42,7 @@ import { estimateTextWidth } from "./estimateTextWidth";
 import { upgradeBobSeverities, upgradeBobWidget } from "./upgradeBobWidget";
 import { UtilityWindowFactory } from "../windows/UtilityWindow/UtilityWindowFactory";
 import { rgbaArrayToRgbaStr, rgbaStrToRgbaArray } from "../../common/GlobalMethods";
+import { hasRoomForTwoLines } from "../../common/hasRoomForTwoLines";
 import { Macros } from "../../common/Macros";
 import { replaceForeignDisplayExtension } from "../../common/types/type_Files";
 import { defaultDataViewerTicksInfo, type_action_executecommand_tdl, type_Image_roi, type_macros_tdl, type_XYPlot_xAxis } from "../../common/types/type_widget_tdl";
@@ -296,10 +297,10 @@ export class BobPropertyConverter {
         "bool_button", "checkbox", "choice", "combo", "radio", "scaledslider", "scrollbar", "slide_button", "spinner", "textentry",
     ];
 
-    /** Controls, LEDs and symbols that react in another way than those of TDM, see "Phoebus Mark" in type_widget_tdl.ts */
+    /** Controls, LEDs, symbols and texts that react in another way than those of TDM, see "Phoebus Mark" in type_widget_tdl.ts */
     private static readonly markedTypes = [
-        "ActionButton", "BooleanButton", "CheckBox", "ChoiceButton", "ComboBox", "LED", "LEDMultiState", "RadioButton", "ScaledSlider", "SlideButton", "Spinner",
-        "Symbol", "TextSymbol",
+        "ActionButton", "BooleanButton", "CheckBox", "ChoiceButton", "ComboBox", "Label", "LED", "LEDMultiState", "RadioButton", "ScaledSlider", "SlideButton", "Spinner",
+        "Symbol", "TextSymbol", "TextUpdate",
     ];
 
     private static markAsPhoebus = (widgetTdl: Record<string, any>) => {
@@ -684,6 +685,11 @@ export class BobPropertyConverter {
         }
     }
 
+    /** The format of a TextEntry, Spinner or TextUpdate. Only these can show binary numbers. */
+    static convertBobTextFormat = (propertyValue: string[]) => {
+        return this.convertBobNum(propertyValue) === 10 ? "binary" : this.convertBobDigitFormat(propertyValue);
+    }
+
     static convertBobLineStyle = (
         propertyValue: string[]
     ) => {
@@ -752,20 +758,6 @@ export class BobPropertyConverter {
             style.height = width;
             style.left = style.left + (width - height) / 2;
             style.top = style.top - (width - height) / 2;
-        }
-    };
-
-    /**
-     * Phoebus only shows the lines of a text that fit into the height of the widget, TDM shows all of them. So the text
-     * must not be wrapped if there is space for one line only, otherwise its end is shown below the widget.
-     *
-     * The size must be the one before the rotation, see swapSizeForRotation()
-     */
-    static unwrapSingleLine = ({ style, text }: { style: { height: number, fontSize: number }, text: { wrapWord: boolean } }) => {
-        // the distance of two lines, in units of the font size
-        const lineHeight = 1.15;
-        if (style.height < 2 * lineHeight * style.fontSize) {
-            text.wrapWord = false;
         }
     };
 
@@ -1016,8 +1008,8 @@ export class BobPropertyConverter {
         const settings = ["bit", "mode", "format", "items_from_pv", "increment", "limits_from_pv", ...limits];
         const setting = settings.find((name) => this.isOpenSetting(bobWidgetJson[name]));
         if (setting !== undefined) return `"${setting}" depends on a macro from outside`;
-        // the numbers of FormatOption in Phoebus: a text means hours, degrees or a binary number there
-        return [8, 9, 10].includes(this.convertBobNum(bobWidgetJson["format"])) ? "TDM cannot read a number in this format" : undefined;
+        // the numbers of FormatOption in Phoebus: a text means hours or degrees there
+        return [8, 9].includes(this.convertBobNum(bobWidgetJson["format"])) ? "TDM cannot read a number in this format" : undefined;
     };
 
     /** Whether a setting still has a macro, which is only known when the display is open. See BobMacroReplacer */
@@ -1058,8 +1050,7 @@ export class BobPropertyConverter {
         usedWidth: number = 0,
     ) => {
         const { style, text } = tdl;
-        text["wrapWord"] = !texts.some((buttonText) => buttonText.includes("\n"));
-        this.unwrapSingleLine(tdl);
+        text["wrapWord"] = hasRoomForTwoLines(style) && !texts.some((buttonText) => buttonText.includes("\n"));
         // the length of a macro is not known
         const parts = texts.filter((buttonText) => !buttonText.includes("$")).flatMap((buttonText) => buttonText.split(text["wrapWord"] ? " " : "\n"));
         if (parts.some((part) => estimateTextWidth(part, style["fontSize"]) > style["width"] - usedWidth)) {

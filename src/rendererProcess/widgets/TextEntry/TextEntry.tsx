@@ -8,7 +8,7 @@ import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { TextEntryRule } from "./TextEntryRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { calcTextAlign } from "../calcTextAlign";
-import { canEditDraft, editDraft, findShownValue, startDraft, submitDraft, type type_valueDraft, useDraft } from "../valueDraft";
+import { canEditDraft, editDraft, findShownValue, startDraft, submitDraft, type type_valueDraft, useDraft, useFirstClick } from "../valueDraft";
 import { type_TextEntry_tdl, defaultTextEntryTdl } from "../../../common/types/type_widget_tdl";
 
 export class TextEntry extends BaseWidget {
@@ -106,6 +106,7 @@ export class TextEntry extends BaseWidget {
         const inputRef = React.useRef<HTMLInputElement>(null);
         const canEdit = canEditDraft(this);
         const [draft, setDraft] = useDraft<type_valueDraft>(inputRef, canEdit);
+        const [leaveBox, handleMouseDown] = useFirstClick(inputRef, draft);
         const hasDraft = draft !== undefined;
         const text = draft?.text ?? this.calcValueText();
         const shownValue = findShownValue(this);
@@ -154,6 +155,7 @@ export class TextEntry extends BaseWidget {
          * current channel value
          */
         const handleBlur = () => {
+            leaveBox();
             setDraft(undefined);
         };
 
@@ -220,6 +222,7 @@ export class TextEntry extends BaseWidget {
                     onMouseOver={handleMouseOver}
                     onMouseOut={handleMouseOut}
                     value={text}
+                    onMouseDown={handleMouseDown}
                     onFocus={handleFocus}
                     onChange={handleChange}
                     onBlur={handleBlur}

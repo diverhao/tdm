@@ -1,6 +1,7 @@
 import type { PvaFieldType, type_IaValue, type_pva_value } from "../../common/Epics";
 import { checkUnderflow, parseNumberWithUnit } from "./parseNumberText";
 import { PVA_ARRAY_BITS, signedPvaIntegerSize } from "./signedIntegerSize";
+import type { type_numberBase } from "./type_inputOptions";
 
 /** An array type has the index of its element type plus 0x08 (variable size), 0x10 (bounded) or 0x18 (fixed). */
 const BOUNDED_ARRAY = 0x10;
@@ -44,9 +45,9 @@ export function isWritablePvaType(type: PvaFieldType | undefined): boolean {
  *
  * @throws when the input does not fit the field, so that nothing is written
  */
-export function parsePvaInput(input: type_IaValue, type: PvaFieldType, unit: string, isHexadecimal = false): type_pva_value {
+export function parsePvaInput(input: type_IaValue, type: PvaFieldType, unit: string, numberBase?: type_numberBase): type_pva_value {
     if (!isWritablePvaType(type)) throw new Error(`TDM cannot write to a field of the PVA type ${type.typeIndex}`);
-    const target = { type, unit, isHexadecimal };
+    const target = { type, unit, numberBase };
     const index = typeNumber(type);
     const arrayKind = index === BOUNDED_STRING ? 0 : index & PVA_ARRAY_BITS;
     if (arrayKind === 0) {
@@ -65,9 +66,9 @@ export function parsePvaInput(input: type_IaValue, type: PvaFieldType, unit: str
 }
 
 /** The field and how the text for it is read. */
-type PvaTarget = { type: PvaFieldType, unit: string, isHexadecimal: boolean };
+type PvaTarget = { type: PvaFieldType, unit: string, numberBase?: type_numberBase };
 
-function parseElement(input: string | number, index: number, { type, unit, isHexadecimal }: PvaTarget): number | string | boolean {
+function parseElement(input: string | number, index: number, { type, unit, numberBase }: PvaTarget): number | string | boolean {
     if (index === STRING) return String(input);
     if (index === BOUNDED_STRING) return parseBoundedString(String(input), type);
     // the code of a sequencer may also pass a real boolean
@@ -76,7 +77,7 @@ function parseElement(input: string | number, index: number, { type, unit, isHex
     }
 
     const value = typeof input === "number" ? input : parseNumberWithUnit(input, unit, {
-        integerSize: signedPvaIntegerSize(type), isFloat32: index === FLOAT32, isHexadecimal,
+        integerSize: signedPvaIntegerSize(type), isFloat32: index === FLOAT32, numberBase,
     });
     if (index === BOOLEAN && Number.isFinite(value)) return value !== 0; // shown as 1 or 0
     if (index === FLOAT64 && Number.isFinite(value)) return value;

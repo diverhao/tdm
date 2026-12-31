@@ -24,6 +24,8 @@ export class CheckBoxRule extends BaseWidgetRule {
             "Label": "RuleText",
             "Box Size": "RuleCheckBoxSize",
             "Bit": "RuleLEDBit",
+            "Item 0 Color": "RuleItem0Color",
+            "Item 1 Color": "RuleItem1Color",
             "Alarm Border": "RuleAlarmBorder",
 			"Invisible in Operation": "RuleInvisibleInOperation",
 			Disabled: "RuleDisabled",

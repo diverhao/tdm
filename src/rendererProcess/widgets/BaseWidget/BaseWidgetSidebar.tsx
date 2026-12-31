@@ -199,11 +199,14 @@ export abstract class BaseWidgetSidebar {
         this._sidebarText = new SidebarStringInput(this, text, "text", "Text");
         this._sidebarInvisibleInOperation = new SidebarCheckBox(this, text, "invisibleInOperation", "Invisible in operation");
         this._sidebarNumberScale = new SidebarNumberInput(this, text, "scale", "Scale");
+        // TextUpdate, too: a disabled text entry of a .bob file becomes one
+        const hasBinaryFormat = ["TextEntry", "Spinner", "TextUpdate"].includes(baseWidget.getType());
         this._sidebarNumberFormat = new SidebarStringChoices(this, text, "format", "Format", {
             Default: "default",
             Decimal: "decimal",
             Exponential: "exponential",
             Hexadecimal: "hexadecimal",
+            ...(hasBinaryFormat ? { Binary: "binary" } : {}),
             String: "string",
         });
         this._sidebarShowLegend = new SidebarCheckBox(this, text, "showLegend", "Show legend");

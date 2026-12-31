@@ -1,9 +1,12 @@
 import { v4 as uuidv4 } from "uuid";
 import { stripIaDeclaration } from "../../common/Epics";
 import { Log } from "../../common/Log";
+import { Macros } from "../../common/Macros";
+import { fitBobPicture } from "./fitBobPicture";
 import { BobExpressionParser } from "./BobExpressionParser";
+import { numberSettingNames, settingNames } from "./BobMacroReplacer";
 import { bobRuleNames } from "./bobRuleNames";
-import { addTerms, andTerms, chooseTerm, compareTerms, constantTerm, isKnownTerm, multiplyTerms, truthOf, type_pvUse, type_term } from "./bobTerms";
+import { addTerms, andTerms, chooseTerm, compareTerms, constantTerm, isKnownTerm, macroTerm, multiplyTerms, truthOf, type_pvUse, type_term } from "./bobTerms";
 import { convertBobPvName } from "./convertBobPvName";
 
 type type_bobJson = Record<string, any>;
@@ -25,8 +28,23 @@ type type_visibility = { isVisible: boolean; changes: { condition: string; isSho
 
 const invisibleSetting = "text.invisibleInOperation";
 
+/** Not a property of Phoebus. It is only there while a rule for the text color is converted. */
+const textColorMark = "keeps_text_color";
+
 /** Values that show whether a property has any effect in TDM */
-const samples = [{ color: [{ "$": { red: "1", green: "2", blue: "3" } }] }, "true", "false", "1", "2", "9"];
+const samples = [
+    // one of these colors can be read on every other color, see BobPropertyConverter.visibleTextColor()
+    { color: [{ "$": { red: "1", green: "2", blue: "3" } }] }, { color: [{ "$": { red: "254", green: "253", blue: "252" } }] }, "true", "false", "1", "2", "9",
+];
+
+/**
+ * Numbers that show how the settings in TDM follow from a property: the first two that are not the number in the file.
+ * A minimum above the maximum is ignored, and a rectangle only consists of its line if this is too thick.
+ */
+const getSampleNumbers = (type: string, property: string): number[] => {
+    if (property === "minimum") return [-1001, -3003, -5005];
+    return type === "rectangle" && property === "line_width" ? [1, 2, 4] : [1001, 3003, 5005];
+};
 
 /** An EmbeddedDisplay cannot be made invisible, but a rule can move it to where nobody sees it. */
 const farAway = "-100000";
@@ -104,6 +122,9 @@ export class BobRuleConverter {
             widgetTdl["text"]["wrapWord"] = false;
         }
         widgetTdl["rules"] = [...rulesTdl.filter(({ propertyName }) => !(hasLineBreak && propertyName === "Wrap Word")), ...labelRules];
+        if (widgetTdl["type"] === "Media") {
+            widgetTdl["rules"] = fitBobPicture(widgetTdl["style"], widgetTdl["rules"]);
+        }
         this.placesOfRules.set(widgetTdl, { left: widgetTdl["style"]["left"], top: widgetTdl["style"]["top"] });
         if (isEmbeddedDisplay) {
             this.addFileRules(rules.filter(({ property }) => property === "file"), bobWidgetJson, widgetTdl, convertWidget);
@@ -130,14 +151,39 @@ export class BobRuleConverter {
         }
         // the color of the text on an LED depends on whether there is a rule for its label
         const labelRules = (bobWidgetJson["rules"]?.[0]?.["rule"] ?? []).filter((ruleJson: type_bobJson) => ruleJson["$"]?.["prop_id"] === "off_label");
-        const convertProperty = (value: unknown) => this.getChanges(settings, convertWidget({ ...bobWidgetJson, [rule.property]: [value], rules: [{ rule: labelRules }] }));
-        const cases = rule.cases.map((ruleCase) => ({ condition: ruleCase.condition, changes: this.getChangesOfCase(ruleCase, bobWidgetJson[rule.property]?.[0], convertProperty) }));
+        // Phoebus adjusts the color of this text when the LED gets a value, and shows the one of a rule as it is. If the rule
+        // looks at the same PV, both happen at once.
+        const ownPvName = stripIaDeclaration(widgetTdl["channelNames"]?.[0] ?? "");
+        const keepsTextColor = rule.property === "foreground_color" && rule.pvNames.some((pvName) => pvName !== ownPvName);
+        const convertProperty = (value: unknown) => {
+            const changedJson = this.setProperty(bobWidgetJson, rule.property, value);
+            const convertedTdl = convertWidget({ ...changedJson, rules: [{ rule: labelRules }], [textColorMark]: keepsTextColor });
+            return { changes: this.getChanges(settings, convertedTdl), stateRules: convertedTdl["rules"] as type_ruleTdl[] };
+        };
+        const numberInFile = parseFloat(this.textOf(bobWidgetJson[rule.property]?.[0]));
+        // the number in the file would change nothing
+        const sampleNumbers = getSampleNumbers(bobWidgetJson["$"]?.["type"], rule.property).filter((number) => number !== numberInFile);
+        // The converter itself writes rules for a widget that looks different in each state, e.g. for the text color of an LED.
+        const stateRulesInFile: type_ruleTdl[] = widgetTdl["rules"];
+        const cases = rule.cases.map((ruleCase) => ({
+            condition: ruleCase.condition,
+            ...(this.hasFixedValue(ruleCase) ? convertProperty(ruleCase.value) : {
+                changes: this.getChangesOfCase(ruleCase, sampleNumbers, (value) => convertProperty(value).changes),
+                stateRules: stateRulesInFile,
+            }),
+        }));
 
-        const names = [...new Set(cases.flatMap(({ changes }) => Object.keys(changes)))];
-        if (names.length === 0 && samples.every((value) => Object.keys(convertProperty(value)).length === 0)) {
+        const ruleNames = bobRuleNames[widgetTdl["type"]] ?? {};
+        const isStateChanged = (stateRules: type_ruleTdl[], propertyName: string) => (
+            this.describeRules(stateRules, propertyName) !== this.describeRules(stateRulesInFile, propertyName)
+        );
+        const getChangedNames = ({ changes, stateRules }: { changes: type_changes; stateRules: type_ruleTdl[] }) => (
+            [...Object.keys(changes), ...Object.keys(ruleNames).filter((name) => isStateChanged(stateRules, ruleNames[name]))]
+        );
+        const names = [...new Set(cases.flatMap(getChangedNames))];
+        if (names.length === 0 && samples.every((value) => getChangedNames(convertProperty(value)).length === 0)) {
             throw new Error(`TDM does not have the property "${rule.property}"`);
         }
-        const ruleNames = bobRuleNames[widgetTdl["type"]] ?? {};
         if (names.length > 0 && names.every((name) => ruleNames[name] === undefined)) {
             throw new Error(`TDM has no rule for "${rule.property}"`);
         }
@@ -155,16 +201,40 @@ export class BobRuleConverter {
                 continue;
             }
             const rulesOfSetting: type_ruleTdl[] = [];
-            for (const [index, { condition }] of [...cases.entries()].reverse()) {
+            for (const [index, { condition, stateRules }] of [...cases.entries()].reverse()) {
                 // the value in the file is only needed instead of the value of a rule before this one
-                if (values[index] !== present || rulesOfSetting.length > 0) {
-                    rulesOfSetting.push(...this.createRules(condition, ruleNames[name], this.convertValue(name, values[index]), rule));
+                if (values[index] !== present || isStateChanged(stateRules, ruleNames[name]) || rulesOfSetting.length > 0) {
+                    const ownRules = this.createRules(condition, ruleNames[name], this.convertValue(name, values[index]), rule);
+                    // the last rule wins, so this one also hides the rules for the states in the file
+                    const stateRulesOfSetting = stateRules.filter(({ propertyName }) => propertyName === ruleNames[name]);
+                    rulesOfSetting.push(...ownRules, ...ownRules.flatMap(({ boolExpression }) => stateRulesOfSetting.map((stateRule) => (
+                        { ...stateRule, id: uuidv4(), boolExpression: this.joinConditions(boolExpression, stateRule.boolExpression) }
+                    ))));
                 }
             }
             result.push(...rulesOfSetting);
         }
         return result;
     };
+
+    /** The property of a rule can also be a part of a state of a multi-state LED: "states[0].color" */
+    private static setProperty = (bobWidgetJson: type_bobJson, property: string, value: unknown): type_bobJson => {
+        const [, stateIndex, name] = /^states\[(\d+)\]\.(\w+)$/.exec(property) ?? [];
+        if (name === undefined) return { ...bobWidgetJson, [property]: [value] };
+        const states: type_bobJson[] = bobWidgetJson["states"]?.[0]?.["state"] ?? [];
+        return { ...bobWidgetJson, states: [{ state: states.map((state, index) => (index === Number(stateIndex) ? { ...state, [name]: [value] } : state)) }] };
+    };
+
+    /** The value is not calculated from a number, so the widget can be converted with it. */
+    private static hasFixedValue = ({ value, calculated }: type_case) => calculated === undefined || (calculated.type === "text" && value !== undefined);
+
+    private static describeRules = (rules: type_ruleTdl[], propertyName: string): string => (
+        JSON.stringify(rules.filter((rule) => rule.propertyName === propertyName).map(({ boolExpression, propertyValue }) => [boolExpression, propertyValue]))
+    );
+
+    private static joinConditions = (first: string, second: string): string => (
+        first === "true" ? second : second === "true" ? first : `(${first}) and (${second})`
+    );
 
     /** Each state has its own first-match list. An empty label is a valid override. */
     private static convertStateLabel = (rule: type_rule, ruleName: string): type_ruleTdl[] => {
@@ -174,7 +244,7 @@ export class BobRuleConverter {
             throw new Error("TDM takes a text in brackets for a PV");
         }
         return [...rule.cases].reverse().flatMap((item) => {
-            const { label } = this.getChangesOfCase(item, undefined, asLabel);
+            const { label } = this.getChangesOfCase(item, [], asLabel);
             return this.createRules(item.condition, ruleName, String(label), rule);
         });
     };
@@ -229,6 +299,9 @@ export class BobRuleConverter {
 
     /** The switch for the logarithmic scale is a check box. */
     private static convertValue = (name: string, value: string | number | boolean) => `${name === "text.displayScale" ? value === "Log10" : value}`;
+
+    /** Whether the text of an LED has this color also if it cannot be read, see convertRule() */
+    static keepsTextColor = (bobWidgetJson: type_bobJson): boolean => bobWidgetJson[textColorMark] === true;
 
     // ------------------------- reading a rule -------------------------
 
@@ -289,7 +362,14 @@ export class BobRuleConverter {
         const readCases = (expJson: type_bobJson, index: number): type_case[] => {
             const condition = truthOf(parse(conditions[index]));
             const value = expJson["value"]?.[0] ?? "";
-            if (`${isCalculated}`.toLowerCase() !== "true") return [{ condition, value }];
+            if (`${isCalculated}`.toLowerCase() !== "true") {
+                const macro = this.textOf(value);
+                if (!settingNames.has(property) || !macro.includes("$")) return [{ condition, value }];
+                // a rule of TDM can calculate a number when the display is open, everything else is filled in already
+                if (numberSettingNames.has(property)) return [{ condition, value, calculated: macroTerm(macro) }];
+                Log.warn("Phoebus", `rule "${name}" of widget "${this.textOf(bobWidgetJson["name"]?.[0])}"`, `has the default for "${property}", it depends on a macro from outside`);
+                return [{ condition, value: new Macros([], true).apply(macro) }];
+            }
             const calculated = parse(this.textOf(expJson["expression"]?.[0] ?? value));
             if (calculated.type === "integer" && booleanProperties.has(property)) {
                 // Phoebus takes 1 and 0 for true and false, and ignores any other number
@@ -357,14 +437,12 @@ export class BobRuleConverter {
         return Object.fromEntries(Object.entries(this.getSettings(widgetTdl)).filter(([name, value]) => value !== settings[name]));
     };
 
-    private static getChangesOfCase = ({ value, calculated }: type_case, valueInFile: unknown, convertProperty: (value: unknown) => type_changes): type_changes => {
+    private static getChangesOfCase = ({ value, calculated }: type_case, [first, second]: number[], convertProperty: (value: unknown) => type_changes): type_changes => {
         if (calculated === undefined || calculated.type === "text") {
             if (value === undefined) throw new Error("its text cannot be calculated");
             return convertProperty(value);
         }
         // Two numbers tell how the setting follows from the property, for example the position with the offset of a line.
-        // The number in the file would change nothing.
-        const [first, second] = [1001, 3003, 5005].filter((number) => number !== parseFloat(this.textOf(valueInFile)));
         const [firstChanges, secondChanges] = [convertProperty(`${first}`), convertProperty(`${second}`)];
         return Object.fromEntries(Object.entries(firstChanges).map(([name, firstValue]) => {
             const secondValue = secondChanges[name];

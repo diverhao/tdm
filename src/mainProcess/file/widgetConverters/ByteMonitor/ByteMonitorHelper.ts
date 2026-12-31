@@ -210,10 +210,8 @@ export class ByteMonitorHelper extends BaseWidgetHelper {
                 }
             }
         }
-        if (tdl["channelNames"].length === 0) {
-            // without a PV all bits are off, not invalid
-            tdl["text"]["fallbackColor"] = tdl["itemColors"][0];
-        }
+        // As in Phoebus all bits are off, not invalid, as long as the PV has no value. A rule for off_color changes this, too.
+        tdl["text"]["fallbackColor"] = tdl["itemColors"][0];
         const { length, breadth } = this.getBitSize(tdl);
         if (tdl["text"]["shape"] === "round" && breadth - length < labelGap) {
             // Phoebus shows no labels if there is no space beside the lights
@@ -276,7 +274,7 @@ export class ByteMonitorHelper extends BaseWidgetHelper {
             tdl["itemColors"] = [...itemColors];
             tdl["channelNames"] = [...channelNames];
             tdl["groupNames"] = [groupName];
-            LEDHelper.addStateRules(tdl);
+            LEDHelper.addStateRules(tdl, false, true);
             return tdl;
         });
     };

@@ -388,8 +388,8 @@ export class TextEntryHelper extends BaseWidgetHelper {
             "horizontal_alignment",
             "vertical_alignment",
             "enabled",
-            "wrap_words", // not in tdm
-            "multi_line", // not in tdm
+            "wrap_words", // only of a disabled one, which is a TextUpdate in tdm
+            "multi_line", // the same
             "border_width",
             "border_color",
         ];
@@ -398,6 +398,7 @@ export class TextEntryHelper extends BaseWidgetHelper {
         tdl["style"]["left"] = 0;
         tdl["style"]["width"] = 100;
         tdl["style"]["height"] = 20;
+        tdl["style"]["borderWidth"] = 1;
         Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
         for (const propertyName of propertyNames) {
@@ -427,7 +428,7 @@ export class TextEntryHelper extends BaseWidgetHelper {
                 } else if (propertyName === "background_color") {
                     tdl["style"]["backgroundColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "format") {
-                    tdl["text"]["format"] = BobPropertyConverter.convertBobDigitFormat(propertyValue);
+                    tdl["text"]["format"] = BobPropertyConverter.convertBobTextFormat(propertyValue);
                 } else if (propertyName === "precision") {
                     tdl["text"]["scale"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["scale"]);
                 } else if (propertyName === "show_units") {
@@ -451,7 +452,9 @@ export class TextEntryHelper extends BaseWidgetHelper {
             const { format, scale, showUnit, horizontalAlign, verticalAlign, alarmBorder, invisibleInOperation } = tdl["text"];
             const textUpdateTdl = TextUpdateHelper.generateDefaultTdl();
             Object.assign(textUpdateTdl["style"], tdl["style"]);
-            Object.assign(textUpdateTdl["text"], { format, scale, showUnit, horizontalAlign, verticalAlign, alarmBorder, invisibleInOperation });
+            // Phoebus never wraps the text in a field with one line
+            const wrapWord = BobPropertyConverter.convertBobBoolean(bobWidgetJson["multi_line"], false) && BobPropertyConverter.convertBobBoolean(bobWidgetJson["wrap_words"], false);
+            Object.assign(textUpdateTdl["text"], { format, scale, showUnit, horizontalAlign, verticalAlign, wrapWord, alarmBorder, invisibleInOperation });
             textUpdateTdl["channelNames"] = tdl["channelNames"];
             return textUpdateTdl;
         }

@@ -22,6 +22,22 @@ test("states that are not in the file do not come back", () => {
     }
 });
 
+test("a Text Symbol shows the text of the value 0 as long as the PV has no value", t => {
+    const show = (text, { a, ...fields } = {}) => {
+        const states = { itemNames: ["ONE", "ZERO"], itemValues: [1, 0], itemColors: [red, red] };
+        const tdl = widgetTdl("TextSymbol", "TextSymbol_1", { channelNames: ["a"], text, ...states, ...fields });
+        const { get } = openDisplay([tdl], { values: a === undefined ? {} : { a } });
+        return mount(t, get("TextSymbol_1")._ElementTextSymbol).find("div").children;
+    };
+    assert.deepEqual([undefined, 0, 1, 7].map(a => show({}, { a })), ["ZERO", "ZERO", "ONE", ""]);
+    assert.equal(show({}, { channelNames: [] }), "ZERO");
+    // a text for this case that the user has chosen
+    assert.deepEqual([undefined, 0, 7].map(a => show({ fallbackText: "?" }, { a })), ["?", "ZERO", "?"]);
+    // the names come from the PV, or there is no state for 0
+    assert.equal(show({ useChannelItems: true }), "");
+    assert.equal(show({}, { itemNames: ["ONE"], itemValues: [1] }), "");
+});
+
 test("a state without a color keeps its name and value, and has the fallback color", () => {
     const [names, values, fallbackColor] = [["A", "B", "C"], [0, 1, 2], "rgba(1,1,1,1)"];
     for (const type of ["TextSymbol", "LEDMultiState"]) {

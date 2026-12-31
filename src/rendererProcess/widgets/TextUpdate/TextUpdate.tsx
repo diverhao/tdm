@@ -6,6 +6,7 @@ import { BaseWidget } from "../BaseWidget/BaseWidget";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { TextUpdateRule } from "./TextUpdateRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
+import { isTextWrapped } from "../BaseWidget/isTextWrapped";
 import { calcTextAlign } from "../calcTextAlign";
 import { type_TextUpdate_tdl, defaultTextUpdateTdl } from "../../../common/types/type_widget_tdl";
 
@@ -54,7 +55,7 @@ export class TextUpdate extends BaseWidget {
     _ElementAreaRaw = ({ }: any): React.JSX.Element => {
         const allText = this.getAllText();
 
-        const whiteSpace = allText.wrapWord ? "normal" : "pre";
+        const whiteSpace = isTextWrapped(this) ? "normal" : "pre";
         const horizontalAlign = allText.horizontalAlign;
         const verticalAlign = allText.verticalAlign;
         const { height, fontSize } = this.getAllStyle();

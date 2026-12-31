@@ -204,10 +204,6 @@ export class MainProcess {
         // manage all windows
         this._windowAgentsManager = new WindowAgentsManager(this);
 
-        // ignore ssl error
-        app.commandLine.appendSwitch("ignore-certificate-errors");
-        app.commandLine.appendSwitch("allow-insecure-localhost", "true");
-
         this.enableLogToFile();
 
         // main process mode specific initializations

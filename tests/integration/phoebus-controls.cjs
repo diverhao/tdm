@@ -130,17 +130,17 @@ runWithElectron("phoebus controls", async () => {
         await writes(`${type} of a number`, ["L", 0], [type, wide, items("A", "B", "C")], () => clickText("C"), [2]);
         await writes(`${type}, disabled`, ["E3", 0], [type, { ...wide, enabled: false }], () => clickText("High"), []);
     }
-    // Phoebus looks for the text among the states of the PV, whatever its place in the file is
-    await writes("a choice with items in another order", ["E3", 1], ["choice", wide, items("High", "Low")], () => clickText("High"), [2]);
+    // the names are only labels, an item writes its place in the list
+    await writes("a choice with names like other states", ["E3", 1], ["choice", wide, items("High", "Low")], () => clickText("High"), [0]);
     assert.ok(!(await d.text()).includes("Mid"), "only the items of the file are shown");
-    await writes("a choice with an unknown item", ["E3", 1], ["choice", wide, items("Highest", "Low")], () => clickText("Highest"), []);
-    await d.until("the reason", async () => (await d.text()).includes('E3: it has no state "Highest"'));
-    await clickText("OK");
-    await writes("a combo box with items in another order", ["E3", 1], ["combo", wide, items("High", "Low")], () => choose("High"), [2]);
+    await writes("a choice with names that the PV does not have", ["E3", 0], ["choice", wide, items("ZERO", "ONE")], () => clickText("ONE"), [1]);
+    // as in a widget of a TDL file: a record can have states without a name, only the server knows them
+    await writes("a choice with more items than named states", ["E3", 1], ["choice", wide, items("A", "B", "C", "D")], () => clickText("D"), [3]);
+    await writes("a combo box with names like other states", ["E3", 1], ["combo", wide, items("High", "Low")], () => choose("High"), [0]);
     const options = () => d.run(() => [...document.querySelectorAll("option")].map(({ text, selected }) => selected ? `(${text})` : text));
     await d.until("the new state", async () => (await options()).join() === ",(High),Low");
-    d.ioc.set("ca://E3", { value: 1 });
-    await d.until("a state that is not in the list", async () => (await options()).join() === "(Mid),High,Low");
+    d.ioc.set("ca://E3", { value: 2 });
+    await d.until("a state that is not in the list", async () => (await options()).join() === "(High),High,Low");
     await writes("a combo box of an enum", ["E3", 0], ["combo", wide], () => choose("Mid"), [1]);
     await writes("a combo box with numbers", ["D", 5], ["combo", wide, items("2.5", "5")], () => choose("2.5"), [2.5]);
     await writes("a disabled combo box", ["E3", 0], ["combo", { ...wide, enabled: false }], () => choose("Mid"), []);
@@ -164,6 +164,12 @@ runWithElectron("phoebus controls", async () => {
     await writes("a number", ["D", 1], ["textentry", box], enter("12.5"), [12.5]);
     await writes("a number with its unit", ["D", 1], ["textentry", { ...box, format: 1, precision: 3 }], enter("2.25 mA"), [2.25]);
     await writes("a hexadecimal number", ["L", 1], ["textentry", { ...box, format: 4 }], enter("0x1F"), [31]);
+    await writes("a binary number", ["L", 1], ["textentry", { ...box, format: 10 }], enter("0b1010"), [10]);
+    await writes("a binary number of a spinner", ["L", 1], ["spinner", { ...box, format: 10 }], enter("101"), [5]);
+    await writes("the arrow up of a binary spinner", ["L", 5], ["spinner", { ...box, format: 10 }], click(210, 107), [6]);
+    await writes("a wrong binary number", ["L", 1], ["textentry", { ...box, format: 10 }], enter("12"), []);
+    await d.until("the reason", async () => (await d.text()).includes('"12" is not a binary number'));
+    await clickText("OK");
     await writes("a state", ["E2", 0], ["textentry", box], enter("Open"), [1]);
     await writes("a text", ["S", "old"], ["textentry", box], enter("a new text"), ["a new text"]);
     await writes("a waveform", ["W", [1, 2, 3]], ["textentry", box], enter("4, 5.5, 6"), [[4, 5.5, 6]]);

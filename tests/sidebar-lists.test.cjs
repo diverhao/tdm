@@ -122,12 +122,12 @@ test("a plain number replaces the text of an item as a number, so that the butto
     display.checkSaved();
 });
 
-test("a Combo Box from a .bob file writes the name of an item with a text, so its value takes only a number", t => {
+test("a Combo Box from a .bob file that was saved with its names as values can get other texts and numbers", t => {
     const display = openDisplayPage(t, [widgetTdl("ComboBox", "ComboBox_1", { text: { useChannelItems: false, phoebus: true }, itemNames: ["Fast", "Slow"], itemValues: ["Fast", "Slow"] })]);
     display.select("ComboBox_1");
-    const steps = display.numSteps(), value = () => display.field("# 0/Value").node;
-    display.page.enter(value(), "release");
-    assert.deepEqual([value().value, display.numSteps()], ["Fast", steps]);
+    const value = () => display.field("# 0/Value").node;
+    display.step(() => display.page.enter(value(), "release"));
+    assert.deepEqual(display.tdl().ComboBox_1.itemValues, ["release", "Slow"]);
     display.step(() => display.page.enter(value(), "10"));
     assert.deepEqual(display.tdl().ComboBox_1.itemValues, [10, "Slow"]);
 });

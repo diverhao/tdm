@@ -2,6 +2,7 @@ import WebSocket from "ws";
 import { app } from "electron";
 import * as fs from "fs";
 import path from "path";
+import os from "os";
 import { isRemotePath } from "../../common/GlobalMethods";
 import { Log } from "../../common/Log";
 import { type_input_args } from "../../common/types/IpcEventArgType";
@@ -90,6 +91,91 @@ export const processArgsAttach = (args: type_input_args, argv: string[] = proces
     }
 }
 
+// ------------------------- data of the browser --------------------------
+
+const isProcessRunning = (pid: number): boolean => {
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (e) {
+        // the process of another user
+        return (e as NodeJS.ErrnoException).code === "EPERM";
+    }
+};
+
+/**
+ * Whether another TDM has the lock of Electron, without asking for the lock. On macOS and Linux it is a link to a name with
+ * the computer and the process.
+ */
+export const isAnotherInstanceRunning = (): boolean => {
+    try {
+        const owner = fs.readlinkSync(path.join(app.getPath("userData"), "SingletonLock"));
+        const separator = owner.lastIndexOf("-");
+        // a process of another computer cannot be checked, both have the same home folder
+        return owner.slice(0, separator) !== os.hostname() || isProcessRunning(Number(owner.slice(separator + 1)));
+    } catch {
+        // there is no lock
+        return false;
+    }
+};
+
+/** The logins of the user in web pages. The file is in use by the other TDM, so this can fail. */
+const copyCookies = (toFolder: string) => {
+    // the second one is on Windows
+    for (const name of ["Cookies", path.join("Network", "Cookies")]) {
+        const file = path.join(app.getPath("userData"), name);
+        try {
+            if (fs.existsSync(file)) {
+                fs.mkdirSync(path.dirname(path.join(toFolder, name)), { recursive: true });
+                fs.copyFileSync(file, path.join(toFolder, name));
+            }
+        } catch (e) {
+            Log.info("The user must log in again in the web pages of this TDM", e);
+        }
+    }
+};
+
+/** Remove the folders of processes that have ended. Those of another computer with the same home folder are kept for 30 days. */
+const removeOldSessionData = (parent: string) => {
+    const prefix = `${os.hostname()}-`;
+    for (const name of fs.readdirSync(parent)) {
+        const folder = path.join(parent, name);
+        const pid = /-(\d+)$/.exec(name)?.[1];
+        if (pid === undefined) {
+            continue;
+        }
+        // the name of another computer can begin with the name of this one
+        const isOwnComputer = name === `${prefix}${pid}`;
+        const isOld = isOwnComputer ? !isProcessRunning(Number(pid)) : Date.now() - fs.lstatSync(folder).mtimeMs > 30 * 24 * 3600 * 1000;
+        if (isOld) {
+            fs.rm(folder, { recursive: true, force: true }, () => { });
+        }
+    }
+};
+
+/**
+ * Keep the caches and databases of the browser apart from the ones of the TDM that is already running. The browser waits one
+ * second for a database that is in use: the first window would be blank for so long, and TDM would end later.
+ *
+ * TDM itself stores nothing there. So the folder is only for this process, and the next TDM removes it. Web pages know the
+ * logins of the first TDM, a login made here is forgotten at the end. It must be set before Electron is ready.
+ */
+export const useOwnSessionData = () => {
+    const parent = path.join(app.getPath("userData"), "Other Instances");
+    const folder = path.join(parent, `${os.hostname()}-${process.pid}`);
+    try {
+        // an earlier process can have had the same number
+        fs.rmSync(folder, { recursive: true, force: true });
+        fs.mkdirSync(folder, { recursive: true });
+        copyCookies(folder);
+        app.setPath("sessionData", folder);
+        removeOldSessionData(parent);
+    } catch (e) {
+        // it only takes longer
+        Log.info("This TDM uses the browser data of the other TDM", e);
+    }
+};
+
 // ------------------------- open files at start --------------------------
 
 /**
@@ -126,8 +212,9 @@ export const openTdlInFirstExistingInstance = (args: type_input_args): boolean =
         // Only what the other instance uses, see isInputArgs(). Electron delivers nothing at all if this object has 9 to 13
         // entries: their number is the last byte of the message, and Electron removes white space there.
         const { macros, cwd, profile, alsoOpenDefaults } = args;
-        app.requestSingleInstanceLock({ fileNames, macros, cwd, profile, alsoOpenDefaults });
-        return true;
+        // When several instances start together, or when the other one ends just now, this one can get the lock here. Then
+        // nobody else has the files.
+        return !app.requestSingleInstanceLock({ fileNames, macros, cwd, profile, alsoOpenDefaults });
     }
 }
 
@@ -232,10 +319,13 @@ export const openTdlInNewInstance = (args: type_input_args) => {
      */
     app.on("open-file", (event: any, filePath: string) => {
         event.preventDefault();
-        // this instance is the first instance of TDM
-        if (app.requestSingleInstanceLock() === true) {
-            openTdlFilesAsRequestedByAnotherInstance([filePath], mainProcess);
-        }
+        // a file that starts TDM comes before Electron is ready, that is too early for the lock, see startMainProcess.ts
+        void app.whenReady().then(() => {
+            // this instance is the first instance of TDM
+            if (app.requestSingleInstanceLock() === true) {
+                openTdlFilesAsRequestedByAnotherInstance([filePath], mainProcess);
+            }
+        });
     })
 
 

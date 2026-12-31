@@ -7,6 +7,8 @@ import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { TextSymbolRule } from "./TextSymbolRule";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { calcTextAlign } from "../calcTextAlign";
+import { isTextWrapped } from "../BaseWidget/isTextWrapped";
+import { expandCaption } from "../BaseWidget/phoebusState";
 import { type_TextSymbol_tdl, defaultTextSymbolTdl } from "../../../common/types/type_widget_tdl";
 
 export class TextSymbol extends BaseWidget {
@@ -60,7 +62,7 @@ export class TextSymbol extends BaseWidget {
 
         const allText = this.getAllText();
 
-        const whiteSpace = allText.wrapWord ? "normal" : "pre";
+        const whiteSpace = isTextWrapped(this) ? "normal" : "pre";
         const justifyContent = allText.horizontalAlign;
         const alignItems = allText.verticalAlign;
         const outline = this._getElementAreaRawOutlineStyle();
@@ -116,9 +118,21 @@ export class TextSymbol extends BaseWidget {
                     backgroundColor: backgroundColor,
                 }}
             >
-                {this.calcItemText()}
+                {this.calcShownText()}
             </div>
         );
+    };
+
+    /**
+     * As long as the PV has no value, it shows the text of the value 0, as in Phoebus. A text that the user has chosen for
+     * this case comes first. The texts of the PV are not known without a connection.
+     */
+    private calcShownText = (): string => {
+        const { fallbackText, useChannelItems } = this.getAllText();
+        if (g_widgets1.isEditing() || this._hasFirstChannelValue() || fallbackText !== "" || useChannelItems) {
+            return this.calcItemText();
+        }
+        return expandCaption(this, this.getItemNames()[this.calcItemValues().indexOf(0)] ?? "");
     };
 
     // -------------------------- tdl -------------------------------

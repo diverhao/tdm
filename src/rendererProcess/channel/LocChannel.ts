@@ -72,9 +72,9 @@ export class LocChannel {
     handleMonitorResult = this.handleGetResult;
 
     /** @throws when a text does not fit the present value */
-    parseInput(input: type_IaValue, { isHexadecimal }: type_inputOptions = {}): type_IaValue {
+    parseInput(input: type_IaValue, { numberBase }: type_inputOptions = {}): type_IaValue {
         if (typeof input !== "string") return input;
-        return parseInternalInput(input, this.value, this.enumChoices, { isEmptyTextArray: this.isEmptyTextArray, isHexadecimal });
+        return parseInternalInput(input, this.value, this.enumChoices, { isEmptyTextArray: this.isEmptyTextArray, numberBase });
     }
 
     getValueForDisplay(raw = false): type_IaValue {

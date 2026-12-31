@@ -94,6 +94,7 @@ export class ThermometerHelper extends BaseWidgetHelper {
             "visible",
             "tooltip", // not in tdm
             "pv_name",
+            "border_alarm_sensitive",
             "fill_color",
             "limits_from_pv",
             "minimum",
@@ -126,6 +127,8 @@ export class ThermometerHelper extends BaseWidgetHelper {
                     tdl["text"]["invisibleInOperation"] = !BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "pv_name") {
                     tdl["channelNames"].push(convertBobPvName(BobPropertyConverter.convertBobString(propertyValue)));
+                } else if (propertyName === "border_alarm_sensitive") {
+                    tdl["text"]["alarmBorder"] = BobPropertyConverter.convertBobBoolean(propertyValue, true);
                 } else if (propertyName === "fill_color") {
                     tdl["text"]["fillColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "limits_from_pv") {

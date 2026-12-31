@@ -308,7 +308,6 @@ export class ComboBoxHelper extends BaseWidgetHelper {
         tdl["style"]["width"] = 100;
         tdl["style"]["height"] = 30;
         tdl["itemNames"] = ["item 0"];
-        // an item from the file is looked up among the states of the PV when it is written, see findListedStates()
         tdl["text"]["useChannelItems"] = true;
         tdl["text"]["horizontalAlign"] = "flex-start";
         Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
@@ -353,8 +352,7 @@ export class ComboBoxHelper extends BaseWidgetHelper {
             }
         }
 
-        // like Phoebus, write what is shown. A PV with a number does not accept a text.
-        tdl["itemValues"] = tdl["itemNames"].map((name) => isNumericText(name) ? Number(name) : name);
+        tdl["itemValues"] = this.calcBobItemValues(tdl["itemNames"]);
         // the widget shows only the items that have a color
         tdl["itemColors"] = tdl["itemNames"].map((_, index) => tdl["itemColors"][index] ?? tdl["itemColors"][0]);
 
@@ -364,5 +362,15 @@ export class ComboBoxHelper extends BaseWidgetHelper {
         BobPropertyConverter.protectDisabledPv(bobWidgetJson, tdl);
 
         return tdl;
+    };
+
+    /**
+     * A .bob file has no values. The name of an item is only its label in TDM, so each item gets its index. But in a list
+     * of numbers the value is the number, for example a setpoint. A macro can stand for a number, too. A text among numbers
+     * stays a text: its index would look like one of the numbers.
+     */
+    private static calcBobItemValues = (itemNames: string[]): (number | string)[] => {
+        const hasNumbers = itemNames.some((name) => isNumericText(name) || name.includes("$"));
+        return itemNames.map((name, index) => !hasNumbers ? index : isNumericText(name) ? Number(name) : name);
     };
 }

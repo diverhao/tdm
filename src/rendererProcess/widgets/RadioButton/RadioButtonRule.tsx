@@ -20,6 +20,8 @@ export class RadioButtonRule extends BaseWidgetRule {
 			"Horizontal Align": "RuleXAlign",
 			"Vertical Align": "RuleYAlign",
 			"Box Width": "RuleSlideButtonBoxWidth",
+			"Item 0 Color": "RuleItem0Color",
+			"Item 1 Color": "RuleItem1Color",
 			"Wrap Word": "RuleWrapWord",
 			"Use Channel Items": "RuleChoiceButtonUseChannelItems",
 			"Alarm Border": "RuleAlarmBorder",

@@ -197,6 +197,7 @@ export const type_Label_text_tdl_schema = {
     alarmBackground: "boolean",
     alarmText: "boolean",
     alarmLevel: "string",
+    phoebus: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_Label_tdl_schema = {
@@ -248,6 +249,7 @@ export const defaultLabelTdl: type_Label_tdl = {
         alarmBackground: false,
         alarmText: false,
         alarmLevel: "MINOR",
+        phoebus: undefined,
     },
     channelNames: [],
     groupNames: [],
@@ -1690,6 +1692,7 @@ export const type_TextUpdate_text_tdl_schema = {
     alarmText: "boolean",
     alarmBackground: "boolean",
     alarmLevel: "string",
+    phoebus: ["boolean", "undefined"],
 } as const satisfies TypeSchema;
 
 export const type_TextUpdate_tdl_schema = {
@@ -1743,6 +1746,7 @@ export const defaultTextUpdateTdl: type_TextUpdate_tdl = {
         alarmText: false,
         alarmBackground: false,
         alarmLevel: "MINOR",
+        phoebus: undefined,
     },
     channelNames: [],
     groupNames: [],

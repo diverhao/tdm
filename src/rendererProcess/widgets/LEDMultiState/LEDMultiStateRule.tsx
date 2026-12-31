@@ -23,6 +23,8 @@ export class LEDMultiStateRule extends BaseWidgetRule {
             "Shape": "RuleLEDShape",
 			"Alarm Border": "RuleAlarmBorder",
 			"Fallback Color": "RuleLEDFallbackColor",
+			"Item 0 Color": "RuleItem0Color",
+			"Item 1 Color": "RuleItem1Color",
             "Fallback Text": "RuleLEDMultiStateFallbackText",
 			"Invisible in Operation": "RuleInvisibleInOperation",
 		};

@@ -99,6 +99,36 @@ test("tdm --attach opens all files in the running TDM", async t => {
     assert.ok(openedFiles(tdm).includes(third));
 });
 
+test("a file from the Finder asks for the lock only when Electron is ready, and opens in the first TDM", async t => {
+    const tdm = await startTdm(t);
+    const file = join(displayFolder(tdm, "finder"), "pump.tdl");
+    answerSecondInstances(t, tdm);
+    let setReady, isFirst = true;
+    const ready = new Promise(resolve => { setReady = resolve; });
+    t.mock.method(app, "whenReady", () => ready);
+    const lock = t.mock.method(app, "requestSingleInstanceLock", () => isFirst);
+    let prevented = 0;
+    const openFile = () => app.emit("open-file", { preventDefault: () => prevented++ }, file);
+    openFile();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual([prevented, lock.mock.callCount()], [1, 0], "macOS never gets ready if the lock is refused earlier");
+    setReady();
+    await until("the display", () => openedFiles(tdm).length === 1);
+    assert.deepEqual(openedFiles(tdm), [file]);
+    isFirst = false;
+    openFile();
+    await until("the second request", () => lock.mock.callCount() === 2);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(openedFiles(tdm).length, 1);
+});
+
+test("a TDM that gets the lock while it hands over its files opens them itself", t => {
+    const answers = [false, true];
+    const lock = t.mock.method(app, "requestSingleInstanceLock", () => answers.shift());
+    assert.equal(openTdlInFirstExistingInstance(commandLine({ attach: -2, fileNames: ["/a.tdl"] })), false);
+    assert.equal(lock.mock.callCount(), 2);
+});
+
 test("several files start the profile of a TDM that has none selected, once", async t => {
     const tdm = await startTdm(t, { profile: null });
     const files = [join(displayFolder(tdm, "a"), "pump.tdl"), join(displayFolder(tdm, "b"), "pump.tdl")];

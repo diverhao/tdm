@@ -142,24 +142,7 @@ export class MediaHelper extends BaseWidgetHelper {
             }
         }
 
-        this.fitRotatedPicture(tdl["style"], BobPropertyConverter.convertBobNum(bobWidgetJson["rotation"]));
-
+        // BobRuleConverter fits the picture after width and height rules have been converted.
         return tdl;
-    };
-
-    /**
-     * Phoebus makes a rotated picture so small that it fits into its widget. TDM turns the widget with the picture, so
-     * the widget must be smaller. Its center stays where it is.
-     */
-    private static fitRotatedPicture = (style: type_Media_tdl["style"], angle: number) => {
-        const { left, top, width, height } = style;
-        const cos = Math.abs(Math.cos(angle * Math.PI / 180));
-        const sin = Math.abs(Math.sin(angle * Math.PI / 180));
-        const isUpright = cos < 1e-6;
-        const scale = Math.min(1, width / (width * cos + height * sin), height / (width * sin + height * cos));
-        style["width"] = isUpright ? height : width * scale;
-        style["height"] = isUpright ? width : height * scale;
-        style["left"] = left + (width - style["width"]) / 2;
-        style["top"] = top + (height - style["height"]) / 2;
     };
 }

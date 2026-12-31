@@ -77,7 +77,8 @@ export class RuleColorComponent extends RuleComponent {
      */
     getWidgetValue = () => {
         if (this._itemIndex !== undefined) {
-            return this.getRule().getRules().getMainWidget().getItemColors()[this._itemIndex];
+            // a widget can have less than two items
+            return this.getRule().getRules().getMainWidget().getItemColors()[this._itemIndex] ?? this.getObj()["fallbackColor"];
         }
         return this.getObj()[this.getPropertyName()];
     };

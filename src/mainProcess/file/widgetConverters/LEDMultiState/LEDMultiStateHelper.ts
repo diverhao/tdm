@@ -4,6 +4,7 @@ import { Log } from "../../../../common/Log";
 import { defaultLEDMultiStateTdl, type_LEDMultiState_tdl } from "../../../../common/types/type_widget_tdl";
 import { BobPropertyConverter } from "../../BobPropertyConverter";
 import { BobExpressionParser } from "../../BobExpressionParser";
+import { BobRuleConverter } from "../../BobRuleConverter";
 import { convertBobPvName } from "../../convertBobPvName";
 import { BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import { v4 as uuidv4 } from "uuid";
@@ -103,7 +104,9 @@ export class LEDMultiStateHelper extends BaseWidgetHelper {
             }
         }
 
-        this.addTextColorRules(tdl);
+        if (!BobRuleConverter.keepsTextColor(bobWidgetJson)) {
+            this.addTextColorRules(tdl);
+        }
 
         return tdl;
     };

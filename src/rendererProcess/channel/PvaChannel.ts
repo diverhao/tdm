@@ -205,7 +205,7 @@ export class PvaChannel {
     };
 
     /** @throws when the input does not fit the channel */
-    parseInput = (input: type_IaValue, { isHexadecimal }: type_inputOptions = {}): type_pva_value => {
+    parseInput = (input: type_IaValue, { numberBase }: type_inputOptions = {}): type_pva_value => {
         // Reject writes until the channel has completed its initial connection.
         if (!this.isConnected()) {
             throw new Error("the PV is not connected");
@@ -221,7 +221,7 @@ export class PvaChannel {
             if (state === undefined || others.length > 0) {
                 throw new Error("the PV has space for one state, not for an array");
             }
-            return parseEnumInput(state, choices, choices.length, isHexadecimal);
+            return parseEnumInput(state, choices, choices.length, numberBase);
         }
 
         const type = this.getPvaFieldType(this.getValuePvRequest());
@@ -231,7 +231,7 @@ export class PvaChannel {
         if (!this.canPut()) {
             throw new Error("this field only describes the value of the PV");
         }
-        return parsePvaInput(input, type, this.getUnit(), isHexadecimal);
+        return parsePvaInput(input, type, this.getUnit(), numberBase);
     };
 
     /** An enum_t has the fields index and choices. */

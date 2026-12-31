@@ -15,6 +15,7 @@ Object.assign(globalThis, {
     removeEventListener: (name, listener, options) => listeners.set(name, (listeners.get(name) ?? [])
         .filter(other => other.listener !== listener || other.isCapture !== isCapture(options))),
     getComputedStyle: () => ({}),
+    getSelection: () => ({ rangeCount: 0, anchorNode: null, anchorOffset: 0, focusNode: null, focusOffset: 0, toString: () => "", removeAllRanges() {} }),
     matchMedia: () => ({ matches: false, addEventListener() {} }),
     FontFace: class { load() { return Promise.resolve(this); } },
 });

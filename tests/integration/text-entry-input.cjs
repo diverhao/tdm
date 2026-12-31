@@ -215,8 +215,23 @@ async function testKindsOfValues() {
     assert.deepEqual(writes(), [["ca://STATUS", 26]], "also without 0x");
     await display.settle();
 
+    const [binary] = await showEntries(["STATUS"], { text: { format: "binary", scale: 8 } });
+    assert.deepEqual(await texts(), ["0b00011010"]);
+    for (const [text, value, shown] of [["0b101", 5, "0b00000101"], ["11010", 26, "0b00011010"]]) {
+        await display.click(...binary);
+        await display.type(text);
+        await display.key("Enter");
+        await display.settle();
+        assert.deepEqual([writes(), await texts()], [[["ca://STATUS", value]], [shown]]);
+    }
+    await display.click(...binary);
+    await display.key("Enter");
+    assert.deepEqual(writes(), [["ca://STATUS", 26]], "the present value without an edit");
+
     // the key that sends the text does not close the message at once
-    for (const [text, format, problem] of [["1G", "hexadecimal", /"1G" is not a hexadecimal number/], ["3e-", "default", /"3e-" is not a number/]]) {
+    for (const [text, format, problem, shown] of [
+        ["1G", "hexadecimal", /"1G" is not a hexadecimal number/, "0x1a"], ["12", "binary", /"12" is not a binary number/, "0b11010"], ["3e-", "default", /"3e-" is not a number/, "26"],
+    ]) {
         const [entry] = await showEntries(["STATUS"], { text: { format } });
         await display.click(...entry);
         await display.type(text);
@@ -225,7 +240,7 @@ async function testKindsOfValues() {
         assert.match(await message(), problem);
         assert.match(await message(), /Failed to change .*STATUS/);
         await display.key("Escape");
-        assert.deepEqual([await message(), (await texts())[0], writes()], [undefined, format === "default" ? "26" : "0x1a", []]);
+        assert.deepEqual([await message(), (await texts())[0], writes()], [undefined, shown, []]);
     }
 
     const [characters] = await showEntries(["MESSAGE"], { text: { format: "string" } });
@@ -239,6 +254,98 @@ async function testKindsOfValues() {
     await display.type("Open");
     await display.key("Enter");
     assert.deepEqual(writes(), [["ca://STATE", 1]]);
+}
+
+/** The box does not keep its selection: the next click at the same spot selects the whole text again, and the first key replaces it. */
+async function testNextClick() {
+    for (const [type, place] of [["TextEntry", [20, 20, 160, 30]], ["Spinner", [20, 20, 160, 30]], ["Probe", [20, 20, 500, 400]]]) {
+        await display.load([widget(type, `${type}_1`, { place, pvs: ["ca://STATUS"] })]);
+        const { x, y, height } = (await display.find("input[name=value]"))[0];
+        // on the first digit and behind the last one
+        for (const offset of [2, 60]) {
+            for (const leave of ["Enter", "Escape"]) {
+                display.ioc.set("ca://STATUS", { value: 26 });
+                await display.settle();
+                await display.click(x + offset, y + height / 2);
+                assert.deepEqual(await typed(), ["26", "26", 0]);
+                await display.key(leave);
+                await display.settle();
+                assert.equal(await typed(), undefined);
+                writes();
+                await display.click(x + offset, y + height / 2);
+                assert.deepEqual(await typed(), ["26", "26", 0], `${type}, ${offset} pixels, after ${leave}`);
+                await display.key("5");
+                await display.key("Enter");
+                await display.settle();
+                assert.deepEqual(writes(), [["ca://STATUS", 5]], `${type}, ${offset} pixels, after ${leave}`);
+            }
+        }
+    }
+    const { x, y, height } = (await display.find("input[name=channelName]"))[0];
+    for (let i = 0; i < 2; i++) {
+        await display.click(x + 200, y + height / 2);
+        assert.deepEqual(await typed(), ["ca://STATUS", "ca://STATUS", 0], "the name in the title of the Probe");
+        await display.click(800, 650);
+        assert.equal(await typed(), undefined);
+    }
+}
+
+/**
+ * Another window gets the focus while a box has it. The first click after that selects the whole text, also if it brings the
+ * window back, before or after the window has the focus. The next one sets the cursor.
+ */
+async function testReturnToWindow() {
+    const leave = async () => {
+        await display.devtools("Emulation.setFocusEmulationEnabled", { enabled: false });
+        display.window.blurWebView();
+        await display.until("the loss of the focus", () => display.run(() => !document.hasFocus()));
+    };
+    const comeBack = async () => {
+        display.window.focusOnWebView();
+        await display.until("the focus", () => display.run(() => document.hasFocus()));
+    };
+    for (const [type, place] of [["TextEntry", [20, 20, 160, 30]], ["Spinner", [20, 20, 160, 30]], ["Probe", [20, 20, 500, 400]]]) {
+        display.ioc.set("ca://STATUS", { value: 26 });
+        await display.load([widget(type, `${type}_1`, { place, pvs: ["ca://STATUS"] })]);
+        await display.settle();
+        const { x, y, height } = (await display.find("input[name=value]"))[0];
+        const position = [x + 60, y + height / 2];
+        const { press, release } = display;
+        for (const [name, steps, expected] of [
+            ["no click", [comeBack], ["26", "26", 0]],
+            ["the focus before the click", [comeBack, press, release], ["26", "26", 0]],
+            ["the focus during the click", [press, comeBack, release], ["26", "26", 0]],
+            ["the focus after the click", [press, release, comeBack], ["26", "26", 0]],
+            ["two clicks", [comeBack, press, release, press, release], ["26", "", 2]],
+            ["a double click", [comeBack, (...place) => display.doubleClick(...place)], ["26", "26", 0]],
+            ["a click in a typed text", [comeBack, () => display.key("1"), () => display.key("2"), press, release], ["12", "", 2]],
+        ]) {
+            await display.click(...position);
+            await leave();
+            for (const step of steps) await step(...position);
+            await display.settle();
+            assert.deepEqual(await typed(), expected, `${type}, ${name}`);
+            writes();
+            await display.key("5");
+            await display.key("Enter");
+            await display.settle();
+            assert.deepEqual(writes(), [["ca://STATUS", expected[1] === "26" ? 5 : Number(expected[0] + "5")]], `${type}, ${name}`);
+            display.ioc.set("ca://STATUS", { value: 26 });
+            await display.settle();
+        }
+        // the box loses its place when the PV goes away
+        await display.click(...position);
+        await leave();
+        display.ioc.disconnect("ca://STATUS");
+        await display.settle();
+        display.ioc.reconnect("ca://STATUS", { value: 26 });
+        await display.settle(6);
+        await comeBack();
+        await display.click(...position);
+        assert.deepEqual(await typed(), ["26", "26", 0], `${type}, the PV was away`);
+        await display.key("Escape");
+    }
+    await display.devtools("Emulation.setFocusEmulationEnabled", { enabled: true });
 }
 
 /** The question before a write shows the whole text: where its lines end, and which spaces it has. */
@@ -351,7 +458,7 @@ runWithElectron("Text Entry and shown values", async () => {
         "ca://STATUS": { type: "LONG", value: 255 }, "ca://STATE": { type: "ENUM", labels: ["Closed", "Open"], value: 0 }, "ca://MESSAGE": { type: "CHAR", count: 200, value: Array(200).fill(0) },
     }, { width: 900, height: 700 });
     try {
-        for (const test of [testTyping, testNumberInPieces, testReturnOfPv, testClipping, testSelection, testKindsOfValues, testQuestion, testClicksOnShownValues, testEditing, testDrawingPolyline]) await test();
+        for (const test of [testTyping, testNumberInPieces, testReturnOfPv, testClipping, testSelection, testKindsOfValues, testNextClick, testReturnToWindow, testQuestion, testClicksOnShownValues, testEditing, testDrawingPolyline]) await test();
         assert.deepEqual(display.problems, []);
     } finally {
         display.close();

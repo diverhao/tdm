@@ -114,9 +114,9 @@ export const ruleComponentCreators: Record<string, ((rule: BaseWidgetRule) => Ru
     RulePictureOpacity: (rule) => new RuleInputComponent(rule, "text", "opacity", "number"),
     RulePictureStretchToFit: (rule) => new RuleCheckBoxComponent(rule, "text", "stretchToFit"),
     RuleMediaDefaultFileName: (rule) => new RuleInputComponent(rule, "text", "fileName", "string"),
-    // the widget has these colors in its items: 0 is off, 1 is on
-    RuleBooleanButtonOnColor: (rule) => new RuleColorComponent(rule, "text", "onColor", 1),
-    RuleBooleanButtonOffColor: (rule) => new RuleColorComponent(rule, "text", "offColor", 0),
+    // the widget has these colors in its items, see BaseWidget.calcRuleItemColor()
+    RuleItem0Color: (rule) => new RuleColorComponent(rule, "text", "item0Color", 0),
+    RuleItem1Color: (rule) => new RuleColorComponent(rule, "text", "item1Color", 1),
     RuleOutlineColor: (rule) => new RuleColorComponent(rule, "style", "outlineColor"),
     RuleOutlineStyle: (rule) => new RuleChoicesComponent(rule, "style", "outlineStyle", "string", {
         Solid: "solid",

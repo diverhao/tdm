@@ -160,9 +160,7 @@ test("properties that Phoebus leaves out get the Phoebus default", async t => {
     assert.equal((await convertOne(t, "led", "<bit>3</bit>")).text.bit, 3);
     assert.equal((await convertOne(t, "multi_state_led")).text.fallbackText, "Err");
     assert.equal((await convertOne(t, "spinner")).text.showUnit, false);
-    // there is space for one line only
-    assert.equal((await convertOne(t, "textupdate")).text.wrapWord, false);
-    assert.equal((await convertOne(t, "textupdate", "<height>40</height>")).text.wrapWord, true);
+    for (const type of ["label", "textupdate", "text-symbol"]) assert.equal((await convertOne(t, type)).text.wrapWord, true, type);
     assert.equal((await convertOne(t, "picture")).text.stretchToFit, false);
     assert.match((await convertOne(t, "symbol")).style.backgroundColor, /, ?0\)$/);
     const image = await convertOne(t, "image");

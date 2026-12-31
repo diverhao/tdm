@@ -7,7 +7,7 @@ import { ComboBoxSidebar } from "./ComboBoxSidebar";
 import { BaseWidgetRules } from "../BaseWidget/BaseWidgetRules";
 import { writeChosenItem } from "../BaseWidget/writeChosenItem";
 import { ComboBoxRule } from "./ComboBoxRule";
-import { findListedStates } from "../BaseWidget/findListedStates";
+import { isPhoebusWidget } from "../BaseWidget/phoebusState";
 import { ErrorBoundary } from "../../helperWidgets/ErrorBoundary/ErrorBoundary";
 import { deepMerge } from "../../../common/GlobalMethods";
 import { type_ComboBox_tdl, defaultComboBoxTdl } from "../../../common/types/type_widget_tdl";
@@ -100,7 +100,7 @@ export class ComboBox extends BaseWidget {
         const itemIndex = this.calcItemIndex();
         // the list can lack the present state. Of a .bob file it is shown as in Phoebus, otherwise the fallback text. It cannot be chosen.
         let otherText = "";
-        if (itemIndex === undefined && findListedStates(this) !== undefined) {
+        if (itemIndex === undefined && this.showsOtherValue()) {
             otherText = `${this._getChannelValue() ?? ""}`;
         } else if (itemIndex === undefined && this._hasFirstChannelValue()) {
             otherText = this.calcItemText();
@@ -204,6 +204,14 @@ export class ComboBox extends BaseWidget {
     _Element = React.memo(this._ElementRaw, () => this._useMemoedElement());
 
     // -------------------- helper functions ----------------
+
+    /** Whether a value that no item has is shown itself, instead of the fallback text. This is so in Phoebus, if the PV does not choose the items. */
+    private showsOtherValue = (): boolean => {
+        if (!isPhoebusWidget(this) || g_widgets1.isEditing()) {
+            return false;
+        }
+        return this.getAllText()["useChannelItems"] !== true || (this._hasFirstChannelValue() && typeof this._getChannelValue(true) === "string");
+    };
 
     /**
      * write the value of the selected item

@@ -7,6 +7,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { renderToStaticMarkup } = require("react-dom/server");
 const { openDisplay, definitions, editing, operating, Log } = require("./support/renderer.cjs");
+const { openLiveDisplay } = require("./support/live-display.cjs");
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { normalizeWidgetTdl } = require("../dist/rendererProcess/widgets/WidgetTdl");
 const { DisplayWindowFile } = require("../dist/rendererProcess/windows/DisplayWindow/DisplayWindowFile");
@@ -54,7 +55,7 @@ const widgets = {
         defaults: {
             channelNames: [], style: { ...at(100, 20), ...plain, borderWidth: 0, borderColor: black, color: black, backgroundColor: "rgba(240,240,240,1)", transform: "rotate(0deg)" },
             // there is space for one line only
-            text: { ...alarm, format: "default", scale: -1, showUnit: true, horizontalAlign: "flex-start", verticalAlign: "flex-start", wrapWord: false },
+            text: { ...alarm, format: "default", scale: -1, showUnit: true, horizontalAlign: "flex-start", verticalAlign: "flex-start", wrapWord: true },
         },
     },
     textentry: {
@@ -67,7 +68,7 @@ const widgets = {
             text: { ...noAlarm, format: "exponential", scale: 4, showUnit: false, horizontalAlign: "center", verticalAlign: "flex-end" },
         },
         defaults: {
-            channelNames: [], style: { ...at(100, 20), ...plain, borderWidth: 0, borderColor: black, color: black, backgroundColor: "rgba(128,255,255,1)" },
+            channelNames: [], style: { ...at(100, 20), ...plain, borderStyle: "solid", borderWidth: 1, borderColor: black, color: black, backgroundColor: "rgba(128,255,255,1)" },
             text: { ...alarm, format: "default", scale: -1, showUnit: true, horizontalAlign: "flex-start", verticalAlign: "center", ...noConfirm },
         },
     },
@@ -82,7 +83,7 @@ const widgets = {
         },
         defaults: {
             style: { ...at(100, 20), ...plain, borderWidth: 0, color: black, backgroundColor: "rgba(255,255,255,0)" },
-            text: { ...shown, text: "Label text", horizontalAlign: "flex-start", verticalAlign: "flex-start", wrapWord: false },
+            text: { ...shown, text: "Label text", horizontalAlign: "flex-start", verticalAlign: "flex-start", wrapWord: true },
         },
     },
     bool_button: {
@@ -134,7 +135,7 @@ const widgets = {
         },
         defaults: {
             channelNames: [], style: { ...at(100, 30), ...plain, color: black, backgroundColor: "rgba(210,210,210,1)" },
-            text: { ...alarm, ...noConfirm, useChannelItems: true, horizontalAlign: "flex-start" }, itemNames: ["item 0"], itemValues: ["item 0"],
+            text: { ...alarm, ...noConfirm, useChannelItems: true, horizontalAlign: "flex-start" }, itemNames: ["item 0"], itemValues: [0],
         },
     },
     choice: {
@@ -375,6 +376,11 @@ for (const [type, { all, tdl, defaults }] of Object.entries(widgets)) {
     });
 }
 
+test("a Text Entry can explicitly turn off its default border", async t => {
+    const entry = await convert(t, "textentry", "<border_width>0</border_width>");
+    assert.equal(entry.style.borderWidth, 0);
+});
+
 test("a Boolean Button keeps its texts, also with the pictures that TDM cannot show", async t => {
     const button = await convert(t, "bool_button", "<off_label>A</off_label><on_label>B</on_label><off_image>off.svg</off_image><on_image>on.svg</on_image>");
     assert.deepEqual([button.itemNames, button.text.usePictures], [["A", "B"], false]);
@@ -386,8 +392,12 @@ test("each choice of a list property is converted", async t => {
         for (let i = 0; i < numChoices; i++) result.push(read(await convert(t, type, `<${property}>${i}</${property}>`)));
         return result;
     };
-    // default, decimal, exponential, engineering, hexadecimal, compact, string
-    assert.deepEqual(await choices("textupdate", "format", ({ text }) => text.format, 7), ["default", "decimal", "exponential", "exponential", "hexadecimal", "exponential", "string"]);
+    // default, decimal, exponential, engineering, hexadecimal, compact, string, three for hours and degrees, binary, significant
+    const formats = ["default", "decimal", "exponential", "exponential", "hexadecimal", "exponential", "string", "default", "default", "default"];
+    for (const type of ["textupdate", "textentry", "spinner"]) {
+        assert.deepEqual(await choices(type, "format", ({ text }) => text.format, 12), [...formats, "binary", "default"], type);
+    }
+    assert.deepEqual(await choices("meter", "format", ({ text }) => text.format, 12), [...formats, "default", "default"]);
     assert.deepEqual(await choices("label", "horizontal_alignment", ({ text }) => text.horizontalAlign, 3), ["flex-start", "center", "flex-end"]);
     assert.deepEqual(await choices("label", "vertical_alignment", ({ text }) => text.verticalAlign, 3), ["flex-start", "center", "flex-end"]);
     // Phoebus turns to the left, TDM to the right
@@ -401,4 +411,34 @@ test("each choice of a list property is converted", async t => {
     const trace = property => i => convert(t, "xyplot", `<traces><trace><x_pv>x</x_pv><y_pv>y</y_pv><color>${color(1)}</color><${property}>${i}</${property}></trace></traces>`);
     const points = await Promise.all([0, 1, 2, 3, 4, 5].map(trace("point_type")));
     assert.deepEqual(points.map(({ yAxes }) => yAxes[0].pointType), ["none", "square", "circle", "diamond", "x", "triangle"]);
+});
+
+test("the border shows the alarm unless the file or a rule says no, for each widget of Phoebus with a PV", async t => {
+    const setting = value => `<border_alarm_sensitive>${value}</border_alarm_sensitive>`;
+    const rule = '<rules><rule name="r" prop_id="border_alarm_sensitive" out_exp="false"><exp bool_exp="pv0==1"><value>false</value></exp><pv_name>B</pv_name></rule></rules>';
+    // the ones with the base class PVWidget in Phoebus that TDM has
+    const types = ["action_button", "bool_button", "byte_monitor", "checkbox", "choice", "combo", "image", "led", "meter", "multi_state_led", "progressbar", "radio",
+        "scaledslider", "scrollbar", "slide_button", "spinner", "symbol", "tank", "text-symbol", "textentry", "textupdate", "thermometer"];
+    for (const type of types) {
+        const isShown = async content => (await convert(t, type, `<pv_name>A</pv_name>${content}`)).text.alarmBorder;
+        assert.deepEqual([await isShown(""), await isShown(setting(true)), await isShown(setting(false))], [true, true, false], type);
+        // an Image of TDM has no rules
+        if (type === "image") continue;
+        const { rules } = await convert(t, type, `<pv_name>A</pv_name>${rule}`);
+        assert.deepEqual(rules.filter(({ propertyName }) => propertyName === "Alarm Border").map(({ propertyValue }) => propertyValue), ["false"], type);
+    }
+});
+
+test("a Thermometer draws the border of an alarm only if it is sensitive to alarms", async t => {
+    for (const isSensitive of [true, false]) {
+        const tdl = await convert(t, "thermometer", `<pv_name>A</pv_name><border_alarm_sensitive>${isSensitive}</border_alarm_sensitive>`);
+        const display = await openLiveDisplay(t, { "ca://A": { value: 5, severity: 0 } }, [tdl]);
+        const outlineWith = async severity => {
+            display.ioc.set("ca://A", { value: 5, severity });
+            await display.settle();
+            return /[";]outline:([^;"]*)/.exec(renderToStaticMarkup(display.get(tdl.widgetKey).getElement()))[1];
+        };
+        const normal = await outlineWith(0);
+        for (const severity of [1, 2, 3]) assert.equal(await outlineWith(severity) !== normal, isSensitive, `${isSensitive}, severity ${severity}`);
+    }
 });

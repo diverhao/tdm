@@ -10,9 +10,8 @@ import { BaseWidgetRules, type_rules_tdl } from "../BaseWidget/BaseWidgetRules";
 import { Log } from "../../../common/Log";
 import { getBit } from "../../../common/bits";
 import { confirmAction } from "./confirmAction";
-import { calcStateValue, expandCaption, isPhoebusOnOffWidget, isPhoebusWidget } from "./phoebusState";
+import { calcStateValue, expandCaption, expandItemValue, isPhoebusOnOffWidget, isPhoebusWidget } from "./phoebusState";
 import { findOwnedBit, findTwoStateItem, isTwoStateWidget } from "./twoStateWrite";
-import { findListedNames, findListedStates } from "./findListedStates";
 import { formatNumber } from "../../../common/formatNumber";
 import { decodeText, findCharacterArray } from "../../channel/characterText";
 import type { type_bitChange } from "../../../common/bits";
@@ -1382,9 +1381,10 @@ export abstract class BaseWidget {
         return this.getAllText()["disabled"] === true && !g_widgets1.isEditing();
     }
 
-    /** A text for a widget that shows hexadecimal numbers is hexadecimal, too. */
-    private getInputOptions = (): type_inputOptions | undefined => {
-        return this.getAllText()["format"] === "hexadecimal" ? { isHexadecimal: true } : undefined;
+    /** A text for a widget that shows hexadecimal or binary numbers is such a number, too. */
+    protected getInputOptions = (): type_inputOptions | undefined => {
+        const { format } = this.getAllText();
+        return format === "hexadecimal" ? { numberBase: 16 } : format === "binary" ? { numberBase: 2 } : undefined;
     }
 
     /** Why a value does not fit the PV, so that the user is not asked to confirm it. Undefined if it fits. */
@@ -1481,7 +1481,7 @@ export abstract class BaseWidget {
             const digits = this._type === "TextUpdate" && scale > 0 ? scale : undefined;
             return [format, digits, channel && signedIntegerSize(channel)];
         }
-        // text["scale"] is ignored if its value < 0
+        // text["scale"] is ignored if its value < 0. As in Phoebus, a binary number has at least this many digits.
         return [format, scale >= 0 ? scale : this._getChannelPrecision(), undefined];
     }
 
@@ -1650,10 +1650,15 @@ export abstract class BaseWidget {
      * 
      * if we use the channel items, try to find the values defined by the PV,
      * otherwise return the provided values
+     *
+     * Only these values decide which item the PV has and what a click writes. The name of an item is merely its label on
+     * the screen, it is never compared with the PV or its states.
      */
-    calcItemValues = () => {
+    calcItemValues = (): (number | string)[] => {
         const count = this.channelItemCount();
-        return count > 0 ? Array.from({ length: count }, (_, i) => i) : findListedStates(this) ?? this.getItemValues();
+        if (count > 0) return Array.from({ length: count }, (_, i) => i);
+        const itemValues = this.getItemValues();
+        return g_widgets1.isEditing() ? itemValues : itemValues.map((itemValue) => expandItemValue(this, itemValue));
     };
 
     private channelItemCount() {
@@ -1671,7 +1676,7 @@ export abstract class BaseWidget {
      */
     calcItemTexts = (): string[] => {
         const count = this.channelItemCount();
-        if (!count) return findListedNames(this) ?? this.getItemNames();
+        if (!count) return g_widgets1.isEditing() ? this.getItemNames() : this.getItemNames().map((name) => expandCaption(this, name));
         return g_widgets1.getChannelsManager().getEnumChoices(this.getChannelNames()[0])?.slice(0, count) ?? this.getItemNames();
     };
 
@@ -1683,7 +1688,11 @@ export abstract class BaseWidget {
         const fallbackColor = allText["fallbackColor"];
         const index = this.calcItemIndex();
         const itemColors = this.getItemColors();
+        const ruleColor = this.calcRuleItemColor(index);
 
+        if (ruleColor) {
+            return ruleColor;
+        }
         if (index !== undefined) {
             const color = itemColors[index];
             if (GlobalMethods.isValidRgbaColor(color)) {
@@ -1723,6 +1732,14 @@ export abstract class BaseWidget {
             }
         }
         return expandCaption(this, fallbackText);
+    };
+
+    /**
+     * The color that a rule gives to one of the first two items, undefined if there is no such rule
+     */
+    protected calcRuleItemColor = (itemIndex: number | undefined): string | undefined => {
+        const { item0Color, item1Color } = this.getRulesText();
+        return itemIndex === 0 ? item0Color : itemIndex === 1 ? item1Color : undefined;
     };
 
     /**

@@ -187,7 +187,6 @@ export class ChoiceButtonHelper extends BaseWidgetHelper {
             "password",
         ];
 
-        // an item from the file is looked up among the states of the PV when it is written, see findListedStates()
         tdl["text"]["useChannelItems"] = true;
 
         tdl["style"]["left"] = 0;
@@ -246,7 +245,7 @@ export class ChoiceButtonHelper extends BaseWidgetHelper {
             }
         }
 
-        // like Phoebus, write the index of the item to a numeric PV
+        // A .bob file has no values. The name of an item is only its label in TDM, so each item gets its index.
         tdl["itemValues"] = tdl["itemNames"].map((_, index) => index);
         // the widget shows only the items that have a color
         tdl["itemColors"] = tdl["itemNames"].map((_, index) => tdl["itemColors"][index] ?? tdl["itemColors"][0]);

@@ -290,7 +290,7 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
             "selected_color",
             "deselected_color",
             "font",
-            "active_tab", // not in tdm
+            "active_tab",
             "tabs",
             // below are only in webbrowser
             "url",
@@ -305,7 +305,7 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
         Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
         // the ones of BOY, see upgradeBobWidget(), and those that Phoebus wrote at first
         tdl["text"]["transparent"] = type === "embedded" && parseInt(bobWidgetJson["$"]?.["version"] ?? "2") < 2;
-        const tabs = { isVertical: true, width: 100, height: 30, spacing: 2 };
+        const tabs = { isVertical: true, width: 100, height: 30, spacing: 2, active: 0 };
         if (type === "navtabs") {
             tdl["text"]["tabSelectedColor"] = "rgba(236, 236, 236, 1)";
             tdl["text"]["tabDefaultColor"] = "rgba(200, 200, 200, 1)";
@@ -357,6 +357,8 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
                     tdl["text"]["tabSelectedColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "deselected_color") {
                     tdl["text"]["tabDefaultColor"] = BobPropertyConverter.convertBobColor(propertyValue);
+                } else if (propertyName === "active_tab") {
+                    tabs.active = BobPropertyConverter.convertBobNum(propertyValue);
                 } else if (propertyName === "tabs") {
                     const tabsResult = BobPropertyConverter.convertBobNavTabsTabs(propertyValue, convertBobSuffix);
                     tdlFileNames = tabsResult["tdlFileNames"];
@@ -382,7 +384,16 @@ export class EmbeddedDisplayHelper extends BaseWidgetHelper {
             tdl["style"]["backgroundColor"] = "rgba(255, 255, 255, 0)";
         }
 
-        tdl["displays"] = this.legacyArraysToDisplays(tdlFileNames, itemNames, itemMacros, itemIsWebpage);
+        const displays = this.legacyArraysToDisplays(tdlFileNames, itemNames, itemMacros, itemIsWebpage);
+        if (type === "navtabs" && displays.length > 1 && Number.isInteger(tabs.active) && tabs.active > 0) {
+            // TDM opens the first page. Move the requested page first and keep the other tabs in order.
+            // A permanent Select Tab Index rule would prevent manual switching.
+            // Phoebus selects the last tab when the requested index is too large.
+            const index = Math.min(tabs.active, displays.length - 1);
+            const [initial] = displays.splice(index, 1);
+            displays.unshift(initial);
+        }
+        tdl["displays"] = displays;
 
         return tdl;
     };

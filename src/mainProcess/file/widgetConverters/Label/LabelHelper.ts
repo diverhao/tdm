@@ -3,6 +3,7 @@ import { BobPropertyConverter } from "../../BobPropertyConverter";
 import { type_rules_tdl, BaseWidgetHelper } from "../BaseWidget/BaseWidgetHelper";
 import * as GlobalMethods from "../../../../common/GlobalMethods";
 import { rgbaArrayToRgbaStr, rgbaStrToRgbaArray } from "../../../../common/GlobalMethods";
+import { hasRoomForTwoLines } from "../../../../common/hasRoomForTwoLines";
 import { EdlConverter } from "../../EdlConverter";
 import { v4 as uuidv4 } from "uuid";
 import { defaultLabelTdl, type_Label_tdl } from "../../../../common/types/type_widget_tdl";
@@ -353,8 +354,7 @@ export class LabelHelper extends BaseWidgetHelper {
         }
 
         BobPropertyConverter.swapSizeForRotation(tdl["style"]);
-        BobPropertyConverter.unwrapSingleLine(tdl);
-        if (tdl["text"]["wrapWord"]) {
+        if (tdl["text"]["wrapWord"] && hasRoomForTwoLines(tdl["style"])) {
             // TDM joins the spaces in a text with several lines, but not those that keep words together
             tdl["text"]["text"] = tdl["text"]["text"].replace(/(?<=^|\s) /g, "\u00a0");
         }

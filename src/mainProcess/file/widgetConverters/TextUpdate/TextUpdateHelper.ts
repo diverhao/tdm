@@ -547,7 +547,7 @@ export class TextUpdateHelper extends BaseWidgetHelper {
                 } else if (propertyName === "background_color") {
                     tdl["style"]["backgroundColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else if (propertyName === "format") {
-                    tdl["text"]["format"] = BobPropertyConverter.convertBobDigitFormat(propertyValue);
+                    tdl["text"]["format"] = BobPropertyConverter.convertBobTextFormat(propertyValue);
                 } else if (propertyName === "precision") {
                     tdl["text"]["scale"] = BobPropertyConverter.convertBobNum(propertyValue, tdl["text"]["scale"]);
                 } else if (propertyName === "show_units") {
@@ -578,7 +578,6 @@ export class TextUpdateHelper extends BaseWidgetHelper {
         }
 
         BobPropertyConverter.swapSizeForRotation(tdl["style"]);
-        BobPropertyConverter.unwrapSingleLine(tdl);
 
         return tdl;
     };

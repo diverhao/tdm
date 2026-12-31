@@ -60,6 +60,45 @@ export const useDraft = <T extends { isEdited: boolean }>(inputRef: React.RefObj
     return [draft, setDraft] as const;
 };
 
+/**
+ * For an input box that selects its text when it gets the focus: call this when it loses the focus.
+ *
+ * The page keeps the selection in the box, although it does not show it any more. A mouse press on selected text leaves the
+ * selection alone, and the release only sets the cursor. So after the next click the first key would be added to the old
+ * number instead of replacing it. The selection of the box itself, see setSelectionRange(), has no effect on this.
+ */
+export const clearSelection = () => {
+    window.getSelection()?.removeAllRanges();
+};
+
+/**
+ * The first click in a box that selects its text when it gets the focus, also when this window comes back.
+ *
+ * While another window has the focus, the box is still the active one. It gets the focus and selects its text before it gets
+ * the click that brings this window back, and that click would only set the cursor in the selected text. So the box gives up
+ * its place at the first click after that, and the same click enters it again. This does not happen to a typed text.
+ */
+export const useFirstClick = (inputRef: React.RefObject<HTMLInputElement | null>, draft: { isEdited: boolean } | undefined) => {
+    const wasWindowLeft = React.useRef(false);
+    const handleBlur = () => {
+        clearSelection();
+        wasWindowLeft.current = document.activeElement === inputRef.current;
+    };
+    const handleMouseDown = (event: React.MouseEvent<HTMLInputElement>) => {
+        // the other buttons do not give it the focus
+        if (event.button !== 0) {
+            return;
+        }
+        // Without preventDefault(): the browser can remove the selection when the button is released, also after a press that
+        // was prevented.
+        if (wasWindowLeft.current && !draft?.isEdited) {
+            event.currentTarget.blur();
+        }
+        wasWindowLeft.current = false;
+    };
+    return [handleBlur, handleMouseDown] as const;
+};
+
 /** The value behind the text that a widget shows, taken when it is drawn. */
 export const findShownValue = (widget: BaseWidget): type_IaValue | undefined => {
     return g_widgets1.getChannelsManager().getWidgetValue(widget.getChannelNames()[0], true);

@@ -33,7 +33,7 @@ const ENUM_SIZE = 65536;
  * @throws when the input does not fit the channel, so that nothing is written
  */
 export function parseCaInput(input: type_IaValue, target: CaTarget): type_dbr_value {
-    const { type, count, labels, isHexadecimal } = target;
+    const { type, count, labels, numberBase } = target;
     if (type === Channel_DBR_TYPE.NOT_AVAILABLE || type > Channel_DBR_TYPE.DBR_CTRL_DOUBLE) {
         throw new Error("the type of the PV is not known");
     }
@@ -41,7 +41,7 @@ export function parseCaInput(input: type_IaValue, target: CaTarget): type_dbr_va
     if (baseType === Channel_DBR_TYPE.DBR_STRING) return parseString(input, target);
 
     const parseElement = (element: string | number) => baseType === Channel_DBR_TYPE.DBR_ENUM
-        ? parseEnumInput(element, labels, ENUM_SIZE, isHexadecimal)
+        ? parseEnumInput(element, labels, ENUM_SIZE, numberBase)
         : parseNumber(element, baseType, target);
     // A label may contain a comma, so only the text for an array is split.
     const elements = typeof input === "string" && count > 1 ? input.split(",") : [input].flat();
@@ -52,12 +52,12 @@ export function parseCaInput(input: type_IaValue, target: CaTarget): type_dbr_va
     return values.length === 1 ? values[0] : values;
 }
 
-function parseNumber(input: string | number, type: Channel_DBR_TYPE, { unit, isHexadecimal }: CaTarget): number {
+function parseNumber(input: string | number, type: Channel_DBR_TYPE, { unit, numberBase }: CaTarget): number {
     const range = NUMBER_RANGES[type];
     if (!range) throw new Error(`Unknown DBR type ${type}`);
     const isFloat32 = type === Channel_DBR_TYPE.DBR_FLOAT;
     const value = typeof input === "number" ? input : parseNumberWithUnit(input, unit, {
-        integerSize: signedCaIntegerSize(type), isFloat32, isHexadecimal,
+        integerSize: signedCaIntegerSize(type), isFloat32, numberBase,
     });
     // NaN is not in the range either
     if (!(value >= range[0] && value <= range[1])) {

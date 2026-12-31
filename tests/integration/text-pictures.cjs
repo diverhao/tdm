@@ -149,6 +149,26 @@ async function testLongTexts() {
     about(inMiddle.y2, 14, 1, "and end below it");
 }
 
+/** A long text of a Choice Button stays inside of its own item, whatever the direction and the look. */
+async function testChoiceButtons() {
+    const [left, top] = [200, 200];
+    for (const appearance of ["contemporary", "traditional"]) {
+        for (const [direction, text, wrapWord] of [["horizontal", "H".repeat(40), false], ["vertical", "H".repeat(40), false], ["horizontal", "H\n".repeat(12), false], ["vertical", "HHHHHH ".repeat(12), true]]) {
+            for (const index of [0, 1]) {
+                const itemNames = ["", ""].with(index, text);
+                await draw([["ChoiceButton", { place: [left, top, width, height], pvs: ["ONE"], itemNames, text: { direction, appearance, wrapWord, useChannelItems: false } }]]);
+                const { x1, x2, y1, y2, count } = inkIn([0, 0, 800, 600]);
+                const isRow = direction === "horizontal";
+                const [w, h] = isRow ? [width / 2, height] : [width, height / 2];
+                const [x, y] = [left + (isRow ? index * w : 0), top + (isRow ? 0 : index * h)];
+                const message = `${appearance}, ${direction}, item ${index}, ${JSON.stringify(text)}: ${[x1, x2, y1, y2]} is not in ${[x, x + w, y, y + h]}`;
+                assert.ok(count > 20, message);
+                assert.ok(x1 >= x && x2 <= x + w && y1 >= y && y2 <= y + h, message);
+            }
+        }
+    }
+}
+
 const statusTexts = { READY: "READY", WRAPPED: "DEVICE NOT READY", BROKEN: "NOT\nREADY", FIRST_WRAPPED: "DEVICE NOT", FIRST_BROKEN: "NOT" };
 
 /** A widget with the height of one line shows the first line of its text for every alignment: the last one alone can mean the opposite. */
@@ -416,7 +436,7 @@ runWithElectron("Texts and pictures", async () => {
         ...Object.fromEntries(Object.entries(statusTexts).map(([name, value]) => [`ca://${name}`, { type: "STRING", value }])),
     }, { width: 800, height: 600 });
     try {
-        for (const test of [testAlignment, testSeveralLines, testLongNumbers, testLongNames, testLongTexts, testLowWidgets, testFonts, testEnumTexts, testLowComboBoxes, testShownPv, testTables, testPictures, testFiles]) await test();
+        for (const test of [testAlignment, testSeveralLines, testLongNumbers, testLongNames, testLongTexts, testChoiceButtons, testLowWidgets, testFonts, testEnumTexts, testLowComboBoxes, testShownPv, testTables, testPictures, testFiles]) await test();
         assert.deepEqual(display.problems, []);
     } finally {
         display.close();

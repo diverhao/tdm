@@ -121,7 +121,6 @@ export class TextSymbolHelper extends BaseWidgetHelper {
         }
 
         BobPropertyConverter.swapSizeForRotation(tdl["style"]);
-        BobPropertyConverter.unwrapSingleLine(tdl);
 
         return tdl;
     };

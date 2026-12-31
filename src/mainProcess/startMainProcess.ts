@@ -47,7 +47,7 @@ import path from "path";
  */
 import { site } from "../../package.json";
 import { type_input_args } from "../common/types/IpcEventArgType";
-import { openTdlInFirstExistingInstance, openTdlInNewInstance, openTdlInSpecificExistingInstance, processArgsAttach } from "./global/tdmInstances";
+import { isAnotherInstanceRunning, openTdlInFirstExistingInstance, openTdlInNewInstance, openTdlInSpecificExistingInstance, processArgsAttach, useOwnSessionData } from "./global/tdmInstances";
 import { defaultWebsocketOpenerServerPort } from "./global/GlobalVariables";
 
 /**
@@ -73,6 +73,10 @@ app.disableDomainBlockingFor3DAPIs();
 // the graphics process has crashed several times, the browser only draws them in software if it is told so.
 app.commandLine.appendSwitch("enable-unsafe-swiftshader");
 
+// ignore ssl error
+app.commandLine.appendSwitch("ignore-certificate-errors");
+app.commandLine.appendSwitch("allow-insecure-localhost", "true");
+
 /**
  * Print TDM banner in command line. 
  * 
@@ -82,14 +86,20 @@ app.commandLine.appendSwitch("enable-unsafe-swiftshader");
 ArgParser.printTdmBanner();
 
 /**
- * `true` for the first TDM instance 
- * 
- * `false` for the later TDM instances
- *
- * The web server does not count, it cannot open the files from the file manager.
+ * Only the first TDM instance gets the lock. The web server does not count, it cannot open the files from the file manager.
  */
+let isLockRefused = false;
 if (args["mainProcessMode"] === "desktop") {
-    app.requestSingleInstanceLock();
+    if (process.platform === "darwin") {
+        // If this TDM talks with another one before Electron is ready, it never gets ready on macOS: TDM would run without
+        // a window. But the folder for the data of the browser must be known before.
+        if (isAnotherInstanceRunning()) {
+            useOwnSessionData();
+        }
+        void app.whenReady().then(() => app.requestSingleInstanceLock());
+    } else {
+        isLockRefused = !app.requestSingleInstanceLock();
+    }
 }
 
 /**
@@ -106,20 +116,33 @@ Log.info('-1', "Input arguments:", args);
 
 processArgsAttach(args);
 
+// not for a TDM that only hands over its files
+if (isLockRefused && args["attach"] !== -2) {
+    useOwnSessionData();
+}
+
 if (args["attach"] === -1) {
     // `--attach`'s role ends, use a real port
     args["attach"] = defaultWebsocketOpenerServerPort;
     openTdlInNewInstance(args);
 } else if (args["attach"] === -2) {
-    const success = openTdlInFirstExistingInstance(args);
-    if (success === true) {
-        // do nothing, the file is opened in another instance, this instance quits
-        process.exit()
+    const openInFirstInstance = () => {
+        const success = openTdlInFirstExistingInstance(args);
+        if (success === true) {
+            // do nothing, the file is opened in another instance, this instance quits
+            process.exit()
+        } else {
+            // there was no existing instance, open a new instance
+            // `--attach`'s role ends, use a real port
+            args["attach"] = defaultWebsocketOpenerServerPort;
+            openTdlInNewInstance(args);
+        }
+    };
+    if (process.platform === "darwin") {
+        // it talks with the other TDM, see above
+        void app.whenReady().then(openInFirstInstance);
     } else {
-        // there was no existing instance, open a new instance
-        // `--attach`'s role ends, use a real port
-        args["attach"] = defaultWebsocketOpenerServerPort;
-        openTdlInNewInstance(args);
+        openInFirstInstance();
     }
 } else if (args["attach"] > 0 && args["attach"] < 65536) {
     // asynchronously try to open the file in a specific existing instance

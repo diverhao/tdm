@@ -12,7 +12,7 @@ const { ChannelNameHint } = require("../../dist/rendererProcess/helperWidgets/Ch
 
 globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} };
 globalThis.resizeTo ??= () => {};
-globalThis.getSelection ??= () => ({ anchorNode: null, anchorOffset: 0, focusNode: null, focusOffset: 0, toString: () => "" });
+globalThis.getSelection ??= () => ({ anchorNode: null, anchorOffset: 0, focusNode: null, focusOffset: 0, toString: () => "", removeAllRanges() {} });
 // one color for the color picker, the window gets them from the main process
 const preset = "rgba(12,34,56,0.78)";
 presetColors["Test color"] = [12, 34, 56, 78];

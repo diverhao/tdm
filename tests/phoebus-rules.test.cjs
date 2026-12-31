@@ -146,6 +146,159 @@ test("the value of a rule can be calculated", async t => {
     assert.equal(checkBox({ X: 1, "X.DESC": "the description" })[0].text.text, "the description");
 });
 
+test("a calculated picture width or height fits like that size in the file, also when both rules apply", async t => {
+    const width = rule("width", [["pv0 > 0", "pv0"]], ["W"], { isCalculated: true });
+    const height = rule("height", [["pv0 == 1", "72"]], ["H"]);
+    const picture = (angle, w, h, rules = []) => widget("picture",
+        `<x>135</x><y>135</y><width>${w}</width><height>${h}</height><rotation>${angle}</rotation><stretch_image>true</stretch_image>`, rules);
+    const angles = [45, -30, 90, 180, 270];
+    const look = await open(t, angles.map(angle => picture(angle, 90, 90, [height, width])).join(""));
+    for (const values of [{ W: 54 }, { H: 1 }, { W: 54, H: 1 }, { W: 0, H: 1 }, {}]) {
+        const w = values.W || 90, h = values.H ? 72 : 90;
+        const fixed = await open(t, angles.map(angle => picture(angle, w, h)).join(""));
+        const places = rows => rows.map(({ style }) => [style.left, style.top, style.width, style.height].map(n => +n.toFixed(6)));
+        assert.deepEqual(places(look(values)), places(fixed({})), JSON.stringify(values));
+    }
+    const [, , quarter, half, threeQuarters] = look({ W: 54, H: 1 });
+    for (const { style } of [quarter, threeQuarters]) {
+        assert.deepEqual([style.left, style.top, style.width, style.height], [126, 144, 72, 54]);
+    }
+    assert.deepEqual([half.style.left, half.style.top, half.style.width, half.style.height], [135, 135, 54, 72]);
+});
+
+test("a 180 degree picture width rule does not write a second height", async t => {
+    const [, picture] = await convert(t, widget("picture", "<rotation>180</rotation><width>30</width><height>30</height>", [
+        rule("height", [["pv0 == 1", "24"]]),
+        rule("width", [["pv0 > 0", "30 - pv0"]], ["B"], { isCalculated: true }),
+    ]));
+    assert.deepEqual(picture.rules.map(r => r.propertyName), ["Height", "Width"]);
+    const display = openDisplay([picture], { values: { A: 1, B: 12 } });
+    const { width, height } = display.get(picture.widgetKey).getAllStyle();
+    assert.deepEqual([width, height], [18, 24]);
+});
+
+test("a rotated picture in a group keeps its center when it moves and resizes", async t => {
+    const look = await open(t, group(widget("picture", "<x>12</x><y>10</y><width>30</width><height>30</height><rotation>45</rotation>", [
+        rule("x", [["pv0 > 0", "40"]], ["X"]),
+        rule("width", [["pv0 > 0", "30 - pv0"]], ["B"], { isCalculated: true }),
+    ]), [], "<x>100</x><y>200</y>"));
+    const { style } = look({ B: 12, X: 1 }).find(w => w.type === "Media");
+    assert.ok(Math.abs(style.left + style.width / 2 - 149) < 1e-6);
+    assert.ok(Math.abs(style.top + style.height / 2 - 225) < 1e-6);
+    assert.ok(Math.abs(style.width / style.height - 18 / 30) < 1e-6);
+    assert.ok(Math.abs((style.width + style.height) / Math.SQRT2 - 18) < 1e-6);
+});
+
+test("picture rotation and calculated height use the current size even when one input is missing", async t => {
+    const look = await open(t, widget("picture", "<width>90</width><height>90</height>", [
+        rule("rotation", [["pv0 == 1", "45"], ["pv0 == 2", "270"]], ["A"]),
+        rule("height", [["pv0 > 0", "pv0"]], ["H"], { isCalculated: true }),
+    ]));
+    const geometry = values => {
+        const [{ style: { left, top, width, height, transform } }] = look(values);
+        return [transform, ...[left, top, width, height].map(Math.round)];
+    };
+    assert.deepEqual(geometry({ H: 54 }), ["rotate(0deg)", 0, 0, 90, 54]);
+    assert.deepEqual(geometry({ A: 1 }), ["rotate(45deg)", 13, 13, 64, 64]);
+    assert.deepEqual(geometry({ A: 1, H: 54 }), ["rotate(45deg)", 21, 13, 48, 29]);
+    assert.deepEqual(geometry({ A: 2, H: 54 }), ["rotate(270deg)", 18, -18, 54, 90]);
+});
+
+test("a number of a rule can be a macro, which is written in brackets", async t => {
+    const macros = "<macros><LIMIT>2</LIMIT><VALUE>300</VALUE></macros>";
+    // as in the example 09_rules.bob of Phoebus
+    const [canvas, label] = await convert(t, macros + widget("label", "<x>70</x>", [rule("x", [["pv0 > $(LIMIT)", "$(VALUE)"]])]));
+    assert.deepEqual(label.rules.map(({ boolExpression, propertyName, propertyValue }) => [boolExpression, propertyName, propertyValue]),
+        [["compareNumbers([A], [$(LIMIT)]) > 0", "X", "[$(VALUE)]"]]);
+    const left = A => openDisplay([structuredClone(label)], { canvas, values: { A } }).get(label.widgetKey).getAllStyle().left;
+    assert.deepEqual([left(1), left(3), left(undefined)], [70, 300, 70]);
+
+    // the macro is only known when the display is open, or has a default value
+    for (const [type, property, content, get] of [
+        ["label", "width", "<width>100</width>", ({ style }) => style.width],
+        ["rectangle", "line_width", "<width>100</width><height>50</height><line_width>3</line_width>", ({ text }) => text.lineWidth],
+        ["scaledslider", "minimum", "<maximum>50</maximum>", ({ text }) => text.minPvValue],
+        ["scaledslider", "maximum", "<maximum>50</maximum>", ({ text }) => text.maxPvValue],
+        ["led", "bit", "<pv_name>A</pv_name>", ({ text }) => text.bit],
+    ]) {
+        for (const value of ["${ABC}", "$(ABC=7)"]) {
+            const [canvas, tdl] = await convert(t, widget(type, content, [rule(property, [["pv0==1", value]])]));
+            assert.deepEqual(tdl.rules.map(({ propertyValue }) => propertyValue), [`[${value}]`], `${type} ${property}`);
+            const look = (A, externalMacros) => {
+                const opened = openDisplay([structuredClone(tdl)], { canvas: structuredClone(canvas), values: { A }, externalMacros }).get(tdl.widgetKey);
+                return get({ style: opened.getAllStyle(), text: opened.getAllText() });
+            };
+            assert.equal(look(1, [["ABC", "12"]]), 12, `${type} ${property}`);
+            assert.equal(look(1, []), value.includes("=") ? 7 : look(0, []), `${type} ${property}`);
+            assert.notEqual(look(0, [["ABC", "12"]]), 12, `${type} ${property}`);
+        }
+    }
+    // the position in a group follows the group
+    const inGroup = await open(t, macros + group(widget("rectangle", "<x>5</x>", [rule("x", [["pv0==1", "$(VALUE)"]])]), [], "<x>100</x><y>200</y>"));
+    assert.deepEqual([0, 1].map(A => inGroup({ A }).at(-1).style.left), [105, 400]);
+});
+
+test("a rule sets the text color of an LED as it is, or a color that can be read if it looks at the PV of the LED", async t => {
+    const [white, black, red] = ["rgba(255, 255, 255, 1)", "rgba(0, 0, 0, 1)", "rgba(255, 0, 0, 1)"];
+    const [dark, bright] = [color(60, 100, 60), color(60, 255, 60)];
+    const state = (value, rgb) => `<state><value>${value}</value><label>${value}</label><color>${rgb}</color></state>`;
+    const colors = `<pv_name>S</pv_name><foreground_color>${color(255, 255, 255)}</foreground_color>`;
+    const multi = `${colors}<states>${state(0, dark)}${state(1, bright)}</states><fallback_label>other</fallback_label><fallback_color>${color(255, 0, 0)}</fallback_color>`;
+    const led = `${colors}<off_label>Off</off_label><on_label>On</on_label><off_color>${bright}</off_color><on_color>${color(255, 0, 0)}</on_color>`;
+    const toRed = rule("foreground_color", [["pv0 > 0", color(255, 0, 0)]]);
+    // the colors that Phoebus has without the rule, and as soon as another PV makes it true
+    for (const [type, content, expected] of [
+        ["multi_state_led", multi, [[0, white, red], [1, black, red], [5, white, red]]],
+        ["led", led, [[0, black, red], [1, white, red]]],
+    ]) {
+        const look = await open(t, widget(type, content, [toRed]));
+        for (const [S, before, after] of expected) {
+            const colorWith = A => look({ S, A })[0].style.color;
+            assert.deepEqual([colorWith(0), colorWith(1), colorWith(undefined)], [before, after, before], `${type} ${S}`);
+        }
+    }
+    // the PV of the LED itself: Phoebus adjusts the color to the new state. The first expression that is true counts.
+    const look = await open(t, widget("multi_state_led", multi, [rule("foreground_color", [["pv0 == 1", color(255, 0, 0)], ["pv0 >= 0", color(0, 0, 0)]], ["S"])]));
+    assert.deepEqual([0, 1, 5].map(S => look({ S })[0].style.color), [white, red, white]);
+    const ownLed = await open(t, widget("led", led, [rule("foreground_color", [["pv0 >= 0", color(255, 0, 0)]], ["S"])]));
+    assert.deepEqual([0, 1].map(S => ownLed({ S })[0].style.color), [red, white]);
+
+    // a rule for the fallback color leaves the text of the other states as it is
+    const fallback = await open(t, widget("multi_state_led", multi, [rule("fallback_color", [["pv0 > 0", color(250, 250, 250)]])]));
+    assert.deepEqual([0, 1, 5].map(S => fallback({ S, A: 1 })[0].style.color), [white, black, black]);
+
+    // A color that cannot be read in any state changes nothing. This is no reason for a warning.
+    const messages = [];
+    t.mock.method(Log, "warn", (...args) => messages.push(args.join(" ")));
+    const [, tdl] = await convert(t, widget("multi_state_led", `${colors}<states>${state(0, dark)}</states><fallback_color>${color(255, 0, 0)}</fallback_color>`,
+        [rule("foreground_color", [["pv0 > 0", color(255, 0, 0)]], ["S"])]));
+    assert.deepEqual([tdl.rules, messages], [[], []]);
+});
+
+test("the macro of a rule for a text stays as it is, and one for a switch or a choice is filled in", async t => {
+    const messages = [];
+    t.mock.method(Log, "warn", (...args) => messages.push(args.join(" ")));
+    // in brackets the text would be the name of a PV
+    const [canvas, label] = await convert(t, widget("label", "<text>file</text>", [rule("text", [["pv0==1", "${ABC}"]])]));
+    assert.equal(label.rules[0].propertyValue, "${ABC}");
+    const shown = openDisplay([label], { canvas, values: { A: 1 }, externalMacros: [["ABC", "Pump"]] }).get(label.widgetKey);
+    assert.equal(shown.getAllMacros().apply(shown.getAllText().text), "Pump");
+
+    const macros = "<macros><SHOW>false</SHOW><STYLE>1</STYLE></macros>";
+    const rules = async (type, property, value) => (await convert(t, macros + widget(type, "", [rule(property, [["pv0==1", value]])])))[1]
+        .rules.map(({ propertyName, propertyValue }) => [propertyName, propertyValue]);
+    for (const [type, property, macro, value] of [["label", "visible", "$(SHOW)", "false"], ["textentry", "enabled", "$(SHOW)", "false"], ["rectangle", "line_style", "$(STYLE)", "1"]]) {
+        const expected = await rules(type, property, value);
+        assert.equal(expected.length, 1);
+        assert.deepEqual(await rules(type, property, macro), expected, property);
+    }
+    assert.deepEqual(messages, []);
+    // a macro from outside is not known here
+    assert.deepEqual(await rules("label", "visible", "$(OUTSIDE)"), []);
+    assert.match(messages.pop(), /rule "r" of widget "label" has the default for "visible", it depends on a macro from outside/);
+    assert.deepEqual(await rules("label", "visible", "$(OUTSIDE=false)"), [["Invisible in Operation", "true"]]);
+});
+
 test("LED label rules apply only to their own state and preserve first-match order and empty text", async t => {
     const content = "<pv_name>STATE</pv_name><off_label>Off</off_label><on_label>On</on_label>";
     const off = rule("off_label", [["pv0 > 3", ""], ["pv0 > 0", "Ready"]], ["A"]);
@@ -502,7 +655,7 @@ test("the names of the rules are those of the widgets", () => {
             assert.notEqual(component, undefined, `${type} has no rule ${name}`);
             const changed = component.evaluatePropertyValue("1", () => 1);
             const settings = Object.entries(changed).flatMap(([part, values]) => Object.keys(values).map(key => `${part}.${key}`));
-            const expected = { "itemColors.0": "text.offColor", "itemColors.1": "text.onColor" }[setting] ?? setting;
+            const expected = { "itemColors.0": "text.item0Color", "itemColors.1": "text.item1Color" }[setting] ?? setting;
             assert.deepEqual(settings, [expected], `${type} ${name}`);
         });
     }
@@ -726,27 +879,54 @@ test("a numeric PV name in an LED macro cannot turn a disconnected LED on", asyn
     }
 });
 
-test("a rule for the color of off also changes the color without a value, where TDM has such a rule", async t => {
+test("a rule for the color of off also changes the color of a button without a value", async t => {
     const colors = `<off_color>${color(1, 1, 1)}</off_color><on_color>${color(2, 2, 2)}</on_color>`;
     const offColor = rule("off_color", [["pv0==1", color(3, 3, 3)]]);
     for (const bit of [-1, 0]) {
-        const messages = [];
-        const mock = t.mock.method(Log, "warn", (...args) => messages.push(args.join(" ")));
         const content = `<pv_name>S</pv_name><bit>${bit}</bit>${colors}`;
-        const [canvas, button, slide] = await convert(t, widget("bool_button", content, [offColor]) + widget("slide_button", content, [offColor]));
-        assert.deepEqual(messages.map(text => /slide_button .*TDM has no rule for "off_color"/.test(text)), [true]);
-        mock.mock.restore();
-        assert.deepEqual(slide.rules, []);
-        const shown = values => {
-            const widget = openDisplay([structuredClone(button)], { canvas, values }).get(button.widgetKey);
-            widget.updateAllStyleAndText();
-            const { offColor, fallbackColor } = widget.getAllText();
-            return [widget.calcItemIndex(), offColor, fallbackColor];
-        };
-        assert.deepEqual(shown({ S: 0, A: 1 }), [0, "rgba(3, 3, 3, 1)", "rgba(3,3,3,0.4)"]);
-        assert.deepEqual(shown({ A: 1 }), [undefined, "rgba(3, 3, 3, 1)", "rgba(3,3,3,0.4)"]);
-        assert.deepEqual([shown({ S: 3 })[0], shown({})[2]], [1, "rgba(1,1,1,0.4)"]);
+        const [canvas, ...buttons] = await convert(t, widget("bool_button", content, [offColor]) + widget("slide_button", content, [offColor]));
+        assert.equal(buttons.length, 2);
+        for (const button of buttons) {
+            const shown = values => {
+                const widget = openDisplay([structuredClone(button)], { canvas, values }).get(button.widgetKey);
+                widget.updateAllStyleAndText();
+                return [widget.calcItemIndex(), widget.calcItemColor().replaceAll(" ", ""), widget.getAllText().fallbackColor];
+            };
+            assert.deepEqual(shown({ S: 0, A: 1 }), [0, "rgba(3,3,3,1)", "rgba(3,3,3,0.4)"], button.type);
+            assert.deepEqual(shown({ A: 1 }), [undefined, "rgba(3,3,3,0.4)", "rgba(3,3,3,0.4)"], button.type);
+            assert.deepEqual([shown({ S: 3 }), shown({})], [[1, "rgba(2,2,2,1)", "rgba(1,1,1,0.4)"], [undefined, "rgba(1,1,1,0.4)", "rgba(1,1,1,0.4)"]], button.type);
+        }
     }
+});
+
+test("a rule for the color of on or off, or of a state, also changes the color of the text", async t => {
+    const [white, black] = ["rgba(255, 255, 255, 1)", "rgba(0, 0, 0, 1)"];
+    const [off, on, light, blue] = [[60, 100, 60], [60, 255, 60], [250, 250, 250], [0, 0, 90]].map(rgb => ({ xml: color(...rgb), css: `rgba(${rgb.join(", ")}, 1)` }));
+    const text = `<pv_name>S</pv_name><foreground_color>${color(255, 255, 255)}</foreground_color>`;
+    const led = `${text}<off_label>off</off_label><on_label>on</on_label><off_color>${off.xml}</off_color><on_color>${on.xml}</on_color>`;
+    const states = [off, on].map(({ xml }, value) => `<state><value>${value}</value><label>${value}</label><color>${xml}</color></state>`).join("");
+    const multi = `${text}<states>${states}</states>`;
+    // what Phoebus shows: the color of the LED and of its text for S = 0 and for S = 1
+    for (const [type, content, property, ruleColor, expected] of [
+        ["led", led, "off_color", light, [[light.css, black], [on.css, black]]],
+        ["led", led, "on_color", blue, [[off.css, white], [blue.css, white]]],
+        ["multi_state_led", multi, "states[0].color", light, [[light.css, black], [on.css, black]]],
+        ["multi_state_led", multi, "states[1].color", blue, [[off.css, white], [blue.css, white]]],
+    ]) {
+        const [canvas, tdl] = await convert(t, widget(type, content, [rule(property, [["pv0 > 0", ruleColor.xml]])]));
+        const look = values => {
+            const opened = openDisplay([structuredClone(tdl)], { canvas: structuredClone(canvas), values }).get(tdl.widgetKey);
+            return [opened.calcItemColor(), opened.getAllStyle().color];
+        };
+        assert.deepEqual([0, 1].map(S => look({ S, A: 1 })), expected, property);
+        for (const A of [0, undefined]) assert.deepEqual([0, 1].map(S => look({ S, A })), [[off.css, white], [on.css, black]], `${property}, not active`);
+    }
+    // TDM has rules for the first two states only
+    const messages = [];
+    t.mock.method(Log, "warn", (...args) => messages.push(args.join(" ")));
+    const third = `<state><value>2</value><label>2</label><color>${on.xml}</color></state>`;
+    await convert(t, widget("multi_state_led", `${text}<states>${states}${third}</states>`, [rule("states[2].color", [["pv0 > 0", light.xml]])]));
+    assert.match(messages.join(), /TDM has no rule for "states\[2\]\.color"/);
 });
 
 test("an embedded display goes back to the file of the display when the PV of its rule has no value any more", async t => {

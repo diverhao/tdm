@@ -16,6 +16,8 @@ const showUnit = { "text.showUnit": "Show Unit" };
 const useChannelItems = { "text.useChannelItems": "Use Channel Items" };
 const bit = { "text.bit": "Bit" };
 const fallbackColor = { "text.fallbackColor": "Fallback Color" };
+/** Off and on, or the first two states of a multi-state LED */
+const itemColors = { "itemColors.0": "Item 0 Color", "itemColors.1": "Item 1 Color" };
 /** The label in both states or only in one of them */
 const stateLabels = { "text.ruleText": "Text", "text.offText": "Off Text", "text.onText": "On Text" };
 const visibility = { "text.alarmBorder": "Alarm Border", "text.invisibleInOperation": "Invisible in Operation" };
@@ -36,11 +38,10 @@ export const bobRuleNames: Record<string, Record<string, string>> = {
     },
     BooleanButton: {
         ...place, ...colors, ...fontSize, ...alignment, ...wrapWord, ...useChannelItems, ...bit, ...fallbackColor, ...outline, ...control,
-        "text.usePictures": "Use Pictures", "text.showLED": "Show LED", ...stateLabels,
-        "itemColors.0": "Off Color", "itemColors.1": "On Color",
+        "text.usePictures": "Use Pictures", "text.showLED": "Show LED", ...stateLabels, ...itemColors,
     },
     ByteMonitor: {
-        ...place, ...colors, ...fontSize, ...wrapWord, ...line, ...fallbackColor, ...visibility,
+        ...place, ...colors, ...fontSize, ...wrapWord, ...line, ...fallbackColor, ...itemColors, ...visibility,
         "text.direction": "Direction", "text.shape": "Shape", "text.bitStart": "Bit Start", "text.bitLength": "Bit Length", "text.sequence": "Sequence",
     },
     CheckBox: { ...place, ...colors, ...fontSize, ...alignment, ...wrapWord, ...bit, ...control, "text.text": "Label", "text.size": "Box Size" },
@@ -52,9 +53,12 @@ export const bobRuleNames: Record<string, Record<string, string>> = {
     EmbeddedDisplay: { ...place, "text.transparent": "Transparent" },
     LED: {
         ...place, ...colors, ...fontSize, ...wrapWord, ...useChannelItems, ...line, ...bit, ...fallbackColor, ...visibility,
-        "text.shape": "Shape", ...stateLabels,
+        "text.shape": "Shape", ...stateLabels, ...itemColors,
     },
-    LEDMultiState: { ...place, ...colors, ...fontSize, ...wrapWord, ...line, ...fallbackColor, ...visibility, "text.shape": "Shape", "text.fallbackText": "Fallback Text" },
+    LEDMultiState: {
+        ...place, ...colors, ...fontSize, ...wrapWord, ...line, ...fallbackColor, ...itemColors, ...visibility,
+        "text.shape": "Shape", "text.fallbackText": "Fallback Text",
+    },
     Label: { ...place, ...colors, ...fontSize, ...alignment, ...wrapWord, ...visibility, "text.text": "Text" },
     Media: { ...place, ...colors, ...visibility, "text.opacity": "Picture Opacity", "text.stretchToFit": "Pic Stretch to Fit", "text.fileName": "Default File Name" },
     Meter: { ...place, ...colors, ...fontSize, ...alignment, ...wrapWord, ...showUnit, ...limits, ...visibility, "text.showPvValue": "Show Channel Value", "text.pointerColor": "Pointer Color" },
@@ -71,8 +75,10 @@ export const bobRuleNames: Record<string, Record<string, string>> = {
         ...place, ...colors, ...fontSize, ...showUnit, ...limits, ...outline, ...control,
         "text.usePvLimits": "Use Channel Limits", "text.showPvValue": "Show Channel Value", "text.stepSize": "Step Size",
     },
-    // its fallback color only follows off_color, for which it has no rule
-    SlideButton: { ...place, ...colors, ...fontSize, ...useChannelItems, ...bit, ...control, "text.text": "Label", "text.boxWidth": "Box Width" },
+    SlideButton: {
+        ...place, ...colors, ...fontSize, ...useChannelItems, ...bit, ...fallbackColor, ...itemColors, ...control,
+        "text.text": "Label", "text.boxWidth": "Box Width",
+    },
     Spinner: { ...place, ...colors, ...fontSize, ...alignment, ...wrapWord, ...showUnit, ...control, "text.stepSize": "Step Size" },
     Symbol: {
         ...place, ...colors, ...fontSize, ...wrapWord, ...visibility,

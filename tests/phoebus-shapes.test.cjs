@@ -43,18 +43,37 @@ const draw = (tdl, values) => renderToStaticMarkup(openDisplay([structuredClone(
 
 // ------------------------- texts -------------------------
 
-test("a text is wrapped only if the widget has space for a second line", async t => {
-    const isWrapped = async (type, properties) => (await convertOne(t, type, properties)).text.wrapWord;
-    for (const type of ["label", "textupdate"]) {
-        assert.equal(await isWrapped(type, {}), false);
+test("a text has the setting of the file, and is wrapped if the widget has space for a second line", async t => {
+    const values = { S: 0 };
+    /** The setting in the TDL, and whether the text is drawn with several lines while the display runs and in the editor */
+    const look = async (type, properties, change = () => {}) => {
+        const tdl = await convertOne(t, type, { pv_name: "S", ...properties });
+        change(tdl);
+        const drawn = [operating, editing].map(mode => {
+            const html = renderToStaticMarkup(openDisplay([structuredClone(tdl)], { values, mode }).get(tdl.widgetKey).getElement());
+            return /white-space:normal/.test(html);
+        });
+        assert.equal(drawn[0], drawn[1], type);
+        return [tdl.text.wrapWord, drawn[0]];
+    };
+    for (const type of ["label", "textupdate", "text-symbol"]) {
+        // the default of Phoebus, and what the file says
+        assert.deepEqual(await look(type, { height: 20 }), [true, false], type);
+        assert.deepEqual(await look(type, { height: 20, wrap_words: true }), [true, false], type);
+        assert.deepEqual(await look(type, { height: 100, wrap_words: false }), [false, false], type);
         // two lines of Liberation Sans need 2.3 times the size of the font
-        assert.deepEqual([await isWrapped(type, { height: 32 }), await isWrapped(type, { height: 33 })], [false, true], type);
-        assert.equal(await isWrapped(type, { height: 33, font: font("Arial", 20) }), false, type);
-        assert.equal(await isWrapped(type, { height: 100, wrap_words: false }), false, type);
+        assert.deepEqual([await look(type, { height: 32 }), await look(type, { height: 33 })], [[true, false], [true, true]], type);
+        assert.deepEqual(await look(type, { height: 33, font: font("Arial", 20) }), [true, false], type);
         // the lines of a text that is turned by 90 degrees are beside each other
-        assert.deepEqual([await isWrapped(type, { width: 20, height: 100, rotation_step: 1 }), await isWrapped(type, { width: 60, height: 20, rotation_step: 3 })], [false, true], type);
+        assert.deepEqual([await look(type, { width: 20, height: 100, rotation_step: 1 }), await look(type, { width: 60, height: 20, rotation_step: 3 })], [[true, false], [true, true]], type);
+        // the text is wrapped as soon as somebody makes the widget higher
+        assert.deepEqual(await look(type, { height: 20 }, tdl => { tdl.style.height = 60; }), [true, true], type);
+        // a widget of TDM itself does what its setting says
+        assert.deepEqual(await look(type, { height: 20 }, tdl => { delete tdl.text.phoebus; }), [true, true], type);
     }
-    assert.equal(await isWrapped("text-symbol", { height: 20 }), false);
+    // a disabled text entry is a Text Update. Phoebus never wraps the text in a field with one line.
+    const entry = async properties => (await convertOne(t, "textentry", { pv_name: "S", enabled: false, ...properties })).text.wrapWord;
+    assert.deepEqual([await entry({ wrap_words: true }), await entry({ multi_line: true }), await entry({ wrap_words: true, multi_line: true })], [false, false, true]);
 });
 
 test("a label with automatic size starts at its position", async t => {
@@ -192,6 +211,34 @@ test("an LED without a PV is off, and a label for both states is always shown", 
     assert.deepEqual([undefined, 0, 1].map(A => textOf(draw(same, A === undefined ? {} : { A }))[1]), ["Beam", "Beam", "Beam"]);
 });
 
+test("the bits of a Byte Monitor are off as long as the PV has no value, with a label that can be read", async t => {
+    const colors = { off_color: color(1, 2, 3), on_color: color(250, 250, 200), foreground_color: color(0, 0, 0) };
+    const circles = await convertOne(t, "byte_monitor", { pv_name: "A", ...colors });
+    const fills = values => new Set([...draw(circles, values).matchAll(/fill="(rgba[^"]*)"/g)].map(match => match[1].replaceAll(" ", "")));
+    assert.deepEqual([fills({}), fills({ A: 0 }), fills({ A: 255 })], ["rgba(1,2,3,1)", "rgba(1,2,3,1)", "rgba(250,250,200,1)"].map(fill => new Set([fill])));
+
+    // a rule for this color also counts without a value
+    const rule = `<rule name="a" prop_id="off_color" out_exp="false"><exp bool_exp="pv0==1"><value>${color(9, 9, 9)}</value></exp><pv_name>B</pv_name></rule>`;
+    const withRule = await convertOne(t, "byte_monitor", { pv_name: "A", rules: rule, ...colors });
+    const ruledFills = values => new Set([...draw(withRule, values).matchAll(/fill="(rgba[^"]*)"/g)].map(match => match[1].replaceAll(" ", "")));
+    for (const [values, fill] of [[{ B: 1 }, "rgba(9,9,9,1)"], [{ A: 0, B: 1 }, "rgba(9,9,9,1)"], [{ A: 255, B: 1 }, "rgba(250,250,200,1)"], [{ A: 0, B: 0 }, "rgba(1,2,3,1)"], [{}, "rgba(1,2,3,1)"]]) {
+        assert.deepEqual(ruledFills(values), new Set([fill]), JSON.stringify(values));
+    }
+
+    const labels = "<text>a</text><text>b</text>";
+    const squares = await convert(t, widget("byte_monitor", { pv_name: "A", square: true, numBits: 2, width: 80, height: 40, labels, ...colors }));
+    const [white, black] = ["rgba(255,255,255,1)", "rgba(0,0,0,1)"];
+    for (const [index, bit] of [[0, 1], [1, 0]]) {
+        const led = squares[index];
+        assert.equal(led.type, "LED");
+        const show = values => [fillOf(draw(led, values)).replaceAll(" ", ""), ...textOf(draw(led, values))];
+        const label = ["a", "b"][bit];
+        assert.deepEqual(show({}), ["rgba(1,2,3,1)", white, label], "no value");
+        assert.deepEqual(show({ A: 0 }), ["rgba(1,2,3,1)", white, label]);
+        assert.deepEqual(show({ A: 1 << bit }), ["rgba(250,250,200,1)", black, label]);
+    }
+});
+
 test("the text of a multi-state LED is visible in each state", async t => {
     const states = [[0, "Zero", color(0, 0, 0)], [4, "Four", color(255, 255, 0)]].map(([value, label, stateColor]) => `<state>${xml({ value, label, color: stateColor })}</state>`).join("");
     const led = await convertOne(t, "multi_state_led", { pv_name: "A", states, fallback_label: "?", fallback_color: color(200, 200, 200) });
@@ -322,6 +369,32 @@ test("navigation tabs without a size are not shown", async t => {
     assert.deepEqual([hidden.text.showTab, ...place(hidden)], [false, 6, 6, 288, 188]);
     const shown = await navtabs({});
     assert.deepEqual([shown.text.showTab, shown.text.tabPosition, ...place(shown)], [true, "left", 106, 6, 188, 188]);
+});
+
+test("navigation tabs open the requested page first and still allow manual selection", async t => {
+    const tabs = ["A", "B", "C"].map(name =>
+        `<tab><name>${name}</name><file>${name}.bob</file><macros><P>${name}</P></macros></tab>`
+    ).join("");
+    const convertTabs = properties => convertOne(t, "navtabs", { tabs, ...properties });
+    const [a, b, c] = (await convertTabs({})).displays;
+    const tdl = await convertTabs({ active_tab: 1 });
+    assert.deepEqual(tdl.displays, [b, a, c]);
+    assert.deepEqual(tdl.rules, []);
+
+    const display = openDisplay([tdl], { mode: editing });
+    display.root.getDisplayWindowClient().getTdlFolder = () => "/displays";
+    display.setMode(operating);
+    display.get(tdl.widgetKey).selectTab(2, false, true);
+    const requests = display.requests.filter(({ event }) => event === "read-embedded-display-tdl");
+    assert.deepEqual(requests.map(({ data }) => [data.tdlFileName, Object.fromEntries(data.macros).P]), [["B.bob", "B"], ["C.bob", "C"]]);
+
+    for (const active_tab of [0, -1, 1.5, "invalid"]) {
+        assert.deepEqual((await convertTabs({ active_tab })).displays, [a, b, c]);
+    }
+    for (const active_tab of [2, 9]) {
+        assert.deepEqual((await convertTabs({ active_tab })).displays, [c, a, b]);
+    }
+    assert.deepEqual((await convertOne(t, "navtabs", { tabs: "", active_tab: 2 })).displays, []);
 });
 
 test("an embedded display without a file shows nothing", async t => {

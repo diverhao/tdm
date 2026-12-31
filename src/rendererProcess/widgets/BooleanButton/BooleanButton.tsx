@@ -129,7 +129,7 @@ export class BooleanButton extends BaseWidget {
 
         // color and text
         const itemIndex = this.calcItemIndex();
-        const itemColor = this.calcRuleColor(itemIndex) || this.calcItemColor();
+        const itemColor = this.calcItemColor();
         // without a value a button of Phoebus is off
         const itemText = this.calcRuleItemText(itemIndex ?? (isPhoebusWidget(this) ? 0 : undefined)) ?? this.calcItemText();
         // without the LED the whole button shows the color of the item
@@ -195,14 +195,6 @@ export class BooleanButton extends BaseWidget {
     };
 
     // -------------------- helper functions ----------------
-
-    /**
-     * The color that a rule gives to the present item, undefined if there is no such rule
-     */
-    private calcRuleColor = (itemIndex: number | undefined): string | undefined => {
-        const { offColor, onColor } = this.getRulesText();
-        return itemIndex === 0 ? offColor : itemIndex === 1 ? onColor : undefined;
-    };
 
     /**
      * The button is pressed for each value that is not item 0. In operating mode a PV without a value, for example a

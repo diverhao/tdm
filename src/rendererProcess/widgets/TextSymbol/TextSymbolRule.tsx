@@ -18,6 +18,8 @@ export class TextSymbolRule extends BaseWidgetRule {
 			"Border Color": "RuleBorderColor",
 			"Horizontal Align": "RuleXAlign",
 			"Vertical Align": "RuleYAlign",
+			"Item 0 Color": "RuleItem0Color",
+			"Item 1 Color": "RuleItem1Color",
 			"Wrap Word": "RuleWrapWord",
 			"Show Unit": "RuleShowUnit",
 			"Alarm Border": "RuleAlarmBorder",

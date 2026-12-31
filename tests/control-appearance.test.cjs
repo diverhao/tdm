@@ -83,7 +83,7 @@ test("without its LED a Boolean Button has the color of its state", t => {
     }
 });
 
-test("the rules On Color and Off Color change the color of one state", t => {
+test("the rules On Color and Off Color of older files change the color of one state", t => {
     const blue = "rgba(0,0,255,1)", rules = [rule("On Color", blue, "[b] > 0")];
     const colors = (value, b, itemRules = rules) => [true, false].map(showLED => {
         const { widget } = open("BooleanButton", { values: { a: value, b }, rules: itemRules, text: { appearance: "traditional", showLED } });
@@ -106,7 +106,7 @@ test("a new rule for the color of a state starts with the present color, and can
     const rules = widget.getRules();
     rules.addRule();
     const [newRule] = rules.getRules();
-    for (const [name, color] of [["Off Color", itemColors[0]], ["On Color", itemColors[1]]]) {
+    for (const [name, color] of [["Item 0 Color", itemColors[0]], ["Item 1 Color", itemColors[1]]]) {
         newRule.setPropertyName(name);
         newRule.renewRuleComponent(true);
         assert.equal(newRule.getPropertyValue(), color, name);

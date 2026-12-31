@@ -47,6 +47,24 @@ test("a widget that is disabled for ever writes nothing", async t => {
     assert.deepEqual([button.actions, button.text.text], [[], "Go"]);
 });
 
+test("a text entry and a spinner with binary numbers can be operated, with angles they only show the value", async t => {
+    const warn = warnings(t);
+    const open = async (type, format, enabled = true) => {
+        const { type: tdlType, channelNames, text } = await convert(t, type, { pv_name: "SR:X", format, precision: 8, enabled });
+        return [tdlType, channelNames[0], text.format, text.scale];
+    };
+    assert.deepEqual(await open("textentry", 10), ["TextEntry", "SR:X", "binary", 8]);
+    assert.deepEqual(await open("spinner", 10), ["Spinner", "SR:X", "binary", 8]);
+    assert.equal(warn.mock.callCount(), 0);
+    // a disabled one still shows binary numbers
+    assert.deepEqual(await open("textentry", 10, false), ["TextUpdate", "SR:X", "binary", 8]);
+    assert.deepEqual(await open("spinner", 10, false), ["Spinner", "[SR:X]", "binary", 8]);
+    for (const format of [8, 9]) {
+        assert.deepEqual(await open("textentry", format), ["TextUpdate", "SR:X", "default", 8]);
+        assert.match(warn.mock.calls.at(-1).arguments.join(" "), /TDM cannot read a number in this format/);
+    }
+});
+
 const rule = (property, value) => `<rules><rule name="r" prop_id="${property}" out_exp="false"><exp bool_exp="pv0==1"><value>${value}</value></exp><pv_name>A</pv_name></rule></rules>`;
 
 test("a rule that enables and disables a control becomes the rule Disabled", async t => {
@@ -152,10 +170,11 @@ test("a control writes nothing if TDM cannot tell what it writes", async t => {
     assert.equal(await namesOf("spinner", { increment: "$(STEP)" }), "[SR:X]");
     // the limits in the file do not matter if the PV has some
     for (const limits_from_pv of [true, false]) assert.equal(await namesOf("scaledslider", { maximum: "$(MAX=5)", limits_from_pv }), limits_from_pv ? "SR:X" : "[SR:X]");
-    // hours, degrees and binary numbers
+    // hours and degrees
     for (const format of [7, 8, 9, 10]) {
-        assert.equal((await convert(t, "textentry", { pv_name: "SR:X", format })).type, format === 7 ? "TextEntry" : "TextUpdate");
-        assert.equal(await namesOf("spinner", { format }), format === 7 ? "SR:X" : "[SR:X]");
+        const isRadian = format === 8 || format === 9;
+        assert.equal((await convert(t, "textentry", { pv_name: "SR:X", format })).type, isRadian ? "TextUpdate" : "TextEntry");
+        assert.equal(await namesOf("spinner", { format }), isRadian ? "[SR:X]" : "SR:X");
     }
 });
 
@@ -379,19 +398,20 @@ test("the controls of old files, with other names for some properties", async t 
 
 // ------------------------- choices -------------------------
 
-test("choices write the index of an item, combo boxes the number that they show", async t => {
+test("the values of choices are the index of an item, or the numbers in the list of a combo box", async t => {
     const warn = warnings(t);
     for (const type of ["choice", "radio", "combo"]) {
         const tdl = await convert(t, type, {}, items("A", "B", "C", "D"));
-        assert.deepEqual([tdl.itemNames, tdl.itemValues, tdl.itemColors.length], [["A", "B", "C", "D"], type === "combo" ? tdl.itemNames : [0, 1, 2, 3], 4], type);
+        assert.deepEqual([tdl.itemNames, tdl.itemValues, tdl.itemColors.length], [["A", "B", "C", "D"], [0, 1, 2, 3], 4], type);
         assert.ok(tdl.itemColors.every(color => typeof color === "string"));
-        // what they write to an enum PV is in phoebus-choices.test.cjs
+        // what they write is in phoebus-choices.test.cjs
         assert.equal(tdl.text.useChannelItems, false, type);
         assert.equal((await convert(t, type)).text.useChannelItems, true, type);
     }
     assert.equal(warn.mock.callCount(), 0);
     assert.deepEqual((await convert(t, "combo", {}, items("10", "20", " 2.5e1 "))).itemValues, [10, 20, 25]);
     assert.deepEqual((await convert(t, "combo", {}, items("0", "50", "n/a"))).itemValues, [0, 50, "n/a"]);
+    assert.deepEqual((await convert(t, "combo", {}, items("$(LOW)", "50"))).itemValues, ["$(LOW)", 50]);
     assert.deepEqual((await convert(t, "radio", {}, items("10", "20", "50"))).itemValues, [0, 1, 2]);
     assert.deepEqual((await convert(t, "choice", {}, items("10", "20", "50"))).itemValues, [0, 1, 2]);
 });

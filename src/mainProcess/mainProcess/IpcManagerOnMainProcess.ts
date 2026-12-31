@@ -28,6 +28,11 @@ const metadataRequests: Partial<Record<keyof IpcDispWinToMainProc, ChannelProtoc
     "global-channel-get-meta": ChannelProtocol.GLB,
 };
 
+/** The browser does not connect to these ports, they belong to other services. */
+const portsRefusedByBrowser = [4045, 4190, 5060, 5061];
+
+const skipRefusedPorts = (port: number): number => portsRefusedByBrowser.includes(port) ? skipRefusedPorts(port + 1) : port;
+
 /**
  * The WebSocket transportation has no `undefined`: a client sends null, or leaves the field out
  */
@@ -51,7 +56,7 @@ export class IpcManagerOnMainProcess {
 
     constructor(mainProcess: MainProcess, port = 4000 + Math.floor(Math.random() * 1000)) {
         this._mainProcess = mainProcess;
-        this._port = port;
+        this._port = skipRefusedPorts(port);
         this._disconnectedDisplays = new DisconnectedDisplays(this.releaseDisplay);
         this.portPromise = new Promise((resolve) => {
             this._portResolve = resolve;
@@ -104,8 +109,9 @@ export class IpcManagerOnMainProcess {
          */
         websocketServer.on("error", (err: Error) => {
             if (mainProcessMode === "desktop" && err["message"].includes("EADDRINUSE")) {
-                Log.info('-1', `IPC: Port ${this.getPort()} is occupied, try port ${this.getPort() + 1} for websocket IPC server`);
-                this.setPort(this.getPort() + 1);
+                const nextPort = skipRefusedPorts(this.getPort() + 1);
+                Log.info('-1', `IPC: Port ${this.getPort()} is occupied, try port ${nextPort} for websocket IPC server`);
+                this.setPort(nextPort);
                 this.createWebSocketIpcServer();
             } else {
                 Log.error("WebSocket for IPC error:", err)

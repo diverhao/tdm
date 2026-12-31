@@ -1,3 +1,4 @@
+import { isNumericText } from "../../../common/Epics";
 import type { BaseWidget } from "./BaseWidget";
 
 // Widgets that were converted from a .bob file choose their state as in Phoebus.
@@ -12,6 +13,18 @@ export const isPhoebusOnOffWidget = (widget: BaseWidget): boolean => isPhoebusWi
 /** A text of the widget itself, which can have macros in Phoebus. In a TDL it is shown as it is. */
 export const expandCaption = (widget: BaseWidget, text: string): string => {
     return isPhoebusWidget(widget) && `${text}`.includes("$") ? widget.getAllMacros().apply(text) : text;
+};
+
+/**
+ * The value of an item as it is compared with the PV and written. In a Combo Box from a .bob file it can be a macro, which
+ * can stand for a number.
+ */
+export const expandItemValue = (widget: BaseWidget, itemValue: number | string): number | string => {
+    if (typeof itemValue === "number" || !`${itemValue}`.includes("$")) {
+        return itemValue;
+    }
+    const text = expandCaption(widget, itemValue);
+    return isNumericText(text) ? Number(text) : text;
 };
 
 /** With these values an item is the state of a bit, 0 for off and 1 for on. */
