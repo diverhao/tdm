@@ -3,6 +3,7 @@ const { test } = require("node:test");
 const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
+const { renderToStaticMarkup } = require("react-dom/server");
 const { openDisplay, widgetTdl, editing, operating, Log } = require("./support/renderer.cjs");
 const { openLiveDisplay } = require("./support/live-display.cjs");
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
@@ -263,6 +264,15 @@ test("a rule sets the text color of an LED as it is, or a color that can be read
     const ownLed = await open(t, widget("led", led, [rule("foreground_color", [["pv0 >= 0", color(255, 0, 0)]], ["S"])]));
     assert.deepEqual([0, 1].map(S => ownLed({ S })[0].style.color), [red, white]);
 
+    // its name in the rule can have another form, for example with the initial value of a local PV
+    for (const [own, inRule] of [["loc://S(0)", "loc://S(0)"], ["loc://S&lt;VLong&gt;(0)", "loc://S"], ["ca://S", "S"]]) {
+        const xml = led.replace("<pv_name>S</pv_name>", `<pv_name>${own}</pv_name>`);
+        const [, tdl] = await convert(t, widget("led", xml, [rule("foreground_color", [["pv0 >= 0", color(255, 0, 0)]], [inRule.replace("&lt;", "<").replace("&gt;", ">")])]));
+        const last = tdl.rules.filter(({ propertyName }) => propertyName === "Text Color").at(-1);
+        assert.match(last.boolExpression, /and/, own);
+        assert.deepEqual([last.propertyValue, tdl.rules.at(-2).propertyValue], [red, white], own);
+    }
+
     // a rule for the fallback color leaves the text of the other states as it is
     const fallback = await open(t, widget("multi_state_led", multi, [rule("fallback_color", [["pv0 > 0", color(250, 250, 250)]])]));
     assert.deepEqual([0, 1, 5].map(S => fallback({ S, A: 1 })[0].style.color), [white, black, black]);
@@ -273,6 +283,42 @@ test("a rule sets the text color of an LED as it is, or a color that can be read
     const [, tdl] = await convert(t, widget("multi_state_led", `${colors}<states>${state(0, dark)}</states><fallback_color>${color(255, 0, 0)}</fallback_color>`,
         [rule("foreground_color", [["pv0 > 0", color(255, 0, 0)]], ["S"])]));
     assert.deepEqual([tdl.rules, messages], [[], []]);
+});
+
+test("a setting that does not simply follow from a number has the look of the known value of the macro", async t => {
+    const macros = "<macros><M>25</M><HIGH>90</HIGH></macros>";
+    // the text of a button is wrapped if it is high enough, a small thermometer has a thin tube, and the text of an LED follows its bit
+    const led = `<pv_name>S</pv_name><off_label>off</off_label><on_label>on</on_label><off_color>${color(0, 0, 60)}</off_color><on_color>${color(250, 250, 200)}</on_color>`;
+    for (const [type, content, property, macro, value, ruleValue] of [
+        ["bool_button", "<pv_name>S</pv_name>", "height", "$(HIGH)", 90, "[$(HIGH)]"],
+        ["action_button", "<text>a b</text>", "height", "$(HIGH)", 90, "[$(HIGH)]"],
+        ["thermometer", "<pv_name>S</pv_name>", "width", "$(M)", 25, "[$(M)]"],
+        ["led", led + "<bit>0</bit>", "bit", "$(B=1)", 1, "[$(B=1)]"],
+    ]) {
+        const isKnown = !macro.includes("=");
+        const [canvas, tdl] = await convert(t, macros + widget(type, content, [rule(property, [["pv0==1", macro]])]));
+        const [, fixed] = await convert(t, macros + widget(type, content.replace("<bit>0</bit>", "") + `<${property}>${value}</${property}>`));
+        assert.ok(tdl.rules.some(({ propertyValue }) => propertyValue === ruleValue), `${type}: ${JSON.stringify(tdl.rules)}`);
+        const look = (other, values) => {
+            const opened = openDisplay([structuredClone(other)], { canvas: structuredClone(canvas), values }).get(other.widgetKey);
+            const { wrapWord, tubeWidth, bulbDiameter, bit } = opened.getAllText();
+            return [opened.getAllStyle().height, opened.getAllStyle().width, wrapWord, tubeWidth, bulbDiameter, bit];
+        };
+        if (isKnown) assert.deepEqual(look(tdl, { A: 1, S: 1 }), look(fixed, { S: 1 }), type);
+    }
+    // the value from outside is only known if the display is opened with it, so this rule cannot be converted
+    const messages = [];
+    t.mock.method(Log, "warn", (...args) => messages.push(args.join(" ")));
+    await convert(t, widget("bool_button", "", [rule("height", [["pv0==1", "$(OUTSIDE)"]])]));
+    assert.match(messages.join(), /"text.wrapWord" cannot be calculated/);
+});
+
+test("the macro of a rule for the label of a control is filled in when the display is open", async t => {
+    for (const [type, property] of [["checkbox", "label"], ["slide_button", "label"], ["action_button", "text"], ["bool_button", "off_label"], ["led", "off_label"]]) {
+        const [canvas, tdl] = await convert(t, "<macros><M>Pump</M></macros>" + widget(type, `<pv_name>S</pv_name><${property}>file $(M)</${property}>`, [rule(property, [["pv0==1", "rule $(M)"]])]));
+        const text = A => renderToStaticMarkup(openDisplay([structuredClone(tdl)], { canvas: structuredClone(canvas), values: { S: 0, A } }).get(tdl.widgetKey).getElement()).replace(/<[^>]*>/g, "");
+        assert.deepEqual([text(0), text(1)], ["file Pump", "rule Pump"], type);
+    }
 });
 
 test("the macro of a rule for a text stays as it is, and one for a switch or a choice is filled in", async t => {
@@ -921,12 +967,36 @@ test("a rule for the color of on or off, or of a state, also changes the color o
         assert.deepEqual([0, 1].map(S => look({ S, A: 1 })), expected, property);
         for (const A of [0, undefined]) assert.deepEqual([0, 1].map(S => look({ S, A })), [[off.css, white], [on.css, black]], `${property}, not active`);
     }
+
+    // both rules at once, and a rule for the color of the text, which is shown as it is
+    const both = [rule("off_color", [["pv0 > 0", light.xml]]), rule("on_color", [["pv0 > 0", blue.xml]], ["B"])];
+    const lookAt = await open(t, widget("led", led, both));
+    const textWith = values => [0, 1].map(S => lookAt({ S, ...values })[0].style.color);
+    assert.deepEqual([textWith({ A: 1, B: 1 }), textWith({ A: 1, B: 0 }), textWith({ A: 0, B: 1 }), textWith({ B: 1 }), textWith({})],
+        [[black, white], [black, black], [white, white], [white, white], [white, black]]);
+    const grey = [128, 128, 128];
+    for (const order of [[0, 1], [1, 0]]) {
+        const rules = [both[0], rule("foreground_color", [["pv0 > 0", color(...grey)]], ["C"])];
+        const withText = await open(t, widget("led", led, order.map(index => rules[index])));
+        assert.deepEqual([0, 1].map(S => withText({ S, A: 1, C: 1 })[0].style.color), Array(2).fill(`rgba(${grey.join(", ")}, 1)`));
+        assert.deepEqual([0, 1].map(S => withText({ S, A: 1, C: 0 })[0].style.color), [black, black]);
+    }
+    // each rule alone leaves the text white, both together do not
+    const dark = [color(9, 9, 60), color(0, 0, 0)].map((xml, value) => `<state><value>${value}</value><label>${value}</label><color>${xml}</color></state>`).join("");
+    const lookAtFallback = await open(t, widget("multi_state_led", `${text}<states>${dark}</states><fallback_label>other</fallback_label><fallback_color>${color(9, 9, 60)}</fallback_color>`,
+        [rule("foreground_color", [["pv0 >= 1", color(255, 0, 0)]], ["S"]), rule("fallback_color", [["pv0 > 0", color(...grey)]])]));
+    assert.deepEqual([[2, 0], [2, 1], [1, 1]].map(([S, A]) => lookAtFallback({ S, A })[0].style.color), [white, black, white]);
+
     // TDM has rules for the first two states only
     const messages = [];
     t.mock.method(Log, "warn", (...args) => messages.push(args.join(" ")));
     const third = `<state><value>2</value><label>2</label><color>${on.xml}</color></state>`;
-    await convert(t, widget("multi_state_led", `${text}<states>${states}${third}</states>`, [rule("states[2].color", [["pv0 > 0", light.xml]])]));
-    assert.match(messages.join(), /TDM has no rule for "states\[2\]\.color"/);
+    // also if the text would be white on the new color, which the LED does not get
+    for (const { xml } of [light, blue]) {
+        const [, tdl] = await convert(t, widget("multi_state_led", `${text}<states>${states}${third}</states>`, [rule("states[2].color", [["pv0 > 0", xml]])]));
+        assert.match(messages.pop() ?? "", /TDM has no rule for "states\[2\]\.color"/);
+        assert.equal(tdl.rules.some(({ boolExpression }) => boolExpression.includes("[A]")), false);
+    }
 });
 
 test("an embedded display goes back to the file of the display when the PV of its rule has no value any more", async t => {

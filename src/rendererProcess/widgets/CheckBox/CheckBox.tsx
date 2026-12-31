@@ -99,7 +99,7 @@ export class CheckBox extends BaseWidget {
         const widgetKey = this.getWidgetKey();
         const showLabels = allText["showLabels"];
         // the text of the rule "Label" comes before the texts of the items
-        const text = showLabels === true ? this.getRulesText()["text"] ?? this.calcItemText() : "";
+        const text = showLabels === true ? this.calcRuleLabel() ?? this.calcItemText() : "";
         const backgroundColor = this.calcItemColor();
 
         return (

@@ -273,6 +273,10 @@ export const upgradeBobWidget = (bobWidgetJson: type_bobJson): type_bobJson => {
         upgradeFormat(bobJson);
         upgradeRotation(bobJson);
         upgradeBorder(bobJson);
+        if (newType === "textentry" && textOf(bobJson, "border_width") === "0") {
+            // without a border, Phoebus still draws the frame of the input box, see TextEntryHelper
+            delete bobJson["border_width"];
+        }
         if (newType === "textentry" && textOf(bobJson, "transparent") === "true") {
             bobJson["background_color"] = [{ color: [{ $: { red: "0", green: "0", blue: "0", alpha: "0" } }] }];
         }

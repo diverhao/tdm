@@ -1751,6 +1751,14 @@ export abstract class BaseWidget {
         return text === undefined ? undefined : expandCaption(this, text);
     };
 
+    /**
+     * The text that the rule "Label" gives to a Check Box or a Slide Button, undefined if there is no such rule
+     */
+    protected calcRuleLabel = (): string | undefined => {
+        const { text } = this.getRulesText();
+        return text === undefined ? undefined : expandCaption(this, text);
+    };
+
     // ---------------------------- elements ----------------------------
 
     // element = <> body (area + resizer) + sidebar </>

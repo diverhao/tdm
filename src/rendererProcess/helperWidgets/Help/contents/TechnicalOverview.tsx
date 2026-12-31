@@ -380,6 +380,7 @@ const treeStr = `
 │   │   ├── estimateTextWidth.ts
 │   │   ├── fileAccess.ts
 │   │   ├── FileReader.ts
+│   │   ├── fitBobPicture.ts
 │   │   ├── getSeverityPvName.ts
 │   │   ├── listFolder.ts
 │   │   ├── LocalFontsReader.ts
@@ -1270,6 +1271,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/mainProcess/file/estimateTextWidth.ts": "about how wide a text is on a converted button",
                 "/mainProcess/file/fileAccess.ts": "files that a web page may read and write",
                 "/mainProcess/file/FileReader.ts": "find, read and convert files",
+                "/mainProcess/file/fitBobPicture.ts": "size and position of a turned Phoebus picture, also while its rules change them",
                 "/mainProcess/file/getSeverityPvName.ts": "the PV with the alarm severity of another PV",
                 "/mainProcess/file/listFolder.ts": "files and folders in a folder",
                 "/mainProcess/file/LocalFontsReader.ts": "names of the fonts on this computer",

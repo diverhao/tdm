@@ -398,6 +398,7 @@ export class TextEntryHelper extends BaseWidgetHelper {
         tdl["style"]["left"] = 0;
         tdl["style"]["width"] = 100;
         tdl["style"]["height"] = 20;
+        // the frame of the input box in Phoebus, which does not have the color of the border
         tdl["style"]["borderWidth"] = 1;
         Object.assign(tdl["style"], BobPropertyConverter.convertBobFont(undefined));
 
@@ -439,7 +440,7 @@ export class TextEntryHelper extends BaseWidgetHelper {
                     tdl["text"]["verticalAlign"] = BobPropertyConverter.convertBobAlignment(propertyValue);
                 } else if (propertyName === "border_width") {
                     tdl["style"]["borderWidth"] = BobPropertyConverter.convertBobNum(propertyValue);
-                } else if (propertyName === "border_color") {
+                } else if (propertyName === "border_color" && bobWidgetJson["border_width"] !== undefined) {
                     tdl["style"]["borderColor"] = BobPropertyConverter.convertBobColor(propertyValue);
                 } else {
                     Log.debug("Skip property", `"${propertyName}"`);

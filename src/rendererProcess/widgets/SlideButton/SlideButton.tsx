@@ -103,7 +103,7 @@ export class SlideButton extends BaseWidget {
         const buttonPosition = this.calcButtonPosition();
         const border = "solid 1px rgba(30,30,30,1)";
         // the text of the rule "Label" comes before the texts of the items
-        const text = this.getRulesText()["text"] ?? this.calcItemText();
+        const text = this.calcRuleLabel() ?? this.calcItemText();
 
         return (
             <div

@@ -381,6 +381,17 @@ test("a Text Entry can explicitly turn off its default border", async t => {
     assert.equal(entry.style.borderWidth, 0);
 });
 
+test("the default border of a Text Entry is black, Phoebus only uses the color with a width", async t => {
+    const blue = '<border_color><color red="0" green="128" blue="255"/></border_color>';
+    const border = async (type, content) => {
+        const { style } = await convert(t, type, content);
+        return [style.borderWidth, style.borderColor.replaceAll(" ", "")];
+    };
+    assert.deepEqual(await border("textentry", blue), [1, black]);
+    assert.deepEqual(await border("textentry", `${blue}<enabled>false</enabled>`), [1, black]);
+    assert.deepEqual(await border("textentry", `${blue}<border_width>2</border_width>`), [2, "rgba(0,128,255,1)"]);
+});
+
 test("a Boolean Button keeps its texts, also with the pictures that TDM cannot show", async t => {
     const button = await convert(t, "bool_button", "<off_label>A</off_label><on_label>B</on_label><off_image>off.svg</off_image><on_image>on.svg</on_image>");
     assert.deepEqual([button.itemNames, button.text.usePictures], [["A", "B"], false]);

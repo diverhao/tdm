@@ -1,3 +1,4 @@
+import { isNumericText } from "../../common/Epics";
 import { findClosingBracket, Macros } from "../../common/Macros";
 import type { type_macros_tdl } from "../../common/types/type_widget_tdl";
 
@@ -26,7 +27,7 @@ export const settingNames = new Set([
     "bitReverse", "square", "mode", "show_led", "show_confirm_dialog", "items_from_pv", "labels_from_pv",
     "format", "precision", "show_units", "limits_from_pv", "major_tick_step_hint",
     "show_scale", "scale_visible", "log_scale", "show_value", "show_index", "stretch_image", "preserve_ratio",
-    "arrows", "direction", "tab_width", "tab_height", "tab_spacing", "grid_visible", "grid_step_x", "grid_step_y",
+    "arrows", "direction", "active_tab", "tab_width", "tab_height", "tab_spacing", "grid_visible", "grid_step_x", "grid_step_y",
     // of an axis, a trace or a region of an image
     "autoscale", "data_width", "data_height", "show_grid", "axis", "trace_type", "point_type", "point_size", "interactive",
 ]);
@@ -122,18 +123,20 @@ export class BobMacroReplacer {
 
     /**
      * The fixed values of a rule are like the property that it changes. A number keeps its macros, because a rule of TDM
-     * can calculate it, see BobRuleConverter.
+     * can calculate it, see BobRuleConverter. Its value is added as "known_value" if it is known here.
      */
     private replaceInRule = (ruleJson: any, scope: type_scope): any => {
         const result = this.replaceInValue("", ruleJson, scope);
         const { prop_id: property, out_exp: isCalculated } = ruleJson?.["$"] ?? {};
-        if (!settingNames.has(property) || numberSettingNames.has(property) || `${isCalculated}`.toLowerCase() === "true") {
+        if (!settingNames.has(property) || `${isCalculated}`.toLowerCase() === "true") {
             return result;
         }
-        const cases = (ruleJson["exp"] ?? []).map((expJson: any, index: number) => (
-            expJson?.["value"] === undefined ? result["exp"][index]
-                : { ...result["exp"][index], value: this.replaceInProperty(property, expJson["value"], scope) }
-        ));
+        const cases = (ruleJson["exp"] ?? []).map((expJson: any, index: number) => {
+            if (expJson?.["value"] === undefined) return result["exp"][index];
+            const value = this.replaceInProperty(property, expJson["value"], scope);
+            if (!numberSettingNames.has(property)) return { ...result["exp"][index], value };
+            return isNumericText(this.textOf(value)) ? { ...result["exp"][index], known_value: value } : result["exp"][index];
+        });
         return { ...result, exp: cases };
     };
 

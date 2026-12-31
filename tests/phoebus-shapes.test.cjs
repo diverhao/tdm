@@ -395,6 +395,10 @@ test("navigation tabs open the requested page first and still allow manual selec
         assert.deepEqual((await convertTabs({ active_tab })).displays, [c, a, b]);
     }
     assert.deepEqual((await convertOne(t, "navtabs", { tabs: "", active_tab: 2 })).displays, []);
+    // the number can be a macro of the display, or have a default value
+    const withMacros = async (macros, active_tab) => (await convert(t, macros + widget("navtabs", { tabs, active_tab })))[0].displays;
+    assert.deepEqual(await withMacros("<macros><T>1</T></macros>", "$(T)"), [b, a, c]);
+    assert.deepEqual(await withMacros("", "$(T=2)"), [c, a, b]);
 });
 
 test("an embedded display without a file shows nothing", async t => {
@@ -492,6 +496,10 @@ test("widgets of BOY are read as Phoebus does", async t => {
     // used as a label
     assert.deepEqual((({ type, text }) => [type, text.text])(await one("TextUpdate", { pv_name: "", text: "Hello" })), ["Label", "Hello"]);
     assert.equal((await one("TextInput", { pv_name: "A" }, "", "2.0.0")).type, "TextEntry");
+    // an input box has a frame, with and without a border
+    const frame = async properties => (({ style }) => [style.borderWidth, style.borderColor.replaceAll(" ", ""), ...place({ style })])(await one("TextInput", { ...at, pv_name: "A", border_color: color(0, 128, 255), ...properties }));
+    assert.deepEqual(await frame({ border_style: 3, border_width: 1 }), [1, "rgba(0,0,0,1)", 10, 20, 100, 40]);
+    assert.deepEqual(await frame({ border_style: 1, border_width: 2 }), [2, "rgba(0,128,255,1)", 12, 22, 96, 36]);
 
     const rectangle = await one("Rectangle", { ...at, line_width: 0, border_style: 9, border_width: 3, border_color: color(1, 2, 3) });
     assert.deepEqual([rectangle.text.lineWidth, rectangle.text.lineStyle, rectangle.text.lineColor], [3, "dashed", "rgba(1, 2, 3, 1)"]);
