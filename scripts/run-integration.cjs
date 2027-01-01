@@ -10,7 +10,20 @@ const { join } = require("node:path");
 
 const folder = join(__dirname, "../tests/integration");
 const numWorkers = 4;
-const timeLimit = 90 * 1000;
+// the test of the memory takes 70 s on a computer with two processors
+const timeLimit = 120 * 1000;
+
+// They have no effect later than at the start of Electron.
+const switches = [
+    // the colors in a picture of the page are those of the widgets on every screen, also at the edges of the letters
+    "--force-color-profile=srgb", "--disable-lcd-text",
+    // the plots need WebGL, also on a computer without a graphics card. TDM sets this itself, see startMainProcess.ts
+    "--enable-unsafe-swiftshader",
+    // Linux draws hidden windows almost never, unless the browser draws them by itself and does not wait for the screen
+    ...(process.platform === "linux" ? ["--disable-gpu", "--disable-gpu-vsync", "--disable-frame-rate-limit"] : []),
+];
+// with Wayland hidden windows are never drawn, this is for the TDMs that a test starts, too
+const display = process.platform === "linux" ? { WAYLAND_DISPLAY: "", XDG_SESSION_TYPE: "x11" } : {};
 
 function findTests() {
     // epics.test.cjs and package.cjs run with node
@@ -30,10 +43,9 @@ function run(name) {
         // Chromium still writes files when a test has already removed its folder. The name is short because the
         // path of a socket in it has a limit of about 100 characters.
         const temporaryFolder = mkdtempSync(join(tmpdir(), "tdm-"));
-        // The colors in a picture of the page are those of the widgets on every screen. This has no effect later than here.
-        const test = spawn(require("electron"), ["--force-color-profile=srgb", join(folder, name + ".cjs")], {
+        const test = spawn(require("electron"), [...switches, join(folder, name + ".cjs")], {
             stdio: ["ignore", "pipe", "pipe"],
-            env: { ...process.env, TMPDIR: temporaryFolder, TEMP: temporaryFolder, TMP: temporaryFolder },
+            env: { ...process.env, ...display, TMPDIR: temporaryFolder, TEMP: temporaryFolder, TMP: temporaryFolder },
         });
         test.stdout.on("data", data => output.push(data));
         test.stderr.on("data", data => output.push(data));

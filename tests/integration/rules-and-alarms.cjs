@@ -74,12 +74,15 @@ function crop(picture, x, y) {
 }
 
 /** The number of pixels that are different, apart from the smoothing of edges */
-function countChanges(picture, position, otherPicture, otherPosition) {
+function countChanges(picture, position, otherPicture, otherPosition, limit = 24) {
     const [a, b] = [crop(picture, ...position), crop(otherPicture, ...otherPosition)];
     let count = 0;
-    for (let i = 0; i < a.length; i += 4) if ([0, 1, 2].some(part => Math.abs(a[i + part] - b[i + part]) > 24)) count++;
+    for (let i = 0; i < a.length; i += 4) if ([0, 1, 2].some(part => Math.abs(a[i + part] - b[i + part]) > limit)) count++;
     return count;
 }
+
+/** Without a graphics card the edge of a circle is smoothed differently at another place: about 60 pixels, each by up to 52. */
+const isSame = (...places) => countChanges(...places) <= 80 && countChanges(...places, 64) <= 8;
 
 const withItemColor = (type, index, color) => widget(type, "").itemColors.map((itemColor, i) => (i === index ? color : itemColor));
 
@@ -110,9 +113,9 @@ async function testRules() {
         const setting = await display.picture();
         for (const { name, left, right } of cells) {
             const what = `${type}, ${name}`;
-            assert.ok(countChanges(off, left, off, right) <= 8, `${what}: the rule is not active`);
+            assert.ok(isSame(off, left, off, right), `${what}: the rule is not active`);
             assert.ok(countChanges(on, left, off, left) > 20, `${what}: the rule changes something`);
-            assert.ok(countChanges(on, left, setting, right) <= 8, `${what}: the rule does the same as the setting, ${countChanges(on, left, setting, right)}`);
+            assert.ok(isSame(on, left, setting, right), `${what}: the rule does the same as the setting, ${countChanges(on, left, setting, right)}`);
             assert.ok(countChanges(offAgain, left, off, left) <= 8, `${what}: the rule is not active any more`);
         }
     }

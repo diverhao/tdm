@@ -11,6 +11,7 @@ const { setTimeout: delay } = require("node:timers/promises");
 const { dist, built } = require("./main.cjs");
 const { createIoc } = require("./ioc.cjs");
 const { capture } = require("./capture.cjs");
+const { nextFrame } = require("./next-frame.cjs");
 const { IpcManagerOnMainProcess } = built("mainProcess/mainProcess/IpcManagerOnMainProcess");
 const { DisplayWindowAgent } = built("mainProcess/windows/DisplayWindow/DisplayWindowAgent");
 const { DisplayWindowChannel } = built("mainProcess/windows/DisplayWindow/DisplayWindowChannel");
@@ -69,6 +70,21 @@ function useOwnClipboard() {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: clipboard });
 }
 
+/** Runs in the page before TDM: count the messages to and from the main process. */
+function countMessages() {
+    window.WebSocket = class extends WebSocket {
+        constructor(...options) {
+            super(...options);
+            window.messages = { sent: 0, received: 0 };
+            this.addEventListener("message", () => { messages.received++; });
+        }
+        send(data) {
+            messages.sent++;
+            super.send(data);
+        }
+    };
+}
+
 class HiddenDisplay {
     static all = [];
     /** Error messages of the page. The test fails at its end if there is one, see runWithElectron(). */
@@ -105,6 +121,15 @@ class HiddenDisplay {
         });
         this.ipc = new IpcManagerOnMainProcess(ioc.main, 0);
         await once(this.ipc.getWsServer(), "listening");
+        this.ipc.getWsServer().prependListener("connection", socket => {
+            const connection = this.connection = { socket, sent: 0, received: 0 };
+            const { send } = socket;
+            socket.send = (...options) => {
+                connection.sent++;
+                return send.apply(socket, options);
+            };
+            socket.on("message", () => { connection.received++; });
+        });
         const agent = this.agent = this.agents[id] = new DisplayWindowAgent(windows, {
             tdl: { Canvas: structuredClone(definitions.defaultCanvasTdl) }, tdlFileName: "test.tdl", mode: "operating", editable: true, hide: true, macros: [],
         }, id);
@@ -129,13 +154,17 @@ class HiddenDisplay {
             if (isError && !this.expected.some(text => text.test(message))) this.problems.push(message);
         });
         this.page.on("render-process-gone", (_, { reason }) => this.problems.push(`the page is gone, ${reason}`));
+        // the commands need a page that exists
+        await this.window.loadURL("about:blank");
+        this.page.debugger.attach("1.3");
+        await this.devtools("Page.enable");
+        await this.devtools("Page.addScriptToEvaluateOnNewDocument", { source: `(${countMessages})()` });
         await this.window.loadFile(join(dist, "mainProcess/windows/DisplayWindow/DisplayWindow.html"), {
             query: { displayWindowId: id, ipcServerPort: String(this.ipc.getPort()) },
         });
         await connected;
         // from now on a page that connects again is a reconnection, as in createBrowserWindow()
         agent.getDisplayWindowLifeCycleManager().setWebsocketIpcConnectedResolve(undefined);
-        this.page.debugger.attach("1.3");
         // a hidden window gets no focus events
         await this.devtools("Emulation.setFocusEmulationEnabled", { enabled: true });
         await this.devtools("Performance.enable");
@@ -181,13 +210,25 @@ class HiddenDisplay {
         await this.settle();
     }
 
-    /** Send the waiting PV values to the page, and wait until the page has drawn everything that has arrived. */
+    /** Wait until the messages that were sent before have arrived, in both directions. A lost connection ends this, too. */
+    async exchangeMessages() {
+        const { connection } = this, isOpen = () => connection.socket.readyState === 1;
+        const start = performance.now(), isLate = () => performance.now() - start > 2000;
+        const { sent } = connection;
+        while (isOpen() && !isLate() && await this.run("messages.received") < sent) await delay(1);
+        const sentByPage = await this.run("messages.sent");
+        while (isOpen() && !isLate() && connection.received < sentByPage) await delay(1);
+    }
+
+    /** Send the waiting PV values to the page, and wait until the page has drawn them and the main process has its answers. */
     async settle(times = 3) {
         for (let i = 0; i < times; i++) {
             await delay(5);
             this.agent.getDisplayWindowChannelsManager().flushNewChannelData();
-            await this.run("new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve)))");
+            await this.exchangeMessages();
+            await nextFrame(this.page);
         }
+        await this.exchangeMessages();
     }
 
     /** A command of the context menu, for example "edit-display", "execute-display" or "undo" */

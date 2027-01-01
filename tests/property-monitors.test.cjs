@@ -61,12 +61,24 @@ async function open(t, options) {
 test("each PV gets one property monitor after its value, in small groups, and all windows get the changes", async t => {
     const { server, window, monitors } = await open(t);
     const names = Array.from({ length: 120 }, (_, index) => `PV${index}`);
+    // One second after its first sample each PV gets its property monitor. The clock stands still until all samples have
+    // arrived, also on a busy computer. They have another value than the answers before.
+    const samples = [];
+    server.value = 1;
+    server.onRequest = (request, socket) => request.command === CA.EVENT_ADD && samples.push(() => server.reply(request, socket)) > 0;
     const first = window("1-1", names);
-    await first.connected();
-    await until("the monitors", () => server.valueRequests().length === 120);
+    await tickUntil(t, "the monitors", () => samples.length === 120, 15, 50);
+    server.onRequest = () => false;
+    server.value = 1.5;
+    for (const send of samples) send();
+    await until("the samples", first.isConnected);
     await tickSeconds(t, 0.8);
+    await settle();
     assert.equal(server.propertyRequests().length, 0, "the values come first");
-    await tickUntil(t, "the first group", () => server.propertyRequests().length > 0, 3, 10);
+    // all of them join the queue, and it starts its first group
+    for (const time of [200, 10]) t.mock.timers.tick(time);
+    await until("the first group", () => server.propertyRequests().length >= 50);
+    await settle();
     assert.equal(server.propertyRequests().length, 50);
     await tickUntil(t, "all groups", () => server.propertyRequests().length === 120, 3, 10);
     assert.deepEqual([...new Set(server.propertyRequests().map(({ type, count }) => `${type} ${count}`))], [`${CTRL_DOUBLE} 1`]);

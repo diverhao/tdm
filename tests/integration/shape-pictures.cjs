@@ -9,7 +9,8 @@ let display, picture;
 /** The names of the colors, and their numbers in a picture */
 let names = [];
 
-const isLike = (color, other) => color.every((value, part) => Math.abs(value - other[part]) <= 3);
+// without a graphics card the outermost pixel of a circle is smoothed a little
+const isLike = (color, other) => color.every((value, part) => Math.abs(value - other[part]) <= 12);
 const nameOf = color => names.find(([, other]) => isLike(color, other))?.[0];
 /** The color at a position, its name if it is one of the above */
 const colorAt = (x, y) => nameOf(picture.color(x, y)) ?? `${picture.color(x, y)}`;

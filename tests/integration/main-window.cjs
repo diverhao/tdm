@@ -112,7 +112,8 @@ async function openMainWindow() {
         }
         throw new Error(`timed out waiting for ${description}\n${problems.join("\n")}\n${await ask("text")}`);
     };
-    const mouse = (type, { x, y }, button = "left") => webContents.sendInputEvent({ type, x: Math.round(x), y: Math.round(y), button, clickCount: type === "mouseMove" ? 0 : 1 });
+    // these commands end when the page has handled the event, so the next step finds the focus where the user has put it
+    const mouse = (type, { x, y }, button = "none") => webContents.debugger.sendCommand("Input.dispatchMouseEvent", { type, x: Math.round(x), y: Math.round(y), button, clickCount: type === "mouseMoved" ? 0 : 1 });
     const user = {
         window, run, ask, until, problems, requests,
         send: (eventName, data) => {
@@ -122,16 +123,16 @@ async function openMainWindow() {
         sees: text => until(`"${text}"`, async () => (await ask("text")).includes(text)),
         move: async getPlace => {
             const place = await until("a place for the mouse", typeof getPlace === "string" ? () => ask("place", getPlace) : getPlace);
-            mouse("mouseMove", place);
+            await mouse("mouseMoved", place);
             return place;
         },
-        async click(getPlace, button) {
+        async click(getPlace, button = "left") {
             const place = await until("something to click", async () => {
                 const place = await (typeof getPlace === "string" ? ask("place", getPlace) : getPlace());
                 return place?.isOnTop && place;
             });
-            mouse("mouseMove", place);
-            for (const type of ["mouseDown", "mouseUp"]) mouse(type, place, button);
+            await mouse("mouseMoved", place);
+            for (const type of ["mousePressed", "mouseReleased"]) await mouse(type, place, button);
         },
         async type(getPlace, text) {
             await user.click(getPlace);
@@ -140,7 +141,9 @@ async function openMainWindow() {
             await webContents.insertText(text);
         },
         choose: (option, index) => until(`the menu entry "${option}"`, () => ask("choose", option, index)),
-        enter: () => { for (const type of ["keyDown", "char", "keyUp"]) webContents.sendInputEvent({ type, keyCode: "Return" }); },
+        async enter() {
+            for (const type of ["keyDown", "keyUp"]) await webContents.debugger.sendCommand("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, text: type === "keyDown" ? "\r" : undefined });
+        },
         /** Do something and get what the page asks the main process for */
         async request(event, action) {
             requests.length = 0;
@@ -248,7 +251,7 @@ async function checkEditor({ ask, until, move, click, type, choose, enter, sees,
     await click(() => ask("buttonIn", "Mode", "OK"));
     await choose("new-choice");
     await type(() => ask("input", "Text"), "world");
-    enter();
+    await enter();
     await type(() => ask("input", "Text"), "without the Enter key");
 
     // the name turns red while it can be edited

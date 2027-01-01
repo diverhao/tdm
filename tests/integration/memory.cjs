@@ -16,11 +16,14 @@ const pvs = {
     "ca://STATE": { type: "ENUM", labels: ["Off", "On", "Trip"], value: 0 }, "pva://NUM": { value: 1 },
 };
 
+/** The text of ca://TEXT after a step */
+const textOf = step => "x".repeat(step % 30) + step;
+
 /** All PVs get another value, the arrays and the texts another length. */
 async function change(display, step) {
     const severity = step % 4;
     display.ioc.set("ca://NUM", { value: step % 97, severity });
-    display.ioc.set("ca://TEXT", { value: "x".repeat(step % 30) + step, severity });
+    display.ioc.set("ca://TEXT", { value: textOf(step), severity });
     display.ioc.set("ca://WAVE", { value: Array.from({ length: 10 + (step * 37) % 490 }, (_, i) => (i + step) % 90), severity });
     display.ioc.set("ca://STATE", { value: step % 3, severity });
     display.ioc.set("pva://NUM", { value: step / 7 });
@@ -49,6 +52,7 @@ function everyWidget() {
  *
  * @param warmUp number of repetitions until everything that exists once is there
  * @param limit bytes of the heap for each repetition
+ * @returns {Promise<number>} the number of the last step
  */
 async function check(name, display, step, { warmUp, times, limit }) {
     let count = 0;
@@ -74,13 +78,14 @@ async function check(name, display, step, { warmUp, times, limit }) {
     assert.ok(after.nodes <= before.nodes, `${name}: ${after.nodes - before.nodes} nodes are left after ${times} times`);
     assert.ok(after.listeners <= before.listeners, `${name}: ${after.listeners - before.listeners} event listeners are left after ${times} times`);
     assert.ok(growth < limit, `${name}: the heap grows by ${Math.round(growth)} bytes each time`);
+    return count - 1;
 }
 
 const checkValues = async display => {
     await display.load([...everyWidget(), widget("TextUpdate", "TextUpdate_last", { place: [900, 700, 150, 20], pvs: ["ca://TEXT"] })], { canvas: { width: 1100, height: 800 } });
-    await check("new values", display, step => change(display, step), { warmUp: 60, times: 100, limit: 0.4 * kB });
-    // the display has not stopped somewhere on the way: this is the text of step 159
-    await display.until("the last value", async () => (await display.text()).includes("x".repeat(9) + "159"));
+    const lastStep = await check("new values", display, step => change(display, step), { warmUp: 60, times: 100, limit: 0.4 * kB });
+    // the display has not stopped somewhere on the way
+    await display.until("the last value", async () => (await display.text()).includes(textOf(lastStep)));
 };
 
 const checkDisplays = async display => {

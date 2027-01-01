@@ -15,7 +15,6 @@ const { verifyIpcMainProcToDispWinEvent } = built("common/types/IpcEventArgType"
 
 const userData = mkdtempSync(join(tmpdir(), "tdm-image-"));
 app.setPath("userData", userData);
-app.commandLine.appendSwitch("enable-unsafe-swiftshader"); // WebGL on a computer without a GPU
 app.dock?.hide();
 app.on("window-all-closed", () => {});
 

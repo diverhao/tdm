@@ -101,8 +101,8 @@ const readers = {
         return isTurned ? readStraight(scale, true, Math.max(...mercury.map(([x]) => x))) : readStraight(scale, false, Math.min(...mercury.map(([, y]) => y)), isLog10);
     },
     ScaledSlider: (scale, picture, [x, , width], { bar }) => {
-        // the bar is blue and the block is not
-        const block = picture.find({ x: x + 5, y: bar, width: width - 10, height: 0.4 }, (...color) => !isBlue(...color)).map(([x]) => x);
+        // the bar is blue and the block is not, its shadow on the bar is dark blue
+        const block = picture.find({ x: x + 5, y: bar, width: width - 10, height: 0.4 }, (red, green) => Math.max(red, green) > 30).map(([x]) => x);
         return readStraight(scale, true, (Math.min(...block) + Math.max(...block)) / 2);
     },
 };

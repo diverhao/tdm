@@ -28,6 +28,7 @@ async function openWindow(root) {
         return [x + width / 2, y + height / 2];
     };
     const user = {
+        center,
         click: async (text, options) => display.click(...await center(text), options),
         /** Click at the start of a cell, long names are cut */
         clickCell: async (text, options) => {
@@ -84,18 +85,26 @@ async function run(root) {
     assert.equal(await isTooWide(), false, "all columns are in view");
 
     // ----------------- source, destination and depth -----------------
-    const dialogs = [];
-    dialog.showOpenDialog = async options => {
-        dialogs.push(options.properties);
-        return dialogs.length === 3 ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [folder(dialogs.length === 1 ? "src" : "dest")] };
-    };
-    await user.click("Select a file or folder");
-    await user.click("Select a folder");
-    await display.until("the answers", async () => (await user.inputs())[1] !== "");
-    await user.click("Select a folder");
-    assert.deepEqual(await user.inputs(), [folder("src"), folder("dest"), "1", ""], "a cancelled dialog changes nothing");
-    assert.ok(dialogs[1].includes("openDirectory") && !dialogs[1].includes("openFile"), "the destination is a folder");
-    if (process.platform === "darwin") assert.deepEqual(dialogs[0], ["openFile", "openDirectory"]);
+    if (process.platform === "linux") {
+        // a dialog of Linux does not offer both files and folders, so TDM has no buttons for them
+        assert.doesNotMatch(await display.text(), /Select a f/);
+        await user.type(0, folder("src"));
+        await user.type(1, folder("dest"));
+    } else {
+        const dialogs = [];
+        dialog.showOpenDialog = async options => {
+            dialogs.push(options.properties);
+            return dialogs.length === 3 ? { canceled: true, filePaths: [] } : { canceled: false, filePaths: [folder(dialogs.length === 1 ? "src" : "dest")] };
+        };
+        await user.click("Select a file or folder");
+        await user.click("Select a folder");
+        await display.until("the answers", async () => (await user.inputs())[1] !== "");
+        await user.click("Select a folder");
+        assert.ok(dialogs[1].includes("openDirectory") && !dialogs[1].includes("openFile"), "the destination is a folder");
+        if (process.platform === "darwin") assert.deepEqual(dialogs[0], ["openFile", "openDirectory"]);
+    }
+    // the last dialog was cancelled, that changes nothing
+    assert.deepEqual(await user.inputs(), [folder("src"), folder("dest"), "1", ""]);
     await user.type(2, "x-2");
     assert.equal((await user.inputs())[2], "2");
 
@@ -180,10 +189,20 @@ async function run(root) {
         window.setInterval = (...args) => { const timer = setInterval(...args); timers.add(timer); return timer; };
         window.clearInterval = timer => { timers.delete(timer); clearInterval(timer); };
     });
-    await user.click("Start");
-    await display.until("some files", async () => (await user.lines()).length > 20);
-    await user.click("Stop");
-    await display.until("the end", async () => (await display.text()).includes("Start"));
+    // a busy computer may have converted all files before the click on Stop arrives, then it has to be tried again
+    const button = await user.center("Start");
+    for (let attempt = 1; attempt <= 10; attempt++) {
+        await display.click(...button);
+        await display.until("some files", () => readdirSync(folder("all")).length > 20);
+        await display.click(...button);
+        await display.until("the end", async () => (await display.text()).includes("Start"));
+        if (await user.prompt() === "") break;
+        assert.match(await user.prompt(), /All files successfully converted\./);
+        assert.equal(readdirSync(folder("all")).length, manyFiles);
+        await user.click("OK");
+        rmSync(folder("all"), { recursive: true });
+        mkdirSync(folder("all"));
+    }
     const stopped = await user.lines();
     assert.deepEqual([...new Set(stopped.map(({ cells }) => cells[3]))].filter(status => status !== "success" && status !== "failed"), [], "no line is still converting");
     assert.equal(await user.prompt(), "", "the user knows who has stopped it");

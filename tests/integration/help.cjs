@@ -7,6 +7,7 @@ const { once } = require("node:events");
 const { join } = require("node:path");
 const { runWithElectron, Picture, delay } = require("../support/hidden-display.cjs");
 const { capture } = require("../support/capture.cjs");
+const { nextFrame } = require("../support/next-frame.cjs");
 const { dist, built } = require("../support/main.cjs");
 const { createWebFilesHandlers } = built("mainProcess/mainProcess/webFiles");
 
@@ -83,9 +84,12 @@ async function openHelp(load) {
             let last;
             const place = await until("something to click", async () => {
                 const place = await getPlace();
-                const isStill = place?.[2] !== false && last !== undefined && place !== undefined && Math.abs(place[1] - last[1]) < 0.5;
+                // While a chapter opens and another one closes, the entries slide away. This cannot be seen in the place,
+                // because each look at it scrolls there again.
+                const isSliding = await run("document.getAnimations().length > 0");
+                const isStill = !isSliding && place?.[2] !== false && last !== undefined && place !== undefined && Math.abs(place[1] - last[1]) < 0.5;
                 last = place;
-                if (!isStill) await run("new Promise(requestAnimationFrame)");
+                if (!isStill) await nextFrame(webContents);
                 return isStill && place;
             });
             reader.move(place);

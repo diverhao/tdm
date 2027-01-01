@@ -152,12 +152,13 @@ async function useTdms(home, start, all) {
     });
     assert.deepEqual(opened.sort(), names);
 
-    // the TDM that has the lock dies while the next one waits for its answer
+    // The TDM that has the lock dies while the next one waits for its answer. On Linux and Windows it waits before it
+    // prints its arguments.
     const running = together.filter(tdm => !tdm.hasEnded());
     for (const tdm of running) tdm.send("block");
     await Promise.all(running.map(tdm => tdm.prints(BUSY)));
     const heir = start("--attach", "d.tdl");
-    await heir.prints("Input arguments");
+    await heir.prints("Welcome to use TDM");
     await delay(700);
     for (const tdm of running) tdm.kill();
     await heir.prints(MAIN_WINDOW);
@@ -219,6 +220,8 @@ function runTdm() {
         quit: () => app.quit(),
     };
     process.on("message", name => actions[name]());
+    // on Linux a TDM that is not started from a terminal opens its files in the first one, as from the file manager
+    process.stdin.isTTY = true;
     process.argv = [process.argv[0], ".", ...JSON.parse(process.env.TDM_TEST_OPTIONS)];
     built("mainProcess/startMainProcess");
 }

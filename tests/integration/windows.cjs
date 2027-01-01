@@ -118,7 +118,7 @@ async function run() {
         await until("the saved content", () => title() === "");
         command("undo");
         await load("editing");
-        assert.equal(title(), "", "the display was loaded from the file again");
+        await until("the title of the display from the file", () => title() === "");
 
         // a window that records waits for the end of its video, the picture comes from a canvas and not from the screen
         await page.executeJavaScript(`(() => {
