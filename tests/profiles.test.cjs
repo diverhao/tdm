@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
+const { chmodSync, existsSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { built } = require("./support/main.cjs");
@@ -8,6 +8,7 @@ const { Profile } = built("mainProcess/profile/Profile");
 const { Profiles } = built("mainProcess/profile/Profiles");
 const { isCategoryDescription } = built("common/ProfileCategoryGenerators");
 const { startTdm, until, profilesJson, electron: { dialog } } = require("./support/tdm.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 
 const environment = entries => ({ "EPICS Custom Environment": Object.fromEntries(Object.entries(entries).map(([name, value]) => [name, { value }])) });
 
@@ -110,7 +111,7 @@ test("the first profile is never the one with the common settings", () => {
 
 test("a missing profiles file is created, an invalid one is reported and not changed", t => {
     const path = mkdtempSync(join(tmpdir(), "tdm-profiles-"));
-    t.after(() => rmSync(path, { recursive: true, force: true }));
+    t.after(() => removeFolder(path));
     const profiles = new Profiles("", {});
 
     const created = join(path, "folder", "new.json");
@@ -235,7 +236,7 @@ test("two requests to save that arrive together are both carried out", async t =
 test("the user chooses another file when the folder of the profiles file cannot be opened any more", { skip: process.platform === "win32" || process.getuid() === 0 }, async t => {
     const { page, settings, folder, errors, saved } = await startWithProfiles(t);
     const otherFolder = mkdtempSync(join(tmpdir(), "tdm-other-")), other = join(otherFolder, "profiles.json");
-    t.after(() => rmSync(otherFolder, { recursive: true, force: true }));
+    t.after(() => removeFolder(otherFolder));
     t.mock.method(dialog, "showSaveDialog", async () => ({ canceled: false, filePath: other }));
     chmodSync(folder, 0);
     try {

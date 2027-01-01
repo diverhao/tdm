@@ -2,7 +2,7 @@
 // must contain comes from the widget models of Phoebus (org.csstudio.display.builder.model.widgets).
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { renderToStaticMarkup } = require("react-dom/server");
@@ -11,6 +11,7 @@ const { openLiveDisplay } = require("./support/live-display.cjs");
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { normalizeWidgetTdl } = require("../dist/rendererProcess/widgets/WidgetTdl");
 const { DisplayWindowFile } = require("../dist/rendererProcess/windows/DisplayWindow/DisplayWindowFile");
+const { removeFolder } = require("./support/remove-folder.cjs");
 
 // ------------------------- parts of a .bob file -------------------------
 
@@ -326,7 +327,7 @@ const widgets = {
 
 async function convert(t, type, content) {
     const folder = mkdtempSync(join(tmpdir(), "tdm-phoebus-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     const file = join(folder, "a.bob");
     writeFileSync(file, `<?xml version="1.0" encoding="UTF-8"?><display version="2.0.0"><widget type="${type}" version="2.0.0">${content}</widget></display>`);
     const [, ...found] = Object.values((await FileReader.readTdlFile(file)).tdl);

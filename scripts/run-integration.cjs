@@ -4,22 +4,26 @@
 //     node scripts/run-integration.cjs                      all tests
 //     node scripts/run-integration.cjs windows renderer     only these
 const { spawn } = require("node:child_process");
-const { mkdtempSync, readdirSync, rmSync } = require("node:fs");
-const { tmpdir } = require("node:os");
+const { mkdtempSync, readdirSync } = require("node:fs");
+const { availableParallelism, tmpdir } = require("node:os");
 const { join } = require("node:path");
+const { removeFolder } = require("../tests/support/remove-folder.cjs");
 
 const folder = join(__dirname, "../tests/integration");
-const numWorkers = 4;
-// the test of the memory takes 70 s on a computer with two processors
-const timeLimit = 120 * 1000;
+const numWorkers = Math.max(2, Math.min(4, availableParallelism()));
+// the test of the memory takes 70 to 130 s on a computer with two processors, it repeats what it has measured
+const timeLimit = 180 * 1000;
 
 // They have no effect later than at the start of Electron.
 const switches = [
     // the colors in a picture of the page are those of the widgets on every screen, also at the edges of the letters
     "--force-color-profile=srgb", "--disable-lcd-text",
+    // and each point has 2 x 2 pixels
+    "--force-device-scale-factor=2",
     // the plots need WebGL, also on a computer without a graphics card. TDM sets this itself, see startMainProcess.ts
     "--enable-unsafe-swiftshader",
-    // Linux draws hidden windows almost never, unless the browser draws them by itself and does not wait for the screen
+    // Linux draws hidden windows almost never, unless the browser draws them by itself and does not wait for the screen.
+    // For Windows see drawn-windows.cjs.
     ...(process.platform === "linux" ? ["--disable-gpu", "--disable-gpu-vsync", "--disable-frame-rate-limit"] : []),
 ];
 // with Wayland hidden windows are never drawn, this is for the TDMs that a test starts, too
@@ -34,6 +38,9 @@ function findTests() {
     return names.sort((a, b) => Number(b === "widgets") - Number(a === "widgets"));
 }
 
+/** It starts up to four TDMs at the same time. On a small computer the tests beside it would run out of time, and it, too. */
+const runsAlone = name => name === "second-instance";
+
 /** @returns {Promise<boolean>} true if the test has passed */
 function run(name) {
     return new Promise(resolve => {
@@ -43,7 +50,7 @@ function run(name) {
         // Chromium still writes files when a test has already removed its folder. The name is short because the
         // path of a socket in it has a limit of about 100 characters.
         const temporaryFolder = mkdtempSync(join(tmpdir(), "tdm-"));
-        const test = spawn(require("electron"), [...switches, join(folder, name + ".cjs")], {
+        const test = spawn(require("electron"), ["-r", join(folder, "../support/drawn-windows.cjs"), ...switches, join(folder, name + ".cjs")], {
             stdio: ["ignore", "pipe", "pipe"],
             env: { ...process.env, ...display, TMPDIR: temporaryFolder, TEMP: temporaryFolder, TMP: temporaryFolder },
         });
@@ -56,7 +63,7 @@ function run(name) {
         }, timeLimit);
         test.on("close", (code, signal) => {
             clearTimeout(timer);
-            rmSync(temporaryFolder, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+            removeFolder(temporaryFolder);
             if (code !== 0) problem ||= signal === null ? `exit code ${code}` : `ended by ${signal}`;
             const seconds = ((performance.now() - start) / 1000).toFixed(1);
             console.log(problem === "" ? `passed  ${name} (${seconds} s)` : `${Buffer.concat(output)}\nFAILED  ${name} (${seconds} s): ${problem}`);
@@ -66,7 +73,7 @@ function run(name) {
 }
 
 async function runAll(names) {
-    const waiting = [...names];
+    const waiting = names.filter(name => !runsAlone(name));
     const failed = [];
     const work = async () => {
         while (waiting.length > 0) {
@@ -75,6 +82,8 @@ async function runAll(names) {
         }
     };
     await Promise.all(Array.from({ length: numWorkers }, work));
+    waiting.push(...names.filter(runsAlone));
+    await work();
     if (failed.length > 0) console.log(`${failed.length} of ${names.length} integration tests failed: ${failed.join(", ")}`);
     process.exitCode = failed.length > 0 ? 1 : 0;
 }

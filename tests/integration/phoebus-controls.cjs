@@ -2,11 +2,12 @@
 // control must write what the same widget writes in Phoebus. That comes from the representation classes of Phoebus
 // (org.csstudio.display.builder.representation.javafx.widgets), from FormatOptionHandler.parse() and WritePVActionHandler.
 const assert = require("node:assert/strict");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { HiddenDisplay, runWithElectron } = require("../support/hidden-display.cjs");
 const { built } = require("../support/main.cjs");
+const { removeFolder } = require("../support/remove-folder.cjs");
 const { FileReader } = built("mainProcess/file/FileReader");
 
 const xml = properties => Object.entries(properties).map(([name, value]) => `<${name}>${value}</${name}>`).join("");
@@ -293,5 +294,5 @@ runWithElectron("phoebus controls", async () => {
 
     assert.deepEqual(d.problems, []);
     d.close();
-    rmSync(folder, { recursive: true, force: true });
+    removeFolder(folder);
 });

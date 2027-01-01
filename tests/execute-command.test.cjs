@@ -1,9 +1,10 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mkdtempSync, readFileSync, existsSync, rmSync } = require("node:fs");
+const { mkdtempSync, readFileSync, existsSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { startTdm, until, built } = require("./support/tdm.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { splitCommand } = built("mainProcess/mainProcess/splitCommand");
 
 test("a command is split at spaces, quoted parts stay together", () => {
@@ -26,7 +27,7 @@ test("a command is split at spaces, quoted parts stay together", () => {
 
 test("a display starts a program with its arguments and without an endless input", async t => {
     const folder = mkdtempSync(join(tmpdir(), "tdm command "));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     const tdm = await startTdm(t);
     const display = await tdm.open("/a.tdl");
     const page = display.getBrowserWindow().page;

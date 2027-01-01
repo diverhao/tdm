@@ -233,6 +233,8 @@ for (const type of Object.keys(tools)) {
     });
 
     test(`${type} tells when it does not have all packets of the last seconds any more`, t => {
+        // the tool uses the clock that has gone on more, so the other one must not go on by itself
+        t.mock.method(performance, "now", () => Date.now());
         const { page, receive, titles, counts, tick } = showTool(t, type);
         page.click("Source IP counts");
         page.enter(page.inputOf("Number of entries:"), "11");

@@ -6,12 +6,13 @@ const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { createServer } = require("node:net");
 const { once } = require("node:events");
-const { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } = require("node:fs");
 const { homedir, tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
 const { keepOnThisComputer } = require("../support/loopback.cjs");
+const { removeFolder } = require("../support/remove-folder.cjs");
 
 // milestones in the output of TDM
 const LAST_ANSWER = "The last question is answered";
@@ -55,7 +56,7 @@ async function watchTdm() {
     } finally {
         clearTimeout(timer);
         tdm.kill("SIGKILL");
-        rmSync(home, { recursive: true, force: true });
+        removeFolder(home);
     }
 }
 

@@ -21,6 +21,12 @@ runWithElectron("setpoints", async () => {
     const d = await HiddenDisplay.open({ [pv]: { value: 50, units: "mm" }, "ca://HIDE": { value: 0 } });
     const writes = () => d.ioc.writes.splice(0).map(([, value]) => value);
     const canvas = { width: 1000, height: 700 };
+    /** Show a display. Nothing can be written before TDM has the first value of the PV, which takes longer on a busy computer. */
+    const load = async (...options) => {
+        await d.load(...options);
+        await d.until("the first value of the PV", () => d.ioc.countMonitors(pv) > 0);
+        await d.settle(1);
+    };
     /** Give the PV a value from outside. */
     const set = async value => {
         d.ioc.set(pv, { value });
@@ -28,7 +34,7 @@ runWithElectron("setpoints", async () => {
         writes();
     };
     const openSlider = async (text, fields = {}) => {
-        await d.load([widget("ScaledSlider", "ScaledSlider_1", { place: [100, 200, 300, 80], pvs: [pv], text, ...fields })], { canvas });
+        await load([widget("ScaledSlider", "ScaledSlider_1", { place: [100, 200, 300, 80], pvs: [pv], text, ...fields })], { canvas });
         await set(50);
         return d.run(findSlider);
     };
@@ -148,11 +154,14 @@ runWithElectron("setpoints", async () => {
     await press(x + 70, y);
     await d.until("the repeated steps", async () => {
         await d.settle(1);
-        return d.ioc.writes.length === 3;
+        return d.ioc.writes.length >= 3;
     });
     await d.move(x + 70, y + 150, { button: "left", buttons: 1 });
+    await d.settle();
+    const steps = writes();
+    assert.deepEqual(steps, steps.map((_, index) => 51 + index), "one step each time");
     await delay(400);
-    assert.deepEqual(writes(), [51, 52, 53]);
+    assert.deepEqual(writes(), [], "no step after the mouse has left the bar");
     await d.release(x + 70, y + 150);
     /** Press, lose the PV until the first repeat, and get it back. */
     const loseWhilePressed = async (point, firstRepeat) => {
@@ -188,7 +197,7 @@ runWithElectron("setpoints", async () => {
     await openSlider({}, { rules: [{ id: "1", boolExpression: "[HIDE] == 1", propertyName: "Invisible in Operation", propertyValue: "true" }] });
     await d.drag([[x, y], [x + 30, y]], {
         beforeRelease: async () => {
-            assert.notDeepEqual(writes(), []);
+            await d.until("the first value", () => writes().length > 0);
             d.ioc.set("ca://HIDE", { value: 1 });
             await d.settle();
             writes();
@@ -206,7 +215,7 @@ runWithElectron("setpoints", async () => {
     };
     const rules = [{ id: "1", boolExpression: "[HIDE] == 1", propertyName: "Disabled", propertyValue: "true" }];
     for (const type of ["TextEntry", "Spinner"]) {
-        await d.load([widget(type, `${type}_1`, { place: [100, 200, 200, 40], pvs: [pv], text: { showUnit: false }, rules })], { canvas });
+        await load([widget(type, `${type}_1`, { place: [100, 200, 200, 40], pvs: [pv], text: { showUnit: false }, rules })], { canvas });
         const shown = async () => Number((await d.find("input"))[0].value);
         const enter = async () => {
             await d.key("Enter");
@@ -245,7 +254,7 @@ runWithElectron("setpoints", async () => {
     assert.deepEqual([await holdKey(true), await holdKey(false)], [[], [37]]);
     // a key that is still held does not step another Spinner when the mouse goes there
     const spinner = (index, y, name) => widget("Spinner", `Spinner_${index}`, { place: [100, y, 200, 40], pvs: [name] });
-    await d.load([spinner(1, 200, pv), spinner(2, 300, "ca://HIDE")], { canvas });
+    await load([spinner(1, 200, pv), spinner(2, 300, "ca://HIDE")], { canvas });
     await set(50);
     await d.move(290, 210);
     assert.deepEqual([await holdKey(false), await holdKey(true)], [[51], [52]]);
@@ -271,7 +280,7 @@ runWithElectron("setpoints", async () => {
     // the form with the value and the step size is above the widgets around it, and belongs to the running display
     for (const type of ["ScaledSlider", "Spinner"]) {
         const neighbor = index => widget("TextUpdate", `TextUpdate_${index}`, { place: [100 + 210 * index, 190, 200, 200], pvs: [pv], style: { backgroundColor: "rgba(255, 0, 0, 1)" } });
-        await d.load([widget(type, `${type}_1`, { place: [100, 100, 200, 80], pvs: [pv] }), neighbor(0), neighbor(1)], { canvas });
+        await load([widget(type, `${type}_1`, { place: [100, 100, 200, 80], pvs: [pv] }), neighbor(0), neighbor(1)], { canvas });
         await set(50);
         const openForm = async () => {
             d.agent.sendFromMainProcess("widget-specific-action", { widgetKey: `${type}_1`, actionName: "open-settings" });
@@ -307,7 +316,7 @@ runWithElectron("setpoints", async () => {
     // the form is upright and inside of the window, wherever the widget is and also if it is rotated
     for (const type of ["ScaledSlider", "Spinner"]) {
         for (const [place, angle] of [[[930, 730, 150, 40], 0], [[900, 20, 150, 60], 0], [[900, 20, 150, 60], 270], [[0, 700, 150, 60], 90], [[300, 300, 200, 60], 30]]) {
-            await d.load([widget(type, `${type}_1`, { place, pvs: [pv], style: { transform: `rotate(${angle}deg)` } })], { canvas });
+            await load([widget(type, `${type}_1`, { place, pvs: [pv], style: { transform: `rotate(${angle}deg)` } })], { canvas });
             d.agent.sendFromMainProcess("widget-specific-action", { widgetKey: `${type}_1`, actionName: "open-settings" });
             await d.settle();
             const what = `the form of ${type} at ${place}, ${angle} degrees`;
@@ -321,7 +330,7 @@ runWithElectron("setpoints", async () => {
 
     // ------------------------- Spinner -------------------------
 
-    await d.load([widget("Spinner", "Spinner_1", { place: [100, 100, 200, 40], pvs: [pv], text: { stepSize: 5 } })], { canvas });
+    await load([widget("Spinner", "Spinner_1", { place: [100, 100, 200, 40], pvs: [pv], text: { stepSize: 5 } })], { canvas });
     const upArrow = [280, 110], downArrow = [280, 130], field = [150, 120];
     const shown = async () => (await d.find("input"))[0].value;
     /** Start with 50, act, and compare what is written and what is shown then. */

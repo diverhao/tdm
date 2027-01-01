@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { built } = require("./support/main.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { writeFileSafely, canWriteFile } = built("mainProcess/file/writeFileSafely");
 
 const isRoot = process.getuid?.() === 0;
@@ -12,7 +13,7 @@ function folderFor(t) {
     const folder = fs.mkdtempSync(join(tmpdir(), "tdm-write-"));
     t.after(() => {
         fs.chmodSync(folder, 0o755);
-        fs.rmSync(folder, { recursive: true, force: true });
+        removeFolder(folder);
     });
     return folder;
 }
@@ -25,7 +26,8 @@ test("a new file is created and an existing one is replaced with its mode, nothi
     fs.chmodSync(file, 0o664);
     writeFileSafely(file, "two");
     assert.equal(fs.readFileSync(file, "utf-8"), "two");
-    assert.equal(fs.statSync(file).mode & 0o777, 0o664);
+    // Windows only knows whether a file can be written
+    assert.equal(fs.statSync(file).mode & 0o777, process.platform === "win32" ? 0o666 : 0o664);
     assert.deepEqual(fs.readdirSync(folder), ["a.tdl"]);
 });
 

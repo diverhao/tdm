@@ -3,11 +3,12 @@
 const { takeMenu } = require("../support/hidden-electron.cjs");
 const assert = require("node:assert/strict");
 const { dialog } = require("electron");
-const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, readFileSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { HiddenDisplay, widget, runWithElectron } = require("../support/hidden-display.cjs");
 const { dist, built } = require("../support/main.cjs");
+const { removeFolder } = require("../support/remove-folder.cjs");
 const { getWebPreferences } = built("mainProcess/windows/windowOptions");
 const { createWebPageWindow } = built("mainProcess/windows/DisplayWindow/createWebPageWindow");
 
@@ -92,5 +93,5 @@ runWithElectron("electron-features", async () => {
         await d.until(`${expected} after ${label}`, () => title() === expected && !webPage.webContents.isLoading());
     }
     webPage.destroy();
-    rmSync(folder, { recursive: true, force: true });
+    removeFolder(folder);
 });

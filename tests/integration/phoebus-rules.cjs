@@ -1,11 +1,12 @@
 // A Phoebus display with rules and macros that is converted and opened in a hidden window, together with the displays
 // that it embeds. Its PVs change, get alarms and go away. The colors that are drawn must be those of real Phoebus.
 const assert = require("node:assert/strict");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { HiddenDisplay, runWithElectron } = require("../support/hidden-display.cjs");
 const { built } = require("../support/main.cjs");
+const { removeFolder } = require("../support/remove-folder.cjs");
 const { FileReader } = built("mainProcess/file/FileReader");
 
 const colors = { red: [255, 0, 0], green: [0, 255, 0], blue: [0, 0, 255], white: [255, 255, 255], gray: [128, 128, 128] };
@@ -93,5 +94,5 @@ runWithElectron("phoebus rules", async () => {
     });
     assert.deepEqual(d.problems, []);
     d.close();
-    rmSync(folder, { recursive: true, force: true });
+    removeFolder(folder);
 });

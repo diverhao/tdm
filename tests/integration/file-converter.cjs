@@ -4,14 +4,17 @@ const assert = require("node:assert/strict");
 const { dialog } = require("electron");
 const { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
-const { join } = require("node:path");
+const { join, sep } = require("node:path");
 const { HiddenDisplay, runWithElectron } = require("../support/hidden-display.cjs");
 const { built } = require("../support/main.cjs");
+const { removeFolder } = require("../support/remove-folder.cjs");
 const { EdlFileConverterThread } = built("mainProcess/file/EdlFileConverterThread");
 const { UtilityWindowFactory } = built("mainProcess/windows/UtilityWindow/UtilityWindowFactory");
 
 const bob = text => `<display version="2.0.0"><name>${text}</name><widget type="label" version="2.0.0"><text>${text}</text></widget></display>`;
 const highlighted = "rgb(188, 215, 251)";
+/** The name of a file without the folder of the test, also on Windows with "/" */
+const withoutRoot = (root, fileName) => fileName.replace(root + sep, "").replaceAll(sep, "/");
 const manyFiles = 4000;
 
 async function openWindow(root) {
@@ -50,7 +53,7 @@ async function openWindow(root) {
             const lines = await display.run(() => [...document.querySelectorAll("#root div")]
                 .filter(({ style, children }) => style.minHeight === "21px" && children.length === 5)
                 .map(line => ({ cells: [...line.children].map(cell => cell.innerText.trim()), color: line.style.backgroundColor })));
-            return lines.slice(1).map(({ cells, color }) => ({ cells: cells.map(cell => cell.replace(root + "/", "")), isSelected: color === highlighted }));
+            return lines.slice(1).map(({ cells, color }) => ({ cells: cells.map(cell => withoutRoot(root, cell)), isSelected: color === highlighted }));
         },
         selected: async () => (await user.lines()).filter(({ isSelected }) => isSelected).map(({ cells: [index] }) => index),
         prompt: () => display.run(() => document.getElementById("element-prompt")?.innerText ?? ""),
@@ -139,7 +142,7 @@ async function run(root) {
     // ----------------- select, copy, save, and the filter -----------------
     const copied = async action => {
         await user.menu(action);
-        return JSON.parse(await display.run("copied.at(-1)")).map(({ destFileName }) => destFileName.slice(root.length + 1));
+        return JSON.parse(await display.run("copied.at(-1)")).map(({ destFileName }) => withoutRoot(root, destFileName));
     };
     await user.clickCell(folder("src/a.bob"));
     assert.deepEqual(await user.selected(), ["0"]);
@@ -229,6 +232,6 @@ runWithElectron("File Converter", async () => {
         await run(root);
     } finally {
         // when the test has failed, the thread can still write files
-        rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+        removeFolder(root);
     }
 });

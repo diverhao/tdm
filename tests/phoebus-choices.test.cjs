@@ -2,17 +2,18 @@
 // items, but only their values are compared with the PV and written.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { openDisplay, widgetTdl } = require("./support/renderer.cjs");
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { ChannelProtocol, Channel_ACCESS_RIGHTS } = require("../dist/common/Epics");
+const { removeFolder } = require("./support/remove-folder.cjs");
 
 /** Open the converted widget with the PV "X" and click on its items. */
 async function open(t, type, items, pv, fromPv = false, externalMacros = [], inputProblem = undefined) {
     const folder = mkdtempSync(join(tmpdir(), "tdm-phoebus-choices-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     const list = `<items_from_pv>${fromPv}</items_from_pv><items>${items.map(item => `<item>${item}</item>`).join("")}</items>`;
     writeFileSync(join(folder, "a.bob"), `<display version="2.0.0"><macros><OFF>Idle</OFF></macros><widget type="${type}" version="2.0.0"><pv_name>X</pv_name>${list}</widget></display>`);
     const { Canvas, ...widgets } = (await FileReader.readTdlFile(join(folder, "a.bob"))).tdl;

@@ -151,7 +151,8 @@ const checkCameras = async display => {
 
 /** The page loses its connection to the main process. It looks for that every 10 s, here every 20 ms. */
 const checkConnections = async display => {
-    display.expected.push(/IPC websocket connection closed/);
+    // Windows also reports an error
+    display.expected.push(/IPC websocket connection closed/, /IPC websocket client error/);
     const connected = () => display.requests.some(({ event }) => event === "websocket-ipc-connected-on-display-window");
     await display.devtools("Page.enable");
     await display.devtools("Page.addScriptToEvaluateOnNewDocument", {

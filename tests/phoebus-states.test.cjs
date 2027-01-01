@@ -2,12 +2,13 @@
 // another way. The numbers are those of BoolButtonRepresentation, CheckBoxRepresentation and the like in Phoebus.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { Channel_ACCESS_RIGHTS } = require("../dist/common/Epics");
 const { openLiveDisplay, widgetTdl } = require("./support/live-display.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 
 const xml = properties => Object.entries(properties).map(([name, value]) => `<${name}>${value}</${name}>`).join("");
 const color = (red, green, blue) => `<color red="${red}" green="${green}" blue="${blue}"/>`;
@@ -16,7 +17,7 @@ const twoStates = { off_label: "Closed", off_color: color(1, 2, 3), on_label: "O
 
 async function convert(t, type, properties) {
     const folder = mkdtempSync(join(tmpdir(), "tdm-phoebus-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     const file = join(folder, "a.bob");
     writeFileSync(file, `<display version="2.0.0"><widget type="${type}" version="2.0.0">${xml({ x: 20, y: 30, ...properties })}</widget></display>`);
     return Object.values((await FileReader.readTdlFile(file)).tdl)[1];

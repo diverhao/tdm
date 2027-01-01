@@ -333,6 +333,7 @@ test("a display that is saved while the next one is on its way to the page does 
         await until("the other display", () => display.getTdlFileName() !== name);
     }
     assert.deepEqual(page.events("ask-before-overwriting"), [], "the page would answer it with the contents of the new display");
+    await until("the first display on the page", () => page.events("new-tdl").at(-1).tdlFileName === first);
     save(first, page.events("new-tdl").at(-1).updateId, 5);
     await until("the reply", () => page.events("tdl-file-saved").length === 1);
     assert.equal(JSON.parse(readFileSync(first, "utf-8")).Canvas.windowName, "Old");

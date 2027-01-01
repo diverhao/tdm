@@ -1,12 +1,13 @@
 // A complete main process with stand-ins for Electron, the pages of the windows
 // and the EPICS network. The pages use real WebSocket connections on loopback.
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const WebSocket = require("ws");
 const electron = require("./electron.cjs");
 const { built, epicsTca } = require("./main.cjs");
+const { removeFolder } = require("./remove-folder.cjs");
 // the script server has a fixed port in the application, take any free one here
 built("mainProcess/global/GlobalVariables").websocketPvServerPort = 0;
 const { LocalFontsReader } = built("mainProcess/file/LocalFontsReader");
@@ -161,7 +162,7 @@ async function startTdm(t, { profiles = profilesJson("Ops"), args = {}, profile 
         main.quit();
         main.getIpcManager().getWsServer().close();
         main.getWebServer()?.getHttpServer().close();
-        rmSync(folder, { recursive: true, force: true });
+        removeFolder(folder);
     });
     const tdm = {
         main, windows, contexts: ownContexts, folder, settings,

@@ -156,8 +156,10 @@ test("a submenu of the web page opens under the mouse, and a click on its entry 
 
     // it goes away from both
     page.send(page.find("Rectangle"), "mouseout");
-    await delay(150);
-    page.act(() => {});
+    for (let i = 0; i < 100 && page.has("Rectangle"); i++) {
+        await delay(20);
+        page.act(() => {});
+    }
     assert.equal(page.has("Rectangle"), false);
 
     page.send(page.find("Create Static Widget"), "mouseover");

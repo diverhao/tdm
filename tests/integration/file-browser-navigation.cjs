@@ -1,9 +1,10 @@
 const assert = require("node:assert/strict");
-const { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { HiddenDisplay, runWithElectron, widget } = require("../support/hidden-display.cjs");
 const { clickText } = require("../support/plot-reading.cjs");
+const { removeFolder } = require("../support/remove-folder.cjs");
 
 async function checkBookmarkAndRename(folder) {
     const archive = join(folder, "Archive.tdl");
@@ -75,6 +76,6 @@ runWithElectron("File Browser navigation and renaming", async () => {
     try {
         await checkBookmarkAndRename(folder);
     } finally {
-        rmSync(folder, { recursive: true, force: true });
+        removeFolder(folder);
     }
 });

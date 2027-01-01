@@ -2,14 +2,15 @@
 // main process run in plain Node. Windows close like the real ones: "close" can
 // be prevented, a hanging page never finishes closing, destroy() always works.
 const { EventEmitter } = require("node:events");
-const { mkdtempSync, rmSync } = require("node:fs");
+const { mkdtempSync } = require("node:fs");
 const Module = require("node:module");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
+const { removeFolder } = require("./remove-folder.cjs");
 
 // TDM stores the folder of the last file dialog there
 const userData = mkdtempSync(join(tmpdir(), "tdm-user-data-"));
-process.on("exit", () => rmSync(userData, { recursive: true, force: true }));
+process.on("exit", () => removeFolder(userData));
 
 const image = {
     getSize: () => ({ width: 80, height: 60 }), crop: () => image, resize: () => image,

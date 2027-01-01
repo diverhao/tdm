@@ -4,7 +4,7 @@
 const assert = require("node:assert/strict");
 const { app, BrowserWindow } = require("electron");
 const { once } = require("node:events");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
@@ -12,6 +12,7 @@ const { dist, built } = require("./main.cjs");
 const { createIoc } = require("./ioc.cjs");
 const { capture } = require("./capture.cjs");
 const { nextFrame } = require("./next-frame.cjs");
+const { removeFolder } = require("./remove-folder.cjs");
 const { IpcManagerOnMainProcess } = built("mainProcess/mainProcess/IpcManagerOnMainProcess");
 const { DisplayWindowAgent } = built("mainProcess/windows/DisplayWindow/DisplayWindowAgent");
 const { DisplayWindowChannel } = built("mainProcess/windows/DisplayWindow/DisplayWindowChannel");
@@ -213,7 +214,7 @@ class HiddenDisplay {
     /** Wait until the messages that were sent before have arrived, in both directions. A lost connection ends this, too. */
     async exchangeMessages() {
         const { connection } = this, isOpen = () => connection.socket.readyState === 1;
-        const start = performance.now(), isLate = () => performance.now() - start > 2000;
+        const start = performance.now(), isLate = () => performance.now() - start > 8000;
         const { sent } = connection;
         while (isOpen() && !isLate() && await this.run("messages.received") < sent) await delay(1);
         const sentByPage = await this.run("messages.sent");
@@ -409,7 +410,7 @@ function runWithElectron(name, test) {
     app.setPath("userData", userData);
     app.dock?.hide();
     app.on("window-all-closed", () => {});
-    app.on("quit", () => rmSync(userData, { recursive: true, force: true }));
+    app.on("quit", () => removeFolder(userData));
     app.whenReady().then(test).then(() => {
         assert.deepEqual(HiddenDisplay.all.flatMap(({ problems }) => problems), [], "errors of the page");
     }).then(async () => {

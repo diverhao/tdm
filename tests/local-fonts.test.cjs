@@ -1,9 +1,10 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { built } = require("./support/main.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { LocalFontsReader } = built("mainProcess/file/LocalFontsReader");
 
 const MAC = 1, WINDOWS = 3, ENGLISH = 0x0409, CHINESE = 0x0804;
@@ -38,7 +39,7 @@ function font(names, tables = ["OS/2", "name", "post"]) {
 
 test("the family names of local fonts are read, damaged fonts are skipped", async t => {
     const path = mkdtempSync(join(tmpdir(), "tdm-fonts-"));
-    t.after(() => rmSync(path, { recursive: true, force: true }));
+    t.after(() => removeFolder(path));
     const add = (name, contents) => writeFileSync(join(path, name), contents);
     mkdirSync(join(path, "folder"));
 
@@ -62,7 +63,7 @@ test("the family names of local fonts are read, damaged fonts are skipped", asyn
 
 test("a damaged name, or one in an unknown encoding, does not become a font family", async t => {
     const path = mkdtempSync(join(tmpdir(), "tdm-fonts-"));
-    t.after(() => rmSync(path, { recursive: true, force: true }));
+    t.after(() => removeFolder(path));
     const read = (...names) => {
         writeFileSync(join(path, "a.ttf"), font(names));
         return LocalFontsReader.readFamily(join(path, "a.ttf"));

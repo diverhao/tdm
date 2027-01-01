@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { openDisplay, editing, operating, Log } = require("./support/renderer.cjs");
@@ -8,6 +8,7 @@ const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { convertBobPvName } = require("../dist/mainProcess/file/convertBobPvName");
 const { parseIaChannelName } = require("../dist/common/Epics");
 const { Macros } = require("../dist/common/Macros");
+const { removeFolder } = require("./support/remove-folder.cjs");
 
 const widget = (type, content = "") => `<widget type="${type}" version="3.0.0">${content}</widget>`;
 const macros = values => `<macros>${Object.entries(values).map(([name, value]) => `<${name}>${value}</${name}>`).join("")}</macros>`;
@@ -16,7 +17,7 @@ const group = (values, content) => widget("group", macros(values) + content);
 
 async function convert(t, content, files = {}, { encoding = "utf-8", outerMacros } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "tdm-phoebus-macros-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    t.after(() => removeFolder(dir));
     const all = { "main.bob": content, ...files };
     for (const [name, text] of Object.entries(all)) writeFileSync(join(dir, name), Buffer.from(`<?xml version="1.0" encoding="${encoding}"?><!-- a comment --><display version="2.0.0">${text}</display>`, encoding === "utf-8" ? "utf-8" : "latin1"));
     return (await FileReader.readTdlFile(join(dir, "main.bob"), undefined, undefined, false, [], outerMacros)).tdl;

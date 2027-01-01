@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const { hostname, tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { until, electron, built } = require("./support/tdm.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { isAnotherInstanceRunning, useOwnSessionData } = built("mainProcess/global/tdmInstances");
 const { app } = electron;
 
@@ -14,7 +15,7 @@ const endedPid = spawnSync(process.execPath, ["-e", ""]).pid;
 
 function createDataFolder(t) {
     const folder = fs.mkdtempSync(join(tmpdir(), "tdm-data-"));
-    t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     const paths = { userData: folder };
     const replaced = { getPath: name => paths[name], setPath: (name, path) => { paths[name] = path; } };
     for (const [name, method] of Object.entries(replaced)) {

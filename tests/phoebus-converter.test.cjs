@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { mkdtempSync, readdirSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, readdirSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { Log } = require("../dist/common/Log");
@@ -8,10 +8,11 @@ const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { BobPropertyConverter } = require("../dist/mainProcess/file/BobPropertyConverter");
 const { normalizeWidgetTdl } = require("../dist/rendererProcess/widgets/WidgetTdl");
 const { verifyWidgetTdl } = require("../dist/common/types/type_widget_tdl");
+const { removeFolder } = require("./support/remove-folder.cjs");
 
 function folder(t, files) {
     const dir = mkdtempSync(join(tmpdir(), "tdm-phoebus-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    t.after(() => removeFolder(dir));
     for (const [name, content] of Object.entries(files)) writeFileSync(join(dir, name), content);
     return dir;
 }

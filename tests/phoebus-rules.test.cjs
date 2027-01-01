@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { renderToStaticMarkup } = require("react-dom/server");
@@ -10,6 +10,7 @@ const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { bobRuleNames } = require("../dist/mainProcess/file/bobRuleNames");
 // what Jython calculates for these expressions, after the changes that Phoebus makes in them
 const { values: samples, results } = require("./support/phoebus-expressions.json");
+const { removeFolder } = require("./support/remove-folder.cjs");
 
 const escape = text => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
 const pvName = name => `<pv_name>${escape(name)}</pv_name>`;
@@ -26,7 +27,7 @@ const group = (content, rules = [], place = "") => widget("group", `<style>3</st
 
 async function convert(t, content, { version = "2.0.0", template } = {}) {
     const dir = mkdtempSync(join(tmpdir(), "tdm-phoebus-rules-"));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    t.after(() => removeFolder(dir));
     writeFileSync(join(dir, "main.bob"), `<display version="${version}">${content}</display>`);
     if (template !== undefined) writeFileSync(join(dir, "template.bob"), `<display version="2.0.0">${template}</display>`);
     return Object.values((await FileReader.readTdlFile(join(dir, "main.bob"))).tdl);

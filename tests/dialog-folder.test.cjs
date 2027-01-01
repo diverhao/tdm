@@ -6,6 +6,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { until, electron } = require("./support/tdm.cjs");
 const { dist } = require("./support/main.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { app, dialog } = electron;
 
 const modules = ["mainProcess/windows/WindowFileAccess", "mainProcess/file/lastDialogFolder"].map(name => join(dist, `${name}.js`));
@@ -19,7 +20,7 @@ function startAgain() {
 
 function createFolders(t) {
     const root = fs.mkdtempSync(join(tmpdir(), "tdm-dialogs-"));
-    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    t.after(() => removeFolder(root));
     const userData = join(root, "user data");
     t.mock.method(app, "getPath", () => userData);
     const [ops, notes] = ["ops", "notes"].map(name => join(root, name));

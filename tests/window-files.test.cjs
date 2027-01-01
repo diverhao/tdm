@@ -2,12 +2,16 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { copyFileSync, existsSync, mkdirSync, promises, readFileSync, rmSync, writeFileSync } = fs;
-const { dirname, join, resolve } = require("node:path");
+const { dirname, join, parse, resolve } = require("node:path");
 const { startTdm, until, electron, built } = require("./support/tdm.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { FileReader } = built("mainProcess/file/FileReader");
 const { DisplayWindowFile } = built("mainProcess/windows/DisplayWindow/DisplayWindowFile");
 const { DisplayWindowTextEditor } = built("mainProcess/windows/DisplayWindow/DisplayWindowTextEditor");
 const { dialog } = electron;
+
+/** An absolute path as a part of another one, on Windows without "C:" */
+const withoutDisk = path => path.slice(parse(path).root.length);
 
 /** Answer the native file dialogs like a user, and record what they show. */
 function answerDialogs(t, { save, open }) {
@@ -53,9 +57,9 @@ function createFiles({ mode = "desktop", profile = {} } = {}) {
 }
 
 const temporaryFolder = t => {
-    const { mkdtempSync, rmSync } = require("node:fs");
+    const { mkdtempSync } = require("node:fs");
     const folder = mkdtempSync(join(require("node:os").tmpdir(), "tdm-files-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     return folder;
 };
 
@@ -551,7 +555,7 @@ test("a failed reload is shown and leaves the display as it is", async t => {
 test("a display whose file is gone is not reloaded from a folder tree with the same path below a search path", async t => {
     const tdm = await startTdm(t);
     const original = join(tdm.folder, "ops", "pump.tdl"), copies = join(tdm.folder, "training");
-    for (const [fileName, windowName] of [[original, "Pump"], [join(copies, original), "Training"]]) {
+    for (const [fileName, windowName] of [[original, "Pump"], [join(copies, withoutDisk(original)), "Training"]]) {
         const tdl = FileReader.getBlankWhiteTdl();
         tdl.Canvas.windowName = windowName;
         mkdirSync(dirname(fileName), { recursive: true });

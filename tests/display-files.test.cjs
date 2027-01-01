@@ -4,11 +4,12 @@ const http = require("node:http");
 const https = require("node:https");
 const { execFileSync, spawn } = require("node:child_process");
 const fs = require("node:fs");
-const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = fs;
+const { mkdirSync, mkdtempSync, writeFileSync } = fs;
 const { tmpdir } = require("node:os");
-const { join } = require("node:path");
+const { join, parse } = require("node:path");
 const { serve } = require("./support/http.cjs");
 const { startTdm, until, built } = require("./support/tdm.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { getParentFolder, joinFilePath } = built("common/filePath");
 const { FileReader } = built("mainProcess/file/FileReader");
 const { readRemoteText } = built("mainProcess/file/readRemoteText");
@@ -18,9 +19,12 @@ const strip = ["StripConfig 1.2", "Strip.Time.Timespan 300", "Strip.Curve.0.Name
 
 function folder(t) {
     const path = mkdtempSync(join(tmpdir(), "tdm-files-"));
-    t.after(() => rmSync(path, { recursive: true, force: true }));
+    t.after(() => removeFolder(path));
     return path;
 }
+
+/** An absolute path as a part of another one, on Windows without "C:" */
+const withoutDisk = path => path.slice(parse(path).root.length);
 
 /** The generated widget names are different each time. */
 const withoutKeys = tdl => JSON.parse(JSON.stringify(Object.values(tdl)).replace(/(DataViewer)_[\w-]+/g, "$1"));
@@ -57,7 +61,8 @@ test("an absolute path means only this file, a relative one is searched", async 
     write("pump.tdl", "ops", "training/ops", "links/ops");
     write("fan.tdl", "training/ops");
     // the path of the missing file, below a search folder and below the folder of the display with the link
-    write("pump.tdl", join("training", root, "gone"), join("links", root, "gone"));
+    const path = withoutDisk(root);
+    write("pump.tdl", join("training", path, "gone"), join("links", path, "gone"));
     const profile = { getSearchPaths: () => [join(root, "training")], getEntry: () => [] };
     const links = join(root, "links");
     const find = async (name, from) => (await FileReader.readTdlFile(name, profile, from))?.fullTdlFileName;
@@ -77,6 +82,7 @@ test("a file on Windows has the same name however its path is written", async t 
     t.mock.method(fs.promises, "access", async () => {});
     const names = ["C:\\maps\\Panel.tdl", "C:/maps/Panel.tdl", "c:\\maps\\Panel.tdl", "\\\\server\\share\\maps\\a.tdl", "//server/share/maps/a.tdl"];
     const find = () => Promise.all(names.map(name => FileReader.resolveTdlFileName(name)));
+    Object.defineProperty(process, "platform", { value: "linux" });
     assert.deepEqual(await find(), names, "no change on another system");
     Object.defineProperty(process, "platform", { value: "win32" });
     const [panel, shared] = [names[0], names[3]];
@@ -226,6 +232,7 @@ test("an answer that is not used is not read to its end", { timeout: 5000 }, asy
 });
 
 test("a kept connection that the server has closed is replaced, an incomplete file is an error", async t => {
+    // a reset can overtake the data before it on Windows, so it comes later
     const sockets = new Set();
     let requests = 0;
     const url = await serve(t, (request, response) => {
@@ -234,7 +241,7 @@ test("a kept connection that the server has closed is replaced, an incomplete fi
         sockets.add(request.socket);
         if (!isKept) response.end("x");
         else if (request.url === "/closed") request.socket.destroy();
-        else response.writeHead(200, { "content-length": 10 }).write("x", () => setImmediate(() => request.socket.resetAndDestroy()));
+        else response.writeHead(200, { "content-length": 10 }).write("x", () => setTimeout(() => request.socket.resetAndDestroy(), 50));
     });
     const read = async path => {
         const text = await readRemoteText(url + path);

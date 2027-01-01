@@ -1,11 +1,12 @@
 // A TDM web server on a random loopback port, and the pages that a browser would open. The requests and the
 // WebSocket connections are real, only Electron and the EPICS network are stand-ins, see tdm.cjs.
 const { once } = require("node:events");
-const { mkdirSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdirSync, writeFileSync } = require("node:fs");
 const { get } = require("node:http");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const WebSocket = require("ws");
+const { removeFolder } = require("./remove-folder.cjs");
 const { startTdm, until, profilesJson, electron, built } = require("./tdm.cjs");
 const { FileReader } = built("mainProcess/file/FileReader");
 
@@ -18,7 +19,7 @@ const { FileReader } = built("mainProcess/file/FileReader");
 async function startWeb(t, { defaultFile = "main.tdl", args = {}, prepare = () => ({}) } = {}) {
     const folder = join(tmpdir(), "tdm-web-" + process.pid + "-" + Math.round(performance.now() * 1000));
     mkdirSync(folder);
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     writeFileSync(join(folder, "main.tdl"), JSON.stringify(FileReader.getBlankWhiteTdl()));
     const profiles = profilesJson("Web");
     const { "EPICS Custom Environment": entries = {}, ...categories } = prepare(folder) ?? {};

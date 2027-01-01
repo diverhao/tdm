@@ -2,12 +2,13 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { EventEmitter } = require("node:events");
 const child_process = require("node:child_process");
-const { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
+const { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 require("./support/electron.cjs");
 const { until } = require("./support/tdm.cjs");
 const { built } = require("./support/main.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { DisplayWindowAttachedScript } = built("mainProcess/windows/DisplayWindow/DisplayWindowAttachedScript");
 
 function createScript(t, pythonCommand) {
@@ -24,7 +25,7 @@ function createScript(t, pythonCommand) {
     });
     t.after(() => {
         script.terminateWebSocketClientThread();
-        rmSync(folder, { recursive: true, force: true });
+        removeFolder(folder);
     });
     return { script, errors, folder };
 }

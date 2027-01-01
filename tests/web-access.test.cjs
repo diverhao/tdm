@@ -1,12 +1,13 @@
 // What a web page may do on the server: which programs it can start, and which files it can read and write.
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } = require("node:fs");
+const { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, statSync, symlinkSync, writeFileSync } = require("node:fs");
 const { homedir, tmpdir } = require("node:os");
 const { basename, join, relative } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { serve } = require("./support/http.cjs");
 const { startWeb, startTdm, until, built, electron } = require("./support/web.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { FileReader } = built("mainProcess/file/FileReader");
 const { isFileAllowed, getAllowedFolders, setFileAccessLimit } = built("mainProcess/file/fileAccess");
 const { Profile } = built("mainProcess/profile/Profile");
@@ -22,7 +23,7 @@ const display = (windowName, canvas = {}) => {
 };
 const temporaryFolder = t => {
     const folder = mkdtempSync(join(realpathSync.native(tmpdir()), "tdm-outside-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     return folder;
 };
 const messages = page => page.events("dialog-show-message-box").map(({ info }) => [...info.humanReadableMessages, ...info.rawMessages].join("\n"));
@@ -261,8 +262,8 @@ test("a web page can neither read nor write files outside of the folders with di
         const start = page.received.length;
         page.send(event, data);
         await web.isAnswered(page);
-        const answers = page.received.slice(start).filter(({ eventName }) => eventName !== "pong");
-        assert.ok(answers.length > 0 || event === "save-text-file", `no answer to ${event} ${JSON.stringify(data)}`);
+        const hasAnswer = () => page.received.slice(start).some(({ eventName }) => eventName !== "pong");
+        if (event !== "save-text-file") await until(`the answer to ${event} ${JSON.stringify(data)}`, hasAnswer);
     }
     // the prompt for a file name on the server
     for (const [event, data, name] of [
@@ -420,8 +421,13 @@ test("bookmarks, default displays and search paths decide about each file", t =>
         "private/../displays/a.tdl", "displays/fixed/../a.tdl"]) check(name, true, true);
     // the bookmark of a part of the displays protects this part, also from renaming what is around it
     for (const name of ["read", "read/a", "displays/fixed", "displays/fixed/a.tdl", "displays", "library"]) check(name, true, false);
-    for (const name of ["", " ", "/", "private", "private/a", "displays-private", "displays/../private", "displays/missing/../a.tdl", "displays/main.tdl/a", "displays/a\0",
+    for (const name of ["", " ", "/", "private", "private/a", "displays-private", "displays/../private", "displays/a\0",
         "displays/.git", "displays/.git/config", "displays/loop", "displays/loop/a", "displays/profiles.json", "/etc/passwd", homedir()]) check(name, false, false);
+
+    // For Windows a missing folder before ".." and a name below a file are no obstacles. Both are in an allowed folder.
+    const isWindows = process.platform === "win32";
+    for (const name of ["displays/missing/../a.tdl", "displays/main.tdl/a"]) check(name, isWindows, isWindows);
+    check("displays/missing/../../private/a", false, false);
 
     if (existsSync(join(folder, "DISPLAYS"))) {
         // the disk does not distinguish upper and lower case
@@ -492,9 +498,11 @@ test("the search path ./ does not open the whole disk to a server that was start
 
 test("the home folder is not opened to visitors because it is a search path of each new profile", t => {
     const home = temporaryFolder(t);
-    const previous = process.env.HOME;
-    process.env.HOME = home;
-    t.after(() => { process.env.HOME = previous; });
+    // the home folder has this name on Windows
+    const name = process.platform === "win32" ? "USERPROFILE" : "HOME";
+    const previous = process.env[name];
+    process.env[name] = home;
+    t.after(() => { process.env[name] = previous; });
     mkdirSync(join(home, "displays"));
     for (const name of ["letter.txt", "displays/a.tdl"]) writeFileSync(join(home, name), "{}");
     const readable = entries => {

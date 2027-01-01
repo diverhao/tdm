@@ -3,12 +3,13 @@
 const assert = require("node:assert/strict");
 const { app, BrowserWindow } = require("electron");
 const { once } = require("node:events");
-const { mkdtempSync, rmSync } = require("node:fs");
+const { mkdtempSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { WebSocketServer } = require("ws");
 const { dist, built } = require("../support/main.cjs");
+const { removeFolder } = require("../support/remove-folder.cjs");
 const { defaultCanvasTdl } = built("common/types/type_widget_tdl");
 const { generateDefaultProfile, generateForAllProfilesProfile } = built("common/ProfileCategoryGenerators");
 const ipc = built("common/types/IpcEventArgType");
@@ -323,4 +324,4 @@ app.whenReady().then(run).then(() => app.exit(0), error => {
     console.error(error);
     app.exit(1);
 });
-app.on("quit", () => rmSync(userData, { recursive: true, force: true }));
+app.on("quit", () => removeFolder(userData));

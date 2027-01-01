@@ -1,11 +1,12 @@
 // Displays of Phoebus with shapes, LEDs, groups, tabs and other displays inside, as TDM draws them: the page is a real
 // one in a hidden window, and the PVs come from a simulated IOC. The places are the ones in pictures of Phoebus.
 const assert = require("node:assert/strict");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { HiddenDisplay, runWithElectron } = require("../support/hidden-display.cjs");
 const { built } = require("../support/main.cjs");
+const { removeFolder } = require("../support/remove-folder.cjs");
 const { FileReader } = built("mainProcess/file/FileReader");
 
 const xml = properties => Object.entries(properties).map(([name, value]) => `<${name}>${value}</${name}>`).join("");
@@ -190,6 +191,6 @@ runWithElectron("phoebus-shapes", async () => {
         assert.deepEqual(display.problems, []);
     } finally {
         display.close();
-        rmSync(folder, { recursive: true, force: true });
+        removeFolder(folder);
     }
 });

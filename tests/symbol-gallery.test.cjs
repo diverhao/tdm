@@ -1,15 +1,16 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 require("./support/electron.cjs");
 const { built } = require("./support/main.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { SymbolGallery, scanSymbolGallery } = built("mainProcess/mainProcess/SymbolGallery");
 
 function folders(t) {
     const root = mkdtempSync(join(tmpdir(), "tdm-gallery-"));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
+    t.after(() => removeFolder(root));
     const write = (file, contents = "x") => {
         mkdirSync(join(root, file, ".."), { recursive: true });
         writeFileSync(join(root, file), contents);

@@ -1,12 +1,13 @@
 // Texts, tables and pictures as the page draws them: TextUpdate, TextEntry, Label, TextSymbol, LED, Table, Symbol and Media.
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:http");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { nativeImage } = require("electron");
 const { HiddenDisplay, widget, runWithElectron } = require("../support/hidden-display.cjs");
+const { removeFolder } = require("../support/remove-folder.cjs");
 
 const [left, center, right] = ["flex-start", "center", "flex-end"];
 const [width, height] = [120, 80];
@@ -410,7 +411,7 @@ async function testFiles() {
     } finally {
         camera.closeAllConnections();
         camera.close();
-        rmSync(folder, { recursive: true, force: true });
+        removeFolder(folder);
     }
 }
 

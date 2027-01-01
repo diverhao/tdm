@@ -6,13 +6,14 @@
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
 const { once } = require("node:events");
-const { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } = require("node:fs");
+const { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } = require("node:fs");
 const { createServer } = require("node:net");
 const { tmpdir } = require("node:os");
 const { basename, dirname, join } = require("node:path");
 const { createInterface } = require("node:readline");
 const { setTimeout: delay } = require("node:timers/promises");
 const { keepOnThisComputer } = require("../support/loopback.cjs");
+const { removeFolder } = require("../support/remove-folder.cjs");
 
 /** The page of the main window is loaded and has its connection. */
 const MAIN_WINDOW = "register window 0 for WebSocket IPC";
@@ -187,7 +188,7 @@ async function watchTdm() {
     } finally {
         for (const tdm of all) tdm.kill();
         await Promise.all(all.map(({ ended }) => ended));
-        rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        removeFolder(home);
     }
 }
 

@@ -2,19 +2,20 @@
 // one in TDM. tests/integration/phoebus-controls.cjs operates the converted controls with the mouse.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { Log } = require("../dist/common/Log");
 const { openDisplay } = require("./support/renderer.cjs");
 const { openLiveDisplay, widgetTdl } = require("./support/live-display.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 
 const xml = properties => Object.entries(properties).map(([name, value]) => `<${name}>${value}</${name}>`).join("");
 
 async function convertWidget(t, widget, outerMacros) {
     const folder = mkdtempSync(join(tmpdir(), "tdm-phoebus-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     const file = join(folder, "a.bob");
     writeFileSync(file, `<display version="2.0.0">${widget}</display>`);
     return Object.values((await FileReader.readTdlFile(file, undefined, undefined, false, [], outerMacros)).tdl)[1];
@@ -554,7 +555,7 @@ test("a data browser looks like its file", async t => {
         + "<pvlist><pv><name>loc://a(5)</name></pv></pvlist></databrowser>";
     const look = { color: "rgba(1, 2, 3, 1)", backgroundColor: "rgba(4, 5, 6, 1)", fontFamily: "Liberation Sans", fontSize: 11, fontWeight: "bold", fontStyle: "italic" };
     const folder = mkdtempSync(join(tmpdir(), "tdm-phoebus-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     writeFileSync(join(folder, "a.plt"), plot);
     const place = { x: 5, y: 6, width: 300, height: 200 };
     writeFileSync(join(folder, "a.bob"), `<display version="2.0.0"><widget type="databrowser" version="2.0.0">${xml({ file: "a.plt", ...place })}</widget></display>`);

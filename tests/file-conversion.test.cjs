@@ -1,9 +1,10 @@
 // The File Converter in the main process: real files in a temporary folder and its real thread
 const assert = require("node:assert/strict");
-const { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
+const { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
-const { basename, join, relative } = require("node:path");
+const { basename, join, relative, sep } = require("node:path");
 const { test } = require("node:test");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { startTdm, until, electron } = require("./support/tdm.cjs");
 
 const bob = text => `<display version="2.0.0"><name>${text}</name><widget type="label" version="2.0.0"><text>${text}</text></widget></display>`;
@@ -19,14 +20,16 @@ function write(folder, files) {
     return folder;
 }
 
-const list = folder => readdirSync(folder, { recursive: true }).sort();
+/** As on the other systems */
+const withSlashes = fileName => fileName.replaceAll(sep, "/");
+const list = folder => readdirSync(folder, { recursive: true }).map(withSlashes).sort();
 const labelIn = fileName => Object.values(JSON.parse(readFileSync(fileName, "utf8"))).find(({ type }) => type === "Label").text.text;
 
 /** A File Converter window, whose page is a stand-in */
 async function openConverter(t) {
     const tdm = await startTdm(t);
     const root = realpathSync(mkdtempSync(join(tmpdir(), "tdm-convert-")));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
+    t.after(() => removeFolder(root));
     const { page } = (await tdm.open("")).getBrowserWindow();
     const ids = { displayWindowId: page.id, widgetKey: "FileConverter_1" };
     const replies = () => page.events("file-converter-command-reply");
@@ -39,7 +42,7 @@ async function openConverter(t) {
         assert.equal(replies().filter(({ type }) => type === "one-file-conversion-started").length, results.length);
         return {
             status: replies().at(-1).status, box: boxes()[0],
-            results: results.map(({ srcFileName, destFileName, status }) => [relative(root, srcFileName), relative(root, destFileName), status]),
+            results: results.map(({ srcFileName, destFileName, status }) => [withSlashes(relative(root, srcFileName)), withSlashes(relative(root, destFileName)), status]),
         };
     };
     return { ...tdm, page, ids, root, convert, replies, boxes };
@@ -74,7 +77,7 @@ test("the extension of a file in a folder can have capital letters", async t => 
     assert.deepEqual(list(dest), ["a.tdl", "b.tdl", "c.tdl", "d.tdl", "e.TXT"]);
 });
 
-test("a file with a problem does not stop the others, and the user learns about it", { skip: process.getuid?.() === 0 }, async t => {
+test("a file with a problem does not stop the others, and the user learns about it", { skip: process.platform === "win32" ? "it has no permissions of this kind" : process.getuid() === 0 }, async t => {
     const { root, convert } = await openConverter(t);
     const src = write(join(root, "src"), { "a.bob": bob("A"), "broken.bob": "<display><widget>", "locked.bob": bob("L"), "secret.txt": "x", "z.bob": bob("Z"), locked: { "e.bob": bob("E") } });
     const dest = write(join(root, "dest"), {});
@@ -128,7 +131,7 @@ test("the user learns what TDM does not have in the converted files", async t =>
     });
     const { status, box, results } = await convert(src, write(join(root, "dest"), {}));
     assert.deepEqual([status, box.messageType, results.map(([, , status]) => status)], ["success", "info", Array(4).fill("success")]);
-    assert.deepEqual(box.humanReadableMessages.map(text => text.replace(`${src}/`, "")), [
+    assert.deepEqual(box.humanReadableMessages.map(text => text.replace(src + sep, "")), [
         "All files converted, but TDM does not have everything in 3 of 4 files:",
         'b.bob: widget table "T"; widget knob "K"',
         'c.bob: group_name "Readouts" of widget embedded "E", it shows the whole file',
@@ -217,7 +220,10 @@ test("a single file is converted, also with a relative name, and other files are
     const folder = process.cwd();
     process.chdir(root);
     t.after(() => process.chdir(folder));
-    assert.deepEqual((await convert("a.bob", "dest")).results, [["a.bob", "dest/a.tdl", "success"]]);
+    const { results } = await convert("a.bob", "dest");
+    // Windows does not remove the folder in which a program is
+    process.chdir(folder);
+    assert.deepEqual(results, [["a.bob", "dest/a.tdl", "success"]]);
     for (const name of ["notes.txt", "ready.tdl"]) {
         const { status, box } = await convert(join(root, name), join(root, "dest"));
         assert.equal(status, "failed");

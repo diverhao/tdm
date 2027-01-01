@@ -4,6 +4,7 @@ const { existsSync, linkSync, mkdirSync, mkdtempSync, promises, readFileSync, re
 const { homedir, tmpdir } = require("node:os");
 const { join, relative } = require("node:path");
 const { startTdm, until, electron, built } = require("./support/tdm.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { isPathInside } = built("common/isPathInside");
 const { FileReader } = built("mainProcess/file/FileReader");
 const { setFileAccessLimit } = built("mainProcess/file/fileAccess");
@@ -15,7 +16,7 @@ const { verifyIpcDispWinToMainProcEvent, verifyIpcMainProcToDispWinEvent } = bui
 /** The requests of one File Browser widget. */
 function createBrowser(t, { mode = "desktop", bookmarks } = {}) {
     const folder = mkdtempSync(join(tmpdir(), "tdm-browser-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     const sent = [], errors = [];
     const profile = { getEntry: (_, entry) => entry === "File Browser Bookmarks" ? bookmarks?.(folder) : undefined };
     const main = { getMainProcessMode: () => mode, getProfiles: () => ({ getSelectedProfile: () => profile }) };
@@ -295,7 +296,7 @@ test("a preview window that never gets ready is replaced for the next request", 
 
 test("a preview window that hangs does not stop the next request", async t => {
     const folder = mkdtempSync(join(tmpdir(), "tdm-preview-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     const tdlFileName = join(folder, "a.tdl");
     writeFileSync(tdlFileName, JSON.stringify(FileReader.getBlankWhiteTdl()));
     const never = new Promise(() => {});

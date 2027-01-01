@@ -1,10 +1,11 @@
 // The picture of an XY Plot is read with the numbers of its axes, and the plot is used with the mouse.
 const assert = require("node:assert/strict");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { HiddenDisplay, definitions, runWithElectron, widget } = require("../support/hidden-display.cjs");
 const { assertNear, clickText, findSpots, isColor, readAxes, readTexts } = require("../support/plot-reading.cjs");
+const { removeFolder } = require("../support/remove-folder.cjs");
 
 const red = [200, 30, 60];
 const place = [20, 20, 560, 360];
@@ -223,7 +224,7 @@ async function testAxes(display) {
         await display.settle(1);
         assert.equal(await cursor(display), "(50.00, 50.00)");
     }
-    rmSync(folder, { recursive: true });
+    removeFolder(folder);
 
     // too small for a plot
     await display.load([plot({ place: [10, 10, 40, 30] })], { canvas });

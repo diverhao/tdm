@@ -1,15 +1,16 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 require("./support/electron.cjs");
 const { built } = require("./support/main.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { UtilityWindowFactory } = built("mainProcess/windows/UtilityWindow/UtilityWindowFactory");
 
 test("the TDL Viewer gets the script beside the display", async t => {
     const folder = mkdtempSync(join(tmpdir(), "tdm-viewer-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     const script = join(folder, "motor.py"), tdlFileName = join(folder, "motor.tdl");
     writeFileSync(script, "print(1)");
     let options;
@@ -32,6 +33,8 @@ test("the TDL Viewer gets the script beside the display", async t => {
     t.after(() => process.chdir(present));
     process.chdir(folder);
     await viewer(".");
+    // Windows does not remove the folder in which a program is
+    process.chdir(present);
     assert.equal(options.scriptFileContents, "");
 });
 

@@ -288,7 +288,8 @@ async function testToolWindow(display) {
     await display.move(x, y);
     await display.settle(1);
     const [time, value] = await readCursor(display);
-    assertNear(time, Date.now() - 5 * minute, 2000, "the time under the mouse");
+    // one pixel of this small plot is 3.4 s wide, and it is drawn again each second
+    assertNear(time, Date.now() - 5 * minute, 4000, "the time under the mouse");
     assertNear(value, (await readAxes(display, box)).y.valueAt(y), 0.1, "the value under the mouse");
     assert.deepEqual(display.problems, []);
 }

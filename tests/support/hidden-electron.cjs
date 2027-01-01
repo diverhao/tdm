@@ -1,5 +1,6 @@
 // The real Electron, but nothing of it reaches the screen: the windows stay hidden, the program has no Dock icon and
 // never comes to the front, and a menu waits for the test instead of the user. Load it before any part of TDM.
+require("./drawn-windows.cjs");
 const electron = require("electron");
 const Module = require("node:module");
 

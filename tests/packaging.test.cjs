@@ -5,6 +5,7 @@ const { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, write
 const { isBuiltin } = require("node:module");
 const { tmpdir } = require("node:os");
 const { dirname, join } = require("node:path");
+const { removeFolder } = require("./support/remove-folder.cjs");
 
 const root = join(__dirname, "..");
 
@@ -30,7 +31,7 @@ test("every package that the main process loads is a runtime dependency, and the
 // Everything in dist/ is packaged. A database definition or a demo that was removed would come back with the next release.
 test("a new build leaves nothing in dist/ that is no longer in the source", t => {
     const checkout = mkdtempSync(join(tmpdir(), "tdm-build-"));
-    t.after(() => rmSync(checkout, { recursive: true, force: true }));
+    t.after(() => removeFolder(checkout));
     cpSync(join(root, "scripts"), join(checkout, "scripts"), { recursive: true });
     const write = name => {
         mkdirSync(dirname(join(checkout, name)), { recursive: true });

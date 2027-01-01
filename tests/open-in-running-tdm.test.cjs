@@ -49,15 +49,17 @@ test("files from outside get the macros of the running TDM behind their own ones
     const file = join(displayFolder(tdm, "caller"), "pump.tdl"), other = join(displayFolder(tdm, "other"), "pump.tdl");
     const areas = file => Object.values(tdm.windows.getAgents()).filter(agent => agent.getTdlFileName() === file)
         .map(agent => new Macros(agent.getMacros()).apply("$(AREA)"));
-    const attach = async macros => {
+    const attach = async (macros, numDisplays) => {
         await openTdlFilesAsRequestedByAnotherInstance([], tdm.main, commandLine({ fileNames: [file], macros }));
+        await until("the display", () => areas(file).length === numDisplays);
+        // there could be one more
         await new Promise(resolve => setTimeout(resolve, 30));
         return areas(file);
     };
-    assert.deepEqual(await attach([]), ["north"]);
+    assert.deepEqual(await attach([], 1), ["north"]);
     // the same macros mean the same display
-    assert.deepEqual(await attach([["AREA", "north"]]), ["north"]);
-    assert.deepEqual(await attach([["AREA", "east"]]), ["north", "east"]);
+    assert.deepEqual(await attach([["AREA", "north"]], 1), ["north"]);
+    assert.deepEqual(await attach([["AREA", "east"]], 2), ["north", "east"]);
 
     tdm.mainWindow().close();
     await until("the main window to close", () => tdm.windows.getMainWindowAgent() === undefined);

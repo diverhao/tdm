@@ -6,6 +6,7 @@ const { join, resolve, sep } = require("node:path");
 const { test } = require("node:test");
 const { openLiveDisplay, widgetTdl, definitions, editing, operating } = require("./support/live-display.cjs");
 const { startTdm, until, electron, built } = require("./support/tdm.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { writeFileSafely } = built("mainProcess/file/writeFileSafely");
 const { FileReader } = built("mainProcess/file/FileReader");
 
@@ -139,7 +140,7 @@ test("a picture or a PDF file that cannot be written is reported", async t => {
 
 test("a file that cannot take over the name of the old one is written in place", t => {
     const folder = fs.mkdtempSync(join(require("node:os").tmpdir(), "tdm-save-"));
-    t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     const file = join(folder, "a.tdl");
     fs.writeFileSync(file, "old contents");
     // another program holds the file open on Windows

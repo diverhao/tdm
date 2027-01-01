@@ -2,7 +2,7 @@
 // of them. The numbers come from pictures that Phoebus has drawn.
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
-const { mkdirSync, mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdirSync, mkdtempSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { dirname, join } = require("node:path");
 const { renderToStaticMarkup } = require("react-dom/server");
@@ -10,6 +10,7 @@ const { openDisplay, editing, operating, Log } = require("./support/renderer.cjs
 const { FileReader } = require("../dist/mainProcess/file/FileReader");
 const { normalizeWidgetTdl } = require("../dist/rendererProcess/widgets/WidgetTdl");
 const { verifyWidgetTdl } = require("../dist/common/types/type_widget_tdl");
+const { removeFolder } = require("./support/remove-folder.cjs");
 
 const xml = properties => Object.entries(properties).map(([name, value]) => `<${name}>${value}</${name}>`).join("");
 const widget = (type, properties = {}, content = "", version = "2.0.0") => `<widget type="${type}" version="${version}">${xml(properties)}${content}</widget>`;
@@ -21,7 +22,7 @@ const position = ({ style }) => [style.left, style.top];
 /** Convert these widgets. All of them must be valid, and nothing may be reported unless the test expects it. */
 async function convert(t, content, files = {}) {
     const folder = mkdtempSync(join(tmpdir(), "tdm-shapes-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     const save = (name, text) => writeFileSync(join(folder, name), `<?xml version="1.0" encoding="UTF-8"?><display version="2.0.0">${text}</display>`);
     save("main.bob", content);
     for (const [name, text] of Object.entries(files)) {

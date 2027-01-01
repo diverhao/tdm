@@ -176,6 +176,8 @@ function createIoc(pvs) {
         set(key, fields) {
             get(key).change(fields);
         },
+        /** How many monitors a PV has. TDM has a value of each one, without it nothing is written. */
+        countMonitors: key => get(key).channel?.monitors.size ?? 0,
         /** How many monitors for changed metadata a CA PV has */
         countPropertyMonitors: key => get(key).channel?.propertyMonitors.size ?? 0,
         /** The IOC goes away. */

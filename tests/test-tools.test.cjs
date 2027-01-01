@@ -3,7 +3,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const React = require("react");
 const { createSocket, Socket } = require("node:dgram");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, writeFileSync } = require("node:fs");
 const { createConnection } = require("node:net");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
@@ -11,6 +11,7 @@ const { mount } = require("./support/mount.cjs");
 const { keepOnThisComputer } = require("./support/loopback.cjs");
 const { readProcessIds, stopAll } = require("./support/child-process.cjs");
 const { host, until, CA, CaServer, caMessage, PVA, PvaServer, pvaMessage, pvaString, uint16, uint32 } = require("./support/epics-servers.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 
 test("the test servers understand their requests whatever the parts are in which these arrive", async t => {
     const text = data => Buffer.concat([data, Buffer.alloc(8 - data.length % 8)]);
@@ -78,7 +79,7 @@ test("a test sends UDP messages only to this computer", async t => {
 
 test("a signal goes only to a program that has reported its process ID", t => {
     const folder = mkdtempSync(join(tmpdir(), "tdm-process-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     const file = join(folder, "started");
     const kill = t.mock.method(process, "kill", () => true);
     // there is no report, or it is not complete

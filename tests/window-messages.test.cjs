@@ -1,12 +1,13 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { mkdtempSync, rmSync, symlinkSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, symlinkSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { WebSocket } = require("ws");
 require("./support/electron.cjs");
 const { until } = require("./support/tdm.cjs");
 const { built } = require("./support/main.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 const { DisplayWindowIpc } = built("mainProcess/windows/DisplayWindow/DisplayWindowIpc");
 const { DisplayWindowTerminal } = built("mainProcess/windows/DisplayWindow/DisplayWindowTerminal");
 const { parseChannelData } = built("common/Epics");
@@ -46,7 +47,7 @@ test("a window that is not connected or does not read its messages takes no more
 
 test("the terminal gets an answer for a file that does not exist", async t => {
     const folder = mkdtempSync(join(tmpdir(), "tdm-terminal-"));
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    t.after(() => removeFolder(folder));
     writeFileSync(join(folder, "a"), "");
     symlinkSync("missing", join(folder, "link"));
     const results = new Map();

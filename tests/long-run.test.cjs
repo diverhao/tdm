@@ -11,7 +11,7 @@ const { WebSocketServer } = require("ws");
 const timers = require("node:timers/promises");
 
 const folder = mkdtempSync(join(tmpdir(), "tdm-long-run-"));
-process.on("exit", () => rmSync(folder, { recursive: true, force: true }));
+process.on("exit", () => removeFolder(folder));
 process.argv = [...process.argv.slice(0, 2), "--out", folder];
 // the pauses of the program are 20 times shorter
 const pause = timers.setTimeout;
@@ -24,6 +24,7 @@ const { Tdm } = require("./long-run/Tdm.cjs");
 const { Camera } = require("./long-run/Camera.cjs");
 const { comparePictures } = require("./long-run/comparePictures.cjs");
 const { expectedText } = require("./long-run/records.cjs");
+const { removeFolder } = require("./support/remove-folder.cjs");
 timers.setTimeout = pause;
 childProcess.spawn = spawn;
 
@@ -114,7 +115,7 @@ test("every IOC comes back after an outage, also when something fails meanwhile"
     assert.equal(run.wasRunning("C", Infinity), false);
 });
 
-test("the end of an IOC is noticed at any time", async () => {
+test("the end of an IOC is noticed at any time", { skip: process.platform === "win32" && "a script is not a program there" }, async () => {
     const ports = { ca: 1, pva: 2, search: 3, repeater: 4, beacon: 5 };
     const program = join(folder, "ioc.cjs");
     writeFileSync(program, `#!${process.execPath}\nprocess.stdin.on("data", text => {
@@ -353,7 +354,7 @@ test("pictures of different size and missing pictures are not the same", () => {
 
 test("the report counts the processor time of processes that are replaced", t => {
     const report = mkdtempSync(join(tmpdir(), "tdm-report-"));
-    t.after(() => rmSync(report, { recursive: true, force: true }));
+    t.after(() => removeFolder(report));
     const percent = processes => {
         const entries = Array.from({ length: 6 }, (_, i) => ({
             t: i * 60, kind: "minute", windows: 1, files: 1, channels: 1, external: 1, resources: {}, sizes: {}, frames: { a: 1 },
