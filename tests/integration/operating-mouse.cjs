@@ -64,6 +64,58 @@ runWithElectron("operating-mouse", async () => {
         assert.equal(await d.cursor(x, y), "not-allowed", type);
     }
 
+    // A display that is loaded again under a stationary pointer: the new widget knows that the mouse is over it, and when it
+    // leaves. In the normal movement the browser itself sends all events.
+    await d.run(() => {
+        window.added = 0;
+        window.addEventListener("mouseout", ({ isTrusted }) => { added += isTrusted ? 0 : 1; });
+    });
+    const numAdded = () => d.run(() => window.added);
+    const isHighlighted = () => d.run(() => [...document.querySelectorAll("div")].some(({ style }) => style.outlineStyle === "solid" && style.outlineColor === "rgb(105, 105, 105)"));
+    for (const [type, [fields, dx, dy]] of Object.entries({ ...controls, ComboBox: [{}, 55, 25] })) {
+        const [x, y] = [place[0] + dx, place[1] + dy];
+        const load = pv => d.load([widget(type, type + "_1", { place, pvs: [pv], ...fields })]);
+        await d.move(20, 20);
+        await load("TOP");
+        assert.equal(await isHighlighted(), false, type);
+        const before = await numAdded();
+        await d.move(x, y);
+        assert.equal(await isHighlighted(), true, type);
+        await d.move(20, 20);
+        assert.deepEqual([await isHighlighted(), await numAdded()], [false, before], type);
+        await d.move(x, y);
+        await load("TOP");
+        await d.move(x, y);
+        assert.equal(await isHighlighted(), true, `${type} after a reload`);
+        await d.move(20, 20);
+        assert.equal(await isHighlighted(), false, `${type}, the mouse leaves after a reload`);
+        if (type === "ActionButton") continue;
+        await d.move(x, y);
+        await load("READONLY");
+        await d.move(x, y);
+        assert.equal(await d.cursor(x, y), "not-allowed", `${type} without write permission after a reload`);
+    }
+
+    // The same for an element that is moved or removed under a stationary pointer, as in a table that is sorted again.
+    await d.run(() => {
+        const list = document.body.appendChild(document.createElement("div"));
+        list.id = "list";
+        list.style = "position: fixed; left: 350px; top: 100px; z-index: 2147483647";
+        list.innerHTML = ["a", "b", "c"].map(id => `<div id="${id}" style="width: 100px; height: 40px"></div>`).join("");
+        window.listEvents = [];
+        for (const type of ["mouseout", "mouseover"]) {
+            list.addEventListener(type, ({ target, relatedTarget }) => listEvents.push(`${type} ${target.id} ${relatedTarget?.closest("#list") ? relatedTarget.id : "-"}`));
+        }
+    });
+    await d.move(400, 120);
+    await d.run(() => { listEvents.length = 0; list.append(a); });
+    await d.move(400, 120);
+    assert.deepEqual(await d.run(() => listEvents.splice(0)), ["mouseout a b", "mouseover b list"], "a is moved to the end");
+    await d.run(() => b.remove());
+    await d.move(400, 120);
+    assert.deepEqual(await d.run(() => listEvents.splice(0)), ["mouseout list c", "mouseover c list"], "b is removed");
+    await d.run(() => list.remove());
+
     // A disconnected single-write target stays outlined and cannot be clicked, even under a stationary pointer.
     await d.load([widget("ActionButton", "ActionButton_1", {
         place, pvs: ["BELOW"], actions: [setPv], text: { alarmBorder: false },

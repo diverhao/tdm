@@ -67,6 +67,7 @@ export class MainWindowClient {
 
     constructor(mainWindowId: string, ipcServerPort: number) {
         Mouse.disableImageAndTextDragging();
+        Mouse.sendMissingMouseOut();
         this._loadCustomFonts();
         this._windowId = mainWindowId;
         this.setProcessId(mainWindowId);

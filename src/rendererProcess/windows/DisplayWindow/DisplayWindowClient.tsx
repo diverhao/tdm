@@ -71,6 +71,7 @@ export class DisplayWindowClient {
         // set log level
         Log.setLogLevel(type_log_levels.info);
         Mouse.disableImageAndTextDragging();
+        Mouse.sendMissingMouseOut();
         Mouse.followLeftButton();
 
         Log.debug("Start to create DisplayWindowClient object");

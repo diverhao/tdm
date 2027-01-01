@@ -4,6 +4,7 @@ import { IpcMainProcToMainWin, type_process_info } from "../../../common/types/I
 import { Log } from "../../../common/Log";
 import { generateAboutInfo } from "../../global/GlobalMethods";
 import { withTimeLimit } from "../../global/withTimeLimit";
+import { capturePage } from "../capturePage";
 import { MainWindowAgent } from "./MainWindowAgent";
 
 type type_DialogShowMessageBoxInfo = IpcMainProcToMainWin["dialog-show-message-box"]["info"];
@@ -137,17 +138,20 @@ export class MainWindowUtilities {
 
     private takeThumbnail = async () => {
         let thumbnail = "";
+        const browserWindow = this.getMainWindowAgent().getBrowserWindow();
         try {
-            const browserWindow = this.getMainWindowAgent().getBrowserWindow();
             if (browserWindow instanceof BrowserWindow) {
                 // the graphics process may hang, the process list must not wait for it
-                const image = await withTimeLimit(browserWindow.webContents.capturePage(), 2000, "The thumbnail");
+                const image = await withTimeLimit(capturePage(browserWindow), 2000, "The thumbnail");
                 const { width, height } = image.getSize();
                 const resizedImage = image.resize(height > width ? { height: 100 } : { width: 100 });
                 thumbnail = `data:image/png;base64,${resizedImage.toPNG().toString("base64")}`;
             }
         } catch (e) {
-            Log.error(e);
+            // there is no picture of a window that was closed in the meantime
+            if (browserWindow?.isDestroyed() === false) {
+                Log.error(e);
+            }
         }
         return thumbnail;
     };

@@ -2,7 +2,14 @@
 // main process run in plain Node. Windows close like the real ones: "close" can
 // be prevented, a hanging page never finishes closing, destroy() always works.
 const { EventEmitter } = require("node:events");
+const { mkdtempSync, rmSync } = require("node:fs");
 const Module = require("node:module");
+const { tmpdir } = require("node:os");
+const { join } = require("node:path");
+
+// TDM stores the folder of the last file dialog there
+const userData = mkdtempSync(join(tmpdir(), "tdm-user-data-"));
+process.on("exit", () => rmSync(userData, { recursive: true, force: true }));
 
 const image = {
     getSize: () => ({ width: 80, height: 60 }), crop: () => image, resize: () => image,
@@ -78,7 +85,7 @@ const app = Object.assign(new EventEmitter(), {
     whenReady: () => new Promise(resolve => setTimeout(resolve, 10)),
     getVersion: () => "0.0.0",
     getAppPath: () => process.cwd(),
-    getPath: () => process.cwd(),
+    getPath: name => name === "userData" ? userData : process.cwd(),
     commandLine: { appendSwitch() {} },
     dock: { setMenu(menu) { app.dockMenu = menu; } },
     dockMenu: undefined,
@@ -127,8 +134,12 @@ const requestListeners = {};
 const webRequest = Object.fromEntries(["onHeadersReceived", "onBeforeRedirect", "onCompleted", "onErrorOccurred"]
     .map(event => [event, (filter, listener) => { requestListeners[event] = listener; }]));
 
+class ClipboardItem {
+    constructor(items) { this.items = items; }
+}
+
 const electron = {
-    app, BrowserWindow, Menu, MenuItem, dialog, requestListeners,
+    app, BrowserWindow, ClipboardItem, Menu, MenuItem, dialog, requestListeners,
     session: { defaultSession: { webRequest } },
     BrowserView: class {},
     clipboard: {}, desktopCapturer: {}, nativeImage: {},

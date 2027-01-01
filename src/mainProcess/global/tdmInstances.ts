@@ -209,8 +209,7 @@ export const openTdlInFirstExistingInstance = (args: type_input_args): boolean =
             const isRelative = !path.isAbsolute(fileName) && !isRemotePath(fileName);
             return isRelative && fs.existsSync(fullFileName) ? fullFileName : fileName;
         });
-        // Only what the other instance uses, see isInputArgs(). Electron delivers nothing at all if this object has 9 to 13
-        // entries: their number is the last byte of the message, and Electron removes white space there.
+        // only what the other instance uses, see isInputArgs()
         const { macros, cwd, profile, alsoOpenDefaults } = args;
         // When several instances start together, or when the other one ends just now, this one can get the lock here. Then
         // nobody else has the files.

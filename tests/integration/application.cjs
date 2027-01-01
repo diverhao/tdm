@@ -356,6 +356,7 @@ async function runTdm() {
     assert.equal(app.commandLine.getSwitchValue("max-active-webgl-contexts"), "100");
     // the plots also work without a graphics card
     assert.ok(app.commandLine.hasSwitch("enable-unsafe-swiftshader"));
+    assert.match(app.commandLine.getSwitchValue("enable-features"), /\bAllowSoftwareGLFallbackDueToCrashes\b/);
 
     // as a second TDM does with "--attach"
     const { openTdlInSpecificExistingInstance } = built("mainProcess/global/tdmInstances");

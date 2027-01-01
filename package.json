@@ -33,9 +33,6 @@
         "build-standalone-tools": "pkg ./dist/mainProcess/standaloneTools/tget.js --targets node18-macos-x64,node18-linux-x64,node18-win-x64 --output dist/myCommand"
     },
     "license": "MIT",
-    "allowScripts": {
-        "electron": true
-    },
     "devDependencies": {
         "@codemirror/commands": "^6.10.2",
         "@codemirror/language": "^6.12.2",
@@ -62,7 +59,7 @@
         "acorn": "^8.15.0",
         "css-loader": "^7.1.2",
         "dom-to-image-more": "^3.7.1",
-        "electron": "^38.0.0",
+        "electron": "^45.8.3",
         "electron-builder": "^24.0.0",
         "hls.js": "^1.6.15",
         "katex": "^0.16.22",
@@ -192,6 +189,7 @@
             "app": ".",
             "buildResources": "dist/common/resources/webpages"
         },
+        "afterPack": "scripts/add-vulkan-loader.cjs",
         "extends": null
     }
 }

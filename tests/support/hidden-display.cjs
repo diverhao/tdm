@@ -10,6 +10,7 @@ const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { dist, built } = require("./main.cjs");
 const { createIoc } = require("./ioc.cjs");
+const { capture } = require("./capture.cjs");
 const { IpcManagerOnMainProcess } = built("mainProcess/mainProcess/IpcManagerOnMainProcess");
 const { DisplayWindowAgent } = built("mainProcess/windows/DisplayWindow/DisplayWindowAgent");
 const { DisplayWindowChannel } = built("mainProcess/windows/DisplayWindow/DisplayWindowChannel");
@@ -80,15 +81,18 @@ class HiddenDisplay {
     opened = [];
     agents = {};
 
-    /** @param pvs the PVs of the simulated IOC, see ioc.cjs. Local PVs work without it. */
-    static async open(pvs = {}, { width = 1100, height = 800 } = {}) {
+    /**
+     * @param pvs the PVs of the simulated IOC, see ioc.cjs. Local PVs work without it.
+     * @param webPreferences more settings for the page, for example the preload script of TDM
+     */
+    static async open(pvs = {}, { width = 1100, height = 800, webPreferences = {} } = {}) {
         const display = new HiddenDisplay();
         HiddenDisplay.all.push(display);
-        await display.start(pvs, width, height);
+        await display.start(pvs, width, height, webPreferences);
         return display;
     }
 
-    async start(pvs, width, height) {
+    async start(pvs, width, height, webPreferences) {
         const id = "1-7";
         const ioc = this.ioc = createIoc(pvs);
         const windows = {
@@ -114,7 +118,7 @@ class HiddenDisplay {
             if (this.allowed.has(message.eventName)) dispatch(socket, message);
         };
 
-        this.window = new BrowserWindow({ show: false, width, height, useContentSize: true, webPreferences: { backgroundThrottling: false, contextIsolation: true } });
+        this.window = new BrowserWindow({ show: false, width, height, useContentSize: true, webPreferences: { backgroundThrottling: false, contextIsolation: true, ...webPreferences } });
         this.page = this.window.webContents;
         this.page.setWindowOpenHandler(({ url }) => {
             this.opened.push(url);
@@ -273,7 +277,7 @@ class HiddenDisplay {
 
     /** @returns {Promise<Picture>} */
     async picture() {
-        const image = await this.page.capturePage();
+        const image = await capture(this.page);
         return new Picture(image, await this.run("innerWidth"));
     }
 

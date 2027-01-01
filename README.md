@@ -32,6 +32,8 @@ Download the file for your computer from the [releases page](https://github.com/
 | Linux, Intel or AMD | `linux-unpacked.zip` | Unzip it into any folder, then run `./tdm` |
 | Linux, ARM | `linux-arm64-unpacked.zip` | The same |
 
+TDM runs on macOS 13 or later, Windows 10 or later, and on the Linux distributions that Chromium supports.
+
 Everything that TDM needs is in the package. Only Python scripts of displays need Python on the computer, see [below](#rules-macros-and-scripts).
 
 ## First steps
@@ -167,6 +169,8 @@ cd tdm
 npm ci
 npm start
 ```
+
+The first start downloads Electron. To download it earlier, for example before you disconnect from the internet, run `npx install-electron --no`.
 
 | Command | Effect |
 | --- | --- |

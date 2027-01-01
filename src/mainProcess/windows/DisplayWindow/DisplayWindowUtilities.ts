@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, clipboard, screen, desktopCapturer } from "electron";
+import { app, BrowserWindow, ClipboardItem, Menu, clipboard, screen, desktopCapturer } from "electron";
 import * as fs from "fs";
 import * as path from "path";
 import { homedir } from "os";
@@ -8,6 +8,7 @@ import { withTimeLimit } from "../../global/withTimeLimit";
 import { Log } from "../../../common/Log";
 import { ContextMenuDesktop } from "./ContextMenuDesktop";
 import { DisplayWindowAgent } from "./DisplayWindowAgent";
+import { capturePage } from "../capturePage";
 import { IpcMainProcToDispWin, type_process_info } from "../../../common/types/IpcEventArgType";
 import { v4 as uuidv4 } from "uuid";
 import { type_macros_tdl } from "../../../common/types/type_widget_tdl";
@@ -153,6 +154,8 @@ export class DisplayWindowUtilities {
         browserWindow.webContents.print({
             printBackground: true,
             color: true,
+            // otherwise the dialog begins with A4
+            usePrinterDefaultPageSize: true,
         });
     };
 
@@ -181,8 +184,9 @@ export class DisplayWindowUtilities {
     };
 
     takeScreenshotToClipboard = () => {
-        return this.withScreenshot("Failed copying screenshot to clipboard", image => {
-            clipboard.writeImage(image);
+        return this.withScreenshot("Failed copying screenshot to clipboard", async image => {
+            const picture = new Blob([new Uint8Array(image.toPNG())], { type: "image/png" });
+            await clipboard.write([new ClipboardItem({ "image/png": picture })]);
         });
     };
 
@@ -196,7 +200,7 @@ export class DisplayWindowUtilities {
             return;
         }
         try {
-            await useImage(await browserWindow.webContents.capturePage());
+            await useImage(await capturePage(browserWindow));
         } catch (e) {
             Log.error(e);
             this.showError([errorMessage], [`${e}`]);
@@ -336,7 +340,7 @@ export class DisplayWindowUtilities {
             return undefined;
         }
         try {
-            let image: Electron.NativeImage = await browserWindow.webContents.capturePage();
+            let image = await capturePage(browserWindow);
             if (displayWindowAgent.hiddenWindow === true) {
                 // the preview window is in editing mode, cut off the sidebar
                 const { width, height } = image.getSize();
@@ -350,7 +354,10 @@ export class DisplayWindowUtilities {
             }
             return `data:image/png;base64,${image.toPNG().toString("base64")}`;
         } catch (e) {
-            Log.error(e);
+            // there is no picture of a window that was closed in the meantime
+            if (!browserWindow.isDestroyed()) {
+                Log.error(e);
+            }
             return undefined;
         }
     };

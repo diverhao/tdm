@@ -75,10 +75,7 @@ function answerSecondInstances(t, tdm) {
     mainProcessModule.MainProcess = MainProcess;
     t.after(() => ["second-instance", "open-file"].forEach(name => app.removeAllListeners(name)));
     t.mock.method(app, "requestSingleInstanceLock", (data = null) => {
-        // Electron removes white space at the end of the message, there is the number of entries. Then nothing arrives.
-        const message = serialize(data);
-        const isCut = /\s/.test(String.fromCharCode(message.at(-1)));
-        app.emit("second-instance", {}, [], "/", isCut ? null : deserialize(message));
+        app.emit("second-instance", {}, [], "/", deserialize(serialize(data)));
         return false;
     });
 }

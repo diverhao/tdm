@@ -382,6 +382,7 @@ const treeStr = `
 │   │   ├── FileReader.ts
 │   │   ├── fitBobPicture.ts
 │   │   ├── getSeverityPvName.ts
+│   │   ├── lastDialogFolder.ts
 │   │   ├── listFolder.ts
 │   │   ├── LocalFontsReader.ts
 │   │   ├── readRemoteText.ts
@@ -530,6 +531,7 @@ const treeStr = `
 │       ├── WindowAgentsManager.ts
 │       ├── WindowFileAccess.ts
 │       ├── askToDiscardChanges.ts
+│       ├── capturePage.ts
 │       └── windowOptions.ts
 ├── rendererProcess
 │   ├── channel
@@ -1125,6 +1127,11 @@ const Element = ({ linkPath }: { linkPath: string }) => {
         </P>
 
         <P>
+            The first start downloads Electron. To download it earlier, for example before you disconnect from the internet,
+            run <code>npx install-electron --no</code>.
+        </P>
+
+        <P>
             Next, we transpile the TypeScript code to JavaScript code. To improve the performance of the software, we also bundle
             the JavaScript files of each type of window into one file using <LINK link={"https://webpack.js.org/"}>webpack</LINK>.
             On the top level folder of TDM, run
@@ -1273,6 +1280,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/mainProcess/file/FileReader.ts": "find, read and convert files",
                 "/mainProcess/file/fitBobPicture.ts": "size and position of a turned Phoebus picture, also while its rules change them",
                 "/mainProcess/file/getSeverityPvName.ts": "the PV with the alarm severity of another PV",
+                "/mainProcess/file/lastDialogFolder.ts": "the folder where the next file dialog begins",
                 "/mainProcess/file/listFolder.ts": "files and folders in a folder",
                 "/mainProcess/file/LocalFontsReader.ts": "names of the fonts on this computer",
                 "/mainProcess/file/readRemoteText.ts": "read a display from a web address",
@@ -1351,6 +1359,7 @@ const Element = ({ linkPath }: { linkPath: string }) => {
                 "/mainProcess/windows/WindowAgentsManager.ts": "manages all the renderer process windows",
                 "/mainProcess/windows/WindowFileAccess.ts": "lets the user choose files, and opens displays",
                 "/mainProcess/windows/askToDiscardChanges.ts": "asks before a window closes whose page cannot ask by itself",
+                "/mainProcess/windows/capturePage.ts": "takes a picture of a window",
                 "/mainProcess/windows/windowOptions.ts": "settings shared by all windows",
                 "/rendererProcess": "renderer process for the frontend GUI",
                 "/rendererProcess/channel": "CA/PVA/virtual channels in renderer process",

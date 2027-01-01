@@ -96,7 +96,8 @@ export const ElementArrayPropertyItem = ({ children, refSubElement }: any) => {
                 alignItems: "center",
                 fontSize: 13,
             }}
-            onMouseEnter={() => {
+            // not onMouseEnter: the mouse may already be here when the buttons come back after an item was edited
+            onMouseOver={() => {
                 if (refElement.current !== null) {
                     refElement.current.style["backgroundColor"] = "rgba(239, 239, 239, 1)";
                 }

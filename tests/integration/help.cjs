@@ -6,6 +6,7 @@ const express = require("express");
 const { once } = require("node:events");
 const { join } = require("node:path");
 const { runWithElectron, Picture, delay } = require("../support/hidden-display.cjs");
+const { capture } = require("../support/capture.cjs");
 const { dist, built } = require("../support/main.cjs");
 const { createWebFilesHandlers } = built("mainProcess/mainProcess/webFiles");
 
@@ -228,7 +229,7 @@ async function checkSizes({ ask, run, resize, goTo, until, webContents, window }
 
     await run("scrollTo(0, 0)");
     await until("a dark banner above a white page", async () => {
-        const picture = new Picture(await window.webContents.capturePage(), 1200);
+        const picture = new Picture(await capture(window.webContents), 1200);
         return picture.color(600, 25).every(part => part < 80) && picture.color(600, 70).every(part => part > 250);
     });
 }

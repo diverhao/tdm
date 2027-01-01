@@ -247,7 +247,7 @@ test("a window shows one file dialog at a time", async t => {
     const file = join(folder, "a.json");
     const first = files.saveFile("", "first", "data-viewer");
     assert.equal((await files.saveFile("", "second", "data-viewer")).status, false);
-    assert.equal(shown.length, 1);
+    await until("the dialog", () => shown.length === 1);
     answer(file);
     assert.equal((await first).status, true);
     assert.equal(readFileSync(file, "utf-8"), "first");
@@ -256,7 +256,7 @@ test("a window shows one file dialog at a time", async t => {
     const older = files.saveTdlFile({ windowId: "1-1", tdl: { Canvas: 1 }, tdlFileName1: "" });
     const newer = files.saveTdlFile({ windowId: "1-1", tdl: { Canvas: 2 }, tdlFileName1: "" });
     assert.equal((await files.saveFile("", "data", "data-viewer")).status, false);
-    assert.equal(shown.length, 2);
+    await until("the second dialog", () => shown.length === 2);
     answer(file);
     await Promise.all([older, newer]);
     assert.deepEqual(JSON.parse(readFileSync(file, "utf-8")), { Canvas: 2 });
@@ -273,6 +273,7 @@ test("two text editors in a window do not share a file dialog", async t => {
     const first = save("TextEditor_1", "one");
     assert.equal(await save("TextEditor_2", "two"), false);
     const newer = save("TextEditor_1", "one, edited");
+    await until("the dialog", () => answer);
     answer(file);
     assert.deepEqual([await first, await newer, shown.length], [false, true, 1]);
     assert.equal(readFileSync(file, "utf-8"), "one, edited");
@@ -590,6 +591,7 @@ test("the main window learns the name of the saved profiles file", async t => {
     const files = tdm.windows.getMainWindowAgent().getMainWindowFile();
     const older = files.saveProfilesAs({ modifiedProfiles: { "For All Profiles": {}, Ops: {} } });
     const newer = files.saveProfilesAs({ modifiedProfiles: { "For All Profiles": {}, Ops: {}, Linac: {} } });
+    await until("the dialog", () => answer);
     answer({ canceled: false, filePath: file });
     assert.deepEqual(await Promise.all([older, newer]), [false, true]);
     assert.ok("Linac" in JSON.parse(readFileSync(file, "utf-8")));

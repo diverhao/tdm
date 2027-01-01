@@ -1,6 +1,7 @@
 import ReactDOM from "react-dom/client";
 import { Help } from "../../../rendererProcess/helperWidgets/Help/Help";
 import { FontsData_HelpWindow } from "../../../rendererProcess/global/FontsData_HelpWindow";
+import { Mouse } from "../../../rendererProcess/keyboard_mouse/Mouse";
 import { Log } from "../../../common/Log";
 
 export class HelpWindowClient {
@@ -23,6 +24,7 @@ export class HelpWindowClient {
 
 (window as any).HelpWindowClientClass = HelpWindowClient;
 
+Mouse.sendMissingMouseOut();
 const help = new Help();
 
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);

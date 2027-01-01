@@ -21,14 +21,15 @@ export const createWebPageWindow = (): BrowserWindow => {
 
     const menu = new Menu();
     const addItem = (label: string, click: () => void) => menu.append(new MenuItem({ label, click }));
+    const { navigationHistory } = window.webContents;
     addItem("Back", () => {
-        if (window.webContents.canGoBack()) {
-            window.webContents.goBack();
+        if (navigationHistory.canGoBack()) {
+            navigationHistory.goBack();
         }
     });
     addItem("Forward", () => {
-        if (window.webContents.canGoForward()) {
-            window.webContents.goForward();
+        if (navigationHistory.canGoForward()) {
+            navigationHistory.goForward();
         }
     });
     addItem("Reload", () => window.webContents.reloadIgnoringCache());

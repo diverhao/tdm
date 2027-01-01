@@ -6,6 +6,13 @@ const { existsSync, mkdtempSync, rmSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { archFromString, build, DIR_TARGET, Platform } = require("electron-builder");
+const addVulkanLoader = require("../../scripts/add-vulkan-loader.cjs");
+
+/** Both files are needed to draw the plots without a graphics card. */
+function checkSoftwareGraphics(resources) {
+    const folder = join(resources, "../Frameworks/Electron Framework.framework/Libraries");
+    for (const name of ["libvk_swiftshader.dylib", "libvulkan.dylib"]) assert.ok(existsSync(join(folder, name)), name);
+}
 
 async function checkPackage() {
     const output = mkdtempSync(join(tmpdir(), "tdm-package-"));
@@ -18,8 +25,11 @@ async function checkPackage() {
                 directories: { output },
                 mac: { identity: null },
                 win: { signAndEditExecutable: false },
-                afterPack({ appOutDir, packager }) {
+                afterPack(context) {
+                    const { appOutDir, packager } = context;
+                    addVulkanLoader(context);
                     archive = join(packager.getResourcesDir(appOutDir), "app.asar");
+                    if (process.platform === "darwin") checkSoftwareGraphics(packager.getResourcesDir(appOutDir));
                 },
             },
         });

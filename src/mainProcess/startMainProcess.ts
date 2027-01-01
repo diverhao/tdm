@@ -73,6 +73,10 @@ app.disableDomainBlockingFor3DAPIs();
 // the graphics process has crashed several times, the browser only draws them in software if it is told so.
 app.commandLine.appendSwitch("enable-unsafe-swiftshader");
 
+// Since Chromium 144 this is also needed after crashes. The user may have asked for other features.
+const features = app.commandLine.getSwitchValue("enable-features");
+app.commandLine.appendSwitch("enable-features", [features, "AllowSoftwareGLFallbackDueToCrashes"].filter((name) => name !== "").join(","));
+
 // ignore ssl error
 app.commandLine.appendSwitch("ignore-certificate-errors");
 app.commandLine.appendSwitch("allow-insecure-localhost", "true");

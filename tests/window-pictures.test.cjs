@@ -3,9 +3,10 @@ const assert = require("node:assert/strict");
 const { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } = require("node:fs");
 const { homedir } = require("node:os");
 const { join } = require("node:path");
-const { startTdm, until, electron } = require("./support/tdm.cjs");
+const { startTdm, until, electron, built } = require("./support/tdm.cjs");
 const { app, desktopCapturer, dialog, clipboard } = electron;
 
+const { Log } = built("common/Log");
 const usage = { "CPU usage [%]": 1, "Memory usage [MB]": 1, "Uptime [s]": 1 };
 const failing = async () => { throw new Error("no picture"); };
 
@@ -98,6 +99,35 @@ test("the process list does not wait for a window that cannot be captured", asyn
     tdm.mainWindow().webContents.capturePage = failing;
     const info = await tdm.windows.getMainWindowAgent().getMainWindowUtilities().getProcessInfo(true, 1, usage);
     assert.equal(info.Thumbnail, "");
+});
+
+test("the browser is asked again when it has no picture yet, but not for a window that was closed", async t => {
+    const { tdm, display, utilities, window } = await startWithDisplay(t);
+    const errors = t.mock.method(Log, "error", () => { });
+    const { capturePage } = window.webContents;
+    let attempts = 0;
+    window.webContents.capturePage = async () => {
+        if (++attempts < 3) throw new Error("UnknownVizError");
+        return capturePage();
+    };
+    assert.match(await utilities.captureImage(100), /^data:image\/png;base64,./);
+    assert.deepEqual([attempts, errors.mock.callCount()], [3, 0]);
+
+    window.webContents.capturePage = async () => {
+        attempts++;
+        throw new Error("UnknownVizError");
+    };
+    assert.equal(await utilities.captureImage(100), undefined);
+    assert.deepEqual([attempts, errors.mock.callCount()], [6, 1], "there is never a picture");
+
+    window.webContents.capturePage = async () => {
+        attempts++;
+        window.destroy();
+        throw new Error("UnknownVizError");
+    };
+    assert.equal(await utilities.captureImage(100), undefined);
+    await until("the window to close", () => tdm.windows.getAgent(display.getId()) === undefined);
+    assert.deepEqual([attempts, errors.mock.callCount()], [7, 1], "a closed window");
 });
 
 test("a graphics process that hangs gets only one request, and the process list goes on without a picture", async t => {
@@ -281,10 +311,22 @@ test("pictures and PDF files are written", async t => {
     t.mock.timers.reset();
     await until("the message", () => window.page.events("dialog-show-message-box").some(({ info }) => info.rawMessages[0].includes("EEXIST")));
     assert.equal(readFileSync(join(images, first), "utf8"), "older");
-    let copied;
-    clipboard.writeImage = image => { copied = image; };
+    const copied = [];
+    clipboard.write = async items => { copied.push(...items); };
     await utilities.takeScreenshotToClipboard();
-    assert.ok(copied);
+    assert.deepEqual(copied.map(({ items }) => Object.keys(items)), [["image/png"]]);
+    const picture = copied[0].items["image/png"];
+    assert.equal(picture.type, "image/png");
+    assert.deepEqual(Buffer.from(await picture.arrayBuffer()), readFileSync(join(tdm.folder, "a.png")));
+    clipboard.write = async () => { throw new Error("the clipboard is in use"); };
+    await utilities.takeScreenshotToClipboard();
+    await until("the message", () => window.page.events("dialog-show-message-box").some(({ info }) => info.humanReadableMessages[0] === "Failed copying screenshot to clipboard"));
+
+    // the dialog begins with the paper of the printer
+    let printOptions;
+    window.webContents.print = options => { printOptions = options; };
+    utilities.print();
+    assert.equal(printOptions.usePrinterDefaultPageSize, true);
 
     // two windows with the same title
     desktopCapturer.getSources = async () => [{ id: "window:11:0", name: window.getTitle() }, { id: "window:12:0", name: window.getTitle() }];

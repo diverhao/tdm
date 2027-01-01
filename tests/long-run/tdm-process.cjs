@@ -19,6 +19,7 @@ if (homedir() !== home) throw new Error("TDM must not use the files of the user"
 process.chdir(home);
 const { app, BrowserWindow } = require("../support/hidden-electron.cjs");
 const { keepOnThisComputer } = require("../support/loopback.cjs");
+const { capture } = require("../support/capture.cjs");
 const { built, dist } = require("../support/main.cjs");
 const { comparePictures } = require("./comparePictures.cjs");
 
@@ -115,7 +116,10 @@ const methods = {
 
     /** Compare what two windows show. The pictures are only written if they differ. */
     async compare({ ids, file, ignore = [] }) {
-        const [a, b] = await Promise.all(ids.map(async id => find(id).getBrowserWindow().webContents.capturePage()));
+        const pictures = await Promise.all(ids.map(async id => capture(find(id).getBrowserWindow().webContents))).catch(error => error);
+        // it is compared again, as for an empty picture
+        if (pictures instanceof Error) return { different: -1, reason: pictures.message };
+        const [a, b] = pictures;
         const [pageWidth, pageHeight] = find(ids[0]).getBrowserWindow().getContentSize();
         const result = comparePictures(a, b, { pageWidth, pageHeight, ignore });
         if (result.different !== 0 && file !== undefined) {

@@ -6,6 +6,7 @@ import { Log } from "../../common/Log";
 import type { IpcMainWinToMainProc } from "../../common/types/IpcEventArgType";
 import { fileDialogOptionsByType, type_fileType } from "../../common/types/type_Files";
 import { getFileRefusal } from "../file/fileAccess";
+import { getDialogPath, rememberDialogFolder } from "../file/lastDialogFolder";
 import type { Profile } from "../profile/Profile";
 import type { DisplayWindowAgent } from "./DisplayWindow/DisplayWindowAgent";
 import type { MainWindowAgent } from "./MainWindow/MainWindowAgent";
@@ -58,7 +59,8 @@ export class WindowFileAccess {
         }
         const { displayText, filters } = fileDialogOptionsByType[fileType];
         return this.showDialog(async () => {
-            const { canceled, filePaths } = await dialog.showOpenDialog({ title: displayText, filters, properties });
+            const defaultPath = await getDialogPath("");
+            const { canceled, filePaths } = await dialog.showOpenDialog({ title: displayText, defaultPath, filters, properties });
             return canceled ? undefined : filePaths[0];
         });
     };
@@ -73,8 +75,9 @@ export class WindowFileAccess {
      */
     selectFileToSave = async (options: Electron.SaveDialogOptions, purpose?: string): Promise<string | undefined> => {
         return this.showDialog(async () => {
+            const defaultPath = await getDialogPath(options.defaultPath ?? "");
             // on Linux the dialog does not ask by itself before it returns the name of an existing file
-            const { canceled, filePath } = await dialog.showSaveDialog({ properties: ["showOverwriteConfirmation"], ...options });
+            const { canceled, filePath } = await dialog.showSaveDialog({ properties: ["showOverwriteConfirmation"], ...options, defaultPath });
             return canceled ? undefined : filePath;
         }, purpose);
     };
@@ -132,7 +135,11 @@ export class WindowFileAccess {
     private waitForAnswer = async (askUser: () => Promise<string | undefined>): Promise<string | undefined> => {
         try {
             // an empty name also means that the user cancelled
-            return await askUser() || undefined;
+            const fileName = await askUser() || undefined;
+            if (fileName !== undefined) {
+                rememberDialogFolder(fileName);
+            }
+            return fileName;
         } catch (e) {
             Log.error(e);
             return undefined;

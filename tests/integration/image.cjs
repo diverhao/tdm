@@ -8,6 +8,7 @@ const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const { setTimeout: delay } = require("node:timers/promises");
 const { WebSocketServer } = require("ws");
+const { capture } = require("../support/capture.cjs");
 const { dist, built } = require("../support/main.cjs");
 const { defaultCanvasTdl, defaultImageTdl } = built("common/types/type_widget_tdl");
 const { verifyIpcMainProcToDispWinEvent } = built("common/types/IpcEventArgType");
@@ -91,7 +92,7 @@ async function run() {
     };
     const show = image => send("new-channel-data", { newDbrData: { [channelName]: [image] } });
     /** Brightness at image coordinates, Y counts from the top. */
-    const level = async (x, y) => (await page.capturePage({ x: 66 + x * 5, y: y * 5, width: 1, height: 1 })).toBitmap()[0];
+    const level = async (x, y) => (await capture(page, { x: 66 + x * 5, y: y * 5, width: 1, height: 1 })).toBitmap()[0];
     const isAt = async (x, y, expected) => Math.abs(await level(x, y) - expected) < 4;
 
     try {

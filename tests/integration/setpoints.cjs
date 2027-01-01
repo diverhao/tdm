@@ -38,7 +38,16 @@ runWithElectron("setpoints", async () => {
 
     for (const [appearance, minPvValue, maxPvValue] of [["traditional", 0, 100], ["contemporary", 100, 0]]) {
         const name = `${appearance} ${minPvValue}..${maxPvValue}`, up = minPvValue < maxPvValue ? 1 : -1;
-        const { block: [x, y], ticks } = await openSlider({ appearance, minPvValue, maxPvValue, stepSize: 5 });
+        const settings = { appearance, minPvValue, maxPvValue, stepSize: 5 };
+        const { block: [x, y], ticks } = await openSlider(settings);
+
+        // Reloading under a stationary pointer should give the new slider keyboard focus.
+        await d.move(x, y);
+        await openSlider(settings);
+        await d.move(x, y);
+        await d.key("ArrowRight");
+        await d.settle();
+        assert.deepEqual(writes(), [50 + 5 * up], `${name}, keyboard after reload`);
 
         // a click beside the block and an arrow key move it one step in this direction
         for (const [what, direction, act] of [

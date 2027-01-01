@@ -7,6 +7,7 @@ const { once } = require("node:events");
 const { join } = require("node:path");
 const { WebSocketServer } = require("ws");
 const { runWithElectron, Picture, delay } = require("../support/hidden-display.cjs");
+const { capture } = require("../support/capture.cjs");
 const { dist, built } = require("../support/main.cjs");
 const { generateDefaultProfile, generateForAllProfilesProfile } = built("common/ProfileCategoryGenerators");
 const ipc = built("common/types/IpcEventArgType");
@@ -148,7 +149,7 @@ async function openMainWindow() {
             const { data } = requests.find(request => request.event === event);
             return data;
         },
-        picture: async () => new Picture(await webContents.capturePage(), await run("innerWidth")),
+        picture: async () => new Picture(await capture(webContents), await run("innerWidth")),
         close() {
             webContents.debugger.detach();
             window.destroy();
@@ -231,6 +232,10 @@ async function checkEditor({ ask, until, move, click, type, choose, enter, sees,
     await type(() => ask("input", "List"), "never kept");
     await click(() => ask("buttonIn", "List", "Cancel"));
     await items("List", ["2", "one"]);
+    // the icons come back under the pointer, which does not move
+    await control("2", 0);
+    await click(() => ask("buttonIn", "List", "Cancel"));
+    await until("the icons after Cancel", async () => await ask("control", "2", 0) !== undefined);
     await control("M", 0);
     await type(() => ask("input", "Pairs", 1), "22");
     await click(() => ask("buttonIn", "Pairs", "OK"));

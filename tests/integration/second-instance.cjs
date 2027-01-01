@@ -60,11 +60,13 @@ function startTdm(home, ...options) {
     };
 }
 
+const manyFiles = Array.from({ length: 10 }, (_, i) => `Pump \u6cf5 ${i}.tdl`);
+
 async function createFiles(home) {
     const { built } = require("../support/main.cjs");
     const { FileReader } = built("mainProcess/file/FileReader");
     const { generateDefaultProfile, generateForAllProfilesProfile } = built("common/ProfileCategoryGenerators");
-    for (const name of ["a", "b", "c", "d"]) writeFileSync(join(home, `${name}.tdl`), JSON.stringify(FileReader.getBlankWhiteTdl()));
+    for (const name of ["a.tdl", "b.tdl", "c.tdl", "d.tdl", ...manyFiles]) writeFileSync(join(home, name), JSON.stringify(FileReader.getBlankWhiteTdl()));
 
     // free TCP ports are also free UDP ports in practice, nobody else uses these numbers now
     const servers = Array.from({ length: 4 }, () => createServer().listen(0, "127.0.0.1"));
@@ -106,6 +108,11 @@ async function useTdms(home, start, all) {
     assert.equal(attached.count(MAIN_WINDOW), 0);
     await first.prints(FOCUSED);
     assert.equal(second.count(FOCUSED), 0);
+
+    // ten files with a space and a character outside of Latin-1 in their names, this failed with Electron 40
+    assert.equal(await start("--attach", ...manyFiles).ends(), 0);
+    await first.wait("ten files", async () => (await first.ask()).files.length === manyFiles.length);
+    assert.deepEqual((await first.ask()).files.sort(), manyFiles);
 
     // without the first one, the next TDM gets the lock and the folder of the user
     first.send("quit");
